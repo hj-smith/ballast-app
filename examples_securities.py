@@ -70,17 +70,43 @@ def main() -> None:
     show("5b) 513650 板块", etf["board"], "ETF")
     print()
 
+    print("6) ETF 上市日与来源（官方列表优先，其次新浪首根 K 线）")
+    for exchange, code, list_date, list_date_source in (
+        ("SSE", "513650", date(2023, 4, 4), "SSE_FUND_LIST"),
+        ("SSE", "510300", date(2012, 5, 28), "SSE_FUND_LIST"),
+        ("SZSE", "159915", date(2011, 12, 9), "SZSE_FUND_LIST"),
+    ):
+        security_id = resolve(exchange, code, REF)
+        record = get_security(security_id, REF)
+        source = record["source"].partition("|list_date=")[2] or "NONE"
+        print(f"   {exchange}.{code} {record['name']}　上市日 {record['list_date']}　来源 {source}")
+        show(f"   {code} 上市日", record["list_date"], list_date)
+        show(f"   {code} 上市日来源", source, list_date_source)
+    print()
+
+    print(f"7) ETF 上市日覆盖：总数 {etfs}，来源 {first['list_date_sources']}")
+    official = (first["list_date_sources"].get("SSE_FUND_LIST", 0)
+                + first["list_date_sources"].get("SZSE_FUND_LIST", 0))
+    show("   两所官方 + FIRST_BAR + 仍为空 = ETF 总数",
+         official + first["list_date_sources"].get("FIRST_BAR", 0)
+         + first["list_date_sources"].get("NONE", 0), etfs)
+    show("   上市日仍为空的证券数", first["missing_list_date"], [])
+    print(f"   本次就地修正的首版 valid_from 行数 {first['corrected_valid_from']}"
+          "（首次执行 = ETF 总数；数据已修正后重跑 = 0）")
+    print()
+
     for board in ("STAR", "CHINEXT"):
         sample = std[std["board"] == board].iloc[0]
         got = get_security(sample["security_id"], REF)
-        show(f"6) {sample['code']} 板块", got["board"], board)
+        show(f"{sample['code']} 板块", got["board"], board)
     print()
 
     second = refresh_securities()
-    print(f"7) 第二次刷新（{second['fetched_at']}）：新分配 {second['new_security_ids']}，"
+    print(f"8) 第二次刷新（{second['fetched_at']}）：新分配 {second['new_security_ids']}，"
           f"版本变化 {second['version_changes']}，总记录 {second['total']}")
     show("   版本变化数", second["version_changes"], 0)
     show("   新分配编号数", second["new_security_ids"], 0)
+    show("   改错行数（已修正后不再改）", second["corrected_valid_from"], 0)
     show("   再 resolve 同一只", resolve("SSE", "600036", REF), sid)
     print(f"   std 版本行数 {len(std)} → {len(pd.read_parquet(STD_SECURITIES_PATH))}（两次刷新之间没有新版本）")
 

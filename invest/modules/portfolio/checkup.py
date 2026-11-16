@@ -4,15 +4,15 @@
 - 缺任一持仓有效价时，完整市值、集中度、Top、HHI 一律"不可用"，只给已知小计与覆盖，
   不拿 0 或旧值顶；缺成本不影响市值，但不给浮盈。
 - 最近收盘价取 on_date 当日或之前最近的交易日；超过 10 个交易日没有价格即"不可用"。
-- 板块、品种、代码取证券主数据当前生效版本（INV-005 给没有上市日期的 ETF 记的 valid_from
-  是首次抓取日，按 on_date 取会查不到生效版本）。
+- 板块、品种、代码按 on_date 当日生效的证券主数据版本取（INV-013 起 ETF 的 valid_from 是
+  真实上市日，按估值日取得到；名称只从首次抓取日起可信，见 data/securities.py）。
 - 分红现金流与公司行动本卡未接入，只标注状态。
 """
 from __future__ import annotations
 
 import sqlite3
 from dataclasses import dataclass
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, timedelta
 from decimal import Decimal, ROUND_HALF_UP
 
 from invest.modules.data import get_security, ingest_daily, load_daily
@@ -20,7 +20,6 @@ from invest.modules.ledger import load_seed, load_state, sellable_qty, total_qty
 from invest.platform.calendar import trading_days_between
 from invest.platform.runtime.paths import BUSINESS_DB, SEED_ROOT
 
-BJ = timezone(timedelta(hours=8))
 ZERO = Decimal("0")
 STALE_TRADING_DAYS = 10
 REFRESH_YEARS = 3
@@ -62,8 +61,8 @@ def _load_state(account_id):
     return state
 
 
-def _security(security_id: str) -> dict:
-    return get_security(security_id, datetime.now(BJ).date())
+def _security(security_id: str, on_date: date) -> dict:
+    return get_security(security_id, on_date)
 
 
 def _cost(state, security_id: str) -> Decimal | None:
@@ -151,7 +150,7 @@ def checkup(account_id: str, on_date: date) -> dict:
 
     holdings: list[Holding] = []
     for security_id in positions:
-        security = _security(security_id)
+        security = _security(security_id, on_date)
         qty = total_qty(state, security_id)
         sellable, sellable_reason = _sellable(state, security_id, on_date)
         cost = _cost(state, security_id)
@@ -218,7 +217,7 @@ def refresh_prices(account_id: str, end: date) -> dict:
     securities = {}
     for lot in state.lots:
         if lot.qty_remaining:
-            securities.setdefault(lot.security_id, _security(lot.security_id))
+            securities.setdefault(lot.security_id, _security(lot.security_id, end))
 
     needed: list[str] = []
     for security_id, security in securities.items():

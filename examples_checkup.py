@@ -3,7 +3,7 @@ import sqlite3
 from datetime import date
 from decimal import Decimal
 
-from invest.modules.data import resolve
+from invest.modules.data import get_security, resolve
 from invest.modules.ledger import Account, AccountState, Lot, init_schema, save_state
 from invest.modules.portfolio import checkup, refresh_prices, render_checkup_html
 from invest.platform.runtime.paths import BUSINESS_DB, PROJECT_ROOT
@@ -96,7 +96,20 @@ def main():
                                 ("http://", "https://", "localStorage")], [False, False, False])
     check("页脚写明数据日期与来源", ("数据日期：2026-11-16" in text, "新浪日线（原价，不复权）" in text),
           (True, True))
-    print("验收通过：四个例子全部实际 = 期望。")
+    print(f"例 5：证券属性按估值日 {DAY} 取版本（ETF 的 valid_from 是真实上市日）")
+    for holding in result["holdings"]:
+        record = get_security(holding.security_id, DAY)
+        check(f"{holding.code} 名称/板块/品种/代码 = 当日版本",
+              (holding.name, holding.board, holding.instrument_type, holding.code),
+              (record["name"], record["board"], record["instrument_type"], record["code"]))
+    etf_id = resolve("SSE", "513650", DAY)
+    check("513650 当日版本的上市日", get_security(etf_id, DAY)["list_date"], date(2023, 4, 4))
+    try:
+        get_security(etf_id, date(2023, 4, 3))
+    except LookupError as error:
+        print(f"  上市日前一天 2023-04-03 查不到版本，原文：{error}")
+
+    print("验收通过：五个例子全部实际 = 期望。")
 
 
 if __name__ == "__main__":
