@@ -10,6 +10,13 @@
 - ETF 的上市日（INV-013）：先取上交所 FUND_LIST、深交所基金列表里的"上市日期"；两所都
   没有的（多为已摘牌）用新浪日线第一根 K 线的日期，来源记 FIRST_BAR。上市日同时是首版
   valid_from。首版曾把 valid_from 记成抓取日，是对旧值的就地修正、不新建版本。
+- ETF 范围（INV-014）：两所官方基金列表的并集。上交所 FUND_LIST 返回的 fundType 一律
+  "00"，subClass 十一类都是 ETF；深交所基金列表的 `基金类别` 原文 "ETF" 是 ETF，
+  "LOF"、"不动产基金" 等不是。官方有、主数据没有的 ETF 新建（名称用官方简称、
+  valid_from 用官方上市日）；新浪名单仍是一份来源。
+- ETF 退市日（INV-014）：官方列表里已没有、且新浪日线末根 K 线早于今天往前第 5 个交易日
+  的，判为已退市；退市日记末根 K 线的下一个交易日、来源 LAST_BAR，就地写进当前版本的
+  valid_to 与 delist_date（不新建版本）。两个官方列表都没有终止上市日字段。
 """
 from __future__ import annotations
 
@@ -23,6 +30,7 @@ import akshare as ak
 import pandas as pd
 import requests
 
+from invest.platform.calendar import next_trading_day, trading_days_between
 from invest.platform.persistence.raw import write_http_bytes, write_sdk_frame
 from invest.platform.runtime.paths import BUSINESS_DB, STD_ROOT
 
@@ -45,6 +53,9 @@ ETF_LIST_SZSE_PARAMS = {"SHOWTYPE": "xlsx", "CATALOGID": "1000_lf", "TABKEY": "t
 ETF_LIST_SZSE_HEADERS = {"Referer": "https://fund.szse.cn/marketdata/fundslist/index.html",
                          "User-Agent": USER_AGENT}
 LIST_DATE_SOURCE = {"SSE": "SSE_FUND_LIST", "SZSE": "SZSE_FUND_LIST"}
+# 上交所 FUND_LIST 的 fundType 原文一律 "00"；subClass 是基金子类，本次 949 行的十一类
+# （原文 01/02/03/05/06/08/09/31/32/33/37）都是 ETF，名称全含 "ETF"。
+SSE_ETF_SUBCLASSES = frozenset({"01", "02", "03", "05", "06", "08", "09", "31", "32", "33", "37"})
 
 STD_COLUMNS = [
     "security_id", "exchange", "code", "name", "board", "instrument_type",
@@ -148,7 +159,7 @@ def _take_stock(
 
 
 def _take_etf(items: dict, unrecognized: list, df: pd.DataFrame,
-              official: dict[tuple[str, str], date]) -> None:
+              official: dict[tuple[str, str], dict]) -> None:
     """新浪 ETF 列表的代码带 sh / sz 前缀，交易所由前缀定，板块一律 ETF。
 
     新浪这份名单没有上市日，上市日按 (exchange, code) 从两所官方列表取；取到的就写进
@@ -161,7 +172,8 @@ def _take_etf(items: dict, unrecognized: list, df: pd.DataFrame,
             unrecognized.append(f"?{code_text}({name})")
             continue
         exchange = "SSE" if prefix == "sh" else "SZSE"
-        list_date = official.get((exchange, code))
+        info = official.get((exchange, code))
+        list_date = info["list_date"] if info else None
         items[(exchange, code)] = {
             "exchange": exchange,
             "code": code,
@@ -175,9 +187,15 @@ def _take_etf(items: dict, unrecognized: list, df: pd.DataFrame,
         }
 
 
-def _official_etf_list_dates() -> dict[tuple[str, str], date]:
-    """两所官方 ETF 列表的上市日期，按 (exchange, code) 归并；原文照 raw 落盘。"""
-    dates: dict[tuple[str, str], date] = {}
+def _official_etf_list() -> tuple[dict[tuple[str, str], dict], dict[str, int]]:
+    """两所官方基金列表里的 ETF：代码、官方简称、上市日；非 ETF 只计数。
+
+    上交所 FUND_LIST：fundType 原文 "00"，subClass 在 SSE_ETF_SUBCLASSES 里的算 ETF。
+    深交所基金列表 xlsx：`基金类别` 原文 "ETF" 算 ETF，其余（"LOF"、"不动产基金"）只计数。
+    原文照 raw 落盘。
+    """
+    etfs: dict[tuple[str, str], dict] = {}
+    others: Counter = Counter()
 
     requested_at = datetime.now(timezone.utc)
     response = requests.get(ETF_LIST_SSE_URL, params=ETF_LIST_SSE_PARAMS,
@@ -185,8 +203,13 @@ def _official_etf_list_dates() -> dict[tuple[str, str], date]:
     write_http_bytes("sse", "fund_list", ETF_LIST_SSE_URL, ETF_LIST_SSE_PARAMS,
                      response.content, requested_at, response.status_code)
     for row in response.json()["result"]:
-        dates[("SSE", str(row["fundCode"]).strip())] = datetime.strptime(
-            row["listingDate"], "%Y%m%d").date()
+        if row["subClass"] in SSE_ETF_SUBCLASSES:
+            etfs[("SSE", str(row["fundCode"]).strip())] = {
+                "name": str(row["secNameFull"]).strip(),
+                "list_date": datetime.strptime(row["listingDate"], "%Y%m%d").date(),
+            }
+        else:
+            others[f"SSE subClass={row['subClass']}"] += 1
     time.sleep(PAUSE_SECONDS)
 
     requested_at = datetime.now(timezone.utc)
@@ -196,37 +219,69 @@ def _official_etf_list_dates() -> dict[tuple[str, str], date]:
                      response.content, requested_at, response.status_code)
     frame = pd.read_excel(io.BytesIO(response.content), engine="openpyxl",
                           dtype={"基金代码": str})
-    for code, list_date in zip(frame["基金代码"], frame["上市日期"]):
-        dates[("SZSE", str(code).strip())] = _to_date(list_date)
+    for code, name, kind, list_date in zip(frame["基金代码"], frame["基金简称"],
+                                           frame["基金类别"], frame["上市日期"]):
+        if kind == "ETF":
+            etfs[("SZSE", str(code).strip())] = {
+                "name": str(name).strip(), "list_date": _to_date(list_date)}
+        else:
+            others[str(kind)] += 1
     time.sleep(PAUSE_SECONDS)
-    return dates
+    return etfs, dict(others)
 
 
-def _first_bar_date(exchange: str, code: str) -> date | None:
-    """新浪日线第一根 K 线的日期；两所官方列表都没有的 ETF（多为已摘牌）用它补上市日。"""
-    symbol = ("sh" if exchange == "SSE" else "sz") + code
-    frame = ak.fund_etf_hist_sina(symbol=symbol)
-    write_sdk_frame("sina", "fund_etf_hist_sina", {"symbol": symbol}, frame)
-    time.sleep(PAUSE_SECONDS)
-    if frame.empty:
-        return None
-    return _to_date(frame["date"].iloc[0])
-
-
-def _fill_first_bar_dates(items: dict) -> None:
-    """官方列表没给的 ETF 用首根 K 线补；仍取不到的不猜，保持空。"""
-    for exchange, code in list(items):
-        item = items[(exchange, code)]
-        if item["instrument_type"] != "ETF" or item["list_date"] is not None:
+def _take_official_etfs(items: dict, etfs: dict) -> int:
+    """官方列表里有、主数据里没有的 ETF：新建，名称用官方简称，valid_from 用官方上市日。"""
+    added = 0
+    for (exchange, code), info in etfs.items():
+        if (exchange, code) in items:
             continue
-        list_date = _first_bar_date(exchange, code)
-        if list_date is None:
+        items[(exchange, code)] = {
+            "exchange": exchange,
+            "code": code,
+            "name": info["name"],
+            "board": "ETF",
+            "instrument_type": "ETF",
+            "list_date": info["list_date"],
+            "delist_date": None,
+            "source": f"{exchange.lower()}.fund_list|list_date={LIST_DATE_SOURCE[exchange]}",
+        }
+        added += 1
+    return added
+
+
+def _delist_cutoff(today: date) -> date:
+    """今天往前数第 5 个交易日（不含今天）。"""
+    days = trading_days_between("SSE", today - timedelta(days=30), today)
+    return [d for d in days if d < today][-5]
+
+
+def _fill_history_dates(items: dict, official: dict, today: date) -> dict:
+    """官方列表里没有的 ETF：用新浪日线补上市日；末根 K 线早于往前第 5 个交易日的判为
+    已退市，退市日记末根 K 线的下一个交易日、来源 LAST_BAR。返回 {(exchange, code): 退市日}。"""
+    cutoff = _delist_cutoff(today)
+    delisted: dict[tuple[str, str], date] = {}
+    for (exchange, code), item in items.items():
+        if item["instrument_type"] != "ETF" or (exchange, code) in official:
             continue
-        item["list_date"] = list_date
-        item["source"] = f"{item['source']}|list_date=FIRST_BAR"
+        symbol = ("sh" if exchange == "SSE" else "sz") + code
+        frame = ak.fund_etf_hist_sina(symbol=symbol)
+        write_sdk_frame("sina", "fund_etf_hist_sina", {"symbol": symbol}, frame)
+        time.sleep(PAUSE_SECONDS)
+        if frame.empty:
+            continue
+        if item["list_date"] is None:
+            item["list_date"] = _to_date(frame["date"].iloc[0])
+            item["source"] += "|list_date=FIRST_BAR"
+        last_bar = _to_date(frame["date"].iloc[-1])
+        if last_bar < cutoff:
+            item["delist_date"] = next_trading_day(exchange, last_bar)
+            item["source"] += "|delist=LAST_BAR"
+            delisted[(exchange, code)] = item["delist_date"]
+    return delisted
 
 
-def _snapshot() -> tuple[dict, list[str]]:
+def _snapshot(today: date) -> tuple[dict, list[str], dict]:
     """串行取各名单（每次请求间隔 ≥1 秒），每份先落 raw，再按 (exchange, code) 归并。"""
     items: dict[tuple[str, str], dict] = {}
     unrecognized: list[str] = []
@@ -269,10 +324,15 @@ def _snapshot() -> tuple[dict, list[str]]:
 
     df = ak.fund_etf_category_sina(symbol="ETF基金")
     write_sdk_frame("sina", "fund_etf_category_sina", {"symbol": "ETF基金"}, df)
-    _take_etf(items, unrecognized, df, _official_etf_list_dates())
-    _fill_first_bar_dates(items)
+    official, official_non_etf = _official_etf_list()
+    _take_etf(items, unrecognized, df, official)
+    added = _take_official_etfs(items, official)
+    delisted = _fill_history_dates(items, official, today)
 
-    return items, unrecognized
+    return items, unrecognized, {
+        "sina_etfs": len(df), "official_etf_added": added,
+        "official_non_etf": official_non_etf, "delisted": delisted,
+    }
 
 
 def _load_std() -> pd.DataFrame:
@@ -309,21 +369,25 @@ def _version_changed(old: pd.Series, new: dict) -> bool:
 
 def _list_date_tag(source: str) -> str:
     """从 source 的 `|list_date=` 段读这一版上市日的来源。"""
-    tag = source.partition("|list_date=")[2]
-    return tag if tag else "NONE"
+    for part in source.split("|"):
+        if part.startswith("list_date="):
+            return part.partition("=")[2]
+    return "NONE"
 
 
 def refresh_securities() -> dict:
     """刷新证券主数据：分配新编号、更新 SCD2 版本，返回数量摘要。"""
     fetched_at = datetime.now(timezone.utc)
     today = fetched_at.astimezone(BJ).date()
-    items, unrecognized = _snapshot()
+    items, unrecognized, extras = _snapshot(today)
+    delisted = extras["delisted"]
 
     std = _load_std()
     conn = _connect()
     new_ids = 0
     version_changes = 0
     corrected = 0
+    delist_written = 0
     new_rows: list[dict] = []
 
     for (exchange, code), item in items.items():
@@ -359,7 +423,19 @@ def refresh_securities() -> dict:
         }
         current = std[(std["security_id"] == security_id) & std["valid_to"].isna()]
         if current.empty:
+            closed = std[(std["security_id"] == security_id) & std["delist_date"].notna()]
+            if not closed.empty:
+                # 已按 LAST_BAR 退市：退市日写在旧版 valid_to 里，不再开新版本
+                continue
             new_rows.append(version)
+        elif (exchange, code) in delisted:
+            # 退市日就地写进当前版本 valid_to（不新建版本）；delist_date 同时写，便于按属性查
+            delist_date = delisted[(exchange, code)]
+            if _to_date(current.iloc[-1]["valid_to"]) != delist_date:
+                std.loc[current.index, "valid_to"] = pd.Timestamp(delist_date)
+                std.loc[current.index, "delist_date"] = pd.Timestamp(delist_date)
+                std.loc[current.index, "source"] = item["source"]
+                delist_written += 1
         elif _to_date(current.iloc[-1]["list_date"]) is None and item["list_date"] is not None:
             # 改错：首版把 ETF 的 valid_from 记成了抓取日；这次拿到真实上市日，就地改旧值、
             # 不新建版本（valid_to 不动）。名称、ST 状态“只从首次抓取日起可信”的结论不变。
@@ -397,6 +473,11 @@ def refresh_securities() -> dict:
             if item["instrument_type"] == "ETF")),
         "missing_list_date": sorted(f"{exchange}.{code}" for (exchange, code), item
                                     in items.items() if item["list_date"] is None),
+        "sina_etfs": extras["sina_etfs"],
+        "official_etf_added": extras["official_etf_added"],
+        "official_non_etf": extras["official_non_etf"],
+        "delisted_etfs": len(delisted),
+        "delist_written": delist_written,
         "new_security_ids": new_ids,
         "version_changes": version_changes,
         "corrected_valid_from": corrected,
