@@ -103,6 +103,8 @@ class AccountState:
     face_values: dict[str, Decimal] = field(default_factory=dict)
     lot_close_allocations: list[LotCloseAllocation] = field(default_factory=list)
     as_of: date = field(init=False)
+    fills: list[Fill] = field(default_factory=list)
+    fee_items: list[tuple[str, FeeItem]] = field(default_factory=list)
 
     def __post_init__(self):
         self.cash = self.account.opening_cash

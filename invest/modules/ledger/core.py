@@ -101,6 +101,8 @@ def apply_fill(state: AccountState, fill: Fill, fees: list[FeeItem], calendar) -
     state.order_commissions[key] = state.order_commissions.get(key, ZERO) + sum(
         (fee.amount for fee in fees if fee.fee_type == "COMMISSION"), ZERO,
     )
+    state.fills.append(fill)
+    state.fee_items.extend((fill.fill_id, fee) for fee in fees)
     return state
 
 
@@ -117,18 +119,23 @@ def apply_cash_dividend(state: AccountState, security_id: str, per_share: Decima
 
 def apply_bonus_shares(state: AccountState, security_id: str, ratio: Decimal,
                        ex_date: date, listing_date: date) -> AccountState:
-    """逐批次向下取整，新增零成本 BONUS 批次，上市日起可卖。"""
+    """账户总量向下取整后按持股分摊，新增零成本、上市日起可卖的批次。"""
     state.advance_to(ex_date)
-    bonuses = []
-    for lot in state.lots:
-        if lot.security_id == security_id and lot.qty_remaining:
-            qty = int((lot.qty_remaining * ratio).to_integral_value(rounding=ROUND_FLOOR))
-            if qty:
-                bonuses.append(Lot(
-                    f"BONUS:{ex_date}:{lot.lot_id}", security_id, "BONUS", ex_date,
-                    listing_date, qty, ZERO, "CONFIRMED",
-                ))
-    state.lots.extend(bonuses)
+    lots = [lot for lot in state.lots
+            if lot.security_id == security_id and lot.qty_remaining]
+    holding = sum(lot.qty_remaining for lot in lots)
+    entitlement = int((holding * ratio).to_integral_value(rounding=ROUND_FLOOR))
+    allocations = [entitlement * lot.qty_remaining // holding for lot in lots]
+    remainder = entitlement - sum(allocations)
+    for index in sorted(range(len(lots)), key=lambda i: lots[i].qty_remaining,
+                        reverse=True)[:remainder]:
+        allocations[index] += 1
+    for lot, qty in zip(lots, allocations):
+        if qty:
+            state.lots.append(Lot(
+                f"BONUS:{ex_date}:{lot.lot_id}", security_id, "BONUS", ex_date,
+                listing_date, qty, ZERO, "CONFIRMED",
+            ))
     return state
 
 
