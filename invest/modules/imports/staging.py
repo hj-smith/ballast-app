@@ -274,19 +274,24 @@ def confirm(batch_id, row_ids=None):
         ref = f"IMPORT:{row['row_id']}"
         status, reason = "APPLIED", None
         if batch["statement_kind"] == "POSITION_SNAPSHOT":
-            # 已有仓位事实时，新快照是观测，不把同一持仓再加一次。
-            existing = any(lot.security_id == values["security_id"] for lot in state.lots)
-            existing = existing or any(fill.security_id == values["security_id"] for fill in state.fills)
-            if existing:
-                status, reason, ref = "OBSERVED", "已有该证券账本事实，本次快照仅对账", None
+            security_id = values["security_id"]
+            if any(fill.security_id == security_id for fill in state.fills):
+                # 有成交记录的证券由成交驱动，快照只对账，不把同一持仓再加一次。
+                status, reason, ref = "OBSERVED", "该证券已有成交记录，本次快照仅对账", None
             else:
-                # 期初批次按券商"可用"拆分（掌门 11-17 定）：可用部分快照日起可卖，其余下一交易日起可卖；
-                # 材料没给可用数量时可卖日期留空，体检显示待确认。快照日缺省取导入当天（北京时间）。
+                # 只靠快照记的证券：以本次快照为准，替换上次的期初批次（掌门 11-17 定）。
+                replaced = [lot for lot in state.lots if lot.security_id == security_id]
+                state.lots = [lot for lot in state.lots if lot.security_id != security_id]
+                if replaced:
+                    reason = "以本次快照为准，替换上次快照的数量与成本"
+                # 期初批次按券商"可用"拆分：可用部分快照日起可卖，其余下一交易日起可卖；
+                # 没给可用数量、或可用大于总数（多半是识别错）时可卖日期留空，体检显示待确认。
+                # 快照日缺省取导入当天（北京时间）。
                 cost = values["cost_price"]
                 as_of = date.fromisoformat(values["statement_as_of"] or datetime.fromisoformat(
                     batch["received_at"]).astimezone(BJ).date().isoformat())
                 sellable = values["sellable_qty"]
-                pieces = ([(ref, values["qty"], None)] if sellable is None else
+                pieces = ([(ref, values["qty"], None)] if sellable is None or sellable > values["qty"] else
                           [(ref, sellable, as_of),
                            (ref + ":次日可卖", values["qty"] - sellable,
                             calendar.next_trading_day(values["exchange"], as_of))])
@@ -322,6 +327,18 @@ def confirm(batch_id, row_ids=None):
         save_state(conn, state)
     conn.close()
     return result
+
+
+def drop_snapshot_position(account_id, security_id):
+    """用户确认某只只靠快照记的证券已清仓：删掉它的期初批次。有成交记录的证券要靠导入卖出成交。"""
+    conn = _connect()
+    state = load_state(conn, account_id, load_seed(SEED_ROOT / "A股交易规则种子.csv"))
+    if any(fill.security_id == security_id for fill in state.fills):
+        conn.close()
+        raise ValueError(f"{security_id} 有成交记录，请导入卖出成交，不能直接清掉")
+    state.lots = [lot for lot in state.lots if lot.security_id != security_id]
+    save_state(conn, state)
+    conn.close()
 
 
 def diff_against_ledger(account_id, batch_id) -> pd.DataFrame:

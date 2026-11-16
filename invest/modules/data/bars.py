@@ -72,11 +72,11 @@ def _write_partition(root: Path, frame: pd.DataFrame, key_columns: list[str]) ->
         part.to_parquet(path, index=False)
 
 
-def _read_partitions(root: Path, start: date, end: date) -> pd.DataFrame:
+def _read_partitions(root: Path, start: date, end: date, filters=None) -> pd.DataFrame:
     paths = _partition_paths(root, start, end)
     if not paths:
         return pd.DataFrame()
-    return pd.concat([pd.read_parquet(path) for path in paths], ignore_index=True)
+    return pd.concat([pd.read_parquet(path, filters=filters) for path in paths], ignore_index=True)
 
 
 def _agree(field: str, values: tuple) -> bool:
@@ -193,8 +193,8 @@ def ingest_daily(security_ids: list[str], start: date, end: date) -> dict:
 
 
 def load_daily(security_id: str, start: date, end: date) -> pd.DataFrame:
-    """从 std 读一只证券 [start, end] 的日线，按交易日升序。"""
-    df = _read_partitions(DAILY_ROOT, start, end)
+    """从 std 读一只证券 [start, end] 的日线，按交易日升序。全市场入库后按证券过滤下推到读文件。"""
+    df = _read_partitions(DAILY_ROOT, start, end, filters=[("security_id", "==", security_id)])
     if df.empty:
         return pd.DataFrame(columns=DAILY_COLUMNS)
     keep = (

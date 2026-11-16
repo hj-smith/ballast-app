@@ -6,7 +6,7 @@ from uuid import uuid4
 
 from invest.modules.data import resolve
 from invest.modules.imports import (
-    add_manual_rows, confirm, diff_against_ledger, import_csv, list_pending,
+    add_manual_rows, confirm, diff_against_ledger, drop_snapshot_position, import_csv, list_pending,
 )
 from invest.modules.ledger import Account, AccountState, init_schema, load_state, save_state, sellable_qty, total_qty
 from invest.platform.runtime.paths import BUSINESS_DB, SYSTEM_ROOT
@@ -121,13 +121,22 @@ def main():
     batch = import_csv(DATA / "inv007_no_ids.csv", trade_id, "FILLS")
     check("无成交号按行保留两笔", len(confirm(batch)["applied"]), 2)
     check("累计成交数量", total_qty(restored(trades), stock), 400)
-    batch = add_manual_rows(identity, [{"code": "600036", "qty": 1100, "sellable_qty": 900}])
-    check("新快照仅观测", len(confirm(batch)["observed"]), 1)
-    check("新快照差异不自动调平", diff_against_ledger(identity, batch).iloc[0]["difference"], 100)
+    batch = add_manual_rows(trade_id, [{"code": "600036", "qty": 500, "sellable_qty": 500}])
+    check("有成交的证券：新快照仅观测", len(confirm(batch)["observed"]), 1)
+    check("有成交的证券：差异不自动调平", diff_against_ledger(trade_id, batch).iloc[0]["difference"], 100)
+    batch = add_manual_rows(identity, [{"code": "600036", "qty": 1100, "sellable_qty": 900, "statement_as_of": "2026-11-17"}])
+    check("只靠快照的证券：以本次快照为准", len(confirm(batch)["applied"]), 1)
+    check("替换后数量 / 次日起可卖", (total_qty(restored(state), stock), sellable_qty(restored(state), stock, date(2026, 11, 17)),
+                                     sellable_qty(restored(state), stock, date(2026, 11, 18))), (1100, 900, 1100))
+    batch = add_manual_rows(identity, [{"code": "600036", "qty": 1100, "sellable_qty": 1300}])
+    confirm(batch)
+    check("可用大于总数按未知", [lot.sellable_from for lot in restored(state).lots if lot.security_id == stock], [None])
     batch = add_manual_rows(identity, [{"code": "600036", "备注": "虚构缺数量"}])
     check("缺数量保留待确认", list_pending(batch)[0]["field_states"]["qty"]["status"], "MISSING")
     check("缺数量不造批次", len(confirm(batch)["pending"]), 1)
-    check("原持仓保持不变", (total_qty(restored(state), stock), total_qty(restored(state), etf)), (1000, 5000))
+    check("其他持仓不受影响", (total_qty(restored(state), stock), total_qty(restored(state), etf)), (1100, 5000))
+    drop_snapshot_position(identity, etf)
+    check("确认已清仓后", total_qty(restored(state), etf), 0)
     print("验收通过：五个例子与补核全部实际 = 期望。")
 
 

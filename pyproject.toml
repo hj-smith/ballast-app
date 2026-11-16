@@ -6,12 +6,17 @@ requires-python = ">=3.12,<3.13"
 dependencies = [
     "akshare==1.20.45",
     "duckdb>=2.0.0",
+    "fastapi>=0.163.1",
+    "jinja2>=3.1.6",
     "mootdx>=0.11.7",
+    "openpyxl>=3.1.5",
     "pandas>=3.1.1",
     "pillow>=13.0.0",
     "pyarrow>=26.0.1",
+    "python-multipart>=0.0.34",
     "rapidocr-onnxruntime>=1.4.4",
     "tzdata>=2026.6",
+    "uvicorn>=0.54.0",
 ]
 
 [build-system]

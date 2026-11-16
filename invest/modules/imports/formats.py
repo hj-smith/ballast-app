@@ -4,9 +4,9 @@ from dataclasses import dataclass
 
 COMMON = {
     "code": ("code", "证券代码", "股票代码", "代码"),
-    "qty": ("qty", "quantity", "持仓数量", "股票余额", "证券数量", "成交数量", "数量", "成交股数"),
-    "cost_price": ("cost_price", "成本价", "成本价格", "成本均价"),
-    "sellable_qty": ("sellable_qty", "可用数量", "可卖数量", "可用股份"),
+    "qty": ("qty", "quantity", "持仓数量", "股票余额", "证券数量", "实际数量", "当前持仓", "持股数量", "成交数量", "数量", "成交股数"),
+    "cost_price": ("cost_price", "成本价", "成本价格", "成本均价", "参考成本价", "摊薄成本价", "持仓成本价"),
+    "sellable_qty": ("sellable_qty", "可用数量", "可卖数量", "可用股份", "可用余额", "可卖余额"),
     "statement_as_of": ("statement_as_of", "快照日期", "截至日期"),
     "trading_date": ("trading_date", "成交日期", "发生日期", "日期"),
     "executed_at": ("executed_at", "成交时间"),
