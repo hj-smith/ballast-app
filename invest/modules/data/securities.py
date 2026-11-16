@@ -1,0 +1,343 @@
+"""证券主数据与身份映射。
+
+依据《冲突裁决_v0.1》C01、C06 与《本地数据库_设计草案》3.1：
+- 稳定键 `security_id`（`SEC` + 8 位流水号）首次见到分配、永不复用；代码不当主键。
+- `exchange + code` 是带生效区间的外部标识，存 SQLite `security_identifier`；v0 里同一
+  exchange + code 首次出现就分配编号，以后一律复用。
+- std `数据/std/securities/securities.parquet` 是 SCD2 版本表：每次刷新属性有变化的就
+  收掉旧版（valid_to = 刷新日）、新开一版；没变化不动；从名单里消失的不删。
+  任何"某日全市场"的查询都走 `universe(on_date)`，不读当前名单。
+"""
+from __future__ import annotations
+
+import sqlite3
+import time
+from collections import Counter
+from datetime import date, datetime, timedelta, timezone
+
+import akshare as ak
+import pandas as pd
+
+from invest.platform.persistence.raw import write_sdk_frame
+from invest.platform.runtime.paths import BUSINESS_DB, STD_ROOT
+
+BJ = timezone(timedelta(hours=8))
+STD_SECURITIES_PATH = STD_ROOT / "securities" / "securities.parquet"
+PAUSE_SECONDS = 1.0
+
+STD_COLUMNS = [
+    "security_id", "exchange", "code", "name", "board", "instrument_type",
+    "list_date", "delist_date", "risk_status", "valid_from", "valid_to",
+    "source", "fetched_at",
+]
+ATTRIBUTES = ["name", "board", "instrument_type", "list_date", "delist_date", "risk_status"]
+DATE_COLUMNS = ["list_date", "delist_date", "valid_from", "valid_to"]
+
+# 板块只按交易所 + 代码前缀判；识别不了的不猜，进"未识别"清单。
+BOARD_BY_PREFIX = {
+    "SSE": {"600": "MAIN", "601": "MAIN", "603": "MAIN", "605": "MAIN",
+            "688": "STAR", "689": "STAR"},
+    "SZSE": {"000": "MAIN", "001": "MAIN", "002": "MAIN", "003": "MAIN",
+             "300": "CHINEXT", "301": "CHINEXT"},
+}
+
+SQLITE_DDL = """
+CREATE TABLE IF NOT EXISTS security (
+    security_id     TEXT PRIMARY KEY,
+    instrument_type TEXT NOT NULL,
+    first_seen_at   TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS security_identifier (
+    security_id TEXT NOT NULL,
+    exchange    TEXT NOT NULL,
+    code        TEXT NOT NULL,
+    valid_from  TEXT NOT NULL,
+    valid_to    TEXT,
+    PRIMARY KEY (exchange, code, valid_from)
+);
+"""
+
+
+def _connect() -> sqlite3.Connection:
+    BUSINESS_DB.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(BUSINESS_DB)
+    conn.executescript(SQLITE_DDL)
+    return conn
+
+
+def _to_date(value) -> date | None:
+    if value is None or pd.isna(value):
+        return None
+    return pd.Timestamp(value).date()
+
+
+def _risk_status(name: str) -> str:
+    if "退" in name:
+        return "DELISTING"
+    if "*ST" in name:
+        return "STAR_ST"
+    if "ST" in name:
+        return "ST"
+    return "NORMAL"
+
+
+def _board(exchange: str, code: str, instrument_type: str) -> str | None:
+    if instrument_type == "ETF":
+        return "ETF"
+    if exchange == "BSE":
+        return "BSE"
+    return BOARD_BY_PREFIX[exchange].get(code[:3])
+
+
+def _take_stock(
+    items: dict, unrecognized: list, exchange: str, df: pd.DataFrame,
+    code_col: str, name_col: str, list_col: str, delist_col: str | None, source: str,
+) -> None:
+    """把一份股票名单并进快照；退市名单只补 list_date / delist_date。"""
+    delist_series = df[delist_col] if delist_col else [None] * len(df)
+    for code, name, list_date, delist_date in zip(
+        df[code_col], df[name_col], df[list_col], delist_series
+    ):
+        code = str(code).strip()
+        board = _board(exchange, code, "STOCK")
+        if board is None:
+            unrecognized.append(f"{exchange}.{code}({name})")
+            continue
+        key = (exchange, code)
+        if key in items:
+            item = items[key]
+            if item["list_date"] is None:
+                item["list_date"] = _to_date(list_date)
+            if item["delist_date"] is None:
+                item["delist_date"] = _to_date(delist_date)
+            continue
+        items[key] = {
+            "exchange": exchange,
+            "code": code,
+            "name": str(name).strip(),
+            "board": board,
+            "instrument_type": "STOCK",
+            "list_date": _to_date(list_date),
+            "delist_date": _to_date(delist_date),
+            "source": source,
+        }
+
+
+def _take_etf(items: dict, unrecognized: list, df: pd.DataFrame) -> None:
+    """新浪 ETF 列表的代码带 sh / sz 前缀，交易所由前缀定，板块一律 ETF。"""
+    for code_text, name in zip(df["代码"], df["名称"]):
+        code_text = str(code_text).strip()
+        prefix, code = code_text[:2], code_text[2:]
+        if prefix not in ("sh", "sz"):
+            unrecognized.append(f"?{code_text}({name})")
+            continue
+        exchange = "SSE" if prefix == "sh" else "SZSE"
+        items[(exchange, code)] = {
+            "exchange": exchange,
+            "code": code,
+            "name": str(name).strip(),
+            "board": "ETF",
+            "instrument_type": "ETF",
+            "list_date": None,
+            "delist_date": None,
+            "source": "akshare.fund_etf_category_sina",
+        }
+
+
+def _snapshot() -> tuple[dict, list[str]]:
+    """串行取各名单（每次请求间隔 ≥1 秒），每份先落 raw，再按 (exchange, code) 归并。"""
+    items: dict[tuple[str, str], dict] = {}
+    unrecognized: list[str] = []
+
+    df = ak.stock_info_sh_name_code(symbol="主板A股")
+    write_sdk_frame("sse", "stock_info_sh_name_code", {"symbol": "主板A股"}, df)
+    _take_stock(items, unrecognized, "SSE", df, "证券代码", "证券简称", "上市日期", None,
+                "akshare.stock_info_sh_name_code")
+    time.sleep(PAUSE_SECONDS)
+
+    df = ak.stock_info_sh_name_code(symbol="科创板")
+    write_sdk_frame("sse", "stock_info_sh_name_code", {"symbol": "科创板"}, df)
+    _take_stock(items, unrecognized, "SSE", df, "证券代码", "证券简称", "上市日期", None,
+                "akshare.stock_info_sh_name_code")
+    time.sleep(PAUSE_SECONDS)
+
+    df = ak.stock_info_sz_name_code(symbol="A股列表")
+    write_sdk_frame("szse", "stock_info_sz_name_code", {"symbol": "A股列表"}, df)
+    _take_stock(items, unrecognized, "SZSE", df, "A股代码", "A股简称", "A股上市日期", None,
+                "akshare.stock_info_sz_name_code")
+    time.sleep(PAUSE_SECONDS)
+
+    df = ak.stock_info_bj_name_code()
+    write_sdk_frame("bse", "stock_info_bj_name_code", {}, df)
+    _take_stock(items, unrecognized, "BSE", df, "证券代码", "证券简称", "上市日期", None,
+                "akshare.stock_info_bj_name_code")
+    time.sleep(PAUSE_SECONDS)
+
+    df = ak.stock_info_sh_delist()
+    write_sdk_frame("sse", "stock_info_sh_delist", {}, df)
+    _take_stock(items, unrecognized, "SSE", df, "公司代码", "公司简称", "上市日期", "暂停上市日期",
+                "akshare.stock_info_sh_delist")
+    time.sleep(PAUSE_SECONDS)
+
+    df = ak.stock_info_sz_delist(symbol="终止上市公司")
+    write_sdk_frame("szse", "stock_info_sz_delist", {"symbol": "终止上市公司"}, df)
+    _take_stock(items, unrecognized, "SZSE", df, "证券代码", "证券简称", "上市日期", "终止上市日期",
+                "akshare.stock_info_sz_delist")
+    time.sleep(PAUSE_SECONDS)
+
+    df = ak.fund_etf_category_sina(symbol="ETF基金")
+    write_sdk_frame("sina", "fund_etf_category_sina", {"symbol": "ETF基金"}, df)
+    _take_etf(items, unrecognized, df)
+
+    return items, unrecognized
+
+
+def _load_std() -> pd.DataFrame:
+    if not STD_SECURITIES_PATH.exists():
+        return pd.DataFrame(columns=STD_COLUMNS)
+    std = pd.read_parquet(STD_SECURITIES_PATH)
+    for column in DATE_COLUMNS:
+        std[column] = pd.to_datetime(std[column])
+    return std
+
+
+def _next_security_id(conn: sqlite3.Connection) -> str:
+    last = conn.execute("SELECT max(security_id) FROM security").fetchone()[0]
+    return f"SEC{(int(last[3:]) if last else 0) + 1:08d}"
+
+
+def _id_for(conn: sqlite3.Connection, exchange: str, code: str) -> str | None:
+    row = conn.execute(
+        "SELECT security_id FROM security_identifier WHERE exchange = ? AND code = ?",
+        (exchange, code),
+    ).fetchone()
+    return row[0] if row else None
+
+
+def _version_changed(old: pd.Series, new: dict) -> bool:
+    for field in ATTRIBUTES:
+        old_value, new_value = old[field], new[field]
+        if field in ("list_date", "delist_date"):
+            old_value = _to_date(old_value)
+        if old_value != new_value:
+            return True
+    return False
+
+
+def refresh_securities() -> dict:
+    """刷新证券主数据：分配新编号、更新 SCD2 版本，返回数量摘要。"""
+    fetched_at = datetime.now(timezone.utc)
+    today = fetched_at.astimezone(BJ).date()
+    items, unrecognized = _snapshot()
+
+    std = _load_std()
+    conn = _connect()
+    new_ids = 0
+    version_changes = 0
+    new_rows: list[dict] = []
+
+    for (exchange, code), item in items.items():
+        version_start = item["list_date"] or today
+        security_id = _id_for(conn, exchange, code)
+        if security_id is None:
+            security_id = _next_security_id(conn)
+            conn.execute(
+                "INSERT INTO security (security_id, instrument_type, first_seen_at) VALUES (?, ?, ?)",
+                (security_id, item["instrument_type"], fetched_at.isoformat()),
+            )
+            conn.execute(
+                "INSERT INTO security_identifier (security_id, exchange, code, valid_from, valid_to)"
+                " VALUES (?, ?, ?, ?, NULL)",
+                (security_id, exchange, code, version_start.isoformat()),
+            )
+            new_ids += 1
+
+        version = {
+            "security_id": security_id,
+            "exchange": exchange,
+            "code": code,
+            "name": item["name"],
+            "board": item["board"],
+            "instrument_type": item["instrument_type"],
+            "list_date": item["list_date"],
+            "delist_date": item["delist_date"],
+            "risk_status": _risk_status(item["name"]),
+            "valid_from": version_start,
+            "valid_to": None,
+            "source": item["source"],
+            "fetched_at": fetched_at,
+        }
+        current = std[(std["security_id"] == security_id) & std["valid_to"].isna()]
+        if current.empty:
+            new_rows.append(version)
+        elif _version_changed(current.iloc[-1], version):
+            std.loc[current.index, "valid_to"] = pd.Timestamp(today)
+            version["valid_from"] = today
+            new_rows.append(version)
+            version_changes += 1
+
+    conn.commit()
+    conn.close()
+
+    std = pd.concat([std, pd.DataFrame(new_rows, columns=STD_COLUMNS)], ignore_index=True)
+    for column in DATE_COLUMNS:
+        std[column] = pd.to_datetime(std[column])
+    std = std.sort_values(["security_id", "valid_from"]).reset_index(drop=True)
+    STD_SECURITIES_PATH.parent.mkdir(parents=True, exist_ok=True)
+    std.to_parquet(STD_SECURITIES_PATH, index=False)
+
+    return {
+        "total": len(items),
+        "exchanges": dict(Counter(item["exchange"] for item in items.values())),
+        "boards": dict(Counter(item["board"] for item in items.values())),
+        "instrument_types": dict(Counter(item["instrument_type"] for item in items.values())),
+        "new_security_ids": new_ids,
+        "version_changes": version_changes,
+        "unrecognized": unrecognized,
+        "fetched_at": fetched_at.isoformat(),
+    }
+
+
+def resolve(exchange: str, code: str, on_date: date) -> str:
+    """按交易所 + 代码取 security_id，查不到抛 LookupError。
+
+    v0 里 identity 不随日期变（同一 exchange + code 一律复用），on_date 留给以后
+    代码变更、更名、跨市场重号那套区间逻辑。
+    """
+    conn = _connect()
+    security_id = _id_for(conn, exchange, code)
+    conn.close()
+    if security_id is None:
+        raise LookupError(f"没有 {exchange}.{code} 的证券身份（{on_date.isoformat()}，v0 身份不随日期变）")
+    return security_id
+
+
+def get_security(security_id: str, on_date: date) -> dict:
+    """取 on_date 当日生效的那一版；查不到抛 LookupError。"""
+    std = _load_std()
+    day = pd.Timestamp(on_date)
+    rows = std[
+        (std["security_id"] == security_id)
+        & (std["valid_from"] <= day)
+        & (std["valid_to"].isna() | (std["valid_to"] > day))
+    ]
+    if rows.empty:
+        raise LookupError(f"{security_id} 在 {on_date.isoformat()} 没有生效版本")
+    record = rows.iloc[0].to_dict()
+    for column in DATE_COLUMNS:
+        record[column] = _to_date(record[column])
+    return record
+
+
+def universe(on_date: date, instrument_types: tuple[str, ...] = ("STOCK",)) -> pd.DataFrame:
+    """on_date 当日已上市且未退市的证券（当日生效版本）：list_date ≤ on_date 且退市日为空或晚于 on_date。"""
+    std = _load_std()
+    day = pd.Timestamp(on_date)
+    versions = std[
+        (std["valid_from"] <= day)
+        & (std["valid_to"].isna() | (std["valid_to"] > day))
+        & std["instrument_type"].isin(instrument_types)
+    ]
+    listed = versions["list_date"].isna() | (versions["list_date"] <= day)
+    not_delisted = versions["delist_date"].isna() | (versions["delist_date"] > day)
+    return versions[listed & not_delisted].reset_index(drop=True)
