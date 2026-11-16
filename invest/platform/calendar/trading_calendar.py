@@ -1,0 +1,129 @@
+"""交易日历与公告可见时刻。
+
+依据《冲突裁决_v0.1》C02、C04、B1：
+- 实际时刻一律带时区；交易日用交易所当地日期；对外返回 UTC。
+- 只有日期的公告、收盘时刻（含恰好收盘）及之后发布的公告 → 次一交易日开盘可用；
+  开盘前发布 → 当日开盘可用；盘中（含午休）发布 → 原时刻可用。
+- 查询超出日历覆盖范围就抛 CalendarCoverageError，不按周一到周五去猜。
+"""
+from __future__ import annotations
+
+from bisect import bisect_left, bisect_right
+from datetime import date, datetime, timedelta, timezone
+from functools import lru_cache
+from zoneinfo import ZoneInfo
+
+import akshare as ak
+import pandas as pd
+
+from invest.platform.calendar.sessions import CN_EXCHANGES, session_for
+from invest.platform.runtime.paths import RAW_ROOT, STD_ROOT
+
+BJ = timezone(timedelta(hours=8))
+SOURCE = "sina.klc_td_sh"
+STD_CALENDAR_PATH = STD_ROOT / "calendar" / "exchange=CN" / "calendar.parquet"
+RAW_DIR = RAW_ROOT / "sina" / "trade_calendar"
+
+
+class CalendarCoverageError(Exception):
+    """查询日期超出已落盘日历的覆盖范围。"""
+
+
+@lru_cache(maxsize=1)
+def _trading_days() -> tuple[date, ...]:
+    df = pd.read_parquet(STD_CALENDAR_PATH, columns=["trading_date"])
+    return tuple(sorted(df["trading_date"]))
+
+
+def _cn_days(exchange: str) -> tuple[date, ...]:
+    if exchange not in CN_EXCHANGES:
+        raise KeyError(f"{exchange} 暂无日历数据，第 1 期只做了 CN 日历")
+    return _trading_days()
+
+
+def _check_covered(days: tuple[date, ...], d: date) -> None:
+    last = days[-1]
+    if d > last:
+        raise CalendarCoverageError(f"日历只覆盖到 {last.isoformat()}，查询 {d.isoformat()} 超出范围")
+
+
+def refresh_cn_calendar() -> int:
+    """取新浪交易日历，落 raw 与 std，返回天数。"""
+    fetched_at = datetime.now(timezone.utc)
+    raw = ak.calendar_trade_date_hist_sina()  # akshare 1.20.45 里旧的 tool_trade_date_hist_sina 改名为这个
+    RAW_DIR.mkdir(parents=True, exist_ok=True)
+    raw.to_parquet(RAW_DIR / f"{fetched_at.astimezone(BJ):%Y-%m-%d}.parquet", index=False)
+
+    days = sorted(set(raw["trade_date"]))
+    std = pd.DataFrame({"trading_date": days, "source": SOURCE, "fetched_at": fetched_at})
+    STD_CALENDAR_PATH.parent.mkdir(parents=True, exist_ok=True)
+    std.to_parquet(STD_CALENDAR_PATH, index=False)
+    _trading_days.cache_clear()
+    return len(days)
+
+
+def is_trading_day(exchange: str, d: date) -> bool:
+    days = _cn_days(exchange)
+    _check_covered(days, d)
+    i = bisect_left(days, d)
+    return i < len(days) and days[i] == d
+
+
+def next_trading_day(exchange: str, d: date) -> date:
+    """严格大于 d 的下一个交易日。"""
+    days = _cn_days(exchange)
+    _check_covered(days, d)
+    return days[bisect_right(days, d)]
+
+
+def add_trading_days(exchange: str, d: date, n: int) -> date:
+    """d 之后第 n 个交易日（n ≥ 0）；n = 0 时 d 是交易日返回 d，否则返回下一个交易日。"""
+    if n < 0:
+        raise ValueError(f"n 必须 ≥ 0，收到 {n}")
+    days = _cn_days(exchange)
+    _check_covered(days, d)
+    i = bisect_left(days, d)
+    start = i if i < len(days) and days[i] == d else bisect_right(days, d)
+    if start + n >= len(days):
+        raise CalendarCoverageError(
+            f"日历只覆盖到 {days[-1].isoformat()}，{d.isoformat()} 加 {n} 个交易日超出范围"
+        )
+    return days[start + n]
+
+
+def trading_days_between(exchange: str, start: date, end: date) -> list[date]:
+    """[start, end] 两端都含的交易日。"""
+    days = _cn_days(exchange)
+    _check_covered(days, end)
+    return list(days[bisect_left(days, start) : bisect_right(days, end)])
+
+
+def _tz(exchange: str) -> ZoneInfo:
+    return ZoneInfo(session_for(exchange).tz)
+
+
+def session_open_utc(exchange: str, d: date) -> datetime:
+    return datetime.combine(d, session_for(exchange).open, tzinfo=_tz(exchange)).astimezone(timezone.utc)
+
+
+def session_close_utc(exchange: str, d: date) -> datetime:
+    return datetime.combine(d, session_for(exchange).close, tzinfo=_tz(exchange)).astimezone(timezone.utc)
+
+
+def available_at(exchange: str, published: datetime | date) -> datetime:
+    """一条信息按 B1 规则最早可用的 UTC 时刻。published 是 datetime 时必须带时区。"""
+    if not isinstance(published, datetime):
+        return session_open_utc(exchange, next_trading_day(exchange, published))
+    if published.tzinfo is None:
+        raise ValueError(f"published 必须带时区，收到不带时区的 {published!r}")
+
+    session = session_for(exchange)
+    local = published.astimezone(_tz(exchange))
+    d = local.date()
+    if not is_trading_day(exchange, d):
+        return session_open_utc(exchange, next_trading_day(exchange, d))
+    if local.time() < session.open:
+        return session_open_utc(exchange, d)
+    if local.time() >= session.close:
+        return session_open_utc(exchange, next_trading_day(exchange, d))
+    return published.astimezone(timezone.utc)
