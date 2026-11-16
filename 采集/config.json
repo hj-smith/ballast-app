@@ -1,0 +1,29 @@
+{
+  "_说明": "每日采集器 v0 配置。只采『过期补不回来』的数据类；规模参数可按机器/时段调。symbol_limit=0 表示沪深300全量（300 只，一次运行约 30-40 分钟且东财容易限流，正式跑前先看 IP 状态）。",
+  "raw_base": "G:/Claude/投资系统/数据/raw",
+  "runlog_dir": "G:/Claude/投资系统/数据/runlog",
+  "interval_sec": 1.5,
+  "em_interval_sec": 3.0,
+  "timeout_sec": 60,
+  "hs300_index": "000300",
+  "extra_indexes": ["000905", "000016"],
+  "etfs": ["510300", "510500"],
+  "symbol_limit": 20,
+  "minute_periods": ["1", "5"],
+  "sw_levels": ["一级", "二级", "三级"],
+  "sw_board_limit": 6,
+  "concept_limit": 10,
+  "industry_limit": 8,
+  "tasks": {
+    "index_cons": true,
+    "concept_cons": true,
+    "industry_cons": true,
+    "sw_level_info": true,
+    "sw_cons": true,
+    "etf_spot": true,
+    "spot_tx": true,
+    "minute": true,
+    "fund_flow": true,
+    "news": true
+  }
+}
