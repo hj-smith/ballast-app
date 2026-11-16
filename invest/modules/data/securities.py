@@ -34,11 +34,14 @@ ATTRIBUTES = ["name", "board", "instrument_type", "list_date", "delist_date", "r
 DATE_COLUMNS = ["list_date", "delist_date", "valid_from", "valid_to"]
 
 # 板块只按交易所 + 代码前缀判；识别不了的不猜，进"未识别"清单。
+# B 股（SSE 900、SZSE 200）暂不入库，扩到港股/B 股那一期再收（设计 §9 第 4 期）。
+# 注意：首版各证券的 name、risk_status 是首次抓取时的观测值，只从 fetched_at 那天起算可信；
+# 从 list_date 到首次抓取之间的历史名称和 ST 状态要另由名称变更历史补（待做卡），回测不得用首版属性过滤历史。
 BOARD_BY_PREFIX = {
     "SSE": {"600": "MAIN", "601": "MAIN", "603": "MAIN", "605": "MAIN",
             "688": "STAR", "689": "STAR"},
     "SZSE": {"000": "MAIN", "001": "MAIN", "002": "MAIN", "003": "MAIN",
-             "300": "CHINEXT", "301": "CHINEXT"},
+             "300": "CHINEXT", "301": "CHINEXT", "302": "CHINEXT"},  # 302 为创业板新号段（如 302132）
 }
 
 SQLITE_DDL = """
