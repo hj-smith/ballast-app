@@ -1,0 +1,47 @@
+{% extends "base.html" %}
+{% block title %}账户与现金{% endblock %}
+{% block main %}
+<div class="head">
+  <div>
+    <h1>账户与现金</h1>
+    <div class="sub">一个券商账户建一个；模拟账户用来记纸面交易，和实盘分开算</div>
+  </div>
+</div>
+{% if error %}<div class="note err">{{ error }}</div>{% endif %}
+
+{% if accounts %}
+<div class="tablewrap">
+<table>
+  <thead><tr><th class="l">账户</th><th class="l">类型</th><th>账本现金（元）</th><th class="l">按券商当前资金校准</th></tr></thead>
+  <tbody>
+  {% for a in accounts %}
+  <tr>
+    <td class="l"><a href="{{ url('/checkup', account=a.account_id) }}"><span class="name">{{ a.account_id }}</span></a></td>
+    <td class="l">{{ '实盘' if a.account_type == 'REAL' else '模拟' if a.account_type == 'PAPER' else a.account_type }}</td>
+    <td class="num">{{ a.cash|money }}</td>
+    <td class="l">
+      <form method="post" action="/accounts/cash" class="actions">
+        <input type="hidden" name="account" value="{{ a.account_id }}">
+        <input name="cash" inputmode="decimal" placeholder="券商显示的可用+冻结资金" style="width: 200px">
+        <button class="small">校准</button>
+      </form>
+    </td>
+  </tr>
+  {% endfor %}
+  </tbody>
+</table>
+</div>
+<p class="muted">校准时把差额记成一笔"现金调整"，原来的记录不动。</p>
+{% else %}
+<div class="note">先建一个账户，然后就可以导入持仓了。</div>
+{% endif %}
+
+<h2>新建账户</h2>
+<form method="post" action="/accounts/new" class="panel actions" style="align-items: flex-end">
+  <label class="f">账户名称<input name="account_id" required placeholder="如 华泰-主账户" style="width: 200px"></label>
+  <label class="f">类型<select name="account_type"><option value="REAL">实盘</option><option value="PAPER">模拟</option></select></label>
+  <label class="f">现金（元）<input name="cash" inputmode="decimal" value="0" style="width: 140px"></label>
+  <label class="f">截至日期<input type="date" name="as_of" value="{{ today }}"></label>
+  <button class="primary">建好，去导入持仓</button>
+</form>
+{% endblock %}

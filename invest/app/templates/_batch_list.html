@@ -1,0 +1,22 @@
+{% if batches %}
+<div class="tablewrap">
+<table>
+  <thead><tr><th class="l">导入时间</th><th class="l">来源</th><th class="l">文件</th><th class="l">类型</th><th class="l">状态</th><th>行数</th><th></th></tr></thead>
+  <tbody>
+  {% for b in batches %}
+  <tr>
+    <td class="l">{{ b.received_at|bj }}</td>
+    <td class="l">{{ SOURCE_LABELS.get(b.source_kind, b.source_kind) }}</td>
+    <td class="l wrap">{{ b.raw_name or '—' }}</td>
+    <td class="l">{{ KIND_LABELS.get(b.statement_kind, b.statement_kind) }}</td>
+    <td class="l"><span class="chip {{ b.status }}">{{ BATCH_LABELS.get(b.status, b.status) }}</span></td>
+    <td class="num">{% for s, n in b.counts.items() %}<span class="chip {{ s }}">{{ STATUS_LABELS.get(s, s) }} {{ n }}</span> {% endfor %}</td>
+    <td><a href="{{ url('/batch/' ~ b.batch_id, account=account) }}">打开</a></td>
+  </tr>
+  {% endfor %}
+  </tbody>
+</table>
+</div>
+{% else %}
+<div class="panel empty">还没有导入过。</div>
+{% endif %}

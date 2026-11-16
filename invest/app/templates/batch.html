@@ -1,0 +1,113 @@
+{% extends "base.html" %}
+{% block title %}核对导入 · {{ account }}{% endblock %}
+{% block main %}
+<div class="head">
+  <div>
+    <h1>核对这次导入</h1>
+    <div class="sub">{{ SOURCE_LABELS.get(batch.source_kind, batch.source_kind) }} · {{ KIND_LABELS.get(batch.statement_kind, batch.statement_kind) }}
+      · {{ batch.raw_name or '手工录入' }} · 导入于 {{ batch.received_at|bj }}
+      · <span class="chip {{ batch.status }}">{{ BATCH_LABELS.get(batch.status, batch.status) }}</span></div>
+  </div>
+  <div class="actions">
+    {% if counts.get('CONFIRMED') %}
+    <form method="post" action="/batch/{{ batch.batch_id }}/confirm">
+      <input type="hidden" name="account" value="{{ account }}">
+      <button class="primary">把 {{ counts.CONFIRMED }} 行可入账的记进账本</button>
+    </form>
+    {% endif %}
+    <a class="btn" href="{{ url('/checkup', account=account) }}">去看持仓体检</a>
+  </div>
+</div>
+
+{% if done %}<div class="note ok">已处理：{{ done }}。</div>{% endif %}
+{% if error %}<div class="note err">{{ error }}</div>{% endif %}
+{% if batch.status == 'DUPLICATE_FILE' %}<div class="note">这个文件以前导入过（内容一模一样），这次不会重复记账。</div>{% endif %}
+{% if counts.get('PENDING') %}<div class="note">有 {{ counts.PENDING }} 行待确认：陶土色底的格子是没认准或材料没给的。展开那一行，改好后点"确认这一行"。待确认的行不入账，也不会丢，随时回来补。</div>{% endif %}
+
+<div class="tablewrap">
+<table>
+  <thead><tr>
+    <th class="l">行</th><th class="l">状态</th>
+    {% for f in fields %}<th class="{{ 'l' if f in ('code', 'name', 'side', 'source_fill_id', 'order_id') }}">{{ FIELD_LABELS.get(f, f) }}</th>{% endfor %}
+  </tr></thead>
+  <tbody>
+  {% for row in rows %}
+  <tr>
+    <td class="l">{{ row.line_number }}</td>
+    <td class="l"><span class="chip {{ row.row_status }}">{{ STATUS_LABELS.get(row.row_status, row.row_status) }}</span>
+      {% if row.reason %}<span class="s">{{ row.reason }}</span>{% endif %}</td>
+    {% for c in row.cells %}
+    <td class="{{ 'l' if c.field in ('code', 'name', 'side', 'source_fill_id', 'order_id') else 'num' }}">
+      {% if c.status == 'CONFIRMED' %}{{ c.text }}
+      {% elif c.text %}<span class="pend" title="{{ c.reason }}">{{ c.text }}</span><span class="s">{{ c.reason }}</span>
+      {% else %}<span class="s">{{ '未提供' if c.status == 'MISSING' else c.reason }}</span>{% endif %}
+    </td>
+    {% endfor %}
+  </tr>
+  {% if row.row_status in ('PENDING', 'CONFIRMED') %}
+  <tr class="editrow"><td colspan="{{ fields|length + 2 }}">
+    <details {% if row.row_status == 'PENDING' %}open{% endif %}>
+      <summary>{{ '核对并补全这一行' if row.row_status == 'PENDING' else '修改这一行' }}</summary>
+      {% if row.ocr %}<div class="ocr">识别原文：{{ row.ocr }}</div>{% endif %}
+      {% if row.candidates %}
+      <form class="picks" method="post" action="/batch/{{ batch.batch_id }}/pick">
+        <input type="hidden" name="account" value="{{ account }}"><input type="hidden" name="row_id" value="{{ row.row_id }}">
+        名称对上了好几只，是哪一只？
+        {% for s in row.candidates %}<button class="small" name="security_id" value="{{ s.security_id }}">{{ s.name }} {{ s.code }}</button>{% endfor %}
+      </form>
+      {% endif %}
+      <form class="editform" method="post" action="/batch/{{ batch.batch_id }}/edit">
+        <input type="hidden" name="account" value="{{ account }}"><input type="hidden" name="row_id" value="{{ row.row_id }}">
+        {% for c in row.cells %}
+        <label class="f">{{ FIELD_LABELS.get(c.field, c.field) }}
+          {% if c.field == 'side' %}
+          <select name="f_side"><option value=""></option><option value="BUY" {% if c.input == 'BUY' %}selected{% endif %}>买入</option><option value="SELL" {% if c.input == 'SELL' %}selected{% endif %}>卖出</option></select>
+          {% elif c.field in ('trading_date', 'statement_as_of') %}
+          <input type="date" name="f_{{ c.field }}" value="{{ c.input }}">
+          {% elif c.field == 'executed_at' %}
+          <input type="time" step="1" name="f_executed_at" value="{{ c.input }}">
+          {% else %}
+          <input class="{{ 'wide' if c.field == 'name' }}" name="f_{{ c.field }}" value="{{ c.input }}" {% if c.field == 'code' %}inputmode="numeric" placeholder="6 位代码"{% endif %}>
+          {% endif %}
+        </label>
+        {% endfor %}
+        <button class="primary">确认这一行</button>
+      </form>
+    </details>
+  </td></tr>
+  {% endif %}
+  {% endfor %}
+  </tbody>
+</table>
+</div>
+
+{% if diff %}
+<h2>和账本对一下 <span class="hint">数量单位：股/份</span></h2>
+<div class="tablewrap">
+<table>
+  <thead><tr><th class="l">证券</th><th>这次快照</th><th>账本</th><th>差额</th><th>快照可用</th><th class="l"></th></tr></thead>
+  <tbody>
+  {% for d in diff %}
+  <tr>
+    <td class="l"><span class="name">{{ d.name or '未识别' }}</span><span class="s">{{ d.code or d.security_id }}</span></td>
+    <td class="num">{{ d.broker_qty|qty }}</td>
+    <td class="num">{{ d.ledger_qty|qty }}</td>
+    <td class="num">{% if d.difference %}<span class="pend">{{ d.difference }}</span>{% else %}{{ d.difference if d.difference is not none else '—' }}{% endif %}</td>
+    <td class="num">{{ d.broker_sellable_qty|qty }}</td>
+    <td class="l">
+      {% if d.droppable %}
+      <form method="post" action="/positions/drop" style="margin:0">
+        <input type="hidden" name="account" value="{{ account }}"><input type="hidden" name="security_id" value="{{ d.security_id }}">
+        <input type="hidden" name="back" value="{{ url('/batch/' ~ batch.batch_id, account=account) }}">
+        <button class="small">这次快照里没有：已清仓，从账本去掉</button>
+      </form>
+      {% elif d.broker_qty is none %}<span class="s">这次快照里没有；该证券有成交记录，请导入卖出成交</span>{% endif %}
+    </td>
+  </tr>
+  {% endfor %}
+  </tbody>
+</table>
+</div>
+<p class="muted">只靠快照记的证券，以最新一次快照为准；有成交记录的证券由成交驱动，快照只拿来对账，差额不会自动抹平。</p>
+{% endif %}
+{% endblock %}

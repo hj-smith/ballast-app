@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{% block title %}投资工作台{% endblock %}</title>
+<link rel="stylesheet" href="/static/app.css">
+{% block headextra %}{% endblock %}
+</head>
+<body>
+<aside class="rail">
+  <div class="brand">投资工作台<small>本地 · 离线可用</small></div>
+  {% if accounts %}
+  <form class="switch" method="get" action="/">
+    <label>当前账户</label>
+    <select name="account" onchange="this.form.submit()">
+      {% for a in accounts %}<option value="{{ a.account_id }}" {% if a.account_id == account %}selected{% endif %}>{{ a.account_id }}{% if a.account_type == 'PAPER' %}（模拟）{% endif %}</option>{% endfor %}
+    </select>
+    <noscript><button class="small">切换</button></noscript>
+  </form>
+  {% endif %}
+  <ul class="nav">
+    {% if account %}
+    <li><a class="{{ 'on' if section == 'checkup' }}" href="{{ url('/checkup', account=account) }}">
+      <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M2 14V7M6 14V3M10 14V9M14 14V5"/></svg>持仓体检</a></li>
+    <li><a class="{{ 'on' if section == 'import' }}" href="{{ url('/import', account=account) }}">
+      <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M8 2v8M4.5 6.5 8 10l3.5-3.5M2.5 13.5h11"/></svg>导入持仓</a></li>
+    <li><a class="{{ 'on' if section in ('batches', 'batch') }}" href="{{ url('/batches', account=account) }}">
+      <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M3 3.5h10M3 8h10M3 12.5h6"/></svg>导入记录</a></li>
+    {% endif %}
+    <li><a class="{{ 'on' if section == 'accounts' }}" href="{{ url('/accounts', account=account) }}">
+      <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="2" y="4" width="12" height="9" rx="1.5"/><path d="M2 7h12M10.5 10h1.5"/></svg>账户与现金</a></li>
+  </ul>
+  <div class="rail-foot">北京时间 {{ now }}<br>数据只存在这台电脑</div>
+</aside>
+<main>
+{% block main %}{% endblock %}
+</main>
+</body>
+</html>

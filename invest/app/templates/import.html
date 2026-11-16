@@ -1,0 +1,65 @@
+{% extends "base.html" %}
+{% block title %}导入持仓 · {{ account }}{% endblock %}
+{% block main %}
+<div class="head">
+  <div>
+    <h1>导入持仓</h1>
+    <div class="sub">{{ account }} · 三种方式任选一种。导入后先到核对页看一眼，确认了才记进账本。</div>
+  </div>
+</div>
+{% if error %}<div class="note err">{{ error }}</div>{% endif %}
+
+<div class="grid3">
+  <form class="dropcard" method="post" action="/import/file" enctype="multipart/form-data">
+    <h3><svg viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M4 2h7l3 3v11H4z"/><path d="M11 2v3h3M6.5 9h5M6.5 12h5"/></svg>券商导出文件</h3>
+    <p>券商软件里"持仓"或"成交"导出的 csv / txt / xlsx。列名不同、列序不同、表头前有说明行都能认；认不出的字段标"待确认"，不会丢。</p>
+    <input type="hidden" name="account" value="{{ account }}">
+    <div class="radios">
+      <label><input type="radio" name="kind" value="POSITION_SNAPSHOT" checked> 持仓</label>
+      <label><input type="radio" name="kind" value="FILLS"> 成交明细</label>
+    </div>
+    <input type="file" name="file" accept=".csv,.txt,.xls,.xlsx" required>
+    <div><button class="primary">上传并核对</button></div>
+  </form>
+
+  <form class="dropcard" method="post" action="/import/screenshots" enctype="multipart/form-data">
+    <h3><svg viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="4.5" y="1.5" width="9" height="15" rx="1.5"/><path d="M7.5 14h3M7 5h4M7 7.5h4M7 10h2.5"/></svg>持仓截图</h3>
+    <p>手机券商 App 的持仓页截图，可一次选多张（翻页截的都选上）。在这台电脑上本机识别，图片不外传；数字和"市值 = 数量 × 现价"对不上的格子会标出来让你核对。</p>
+    <input type="hidden" name="account" value="{{ account }}">
+    <input type="file" name="files" accept="image/*" multiple required>
+    <div><button class="primary">上传并识别</button></div>
+  </form>
+
+  <div class="dropcard">
+    <h3><svg viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M3 15l1-4 8-8 3 3-8 8z"/><path d="M10.5 4.5l3 3"/></svg>手工录入</h3>
+    <p>填代码或名称、数量即可；可用数和成本价有就填，没有留空（体检会标待确认）。</p>
+    <p class="muted">表格在下面。</p>
+  </div>
+</div>
+
+<h2>手工录入</h2>
+<form method="post" action="/import/manual" class="panel">
+  <input type="hidden" name="account" value="{{ account }}">
+  <div class="actions" style="margin-bottom: 10px">
+    <label class="f">快照日（这些数量是哪天的）<input type="date" name="statement_as_of" value="{{ today }}"></label>
+  </div>
+  <table class="manual">
+    <thead><tr><th class="l">代码</th><th class="l">名称</th><th class="l">数量（股/份）</th><th class="l">可用</th><th class="l">成本价（元）</th></tr></thead>
+    <tbody>
+    {% for i in manual_rows %}
+    <tr>
+      <td><input name="code_{{ i }}" inputmode="numeric" placeholder="{{ '600036' if i == 0 }}"></td>
+      <td><input name="name_{{ i }}" placeholder="{{ '可只填名称' if i == 0 }}"></td>
+      <td><input name="qty_{{ i }}" inputmode="numeric"></td>
+      <td><input name="sellable_qty_{{ i }}" inputmode="numeric"></td>
+      <td><input name="cost_price_{{ i }}" inputmode="decimal"></td>
+    </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  <div style="margin-top: 10px"><button class="primary">提交并核对</button></div>
+</form>
+
+<h2>最近导入 <span class="hint"><a href="{{ url('/batches', account=account) }}">全部记录</a></span></h2>
+{% include "_batch_list.html" %}
+{% endblock %}

@@ -52,11 +52,13 @@ def import_csv(path, account_id, statement_kind, format_id=None):
     if content[:8] == OLE2:
         raise ValueError(f"{path.name} 是老式二进制 xls，请在券商软件或 Excel 里另存为 xlsx 或 csv 再导入")
     if content[:4] == b"PK\x03\x04":
-        frame = pd.read_excel(io.BytesIO(content), dtype=str)
-        headers = [str(name).strip() for name in frame.columns]
-        frame.columns = headers
-        rows = [{key: _cell(value) for key, value in row.items()}
-                for row in frame.astype(object).where(frame.notna(), None).to_dict("records")]
+        sheet = pd.read_excel(io.BytesIO(content), dtype=str, header=None)
+        sheet = sheet.astype(object).where(sheet.notna(), None)
+        start = next((i for i, row in sheet.iterrows()
+                      if any(str(cell).strip() in COMMON["code"] for cell in row if cell is not None)), 0)
+        headers = [str(cell).strip() if cell is not None else "" for cell in sheet.iloc[start]]
+        rows = [{header: _cell(cell) for header, cell in zip(headers, row) if header}
+                for _, row in sheet.iloc[start + 1:].iterrows() if any(cell is not None for cell in row)]
         encoding = None
     else:
         headers, rows, encoding = _text_rows(content, FORMATS[format_id or "generic"].encodings)

@@ -1,0 +1,12 @@
+{% extends "base.html" %}
+{% block title %}导入记录 · {{ account }}{% endblock %}
+{% block main %}
+<div class="head">
+  <div>
+    <h1>导入记录</h1>
+    <div class="sub">{{ account }} · 每次导入的原文件都留着，随时能打开核对、补确认</div>
+  </div>
+  <div class="actions"><a class="btn primary" href="{{ url('/import', account=account) }}">新的导入</a></div>
+</div>
+{% include "_batch_list.html" %}
+{% endblock %}
