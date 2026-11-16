@@ -28,3 +28,7 @@ __all__ = [
     "resolve",
     "universe",
 ]
+
+from .aliases import lookup_by_name, rebuild_source_aliases, remember_alias
+
+__all__ += ["lookup_by_name", "rebuild_source_aliases", "remember_alias"]

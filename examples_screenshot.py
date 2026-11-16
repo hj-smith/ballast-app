@@ -2,14 +2,14 @@
 import hashlib
 import json
 import sqlite3
-from datetime import date
+from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from pathlib import Path
 from uuid import uuid4
 
 from PIL import Image, ImageDraw, ImageFont
 
-from invest.modules.data import resolve
+from invest.modules.data import lookup_by_name, resolve
 from invest.modules.imports import confirm, import_screenshots, list_pending
 from invest.modules.ledger import Account, AccountState, init_schema, load_state, save_state
 from invest.platform.runtime.paths import BUSINESS_DB, SYSTEM_ROOT
@@ -119,12 +119,14 @@ def main():
     multi = import_screenshots([str(good), str(bad)], state.account.account_id)
     check("重复图片不进入待确认列表", list_pending(multi), [])
     check("多图重复不入账", confirm(multi)["applied"], [])
-    print("补核：卡中 ETF 短名称不能模糊匹配")
+    print("补核：卡中 ETF 短名称按精确别名查询")
     short = picture("inv009_short_name.png", short_name=True)
     short_batch = import_screenshots([str(short)], state.account.account_id)
     short_row = list_pending(short_batch)[1]
+    aliases = lookup_by_name("标普500ETF", datetime.now(timezone(timedelta(hours=8))).date())
+    expected_short = ("标普500ETF", "CONFIRMED", aliases[0]) if len(aliases) == 1 else ("标普500ETF", "PENDING", None)
     check("短名称原文与状态", (short_row["raw_fields"]["name"], short_row["row_status"], short_row["normalized_fields"]["security_id"]),
-          ("标普500ETF", "PENDING", None))
+          expected_short)
     print("验收通过：三个虚构持仓、错误现价、重复图片、OPENING 入账、多图去重与精确名称匹配全部实际 = 期望。")
 
 

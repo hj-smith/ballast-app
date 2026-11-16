@@ -7,7 +7,7 @@ from uuid import uuid4
 
 import pandas as pd
 
-from invest.modules.data import get_security, resolve
+from invest.modules.data import get_security, lookup_by_name, remember_alias, resolve
 from invest.modules.ledger import (
     FeeItem, Fill, Lot, apply_fill, load_seed, load_state, save_state, total_qty,
 )
@@ -135,8 +135,18 @@ def _normalize(raw, spec, kind, received_at):
                             received_at.astimezone(BJ).date().isoformat())
     exchange = _exchange(values["code"] or "")
     security_id = None
+    name = next((str(raw[key]).strip() for key in
+                 ("name", "证券名称", "股票名称", "证券简称", "名称") if raw.get(key)), None)
+    values["name"] = name
     reason = "证券代码前缀无法识别"
-    if exchange is not None:
+    candidates = lookup_by_name(name, day) if name else []
+    if len(candidates) == 1:
+        security_id = candidates[0]
+        security = get_security(security_id, day)
+        exchange, values["code"] = security["exchange"], security["code"]
+    elif len(candidates) > 1:
+        reason = "名称别名存在多个候选：" + ", ".join(candidates)
+    elif exchange is not None:
         try:
             security_id = resolve(exchange, values["code"], day)
         except LookupError as error:
@@ -207,6 +217,37 @@ def _fees(values):
         return [FeeItem("OTHER", Decimal(values["fee_total"]), "IMPORT:TOTAL", "ACTUAL")]
     return [FeeItem(kind, Decimal(values[field]), f"IMPORT:{field}", "ACTUAL")
             for field, kind in FEE_FIELDS.items() if values[field] is not None]
+
+
+def confirm_row_security(batch_id, row_id, security_id):
+    """用户指定证券后确认该字段，记住材料名称；其他不明字段继续待确认。"""
+    conn = _connect()
+    batch = dict(conn.execute("SELECT * FROM imports_batch WHERE batch_id=?", (batch_id,)).fetchone())
+    row = next(row for row in _rows(conn, batch_id) if row["row_id"] == row_id)
+    values, states = row["normalized_fields"], row["field_states"]
+    day = date.fromisoformat(values.get("trading_date") or values.get("statement_as_of") or
+                            datetime.fromisoformat(batch["received_at"]).astimezone(BJ).date().isoformat())
+    security = get_security(security_id, day)
+    name = values["name"]
+    if name:
+        remember_alias(name, security_id, day)
+    for field, value in (("security_id", security_id), ("code", security["code"]),
+                         ("exchange", security["exchange"]), ("name", name)):
+        values[field] = value
+        states[field] = {"status": "CONFIRMED", "reason": "用户指定证券并确认",
+                         "value": value}
+    required = ["security_id", "qty"]
+    if batch["source_kind"] == "IMAGE":
+        required = list(states)
+    elif batch["statement_kind"] == "FILLS":
+        required += ["side", "price", "trading_date", "executed_at"]
+    status = "CONFIRMED" if all(states[field]["status"] == "CONFIRMED" for field in required) else "PENDING"
+    with conn:
+        conn.execute("UPDATE imports_row SET normalized_fields=?, field_states=?, row_status=?, reason=NULL "
+                     "WHERE batch_id=? AND row_id=?",
+                     (_json(values), _json(states), status, batch_id, row_id))
+    conn.close()
+    return status
 
 
 def confirm(batch_id, row_ids=None):

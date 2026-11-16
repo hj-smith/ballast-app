@@ -10,7 +10,7 @@ from time import perf_counter
 
 from rapidocr_onnxruntime import RapidOCR
 
-from invest.modules.data import universe
+from invest.modules.data import lookup_by_name, universe
 from .staging import BJ, _connect, _json, stage_rows
 
 NUMBER = r"[+\-]?[\d,]+(?:\.\d+)?"
@@ -76,12 +76,17 @@ def _evaluate(raw, securities):
                   "quantity": qty > 0 and qty == qty.to_integral_value()
                   and available == available.to_integral_value() and 0 <= available <= qty}
     confidence = min(raw["ocr_confidence"], 0.99 if all(checks.values()) else 0.64)
-    compact = re.sub(r"\s+", "", raw["name"])
+    candidates = lookup_by_name(raw["name"], datetime.now(BJ).date()) if not raw["code"] else []
     if raw["code"]:
         matches = securities[securities.code == raw["code"]]
+    elif candidates:
+        matches = securities[securities.security_id.isin(candidates)]
     else:
+        compact = re.sub(r"\s+", "", raw["name"])
         matches = securities[securities.name.map(lambda name: re.sub(r"\s+", "", name)) == compact]
-    matched = matches.iloc[0] if len(matches) == 1 and raw["name_confidence"] >= 0.7 else None
+    ambiguous = len(candidates) > 1
+    reason = "名称别名存在多个候选：" + ", ".join(candidates) if ambiguous else "主数据无唯一精确匹配"
+    matched = matches.iloc[0] if not ambiguous and len(matches) == 1 and raw["name_confidence"] >= 0.7 else None
     values.update(name=raw["name"], code=raw["code"] if matched is None else matched["code"],
                   security_id=None if matched is None else matched["security_id"],
                   exchange=None if matched is None else matched["exchange"], confidence=confidence)
@@ -100,7 +105,7 @@ def _evaluate(raw, securities):
         certain = raw["name_confidence"] >= 0.7 and (field == "name" or matched is not None)
         states[field] = {"status": "CONFIRMED" if certain else "PENDING",
                          "confidence": raw["name_confidence"] if certain else 0.0,
-                         "reason": "原文名称/主数据唯一精确匹配" if certain else "主数据无唯一精确匹配"}
+                         "reason": "原文名称/主数据唯一精确匹配" if certain else reason}
     for field, state in states.items():
         state["value"] = values[field]
     raw["arithmetic_checks"] = checks
@@ -155,6 +160,7 @@ def import_screenshots(paths: list[str], account_id) -> str:
                 status = "DUPLICATE"
             conn.execute("UPDATE imports_row SET raw_fields=?, normalized_fields=?, field_states=?, row_status=?, reason=? WHERE row_id=?",
                          (_json(raw), _json(values), _json(states), status,
-                          "重复图片" if status == "DUPLICATE" else None, record[0]))
+                          "重复图片" if status == "DUPLICATE" else
+                          states["security_id"]["reason"] if states["security_id"]["status"] == "PENDING" else None, record[0]))
     conn.close()
     return batch
