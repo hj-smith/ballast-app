@@ -9,7 +9,7 @@
 - `available_at` 按 B1 规则用 `available_at(exchange, announce_date)`：只有日期的公告 → 次一交易日开盘。
 - 三个源各自的边界：新浪（主源，逐只，分红表 + 配股表）没有派息日和原文方案文字；巨潮有
   派息日、股份到账日和原文方案文字，但没有配股；东财（对照，按报告期全市场一次拉）只有
-  送转比例、现金分红比例和预披露日期。缺的照实为 None，不猜。
+  送转比例、现金分红比例和公告日期。缺的照实为 None，不猜。
 - 新浪配股表没有进度列，配股行的 `plan_status` 为 None（不猜"实施"）；东财的表是配股之外
   的现金分红与送转，不产 RIGHTS 行。
 - 巨潮接口只对股票有历史分红表（ETF 走基金分红口径，不在本卡）；非股票不调巨潮。
@@ -184,7 +184,11 @@ def _exchange_of(code: str) -> str:
 
 
 def fetch_em_actions(report_date: date, fetched_at: datetime) -> tuple[pd.DataFrame, list[str]]:
-    """东财按报告期一次拉全市场分红送配；代码在主数据里查不到的进未对应清单。"""
+    """东财按报告期一次拉全市场分红送配；代码在主数据里查不到的进未对应清单。
+
+    `最新公告日期` 对应新浪/巨潮的实现公告日（实测招行 2026-07-04 两边一致），作 `announce_date`；
+    东财自己的 `预案公告日` 是预案披露日（招行为 2026-03-28），另在 raw 里保留，不入本表。
+    """
     report = report_date.strftime("%Y%m%d")
     frame = ak.stock_fhps_em(date=report)
     raw_ref = str(write_sdk_frame(SOURCE_EM, ENDPOINT_EM_DIVIDEND, {"date": report}, frame))
@@ -194,7 +198,7 @@ def fetch_em_actions(report_date: date, fetched_at: datetime) -> tuple[pd.DataFr
     unmapped: list[str] = []
     for code, bonus, transfer, cash, announce, record, ex, status in zip(
         frame["代码"], frame["送转股份-送转比例"], frame["送转股份-转股比例"],
-        frame["现金分红-现金分红比例"], frame["预案公告日"], frame["股权登记日"],
+        frame["现金分红-现金分红比例"], frame["最新公告日期"], frame["股权登记日"],
         frame["除权除息日"], frame["方案进度"],
     ):
         code = str(code).zfill(6)

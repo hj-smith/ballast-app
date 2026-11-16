@@ -144,7 +144,8 @@ def main() -> None:
         print(f"   {source:10s} {len(part):5d} {counts}")
     print(f"   配股行 {int((whole['action_type'] == 'RIGHTS').sum())} 条，"
           f"来自 {sorted(set(whole[whole['action_type'] == 'RIGHTS']['source']))}"
-          "（新浪配股表是全表里唯一个配股价来源）")
+          "（新浪配股表是全表里唯一一个配股价来源）")
+    print("   注：表里巨潮只有篮子那 5 只股票；新浪是全部取过的证券（篮子 + 50 只样本）")
     print()
     print("   多源对账（新浪 vs 巨潮，篮子里的 5 只股票）：")
     recon = reconcile_sources(stock_ids, START, REF)
