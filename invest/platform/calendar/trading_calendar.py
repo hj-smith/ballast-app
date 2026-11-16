@@ -73,7 +73,10 @@ def next_trading_day(exchange: str, d: date) -> date:
     """严格大于 d 的下一个交易日。"""
     days = _cn_days(exchange)
     _check_covered(days, d)
-    return days[bisect_right(days, d)]
+    i = bisect_right(days, d)
+    if i >= len(days):
+        raise CalendarCoverageError(f"日历只覆盖到 {days[-1].isoformat()}，{d.isoformat()} 之后没有已知交易日")
+    return days[i]
 
 
 def add_trading_days(exchange: str, d: date, n: int) -> date:
