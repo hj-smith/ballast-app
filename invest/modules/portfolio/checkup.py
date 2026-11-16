@@ -6,7 +6,8 @@
 - 最近收盘价取 on_date 当日或之前最近的交易日；超过 10 个交易日没有价格即"不可用"。
 - 板块、品种、代码按 on_date 当日生效的证券主数据版本取（INV-013 起 ETF 的 valid_from 是
   真实上市日，按估值日取得到；名称只从首次抓取日起可信，见 data/securities.py）。
-- 分红现金流与公司行动本卡未接入，只标注状态。
+- 股息按 `dividends.dividend_view` 给（税前）：近 12 个月每股分红、股息率、年度估算、已到账与应收、
+  已公布未除权（INV-016）。
 """
 from __future__ import annotations
 
@@ -17,6 +18,7 @@ from decimal import Decimal, ROUND_HALF_UP
 
 from invest.modules.data import get_security, ingest_daily, load_daily
 from invest.modules.ledger import load_seed, load_state, sellable_qty, total_qty
+from .dividends import dividend_view
 from invest.platform.calendar import trading_days_between
 from invest.platform.runtime.paths import ACCOUNTS_DB, SEED_ROOT
 
@@ -24,7 +26,7 @@ ZERO = Decimal("0")
 STALE_TRADING_DAYS = 10
 REFRESH_YEARS = 3
 PRICE_LOOKBACK_DAYS = 365 * REFRESH_YEARS  # 与 refresh_prices 补的年数一致，好看清停更多久
-DIVIDEND_STATUS = "未接入（公司行动数据下一期接）"
+DIVIDEND_STATUS = "已接入（INV-016 股息视图，税前口径）"
 
 
 @dataclass
@@ -207,7 +209,7 @@ def checkup(account_id: str, on_date: date) -> dict:
         "concentration": _concentration(holdings),
         "by_board": _distribution(holdings, "board", valued),
         "by_instrument_type": _distribution(holdings, "instrument_type", valued),
-        "dividend": DIVIDEND_STATUS,
+        "dividend": dividend_view(account_id, on_date),
     }
 
 

@@ -99,6 +99,13 @@ def _ratio(value: Decimal | None) -> str:
     return "不可用" if value is None else f"{value:.5f}"
 
 
+def _share_text(value: Decimal | None) -> str:
+    """每股金额或比例，最多 4 位小数，末尾零去掉。"""
+    if value is None:
+        return "不可用"
+    return f"{value:.4f}".rstrip("0").rstrip(".")
+
+
 def _bar_svg(items: list[dict], empty_text: str) -> str:
     """简单横条图：items 每项 label、value（0–1 比例，None 表示不可用）、text、note。"""
     if not items:
@@ -197,7 +204,7 @@ def _totals_cards(result) -> str:
         f'<div class="v">{totals["unpriced_count"]} 只</div>'
         f'<div class="n">{unpriced_note}</div></div>'
         f'<div class="card"><div class="k">现金（账本）</div><div class="v">{_money(totals["cash"])}</div>'
-        f'<div class="n">不含未到账分红（分红现金流未接入）</div></div>'
+        f'<div class="n">不含未到账分红（应收见股息一节）</div></div>'
         f'<div class="card"><div class="k">前 1 大集中度</div><div class="v">{top1}</div>'
         f'<div class="n">第一只占总证券市值的比例</div></div>'
         f'<div class="card"><div class="k">HHI</div><div class="v">{hhi}</div>'
@@ -243,6 +250,87 @@ def _distribution_section(result, attribute: str) -> str:
     return _bar_svg(items, "没有持仓")
 
 
+def _dividend_section(result) -> str:
+    dividend = result["dividend"]
+    rows = "".join(_dividend_row(row) for row in dividend["holdings"])
+    if not rows:
+        rows = '<tr><td colspan="9" class="muted">账户没有持仓</td></tr>'
+    return (
+        f'{_dividend_cards(dividend)}'
+        '<table>'
+        '<thead><tr><th>名称</th><th>代码</th><th>持股</th>'
+        '<th>近 12 个月每股分红（元）</th><th>股息率</th><th>估算年度股息（元）</th>'
+        '<th>已到账（元）</th><th>应收未到账（元）</th><th>已公布未除权</th></tr></thead>'
+        f'<tbody>{rows}</tbody>'
+        '</table>'
+        f'<p class="muted">统计窗口 {dividend["window"][0].isoformat()} 之后至 '
+        f'{dividend["window"][1].isoformat()}（含）的除息派息；税前口径，不扣红利税。'
+        '估算年度股息 = 近 12 个月每股分红 × 现持股，是假设持股与分红水平不变的估算，不是预测。</p>'
+    )
+
+
+def _dividend_cards(dividend) -> str:
+    totals = dividend["totals"]
+    annual_note = "按现持股 × 近 12 个月每股分红（税前）"
+    if not totals["annual_dividend_complete"]:
+        annual_note = f'{"、".join(totals["missing_ttm_codes"])} 没有分红记录，未计入'
+    if totals["dividend_yield"] is None:
+        yield_card = (
+            '<div class="card bad"><div class="k">组合股息率</div><div class="v">不可用</div>'
+            f'<div class="n">{totals["yield_reason"]}</div></div>')
+    else:
+        yield_card = (
+            '<div class="card"><div class="k">组合股息率</div>'
+            f'<div class="v">{_percent(totals["dividend_yield"])}</div>'
+            '<div class="n">估算年度股息 ÷ 证券市值</div></div>')
+    return (
+        '<div class="cards">'
+        '<div class="card"><div class="k">估算年度股息</div>'
+        f'<div class="v">{_money(totals["annual_dividend"])}</div>'
+        f'<div class="n">{annual_note}</div></div>'
+        f'{yield_card}'
+        '<div class="card"><div class="k">已到账股息</div>'
+        f'<div class="v">{_money(totals["received_cash"])}</div>'
+        '<div class="n">账本现金流水里的派息到账</div></div>'
+        '<div class="card"><div class="k">应收未到账</div>'
+        f'<div class="v">{_money(totals["receivable"])}</div>'
+        '<div class="n">已过除息日、派息日未到</div></div>'
+        '<div class="card"><div class="k">已公布未除权</div>'
+        f'<div class="v">{totals["pending_count"]} 笔</div>'
+        '<div class="n">预案 / 股东大会 / 董事会通过的派息</div></div>'
+        '</div>'
+    )
+
+
+def _dividend_row(row) -> str:
+    ttm = _share_text(row["ttm_cash_per_share"])
+    if row["ttm_cash_per_share"] is None:
+        ttm = f'未知<span class="reason">{row["ttm_reason"]}</span>'
+    if row["dividend_yield"] is None:
+        reason = row["price_reason"] or row["ttm_reason"] or "没有分红记录"
+        dividend_yield = f'不可用<span class="reason">{reason}</span>'
+    else:
+        dividend_yield = _percent(row["dividend_yield"])
+    annual = (_money(row["annual_dividend"]) if row["annual_dividend"] is not None
+              else '不可用<span class="reason">没有分红记录，不补零</span>')
+    pending = '<td class="num">—</td>'
+    if row["pending"]:
+        pending = '<td class="bad">' + "<br>".join(
+            f'{item["plan_status"]}　每股 {_share_text(item["cash_per_share"])} 元'
+            f'<span class="reason">公告 {item["announce_date"].isoformat()}'
+            f'，{("除权日 " + item["ex_date"].isoformat()) if item["ex_date"] else "除权日未定"}'
+            '</span>'
+            for item in row["pending"]) + '</td>'
+    return (
+        f'<tr><td>{row["name"]}</td><td>{row["code"]}</td>'
+        f'<td class="num">{row["qty"]:,}</td><td class="num">{ttm}</td>'
+        f'<td class="num">{dividend_yield}</td><td class="num">{annual}</td>'
+        f'<td class="num">{_money(row["received_cash"])}</td>'
+        f'<td class="num">{_money(row["receivable"])}</td>'
+        f'{pending}</tr>'
+    )
+
+
 def _page(result) -> str:
     account = result["account_id"]
     on_date = result["on_date"].isoformat()
@@ -268,6 +356,7 @@ def _page(result) -> str:
     <li><a href="#concentration">集中度</a></li>
     <li><a href="#board">板块分布</a></li>
     <li><a href="#instrument">品种分布</a></li>
+    <li><a href="#dividend">股息</a></li>
     <li><a href="#notes">口径与来源</a></li>
   </ul>
 </aside>
@@ -314,10 +403,18 @@ def _page(result) -> str:
     {_distribution_section(result, "by_instrument_type")}
   </section>
 
+  <section id="dividend">
+    <h2>股息</h2>
+    {_dividend_section(result)}
+  </section>
+
   <section id="notes">
     <h2>口径与来源</h2>
     <div class="note">
-      分红现金流：{result["dividend"]}。
+      股息为<b>税前</b>口径：近 12 个月每股分红取除息日在统计窗口内的“实施”派息，同一行动多源只算一次
+      （每股金额取新浪，派息日靠巨潮补，两个源都没有时按除息日）；已到账取账本现金流水，
+      应收未到账取账本分红应收；已公布未除权列预案 / 股东大会通过 / 董事会通过的原文进度与每股金额。
+      ETF 分红走基金分红口径，公司行动表还没有接入，标“未接入”。
     </div>
     <p class="muted">
       价格取估值日当日或之前最近一个交易日的收盘价，超过 10 个交易日没有价格即标"不可用"，

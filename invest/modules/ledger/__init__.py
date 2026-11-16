@@ -10,10 +10,12 @@ from .core import (
 )
 
 from .store import init_schema, load_state, save_state
+from .actions import apply_corporate_actions, init_applied_table, merge_actions
 
 __all__ = [
     "Account", "AccountState", "CashMovement", "DividendReceivable", "FeeItem", "Fill",
     "Lot", "LotCloseAllocation", "Valuation", "BrokerProfile", "FeeRule", "RuleBook",
     "load_seed", "apply_bonus_shares", "apply_cash_dividend", "apply_fill", "compute_fees",
     "sellable_qty", "total_qty", "value", "init_schema", "load_state", "save_state",
+    "apply_corporate_actions", "init_applied_table", "merge_actions",
 ]
