@@ -280,10 +280,21 @@ def confirm(batch_id, row_ids=None):
             if existing:
                 status, reason, ref = "OBSERVED", "已有该证券账本事实，本次快照仅对账", None
             else:
+                # 期初批次按券商"可用"拆分（掌门 11-17 定）：可用部分快照日起可卖，其余下一交易日起可卖；
+                # 材料没给可用数量时可卖日期留空，体检显示待确认。快照日缺省取导入当天（北京时间）。
                 cost = values["cost_price"]
-                state.lots.append(Lot(ref, values["security_id"], "OPENING", None, None,
-                                      values["qty"], None if cost is None else Decimal(cost) * values["qty"],
-                                      "PENDING" if cost is None else "CONFIRMED"))
+                as_of = date.fromisoformat(values["statement_as_of"] or datetime.fromisoformat(
+                    batch["received_at"]).astimezone(BJ).date().isoformat())
+                sellable = values["sellable_qty"]
+                pieces = ([(ref, values["qty"], None)] if sellable is None else
+                          [(ref, sellable, as_of),
+                           (ref + ":次日可卖", values["qty"] - sellable,
+                            calendar.next_trading_day(values["exchange"], as_of))])
+                for lot_id, qty, sellable_from in pieces:
+                    if qty:
+                        state.lots.append(Lot(lot_id, values["security_id"], "OPENING", None, sellable_from,
+                                              qty, None if cost is None else Decimal(cost) * qty,
+                                              "PENDING" if cost is None else "CONFIRMED"))
         else:
             duplicate = row["dedup_key"] in seen or conn.execute(
                 "SELECT row_id FROM imports_row WHERE dedup_key=? AND row_status='APPLIED' LIMIT 1",

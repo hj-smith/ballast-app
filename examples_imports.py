@@ -8,7 +8,7 @@ from invest.modules.data import resolve
 from invest.modules.imports import (
     add_manual_rows, confirm, diff_against_ledger, import_csv, list_pending,
 )
-from invest.modules.ledger import Account, AccountState, init_schema, load_state, save_state, total_qty
+from invest.modules.ledger import Account, AccountState, init_schema, load_state, save_state, sellable_qty, total_qty
 from invest.platform.runtime.paths import BUSINESS_DB, SYSTEM_ROOT
 
 DAY = date(2026, 11, 16)
@@ -59,9 +59,13 @@ def main():
     result = confirm(batch)
     check("入账与待确认行数", (len(result["applied"]), len(result["pending"])), (2, 1))
     loaded = restored(state)
-    check("OPENING 数量与成本总额", [(lot.origin, lot.qty_remaining, lot.cost_basis) for lot in loaded.lots],
-          [("OPENING", 1000, Decimal("40000.00")), ("OPENING", 5000, Decimal("9500.00"))])
-    check("不编买入与可卖日期", [(lot.acquired_trading_date, lot.sellable_from) for lot in loaded.lots], [(None, None)] * 2)
+    check("OPENING 按可用拆分的数量与成本", [(lot.origin, lot.qty_remaining, lot.cost_basis) for lot in loaded.lots],
+          [("OPENING", 800, Decimal("32000.00")), ("OPENING", 200, Decimal("8000.00")),
+           ("OPENING", 5000, Decimal("9500.00"))])
+    check("不编买入日；可用部分快照日可卖，其余下一交易日", [(lot.acquired_trading_date, lot.sellable_from) for lot in loaded.lots],
+          [(None, date(2026, 11, 16)), (None, date(2026, 11, 17)), (None, date(2026, 11, 16))])
+    check("快照日可卖 / 次日可卖", (sellable_qty(loaded, stock, date(2026, 11, 16)), sellable_qty(loaded, stock, date(2026, 11, 17))),
+          (800, 1000))
     diff = diff_against_ledger(identity, batch)
     print("差异表（数量单位：股/份；空值表示未知）：")
     print(diff.to_string(index=False))
