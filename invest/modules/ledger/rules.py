@@ -132,6 +132,16 @@ class RuleBook:
                 "odd_lot_policy": row["odd_lot_policy"], "rule_id": row["record_id"],
                 "source_ref": row["source_ref"]}
 
+    def rule_instrument_type(self, security_id, exchange, code, instrument_type,
+                             trading_date):
+        """只按当日生效的证券专属种子行映射规则子类，不猜代码前缀。"""
+        rows = [row for row in self.rows
+                if row["security_id"] and row["security_id"] in (security_id, f"{exchange}:{code}")
+                and exchange in row["exchange"].split("|")
+                and date.fromisoformat(row["effective_from"]) <= trading_date
+                and (not row["effective_to"] or trading_date < date.fromisoformat(row["effective_to"]))]
+        return rows[0]["instrument_type"] if rows else instrument_type
+
 
 def load_seed(path: str | Path) -> RuleBook:
     with Path(path).open(encoding="utf-8-sig", newline="") as handle:
