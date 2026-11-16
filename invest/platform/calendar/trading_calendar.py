@@ -17,6 +17,7 @@ import akshare as ak
 import pandas as pd
 
 from invest.platform.calendar.sessions import CN_EXCHANGES, session_for
+from invest.platform.persistence.raw import write_sdk_frame
 from invest.platform.runtime.paths import RAW_ROOT, STD_ROOT
 
 BJ = timezone(timedelta(hours=8))
@@ -51,8 +52,7 @@ def refresh_cn_calendar() -> int:
     """取新浪交易日历，落 raw 与 std，返回天数。"""
     fetched_at = datetime.now(timezone.utc)
     raw = ak.calendar_trade_date_hist_sina()  # akshare 1.20.45 里旧的 tool_trade_date_hist_sina 改名为这个
-    RAW_DIR.mkdir(parents=True, exist_ok=True)
-    raw.to_parquet(RAW_DIR / f"{fetched_at.astimezone(BJ):%Y-%m-%d}.parquet", index=False)
+    write_sdk_frame("sina", "trade_calendar", {}, raw)
 
     days = sorted(set(raw["trade_date"]))
     std = pd.DataFrame({"trading_date": days, "source": SOURCE, "fetched_at": fetched_at})
