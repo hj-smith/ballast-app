@@ -81,6 +81,58 @@ class RuleBook:
         return int(row["resale_delay_trading_days"])
 
 
+    def limit_band(self, exchange, board, instrument_type, risk_status, trading_date,
+                   listing_session=None) -> dict:
+        """返回限幅比例及种子出处；未知与无常规限幅分开，不解析备注猜申报带。"""
+        rule_board = "FUND" if instrument_type.startswith("ETF") else board
+        rows = [row for row in self.rows
+                if row["table_type"] == "limit_policy"
+                and _active(row, exchange, instrument_type, trading_date)
+                and rule_board in row["board"].split("|")]
+        ipo = [row for row in rows if row["policy_kind"] == "IPO_EXCEPTION"
+               and listing_session is not None and 1 <= listing_session <= 5]
+        if ipo:
+            row, = ipo
+            return {"status": "UNLIMITED", "rule_id": row["record_id"],
+                    "up_ratio": None, "down_ratio": None, "source_ref": row["source_ref"]}
+        legacy = [row for row in rows if row["policy_kind"] == "IPO_DECLARATION_BAND"
+                  and listing_session == 1]
+        if legacy:
+            return {"status": "UNKNOWN", "rule_id": legacy[0]["record_id"],
+                    "up_ratio": None, "down_ratio": None,
+                    "source_ref": legacy[0]["source_ref"]}
+        daily = [row for row in rows if row["policy_kind"] == "DAILY_LIMIT"
+                 and (not row["risk_status"] or risk_status in row["risk_status"].split("|"))]
+        # ETF 当日明确名单优先于通用 ETF 档位。
+        exact = [row for row in daily if instrument_type in row["instrument_type"].split("|")]
+        daily = exact if instrument_type == "ETF_20PCT_LIST" else (exact or daily)
+        if not daily:
+            return {"status": "UNKNOWN", "rule_id": None, "up_ratio": None,
+                    "down_ratio": None, "source_ref": None}
+        row, = daily
+        return {"status": "LIMITED", "rule_id": row["record_id"],
+                "up_ratio": Decimal(row["up_ratio"]), "down_ratio": Decimal(row["down_ratio"]),
+                "source_ref": row["source_ref"]}
+
+    def quantity_rule(self, exchange, board, instrument_type, trading_date) -> dict | None:
+        """申报量、步长、tick 原样取种子，空字段保持未知。"""
+        rule_board = "FUND" if instrument_type.startswith("ETF") else board
+        if board == "CHINEXT" and trading_date < date(2020, 8, 24):
+            rule_board = "CHINEXT_PRE"
+        rows = [row for row in self.rows
+                if row["table_type"] == "trading_rule" and row["rule_component"] == "QUANTITY"
+                and _active(row, exchange, instrument_type, trading_date)
+                and rule_board in row["board"].split("|")]
+        if not rows:
+            return None
+        row, = rows
+        result = {key: int(row[key]) if row[key] else None for key in
+                  ("buy_min_qty", "buy_step_qty", "sell_min_qty", "sell_step_qty", "max_order_qty")}
+        return {**result, "price_tick": Decimal(row["price_tick"]),
+                "odd_lot_policy": row["odd_lot_policy"], "rule_id": row["record_id"],
+                "source_ref": row["source_ref"]}
+
+
 def load_seed(path: str | Path) -> RuleBook:
     with Path(path).open(encoding="utf-8-sig", newline="") as handle:
         return RuleBook([row for row in csv.DictReader(handle) if row["confidence"] in ("高", "中")])
