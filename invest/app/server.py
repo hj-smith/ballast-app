@@ -21,13 +21,15 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
 from invest.modules.data import get_security, ingest_daily, resolve
+from invest.modules.data.corporate_actions import load_corporate_actions
 from invest.modules.imports import (
     add_manual_rows, batch_detail, confirm, confirm_row_security, diff_against_ledger,
     drop_snapshot_position, edit_row, import_csv, import_screenshots, list_batches,
 )
 from invest.modules.imports.staging import _exchange
 from invest.modules.ledger import (
-    Account, AccountState, CashMovement, init_schema, load_seed, load_state, save_state,
+    Account, AccountState, CashMovement, apply_corporate_actions, init_schema, load_seed, load_state,
+    save_state,
 )
 from invest.modules.portfolio import checkup, render_checkup_html
 from invest.modules.portfolio.report_html import BOARD_LABELS, INSTRUMENT_LABELS
@@ -169,7 +171,14 @@ def _refresh_job(account_id, end):
         status["total"] = len(ids)
         result = ingest_daily(ids, end - timedelta(days=20), end)
         failed = {source: info["errors"] for source, info in result["sources"].items() if info["errors"]}
-        status.update(state="done", rows=result["rows_written"], failed=failed)
+        # 同时把快照日 / 买入日之后已实施的分红、送转记进账本（同一行动只处理一次）。
+        state = _state(account_id)
+        records = apply_corporate_actions(state, load_corporate_actions().to_dict("records"), end)
+        conn = _conn()
+        save_state(conn, state)
+        conn.close()
+        applied = [r for r in records if r["status"] == "APPLIED"]
+        status.update(state="done", rows=result["rows_written"], failed=failed, actions=len(applied))
     except Exception as error:   # 后台线程的错误要显示在页面上，不能只留在控制台
         status.update(state="error", message=f"{type(error).__name__}: {error}")
     status["finished"] = datetime.now(BJ).strftime("%H:%M:%S")

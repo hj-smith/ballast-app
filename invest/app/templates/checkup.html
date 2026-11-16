@@ -16,7 +16,7 @@
     </form>
     <form method="post" action="/checkup/refresh">
       <input type="hidden" name="account" value="{{ account }}"><input type="hidden" name="on" value="{{ on }}">
-      <button {% if refresh and refresh.state == 'running' %}disabled{% endif %}>更新持仓日线</button>
+      <button {% if refresh and refresh.state == 'running' %}disabled{% endif %}>更新日线与分红</button>
     </form>
     <a class="btn" href="{{ url('/checkup/report', account=account, on=on) }}">下载单文件报告</a>
   </div>
@@ -24,7 +24,7 @@
 
 {% if refresh %}
   {% if refresh.state == 'running' %}<div class="note">正在从新浪、腾讯、通达信补近 20 天日线（{{ refresh.started }} 开始，{{ refresh.total or '…' }} 只），页面每 4 秒自动刷新。</div>
-  {% elif refresh.state == 'done' %}<div class="note ok">日线已更新（{{ refresh.finished }}，写入 {{ refresh.rows }} 行）。{% if refresh.failed %}部分来源失败：{% for s, e in refresh.failed.items() %}{{ s }} {{ e|length }} 只；{% endfor %}主源新浪成功即不影响估值。{% endif %}</div>
+  {% elif refresh.state == 'done' %}<div class="note ok">日线已更新（{{ refresh.finished }}，写入 {{ refresh.rows }} 行）{% if refresh.actions %}，新记入分红 / 送转 {{ refresh.actions }} 笔{% endif %}。{% if refresh.failed %}部分来源失败：{% for s, e in refresh.failed.items() %}{{ s }} {{ e|length }} 只；{% endfor %}主源新浪成功即不影响估值。{% endif %}</div>
   {% else %}<div class="note err">更新日线出错（{{ refresh.finished }}）：{{ refresh.message }}</div>{% endif %}
 {% endif %}
 
@@ -99,6 +99,37 @@
 </table>
 </div>
 
+{% set dv = result.dividend %}
+<h2>股息 <span class="hint">税前 · 近 12 个月（{{ dv.window[0] }} 之后至 {{ dv.window[1] }}）</span></h2>
+<div class="kpis">
+  <div class="kpi"><div class="k">按现持股估算年度股息</div><div class="v">{{ dv.totals.annual_dividend|money }}</div>
+    <div class="n">{% if not dv.totals.annual_dividend_complete %}未计入：{{ dv.totals.missing_ttm_codes|join('、') }}{% else %}近 12 个月每股分红 × 现持股{% endif %}</div></div>
+  <div class="kpi"><div class="k">组合股息率</div><div class="v">{{ dv.totals.dividend_yield|pct }}</div>
+    <div class="n">{{ dv.totals.yield_reason or '估算年度股息 ÷ 证券市值' }}</div></div>
+  <div class="kpi"><div class="k">已到账股息</div><div class="v">{{ dv.totals.received_cash|money }}</div>
+    <div class="n">账本里记过的派息{% if dv.totals.receivable %}；另有应收 {{ dv.totals.receivable|money }}{% endif %}</div></div>
+  <div class="kpi"><div class="k">已公布未除权</div><div class="v">{{ dv.totals.pending_count }} 笔</div>
+    <div class="n">见下表最后一列</div></div>
+</div>
+<div class="tablewrap" style="margin-top: 12px">
+<table>
+  <thead><tr><th class="l">名称</th><th>近 12 个月每股</th><th>股息率</th><th>年度估算</th><th>已到账</th><th>应收</th><th class="l">已公布未除权</th></tr></thead>
+  <tbody>
+  {% for d in dv.holdings %}
+  <tr>
+    <td class="l"><span class="name">{{ d.name }}</span><span class="s">{{ d.code }}</span></td>
+    <td class="num">{% if d.ttm_cash_per_share is not none %}{{ '%.4f'|format(d.ttm_cash_per_share) }}{% else %}—<span class="s">{{ d.ttm_reason }}</span>{% endif %}</td>
+    <td class="num">{{ d.dividend_yield|pct }}</td>
+    <td class="num">{{ d.annual_dividend|money }}</td>
+    <td class="num">{{ d.received_cash|money }}</td>
+    <td class="num">{{ d.receivable|money }}</td>
+    <td class="l wrap">{% for p in d.pending %}{{ p.plan_status }} 每股 {{ p.cash_per_share }} 元{% if p.ex_date %}，除息 {{ p.ex_date }}{% endif %}{% if not loop.last %}；{% endif %}{% else %}—{% endfor %}</td>
+  </tr>
+  {% endfor %}
+  </tbody>
+</table>
+</div>
+
 <div class="grid3" style="margin-top: 22px">
   <div class="panel">
     <h3>集中度</h3>
@@ -135,6 +166,6 @@
   </div>
 </div>
 
-<p class="muted" style="margin-top: 22px">口径：权重 = 该证券市值 ÷ 全部证券市值。有一只没有可用价格时，总市值、权重和集中度都不给数，只给已估值部分。成本或可卖数量待确认的，到"导入记录"里打开那次导入补上。分红：{{ result.dividend }}。</p>
+<p class="muted" style="margin-top: 22px">口径：权重 = 该证券市值 ÷ 全部证券市值。有一只没有可用价格时，总市值、权重和集中度都不给数，只给已估值部分。成本或可卖数量待确认的，到"导入记录"里打开那次导入补上。股息为税前口径（红利税按持有期另算，第 2 期）。</p>
 {% endif %}
 {% endblock %}
