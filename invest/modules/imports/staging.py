@@ -396,6 +396,13 @@ def list_batches(account_id, limit=30):
     return result
 
 
+def _is_number(text):
+    try:
+        return Decimal(text).is_finite()
+    except InvalidOperation:
+        return False
+
+
 def edit_row(batch_id, row_id, updates: dict):
     """核对页改字段：提交的字段一律记为用户确认（留空记为未提供）；填了代码就按代码重新匹配证券。
     用户看过并提交后，只有证券、数量（成交单另加方向、价格、日期、时刻）必须明确，其余留空不挡入账。"""
@@ -409,6 +416,8 @@ def edit_row(batch_id, row_id, updates: dict):
         text = text.strip().replace(",", "")
         if not text:
             value = None
+        elif field in NUMBER_FIELDS and not _is_number(text):
+            raise ValueError(f"{field} 填的「{text}」不是数字")
         elif field in ("qty", "sellable_qty"):
             value = int(Decimal(text))
         elif field in NUMBER_FIELDS:
@@ -424,6 +433,8 @@ def edit_row(batch_id, row_id, updates: dict):
         states[field] = {**states.get(field, {}), "status": "MISSING" if value is None else "CONFIRMED",
                          "reason": "用户核对后留空" if value is None else "用户核对并确认", "value": value}
     code = updates.get("code", "").strip()
+    if code and _exchange(code) is None:
+        raise ValueError(f"代码「{code}」不是 6 位 A 股代码")
     if code:
         day = date.fromisoformat(values.get("trading_date") or values.get("statement_as_of") or
                                 datetime.fromisoformat(batch["received_at"]).astimezone(BJ).date().isoformat())

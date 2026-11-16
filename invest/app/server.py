@@ -338,8 +338,11 @@ async def batch_edit(request: Request, batch_id: str):
     updates = {key[2:]: str(value) for key, value in form.items() if key.startswith("f_")}
     try:
         edit_row(batch_id, form["row_id"], updates)
-    except LookupError as error:   # 代码在主数据里查不到
-        return _back(f"/batch/{batch_id}", account=form["account"], error=str(error))
+    except (LookupError, ValueError, ArithmeticError) as error:   # 代码查不到、数字写错：原因带回页面
+        message = str(error)
+        for key, label in FIELD_LABELS.items():
+            message = message.replace(f"{key} 填的", f"{label}填的")
+        return _back(f"/batch/{batch_id}", account=form["account"], error=f"这一行没改成：{message}")
     return _back(f"/batch/{batch_id}", account=form["account"])
 
 
