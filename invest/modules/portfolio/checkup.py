@@ -18,7 +18,7 @@ from decimal import Decimal, ROUND_HALF_UP
 from invest.modules.data import get_security, ingest_daily, load_daily
 from invest.modules.ledger import load_seed, load_state, sellable_qty, total_qty
 from invest.platform.calendar import trading_days_between
-from invest.platform.runtime.paths import BUSINESS_DB, SEED_ROOT
+from invest.platform.runtime.paths import ACCOUNTS_DB, SEED_ROOT
 
 ZERO = Decimal("0")
 STALE_TRADING_DAYS = 10
@@ -55,7 +55,7 @@ def _q(value: Decimal, places: int) -> Decimal:
 
 def _load_state(account_id):
     rules = load_seed(SEED_ROOT / "A股交易规则种子.csv")
-    conn = sqlite3.connect(BUSINESS_DB)
+    conn = sqlite3.connect(ACCOUNTS_DB)
     state = load_state(conn, account_id, rules)
     conn.close()
     return state

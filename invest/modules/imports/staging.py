@@ -12,7 +12,7 @@ from invest.modules.ledger import (
     FeeItem, Fill, Lot, apply_fill, load_seed, load_state, save_state, total_qty,
 )
 from invest.platform import calendar
-from invest.platform.runtime.paths import BUSINESS_DB, SEED_ROOT
+from invest.platform.runtime.paths import ACCOUNTS_DB, SEED_ROOT
 from .formats import FORMATS
 
 BJ = timezone(timedelta(hours=8))
@@ -31,8 +31,8 @@ SCHEMA = (
 
 
 def _connect():
-    BUSINESS_DB.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(BUSINESS_DB)
+    ACCOUNTS_DB.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(ACCOUNTS_DB)
     conn.row_factory = sqlite3.Row
     with conn:
         for sql in SCHEMA:
@@ -288,9 +288,9 @@ def confirm(batch_id, row_ids=None):
                 # 没给可用数量、或可用大于总数（多半是识别错）时可卖日期留空，体检显示待确认。
                 # 快照日缺省取导入当天（北京时间）。
                 cost = values["cost_price"]
-                as_of = date.fromisoformat(values["statement_as_of"] or datetime.fromisoformat(
+                as_of = date.fromisoformat(values.get("statement_as_of") or datetime.fromisoformat(
                     batch["received_at"]).astimezone(BJ).date().isoformat())
-                sellable = values["sellable_qty"]
+                sellable = values.get("sellable_qty")
                 pieces = ([(ref, values["qty"], None)] if sellable is None or sellable > values["qty"] else
                           [(ref, sellable, as_of),
                            (ref + ":次日可卖", values["qty"] - sellable,
@@ -365,3 +365,84 @@ def diff_against_ledger(account_id, batch_id) -> pd.DataFrame:
                        else broker_qty - ledger_qty, "broker_sellable_qty": values["sellable_qty"]})
     conn.close()
     return pd.DataFrame(result, columns=["security_id", "code", "broker_qty", "ledger_qty", "difference", "broker_sellable_qty"], dtype=object)
+
+
+NUMBER_FIELDS = ("qty", "sellable_qty", "cost_price", "price", "market_value", "unrealized_pnl",
+                 "fee_total", *FEE_FIELDS)
+
+
+def batch_detail(batch_id):
+    """核对页用：批次信息（不含原始字节）与全部行。"""
+    conn = _connect()
+    batch = dict(conn.execute("SELECT * FROM imports_batch WHERE batch_id=?", (batch_id,)).fetchone())
+    batch.pop("raw_content")
+    rows = _rows(conn, batch_id)
+    conn.close()
+    return batch, rows
+
+
+def list_batches(account_id, limit=30):
+    """最近的导入批次和各状态行数，新的在前。"""
+    conn = _connect()
+    result = []
+    for item in conn.execute("SELECT batch_id, raw_name, source_kind, statement_kind, received_at, status "
+                             "FROM imports_batch WHERE account_id=? ORDER BY received_at DESC LIMIT ?",
+                             (account_id, limit)):
+        batch = dict(item)
+        batch["counts"] = dict(conn.execute("SELECT row_status, count(*) FROM imports_row WHERE batch_id=? "
+                                            "GROUP BY row_status", (batch["batch_id"],)).fetchall())
+        result.append(batch)
+    conn.close()
+    return result
+
+
+def edit_row(batch_id, row_id, updates: dict):
+    """核对页改字段：提交的字段一律记为用户确认（留空记为未提供）；填了代码就按代码重新匹配证券。
+    用户看过并提交后，只有证券、数量（成交单另加方向、价格、日期、时刻）必须明确，其余留空不挡入账。"""
+    conn = _connect()
+    batch = dict(conn.execute("SELECT * FROM imports_batch WHERE batch_id=?", (batch_id,)).fetchone())
+    row = next(row for row in _rows(conn, batch_id) if row["row_id"] == row_id)
+    values, states = row["normalized_fields"], row["field_states"]
+    for field, text in updates.items():
+        if field == "code":
+            continue
+        text = text.strip().replace(",", "")
+        if not text:
+            value = None
+        elif field in ("qty", "sellable_qty"):
+            value = int(Decimal(text))
+        elif field in NUMBER_FIELDS:
+            value = str(Decimal(text))
+        elif field in ("trading_date", "statement_as_of"):
+            value = date.fromisoformat(text).isoformat()
+        elif field == "executed_at":
+            day = updates.get("trading_date") or values.get("trading_date")
+            value = datetime.fromisoformat(f"{day} {text}").replace(tzinfo=BJ).astimezone(timezone.utc).isoformat()
+        else:
+            value = text
+        values[field] = value
+        states[field] = {**states.get(field, {}), "status": "MISSING" if value is None else "CONFIRMED",
+                         "reason": "用户核对后留空" if value is None else "用户核对并确认", "value": value}
+    code = updates.get("code", "").strip()
+    if code:
+        day = date.fromisoformat(values.get("trading_date") or values.get("statement_as_of") or
+                                datetime.fromisoformat(batch["received_at"]).astimezone(BJ).date().isoformat())
+        security_id = resolve(_exchange(code), code, day)
+        security = get_security(security_id, day)
+        if values.get("name"):
+            remember_alias(values["name"], security_id, day)
+        for field, value in (("security_id", security_id), ("code", security["code"]),
+                             ("exchange", security["exchange"])):
+            values[field] = value
+            states[field] = {"status": "CONFIRMED", "reason": "用户填写代码并确认", "value": value}
+    required = ["security_id", "qty"]
+    if batch["statement_kind"] == "FILLS":
+        required += ["side", "price", "trading_date", "executed_at"]
+    ready = (all(states.get(field, {}).get("status") == "CONFIRMED" for field in required)
+             and not any(state["status"] == "PENDING" for state in states.values()))
+    status = "CONFIRMED" if ready else "PENDING"
+    with conn:
+        conn.execute("UPDATE imports_row SET normalized_fields=?, field_states=?, row_status=?, reason=NULL "
+                     "WHERE batch_id=? AND row_id=?", (_json(values), _json(states), status, batch_id, row_id))
+    conn.close()
+    return status

@@ -12,7 +12,7 @@ from PIL import Image, ImageDraw, ImageFont
 from invest.modules.data import lookup_by_name, resolve
 from invest.modules.imports import confirm, import_screenshots, list_pending
 from invest.modules.ledger import Account, AccountState, init_schema, load_state, save_state
-from invest.platform.runtime.paths import BUSINESS_DB, SYSTEM_ROOT
+from invest.platform.runtime.paths import ACCOUNTS_DB, SYSTEM_ROOT
 
 DATA = SYSTEM_ROOT / "examples_data"
 DAY = date(2026, 11, 16)
@@ -52,7 +52,7 @@ def picture(filename, wrong_price=False, short_name=False):
 def account(label):
     state = AccountState(Account(f"INV-009-虚构-{label}-{uuid4().hex[:12]}", "REAL",
                                  opening_cash=Decimal("100000"), opening_as_of=DAY))
-    with sqlite3.connect(BUSINESS_DB) as conn:
+    with sqlite3.connect(ACCOUNTS_DB) as conn:
         init_schema(conn)
         save_state(conn, state)
     conn.close()
@@ -60,7 +60,7 @@ def account(label):
 
 
 def restored(state):
-    with sqlite3.connect(BUSINESS_DB) as conn:
+    with sqlite3.connect(ACCOUNTS_DB) as conn:
         loaded = load_state(conn, state.account.account_id, state.rules)
     conn.close()
     return loaded
@@ -81,7 +81,7 @@ def main():
     check("两只算术一致", all(all(row["raw_fields"]["arithmetic_checks"].values()) for row in rows[:2]), True)
     check("未知证券保留", rows[2]["raw_fields"]["name"], "测试科技")
     check("原图 SHA256", rows[0]["raw_fields"]["image_sha256"], hashlib.sha256(good.read_bytes()).hexdigest())
-    with sqlite3.connect(BUSINESS_DB) as conn:
+    with sqlite3.connect(ACCOUNTS_DB) as conn:
         source, raw = conn.execute("SELECT source_kind, raw_content FROM imports_batch WHERE batch_id=?", (batch,)).fetchone()
     conn.close()
     check("材料来源与 OCR 原文", (source, json.loads(raw)[0]["ocr_text"] == rows[0]["raw_fields"]["ocr_text"]), ("IMAGE", True))
@@ -99,7 +99,7 @@ def main():
 
     print("例 3：同图重复导入")
     repeated = import_screenshots([str(good)], state.account.account_id)
-    with sqlite3.connect(BUSINESS_DB) as conn:
+    with sqlite3.connect(ACCOUNTS_DB) as conn:
         status = conn.execute("SELECT status FROM imports_batch WHERE batch_id=?", (repeated,)).fetchone()[0]
     conn.close()
     check("重复文件状态", status, "DUPLICATE_FILE")
@@ -111,7 +111,8 @@ def main():
     check("入账两行、待确认一行", (len(result["applied"]), len(result["pending"])), (2, 1))
     loaded = restored(state)
     check("证券 / 来源 / 数量 / 成本", [(lot.security_id, lot.origin, lot.qty_remaining, lot.cost_basis) for lot in loaded.lots],
-          [(stock, "OPENING", 1000, Decimal("40000.000")), (etf, "OPENING", 5000, Decimal("9500.000"))])
+          [(stock, "OPENING", 800, Decimal("32000.000")), (stock, "OPENING", 200, Decimal("8000.000")),
+           (etf, "OPENING", 5000, Decimal("9500.000"))])  # 期初按截图"可用"拆成今日可卖 / 次日可卖（掌门 11-17）
     check("再次确认不加仓", confirm(batch)["applied"], [])
     check("重复文件确认后账本不变", (confirm(repeated)["status"], restored(state) == loaded), ("重复文件", True))
 

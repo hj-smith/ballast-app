@@ -9,7 +9,7 @@ from invest.modules.imports import (
     add_manual_rows, confirm, diff_against_ledger, drop_snapshot_position, import_csv, list_pending,
 )
 from invest.modules.ledger import Account, AccountState, init_schema, load_state, save_state, sellable_qty, total_qty
-from invest.platform.runtime.paths import BUSINESS_DB, SYSTEM_ROOT
+from invest.platform.runtime.paths import ACCOUNTS_DB, SYSTEM_ROOT
 
 DAY = date(2026, 11, 16)
 DATA = SYSTEM_ROOT / "examples_data"
@@ -24,8 +24,8 @@ def check(label, actual, expected):
 def account(label):
     state = AccountState(Account(f"INV-007-虚构-{RUN}-{label}", "REAL",
                                  opening_cash=Decimal("100000"), opening_as_of=DAY))
-    BUSINESS_DB.parent.mkdir(parents=True, exist_ok=True)
-    with sqlite3.connect(BUSINESS_DB) as conn:
+    ACCOUNTS_DB.parent.mkdir(parents=True, exist_ok=True)
+    with sqlite3.connect(ACCOUNTS_DB) as conn:
         init_schema(conn)
         save_state(conn, state)
     conn.close()
@@ -33,14 +33,14 @@ def account(label):
 
 
 def restored(state):
-    with sqlite3.connect(BUSINESS_DB) as conn:
+    with sqlite3.connect(ACCOUNTS_DB) as conn:
         result = load_state(conn, state.account.account_id, state.rules)
     conn.close()
     return result
 
 
 def batch_status(batch):
-    with sqlite3.connect(BUSINESS_DB) as conn:
+    with sqlite3.connect(ACCOUNTS_DB) as conn:
         result = conn.execute("SELECT status FROM imports_batch WHERE batch_id=?", (batch,)).fetchone()[0]
     conn.close()
     return result
@@ -83,7 +83,7 @@ def main():
     trades = account("成交")
     trade_id = trades.account.account_id
     batch = import_csv(DATA / "inv007_huatai_fills.csv", trade_id, "FILLS")
-    with sqlite3.connect(BUSINESS_DB) as conn:
+    with sqlite3.connect(ACCOUNTS_DB) as conn:
         detected = conn.execute("SELECT format_id FROM imports_batch WHERE batch_id=?", (batch,)).fetchone()[0]
     conn.close()
     check("自动识别华泰", detected, "huatai")

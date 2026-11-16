@@ -6,7 +6,7 @@ from decimal import Decimal
 from invest.modules.data import get_security, resolve
 from invest.modules.ledger import Account, AccountState, Lot, init_schema, save_state
 from invest.modules.portfolio import checkup, refresh_prices, render_checkup_html
-from invest.platform.runtime.paths import BUSINESS_DB, PROJECT_ROOT
+from invest.platform.runtime.paths import ACCOUNTS_DB, PROJECT_ROOT
 
 DAY = date(2026, 11, 16)
 REPORT_ROOT = PROJECT_ROOT / "报告" / "持仓体检"
@@ -27,8 +27,8 @@ def build(account_id, rows, cash="10000"):
         state.lots.append(Lot(f"OPENING:{seq}", resolve("SSE", code, DAY), "OPENING", None, None,
                               qty, None if cost is None else D(cost),
                               "CONFIRMED" if cost is not None else "PENDING"))
-    BUSINESS_DB.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(BUSINESS_DB)
+    ACCOUNTS_DB.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(ACCOUNTS_DB)
     init_schema(conn)
     save_state(conn, state)
     conn.close()

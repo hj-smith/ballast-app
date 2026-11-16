@@ -11,15 +11,15 @@ from invest.modules.ledger import (
     apply_bonus_shares, apply_cash_dividend, apply_fill, compute_fees,
     init_schema, load_state, save_state, sellable_qty, total_qty,
 )
-from invest.platform.runtime.paths import BUSINESS_DB
+from invest.platform.runtime.paths import ACCOUNTS_DB
 
 
 def roundtrip(state):
-    with sqlite3.connect(BUSINESS_DB) as conn:
+    with sqlite3.connect(ACCOUNTS_DB) as conn:
         init_schema(conn)
         save_state(conn, state)
     conn.close()
-    with sqlite3.connect(BUSINESS_DB) as conn:
+    with sqlite3.connect(ACCOUNTS_DB) as conn:
         restored = load_state(conn, state.account.account_id, RULES)
     conn.close()
     for field in fields(state):
@@ -29,7 +29,7 @@ def roundtrip(state):
 
 
 def main():
-    BUSINESS_DB.parent.mkdir(parents=True, exist_ok=True)
+    ACCOUNTS_DB.parent.mkdir(parents=True, exist_ok=True)
     print("例 1：买卖完成后保存、关闭、重开")
     state = account()
     state.account.account_id = "INV-006-例1"
@@ -51,7 +51,7 @@ def main():
                               sellable_qty(restored, STOCK, NEXT)), (70, 270))
 
     print("例 3：同一份成交状态重复保存，不增加行")
-    with sqlite3.connect(BUSINESS_DB) as conn:
+    with sqlite3.connect(ACCOUNTS_DB) as conn:
         init_schema(conn)
         save_state(conn, state)
         save_state(conn, state)
@@ -108,7 +108,7 @@ def main():
     restored = roundtrip(restored)
     empty = account()
     empty.account.account_id = restored.account.account_id
-    with sqlite3.connect(BUSINESS_DB) as conn:
+    with sqlite3.connect(ACCOUNTS_DB) as conn:
         save_state(conn, empty)
         check("同账户以本次状态为准", load_state(conn, empty.account.account_id, RULES) == empty, True)
     conn.close()

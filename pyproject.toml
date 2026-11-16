@@ -15,6 +15,7 @@ dependencies = [
     "pyarrow>=26.0.1",
     "python-multipart>=0.0.34",
     "rapidocr-onnxruntime>=1.4.4",
+    "requests>=2.34.2",
     "tzdata>=2026.6",
     "uvicorn>=0.54.0",
 ]
