@@ -8,7 +8,9 @@ dependencies = [
     "duckdb>=2.0.0",
     "mootdx>=0.11.7",
     "pandas>=3.1.1",
+    "pillow>=13.0.0",
     "pyarrow>=26.0.1",
+    "rapidocr-onnxruntime>=1.4.4",
     "tzdata>=2026.6",
 ]
 
