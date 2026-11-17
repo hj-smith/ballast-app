@@ -21,11 +21,13 @@
 {% if g.rows %}
 <div class="tablewrap">
 <table>
-  <thead><tr><th class="l">名称</th><th>收盘</th><th>当日涨跌</th><th>成交额</th><th class="l">命中条件</th><th class="l"></th></tr></thead>
+  <thead><tr><th class="l">名称</th><th class="l">模型评级</th><th>收盘</th><th>当日涨跌</th><th>成交额</th><th class="l">命中条件</th><th class="l"></th></tr></thead>
   <tbody>
   {% for r in g.rows[:50] %}
   <tr>
     <td class="l"><span class="name">{{ r.name }}</span><span class="s">{{ r.code }}</span></td>
+    <td class="l wrap">{% if r.review %}{% set o = r.review.output %}<span class="verdict {{ RATING_KIND.get(o.rating, 'none') }}">{{ o.rating }}</span><span class="s">信心 {{ o.confidence }}{% if o.holding_days %} · 观察 {{ o.holding_days }} 天{% endif %}</span>
+      <details><summary class="s">理由与风险</summary><div class="cand-hits">{% for x in o.reasons %}{{ x }}<br>{% endfor %}<b>风险：</b>{{ o.risk }}<br><b>止损：</b>{{ o.stop }}</div></details>{% else %}<span class="s">未评</span>{% endif %}</td>
     <td class="num">{{ r.close|price }}</td>
     <td class="num {{ r.chg|signed }}">{{ r.chg|pct }}</td>
     <td class="num">{{ (r.amount / 100000000)|round(2) if r.amount else '—' }} 亿</td>
@@ -39,5 +41,5 @@
 {% if g.rows|length > 50 %}<p class="muted">只列成交额前 50 只，共 {{ g.rows|length }} 只。</p>{% endif %}
 {% else %}<p class="muted">这一天没有命中。</p>{% endif %}
 {% endfor %}
-<p class="muted">候选是规则在当天收盘后的命中，不是买入建议；模型评级（值得买 / 观望 / 剔除）接入后显示在这一页。规则过去一年的胜率与收益分布见"规则回测"（明天回补后上线）。</p>
+<p class="muted">候选是规则在当天收盘后的命中；模型评级（值得买 / 观望 / 剔除）由大模型根据命中条件、行情位置、估值和这条规则过去一年的胜率给出，每条规则评成交额前若干只。规则过去一年的胜率与收益分布见"规则回测"（明天回补后上线）。</p>
 {% endblock %}

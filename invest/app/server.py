@@ -38,6 +38,7 @@ from invest.modules.portfolio.report_html import BOARD_LABELS, INSTRUMENT_LABELS
 from invest.modules.valuation import load_latest_valuation, valuation_summary, value_many
 from invest.modules.research.daily_view import daily_view
 from invest.modules.research.store import load_daily_views
+from invest.modules.research.candidate_review import load_candidate_reviews
 from invest.platform.runtime.paths import ACCOUNTS_DB, BUSINESS_DB, DATA_ROOT, PROJECT_ROOT, SEED_ROOT, STD_ROOT
 from invest.modules.data.rates import treasury_yield
 from invest.modules.data.erp import equity_risk_premium
@@ -240,6 +241,7 @@ def _scan_candidates(day=None):
     conn = sqlite3.connect(BUSINESS_DB)
     day = day or conn.execute("SELECT MAX(trading_date) FROM scan_run WHERE status='成功'").fetchone()[0]
     runs = _scan_runs(conn, day)
+    reviews = {r["candidate_id"]: r for r in load_candidate_reviews(str(day))}
     names = universe(date.fromisoformat(str(day)), ("STOCK",)).set_index("security_id")[["code", "name"]].to_dict("index")
     groups = []
     for rule, run_id in sorted(runs.items(), key=lambda kv: list(RULE_LABELS).index(kv[0]) if kv[0] in RULE_LABELS else 99):
@@ -250,8 +252,11 @@ def _scan_candidates(day=None):
             rows.append({"security_id": sid, **names.get(sid, {"code": sid, "name": sid}),
                          "close": f["close"]["value"], "chg": f.get("chg1", {}).get("value"),
                          "amount": f.get("amount", {}).get("value"),
-                         "hits": [f"{h['condition']} {h['actual']}" for h in json.loads(hit)]})
-        rows.sort(key=lambda r: r["amount"] or 0, reverse=True)
+                         "hits": [f"{h['condition']} {h['actual']}" for h in json.loads(hit)],
+                         "review": reviews.get(f"{run_id}-{sid}-{rule}")})
+        # 有模型评级的排前面（值得买 → 观望 → 剔除），其余按成交额
+        order = {"值得买": 0, "观望": 1, "剔除": 2}
+        rows.sort(key=lambda r: (order.get(r["review"]["output"].get("rating"), 3) if r["review"] else 4, -(r["amount"] or 0)))
         groups.append({"rule": rule, "label": RULE_LABELS.get(rule, rule), "run_id": run_id, "rows": rows})
     conn.close()
     return day, groups
@@ -272,7 +277,8 @@ def home(request: Request, account: str | None = None):
 @app.get("/candidates", response_class=HTMLResponse)
 def candidates_page(request: Request, account: str = "", day: str = ""):
     day, groups = _scan_candidates(day or None)
-    return _page(request, "candidates.html", account or None, day=day, groups=groups)
+    return _page(request, "candidates.html", account or None, day=day, groups=groups,
+                 RATING_KIND={"值得买": "cheap", "观望": "fair", "剔除": "dear"})
 
 
 @app.get("/research", response_class=HTMLResponse)
