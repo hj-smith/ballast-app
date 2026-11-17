@@ -319,6 +319,77 @@ def _data_status():
             "fin_count": fin.security_id.nunique(), "actions_count": actions.security_id.nunique()}
 
 
+BACKTEST_JSON = DATA_ROOT / "报告缓存" / "规则回测.json"
+SCENARIO_LABELS = {"OPEN_SCENARIO": "开盘成交", "DAY_SCENARIO": "全日均价"}
+EXIT_LABELS = {"HORIZON": "到期退出", "TURTLE_LOW10": "10 日低点退出"}
+STRATEGY_COLOR, BENCH_COLOR = "#b55432", "#2b6cb0"   # 作图规范校验通过（底色 #fffdf8）
+
+
+def _hist_svg(hist):
+    """完成交易收益分布：每 2% 一档的柱子，悬停看区间与笔数；0 处一条竖线。"""
+    w, h, pad = 420, 130, 22
+    n, top = len(hist), max(b["count"] for b in hist) or 1
+    bw = (w - 2 * pad) / n
+    parts = [f'<svg viewBox="0 0 {w} {h + 20}" class="chart" role="img" aria-label="完成交易收益分布">']
+    for i, b in enumerate(hist):
+        bh = (h - 10) * b["count"] / top
+        lo = "−∞" if b["lower"] is None else f'{b["lower"] * 100:.0f}%'
+        hi = "+∞" if b["upper"] is None else f'{b["upper"] * 100:.0f}%'
+        x = pad + i * bw
+        parts.append(f'<rect x="{x + 1:.1f}" y="{h - bh:.1f}" width="{max(bw - 2, 1):.1f}" height="{bh:.1f}" rx="2" '
+                     f'fill="{STRATEGY_COLOR}"><title>{lo} 至 {hi}：{b["count"]} 笔</title></rect>')
+        if b["lower"] == 0:
+            parts.append(f'<line x1="{x:.1f}" x2="{x:.1f}" y1="4" y2="{h}" stroke="var(--ink-3)" stroke-dasharray="3 3"/>')
+    parts.append(f'<line x1="{pad}" x2="{w - pad}" y1="{h}" y2="{h}" stroke="var(--line)"/>')
+    for frac, label in ((0, "≤ −30%"), (0.5, "0"), (1, "≥ +30%")):
+        parts.append(f'<text x="{pad + frac * (w - 2 * pad):.0f}" y="{h + 15}" font-size="11" text-anchor="middle" fill="var(--ink-3)">{label}</text>')
+    parts.append("</svg>")
+    return "".join(parts)
+
+
+def _nav_svg(series):
+    """账户净值（陶土色）与沪深 300（蓝）都从 1 起；悬停每一天看两者。"""
+    w, h, pad_l, pad_r, pad_t = 640, 200, 44, 70, 10
+    pts = [p for p in series if p["normalized_nav"] is not None]
+    values = [p["normalized_nav"] for p in pts] + [p["benchmark_normalized"] for p in pts if p["benchmark_normalized"] is not None]
+    lo, hi = min(values + [1.0]), max(values + [1.0])
+    span = (hi - lo) or 1
+    xs = lambda i: pad_l + i * (w - pad_l - pad_r) / max(len(pts) - 1, 1)
+    ys = lambda v: pad_t + (hi - v) / span * (h - pad_t - 20)
+    line = lambda key: " ".join(f"{xs(i):.1f},{ys(p[key]):.1f}" for i, p in enumerate(pts) if p[key] is not None)
+    parts = [f'<svg viewBox="0 0 {w} {h}" class="chart" role="img" aria-label="账户净值与沪深 300">',
+             f'<line x1="{pad_l}" x2="{w - pad_r}" y1="{ys(1):.1f}" y2="{ys(1):.1f}" stroke="var(--line)" stroke-dasharray="3 3"/>']
+    for v in (lo, 1.0, hi):
+        parts.append(f'<text x="{pad_l - 6}" y="{ys(v) + 4:.1f}" font-size="11" text-anchor="end" fill="var(--ink-3)">{v:.2f}</text>')
+    parts.append(f'<polyline points="{line("benchmark_normalized")}" fill="none" stroke="{BENCH_COLOR}" stroke-width="2"/>')
+    parts.append(f'<polyline points="{line("normalized_nav")}" fill="none" stroke="{STRATEGY_COLOR}" stroke-width="2"/>')
+    last = pts[-1]
+    parts.append(f'<text x="{w - pad_r + 6}" y="{ys(last["normalized_nav"]) + 4:.1f}" font-size="11" fill="var(--ink-2)">账户 {last["normalized_nav"]:.2f}</text>')
+    if last["benchmark_normalized"] is not None:
+        parts.append(f'<text x="{w - pad_r + 6}" y="{ys(last["benchmark_normalized"]) + 4:.1f}" font-size="11" fill="var(--ink-2)">沪深 300 {last["benchmark_normalized"]:.2f}</text>')
+    step = (w - pad_l - pad_r) / max(len(pts) - 1, 1)
+    for i, p in enumerate(pts):   # 悬停目标：每天一条透明竖带
+        bench = "—" if p["benchmark_normalized"] is None else f'{p["benchmark_normalized"]:.3f}'
+        parts.append(f'<rect class="hit" x="{xs(i) - step / 2:.1f}" y="{pad_t}" width="{step:.1f}" height="{h - pad_t - 20}">'
+                     f'<title>{p["date"]}　账户 {p["normalized_nav"]:.3f}　沪深 300 {bench}</title></rect>')
+    parts.append(f'<text x="{pad_l}" y="{h - 4}" font-size="11" fill="var(--ink-3)">{pts[0]["date"]}</text>')
+    parts.append(f'<text x="{w - pad_r}" y="{h - 4}" font-size="11" text-anchor="end" fill="var(--ink-3)">{pts[-1]["date"]}</text>')
+    parts.append("</svg>")
+    return "".join(parts)
+
+
+@app.get("/backtest", response_class=HTMLResponse)
+def backtest_page(request: Request, account: str = ""):
+    data = json.loads(BACKTEST_JSON.read_text(encoding="utf-8"))
+    for rule in data["rules"]:
+        for g in rule["candidate_research"]:
+            g["hist_svg"] = _hist_svg(g["closed_r_histogram"])
+        for a in rule["account_backtest"]:
+            a["nav_svg"] = _nav_svg(a["nav_series"])
+    return _page(request, "backtest.html", account or None, data=data, SCENARIO_LABELS=SCENARIO_LABELS,
+                 EXIT_LABELS=EXIT_LABELS, STRATEGY_COLOR=STRATEGY_COLOR, BENCH_COLOR=BENCH_COLOR)
+
+
 @app.get("/data", response_class=HTMLResponse)
 def data_page(request: Request, account: str = ""):
     return _page(request, "data.html", account or None, status=_data_status())

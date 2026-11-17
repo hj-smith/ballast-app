@@ -1,0 +1,79 @@
+{% extends "base.html" %}
+{% block title %}规则回测{% endblock %}
+{% block main %}
+{% set m = data.meta %}
+<div class="head">
+  <div>
+    <h1>规则回测</h1>
+    <div class="sub">{{ m.start_day }} — {{ m.end_day }} · {{ m.execution_assumptions }} · 基准 {{ m.benchmark_name }}</div>
+  </div>
+</div>
+<div class="note">两种看法：<b>候选研究</b>＝每个信号独立用 10 万元按规则买卖，看这条规则本身的胜率和收益分布；<b>账户回测</b>＝一个 100 万的账户、最多同时持 5 只、按天记净值，看真按这条规则操作一年的结果。今晚分红送转回补后重算（现在多数股票的复权因子还不全，跨除息日的收益会偏）。</div>
+<div class="legend" style="margin: 12px 0">{% for r in data.rules %}<span><a href="#{{ r.rule_id }}">{{ r.name }}</a></span>{% endfor %}</div>
+
+{% for r in data.rules %}
+<h2 id="{{ r.rule_id }}">{{ r.name }}</h2>
+
+<h3>候选研究 <span class="hint">每个信号独立 10 万元</span></h3>
+<div class="tablewrap">
+<table>
+  <thead><tr><th class="l">执行 · 退出</th><th>信号</th><th>已入场</th><th>完成</th><th>6 次卖不出</th><th>观察期未结束</th><th>完成交易平均</th><th>中位</th><th>胜率</th><th>全部已入场平均</th><th>沪深 300 同期</th></tr></thead>
+  <tbody>
+  {% for g in r.candidate_research %}
+  <tr>
+    <td class="l">{{ SCENARIO_LABELS.get(g.scenario, g.scenario) }} · {{ EXIT_LABELS.get(g.exit_mode, g.exit_mode) }}{% if g.exit_mode == 'HORIZON' %} {{ g.horizon }} 天{% endif %}</td>
+    <td class="num">{{ g.signals }}</td><td class="num">{{ g.entered }}</td><td class="num">{{ g.closed }}</td>
+    <td class="num">{{ g.open_at_end }}</td><td class="num">{{ g.waiting_exit }}</td>
+    <td class="num {{ g.closed_r.mean|signed }}">{{ g.closed_r.mean|pct }}</td>
+    <td class="num {{ g.closed_r.median|signed }}">{{ g.closed_r.median|pct }}</td>
+    <td class="num">{{ g.closed_r.win_rate|pct }}</td>
+    <td class="num {{ g.all_entered_r.mean|signed }}">{{ g.all_entered_r.mean|pct }}</td>
+    <td class="num {{ g.benchmark_actual.mean|signed }}">{{ g.benchmark_actual.mean|pct }}</td>
+  </tr>
+  {% endfor %}
+  </tbody>
+</table>
+</div>
+{% set first = r.candidate_research[0] %}
+<div class="grid2" style="margin-top: 10px">
+  {% for g in r.candidate_research[:2] %}
+  <div class="panel">
+    <h3>完成交易的收益分布 <span class="hint">{{ SCENARIO_LABELS.get(g.scenario, g.scenario) }} · {{ EXIT_LABELS.get(g.exit_mode, g.exit_mode) }} · {{ g.closed }} 笔 · 悬停看每档笔数</span></h3>
+    {{ g.hist_svg|safe }}
+  </div>
+  {% endfor %}
+</div>
+
+<h3 style="margin-top: 18px">账户回测 <span class="hint">100 万、最多 5 只、费用后净值</span></h3>
+<div class="tablewrap">
+<table>
+  <thead><tr><th class="l">执行 · 退出</th><th>总收益</th><th>年化</th><th>最大回撤</th><th>年化波动</th><th>换手</th><th>费用</th><th>成交笔数</th><th>胜率</th><th>平均持有</th><th>仓位占用</th><th>沪深 300</th></tr></thead>
+  <tbody>
+  {% for a in r.account_backtest %}
+  <tr>
+    <td class="l">{{ SCENARIO_LABELS.get(a.scenario, a.scenario) }} · {{ EXIT_LABELS.get(a.exit_mode, a.exit_mode) }}</td>
+    <td class="num {{ a.total_return|signed }}">{{ a.total_return|pct }}</td>
+    <td class="num {{ a.annualized|signed }}">{{ a.annualized|pct }}</td>
+    <td class="num">{{ a.max_drawdown|pct }}<span class="s">{{ a.drawdown_interval|join(' — ') if a.drawdown_interval }}</span></td>
+    <td class="num">{{ a.volatility|pct }}</td>
+    <td class="num">{{ '%.1f'|format(a.turnover) }} 倍</td>
+    <td class="num">{{ a.fees|money }}</td>
+    <td class="num">{{ a.fill_count }}</td>
+    <td class="num">{{ a.win_rate|pct }}</td>
+    <td class="num">{{ '%.1f'|format(a.average_holding_days) }} 天</td>
+    <td class="num">{{ a.average_position_occupancy|pct }}</td>
+    <td class="num {{ a.benchmark|signed }}">{{ a.benchmark|pct }}</td>
+  </tr>
+  {% endfor %}
+  </tbody>
+</table>
+</div>
+{% for a in r.account_backtest %}
+<details {% if loop.first %}open{% endif %} style="margin-top: 8px">
+  <summary>净值曲线 · {{ SCENARIO_LABELS.get(a.scenario, a.scenario) }} · {{ EXIT_LABELS.get(a.exit_mode, a.exit_mode) }}　<span class="s"><i class="sw" style="background: {{ STRATEGY_COLOR }}"></i>账户　<i class="sw" style="background: {{ BENCH_COLOR }}"></i>沪深 300（都从 1 起）</span></summary>
+  <div class="panel">{{ a.nav_svg|safe }}</div>
+</details>
+{% endfor %}
+{% endfor %}
+<p class="muted" style="margin-top: 20px">数据：{{ m.source_db }}（SIM-3 候选研究 {{ m.calculation_version.candidate_research if m.calculation_version is mapping else '' }}、SIM-4 账户回测），生成于 {{ m.generated_at|bj }}。</p>
+{% endblock %}
