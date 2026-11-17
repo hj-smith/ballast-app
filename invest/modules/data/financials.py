@@ -1,0 +1,346 @@
+"""财报三表、分资产科目映射与可见版本（FIN-1）。
+
+CURRENT_TABLE 仅证明本次聚合表内容；历史查询属假设情景。OBSERVED_CHANGE
+从实际观察时刻起生效。UPDATE_DATE 原样保存，绝不作为公开时间证据。
+"""
+from __future__ import annotations
+
+import json
+import sqlite3
+import time
+from datetime import date, datetime, timedelta, timezone
+from decimal import Decimal
+from pathlib import Path
+
+import akshare as ak
+import pandas as pd
+import pyarrow as pa
+import pyarrow.parquet as pq
+import requests
+
+from invest.modules.data.securities import universe
+from invest.platform.calendar import available_at
+from invest.platform.persistence.raw import write_http_bytes, write_sdk_frame
+from invest.platform.runtime.paths import BUSINESS_DB, RAW_ROOT, SEED_ROOT, STD_ROOT
+
+BJ = timezone(timedelta(hours=8))
+FINANCIALS_ROOT = STD_ROOT / "financials"
+FIELD_MAPPING_PATH = SEED_ROOT / "财报科目映射.csv"
+EM_URL = "https://datacenter.eastmoney.com/securities/api/data/v1/get"
+STATEMENTS = {"balance": "资产负债表", "income": "利润表", "cashflow": "现金流量表"}
+PREFIX = {"GENERIC": "G", "BANK": "B", "INSURER": "I"}
+KEY = ["security_id", "report_date", "statement", "std_item", "source"]
+COLUMNS = [*KEY, "scope", "asset_class", "value", "unit", "source_field", "source_value",
+           "notice_date", "available_at", "version_seen_at", "pit_evidence", "raw_ref",
+           "source_update_date", "source_report_type", "classification_ref", "is_derived"]
+_last_em = 0.0
+
+
+def field_mapping() -> pd.DataFrame:
+    """唯一维度含资产类型；+ 是逐分项加减，| 是按顺序取非空候选。"""
+    return pd.read_csv(FIELD_MAPPING_PATH, dtype=str, keep_default_na=False)
+
+
+def _date(value) -> date | None:
+    if value is None or pd.isna(value) or str(value) in ("", "--", "nan", "None"):
+        return None
+    text = str(value)
+    return datetime.strptime(text[:8], "%Y%m%d").date() if text[:8].isdigit() else pd.Timestamp(text).date()
+
+
+def _number(value) -> Decimal | None:
+    if value is None or pd.isna(value) or str(value).strip() in ("", "--", "nan", "None"):
+        return None
+    return Decimal(str(value).replace(",", ""))
+
+
+def _pick(row: dict, expression: str) -> tuple[Decimal | None, dict]:
+    """每项必须有值才加总；缺数不补零。候选字段保留所选原值。"""
+    originals = {}
+    total = Decimal(0)
+    for term in expression.split("+"):
+        direction = -1 if term.startswith("-") else 1
+        term = term.lstrip("-")
+        selected = None
+        for candidate in term.split("|"):
+            raw_value = row.get(candidate)
+            originals[candidate] = raw_value
+            number = _number(raw_value)
+            if number is not None:
+                selected = number
+                break
+        if selected is None:
+            return None, originals
+        total += direction * selected
+    return total, originals
+
+
+def normalize_financials(frame: pd.DataFrame, security_id: str, exchange: str,
+                         asset_class: str, source: str, statement: str, raw_ref: str,
+                         version_seen_at: datetime, classification_ref: str = "") -> pd.DataFrame:
+    """只映射种子中的已核科目；全部原返回由 raw_ref 引用，缺值仍保留。"""
+    mapping = field_mapping()
+    mapping = mapping[(mapping.asset_class == asset_class) & (mapping.source == source)
+                      & (mapping.statement == statement)]
+    output = []
+    for row in frame.to_dict("records"):
+        period = _date(row.get("报告日") if source == "sina" else row.get("REPORT_DATE"))
+        if period is None or period < date(2015, 1, 1):
+            continue
+        notice = _date(row.get("公告日期") if source == "sina" else row.get("NOTICE_DATE"))
+        for entry in mapping.to_dict("records"):
+            value, originals = _pick(row, entry["source_field"])
+            if value is not None:
+                value *= Decimal(entry["sign"]) * Decimal(entry["scale"])
+            output.append({
+                "security_id": security_id, "report_date": period, "statement": statement,
+                "std_item": entry["std_item"], "source": source, "scope": "合并",
+                "asset_class": asset_class, "value": value, "unit": entry["unit"],
+                "source_field": entry["source_field"],
+                "source_value": json.dumps(originals, ensure_ascii=False, default=str),
+                "notice_date": notice,
+                "available_at": None if notice is None else available_at(exchange, notice),
+                "version_seen_at": version_seen_at, "pit_evidence": "CURRENT_TABLE",
+                "raw_ref": raw_ref,
+                "source_update_date": row.get("更新日期" if source == "sina" else "UPDATE_DATE"),
+                "source_report_type": row.get("类型" if source == "sina" else "REPORT_TYPE"),
+                "classification_ref": classification_ref, "is_derived": "+" in entry["source_field"],
+            })
+    return pd.DataFrame(output, columns=COLUMNS)
+
+
+def load_financials(security_id: str | None = None, root: Path | None = None) -> pd.DataFrame:
+    files = sorted((root or FINANCIALS_ROOT).glob("year=*/*.parquet"))
+    if not files:
+        return pd.DataFrame(columns=COLUMNS)
+    filters = None if security_id is None else [("security_id", "=", security_id)]
+    frames = [pq.read_table(path, filters=filters, partitioning=None).to_pandas() for path in files]
+    return pd.concat(frames, ignore_index=True).reset_index(drop=True)
+
+
+def ingest_financials(frame: pd.DataFrame, root: Path | None = None) -> int:
+    """按业务键比较最新值；相同不新增，变化追加，旧版本完整保留。"""
+    root = root or FINANCIALS_ROOT
+    previous = load_financials(root=root)
+    latest = {tuple(row[k] for k in KEY): row for row in
+              previous.sort_values("version_seen_at").to_dict("records")}
+    added = []
+    for row in frame.sort_values("version_seen_at").to_dict("records"):
+        key = tuple(row[k] for k in KEY)
+        old = latest.get(key)
+        if old is not None and old["value"] == row["value"]:
+            continue
+        row = dict(row)
+        if old is not None:
+            row["pit_evidence"] = "OBSERVED_CHANGE"
+            # 当前观察是新内容已存在的最早证据，公告日期不证明更正时间。
+            row["available_at"] = max(row["version_seen_at"], row["available_at"] or row["version_seen_at"])
+        added.append(row)
+        latest[key] = row
+    if not added:
+        return 0
+    result = pd.concat([previous, pd.DataFrame(added)], ignore_index=True) if len(previous) else pd.DataFrame(added)
+    for year in sorted({row["report_date"].year for row in added}):
+        part = result[result.report_date.map(lambda d: d.year) == year]
+        table = pa.Table.from_pandas(part, preserve_index=False)
+        position = table.schema.get_field_index("value")
+        values = pa.array(part.value.tolist(), type=pa.decimal128(38, 18))
+        table = table.set_column(position, "value", values)
+        folder = root / f"year={year}"
+        folder.mkdir(parents=True, exist_ok=True)
+        pq.write_table(table, folder / "financials.parquet")
+    return len(added)
+
+
+def _visible(frame: pd.DataFrame, as_of: datetime) -> pd.DataFrame:
+    visible = frame[frame.available_at.notna() & (frame.available_at <= as_of)]
+    # 首次回补允许按历史公告查询（显式假设），后续版本受观察时刻约束。
+    visible = visible[(visible.pit_evidence == "CURRENT_TABLE") | (visible.version_seen_at <= as_of)]
+    return visible.sort_values("version_seen_at").drop_duplicates(KEY, keep="last")
+
+
+def _result(rows: pd.DataFrame, as_of: datetime, mode: str) -> dict | None:
+    if rows.empty:
+        return None
+    records = rows.to_dict("records")
+    records.sort(key=lambda r: (r["source"] != "sina", r["source"]))
+    present = [r for r in records if r["value"] is not None]
+    chosen = present[0] if present else records[0]
+    values = [r["value"] for r in present]
+    # 金额按源的“分”精度核对，不能用相对阈值把万亿元科目的数元差异放过。
+    tolerance = {"元": Decimal("0.005"), "元/股": Decimal("1e-12"),
+                 "比例": Decimal("1e-14")}[chosen["unit"]]
+    same = all(abs(v - values[0]) <= tolerance for v in values[1:])
+    status = "MISSING" if not present else "SINGLE_SOURCE" if len(present) == 1 else "MATCH" if same else "MISMATCH"
+    output = dict(chosen)
+    output.update(status=status, sources=records, mode=mode)
+    if mode == "strict" and status == "MISMATCH":
+        output["value"] = None
+    output["pit_evidence"] = ("CURRENT_TABLE" if any(r["pit_evidence"] == "CURRENT_TABLE" for r in present)
+                              else chosen["pit_evidence"])
+    current_only = output["pit_evidence"] == "CURRENT_TABLE"
+    historical = as_of < max(r["version_seen_at"] for r in records)
+    output["usage"] = "HYPOTHETICAL_HISTORY" if current_only and historical else "CURRENT_RESEARCH"
+    output["formal_history_eligible"] = not current_only and status in ("MATCH", "SINGLE_SOURCE")
+    return output
+
+
+def statement_asof(security_id: str, std_item: str, report_date: date,
+                   as_of: datetime, mode: str) -> dict | None:
+    """research 主源优先；strict 另要求同值。CURRENT_TABLE 历史仅是假设情景。
+
+    返回值携带 sources、pit_evidence、usage、formal_history_eligible；无可见期返回 None。
+    strict 同值不等于已证明首次披露历史，正式历史筛选仍由调用方使用证据标记。
+    """
+    frame = load_financials(security_id)
+    rows = frame[(frame.std_item == std_item) & (frame.report_date == report_date)]
+    return _result(_visible(rows, as_of), as_of, mode)
+
+
+def ttm(security_id: str, std_item: str, as_of: datetime) -> dict | None:
+    """YTD + 去年全年 - 去年同期。全部分量同一来源/合并范围，缺一项返回缺失。"""
+    frame = _visible(load_financials(security_id), as_of)
+    frame = frame[(frame.std_item == std_item) & frame.value.notna()]
+    if frame.empty:
+        return None
+    period = max(frame.report_date)
+    statement = frame.iloc[0].statement
+    if statement not in ("income", "cashflow"):
+        return {"value": None, "status": "NOT_APPLICABLE", "report_date": period, "inputs": []}
+    periods = [period] if period.month == 12 else [period, date(period.year - 1, 12, 31),
+                                                  date(period.year - 1, period.month, period.day)]
+    inputs = [statement_asof(security_id, std_item, p, as_of, "research") for p in periods]
+    candidates = frame[frame.report_date.isin(periods)]
+    common = [s for s in ("sina", "eastmoney") if set(candidates[candidates.source == s].report_date) == set(periods)]
+    if not common:
+        return {"value": None, "status": "MISSING_COMPARABLE_INPUTS", "report_date": period, "inputs": inputs}
+    source = common[0]
+    rows = [candidates[(candidates.source == source) & (candidates.report_date == p)].iloc[0].to_dict()
+            for p in periods]
+    value = rows[0]["value"] if len(rows) == 1 else rows[0]["value"] + rows[1]["value"] - rows[2]["value"]
+    return {"value": value, "status": "OK", "report_date": period, "source": source,
+            "unit": rows[0]["unit"], "inputs": rows,
+            "pit_evidence": [r["pit_evidence"] for r in rows],
+            "comparability": "SAME_SOURCE_SCOPE_YTD;会计政策修订仍需原报告核对",
+            "formal_history_eligible": all(r["pit_evidence"] != "CURRENT_TABLE" for r in rows)}
+
+
+def financial_asset_classes() -> dict[str, tuple[str, str]]:
+    """申万研究官方发布：801780 银行、801194 保险Ⅱ（当前映射类别，不冒充历史分类）。"""
+    result = {}
+    for symbol, asset_class in (("801780", "BANK"), ("801194", "INSURER")):
+        files = sorted((RAW_ROOT / "sw" / "financial_classification").rglob("*.parquet"))
+        matches = [p for p in files if json.loads(p.with_suffix(".parquet.meta.json").read_text(encoding="utf-8"))["params"]["symbol"] == symbol]
+        if matches:
+            path = matches[-1]
+            frame = pd.read_parquet(path)
+        else:
+            frame = ak.index_component_sw(symbol=symbol)
+            path = write_sdk_frame("sw", "financial_classification", {"symbol": symbol}, frame)
+            time.sleep(1.2)
+        for code in frame["证券代码"]:
+            result[str(code).zfill(6)] = (asset_class, f"申万官方:{symbol}:{path}")
+    return result
+
+
+def financial_sample(extra: int = 100) -> pd.DataFrame:
+    """指定篮子 + 真实持仓 + 另取分层100只，分层按板块及银行/保险。ETF 无公司三表。"""
+    today = datetime.now(BJ).date()
+    stocks = universe(today)
+    classes = financial_asset_classes()
+    stocks["asset_class"] = stocks.code.map(lambda c: classes.get(c, ("GENERIC", ""))[0])
+    stocks["classification_ref"] = stocks.code.map(lambda c: classes.get(c, ("GENERIC", "申万银行/保险官方成分之外;工商映射"))[1])
+    with sqlite3.connect(BUSINESS_DB) as conn:
+        holdings = {r[0] for r in conn.execute("SELECT DISTINCT security_id FROM ledger_position_lot WHERE qty_remaining>0")}
+    basket = {"600036", "600941", "600019", "002643", "300054"}
+    fixed = stocks[stocks.code.isin(basket) | stocks.security_id.isin(holdings)]
+    pool = stocks[~stocks.security_id.isin(fixed.security_id)].sort_values("code")
+    # 各板块至少15只，银行/保险各取几只，其余按板块等距抽样。
+    groups = list(pool.groupby(["board", "asset_class"], sort=True))
+    selected = []
+    remaining = extra
+    for index, (_, group) in enumerate(groups):
+        count = min(len(group), remaining // (len(groups) - index))
+        positions = [i * len(group) // count for i in range(count)]
+        selected.append(group.iloc[positions])
+        remaining -= count
+    return pd.concat([fixed, *selected], ignore_index=True).drop_duplicates("security_id")
+
+
+def fetch_sina_financials(security: dict) -> pd.DataFrame:
+    frames = []
+    stock = {"SSE": "sh", "SZSE": "sz", "BSE": "bj"}[security["exchange"]] + security["code"]
+    for statement, symbol in STATEMENTS.items():
+        params = {"stock": stock, "symbol": symbol}
+        frame = ak.stock_financial_report_sina(**params)
+        seen = datetime.now(timezone.utc)
+        raw_ref = str(write_sdk_frame("sina", "stock_financial_report_sina", params, frame))
+        frames.append(normalize_financials(frame, security["security_id"], security["exchange"],
+                                          security["asset_class"], "sina", statement, raw_ref, seen,
+                                          security["classification_ref"]))
+        time.sleep(1.2)
+    return pd.concat(frames, ignore_index=True)
+
+
+def fetch_em_financials(securities: pd.DataFrame) -> pd.DataFrame:
+    """同资产类别合并 SECUCODE 筛选、逐页串行，东财请求结束后至少6秒再请求。"""
+    global _last_em
+    frames = []
+    for asset_class, group in securities.groupby("asset_class", sort=True):
+        suffix = {"SSE": "SH", "SZSE": "SZ", "BSE": "BJ"}
+        lookup = {f'{r["code"]}.{suffix[r["exchange"]]}': r for r in group.to_dict("records")}
+        reports = {st: f"RPT_F10_FINANCE_{'G' if st == 'income' else PREFIX[asset_class]}{st.upper()}"
+                   for st in STATEMENTS}
+        if asset_class == "BANK":
+            reports["indicators"] = "RPT_F10_FINANCE_MAINFINADATA"
+        for statement, report in reports.items():
+            page, pages = 1, 1
+            while page <= pages:
+                codes = ",".join(f'"{c}"' for c in lookup)
+                params = {"reportName": report, "columns": "ALL", "quoteColumns": "",
+                          "filter": f"(SECUCODE in ({codes}))", "pageNumber": str(page),
+                          "pageSize": "500", "sortTypes": "-1", "sortColumns": "REPORT_DATE",
+                          "source": "HSF10", "client": "PC"}
+                time.sleep(max(0, 6.0 - (time.monotonic() - _last_em)))
+                requested = datetime.now(timezone.utc)
+                response = requests.get(EM_URL, params=params, timeout=90)
+                _last_em = time.monotonic()
+                ref = str(write_http_bytes("eastmoney", report, EM_URL, params, response.content,
+                                           requested, response.status_code))
+                response.raise_for_status()
+                payload = json.loads(response.text, parse_float=Decimal)
+                # 不重试、不换源掩盖限流：原始响应已落盘，无正常result时直接报原文。
+                if not payload["success"]:
+                    raise RuntimeError(response.text)
+                data = pd.DataFrame(payload["result"]["data"])
+                pages = payload["result"]["pages"]
+                seen = datetime.now(timezone.utc)
+                for secucode, part in data.groupby("SECUCODE", sort=False):
+                    security = lookup[secucode]
+                    frames.append(normalize_financials(part, security["security_id"], security["exchange"],
+                                                      asset_class, "eastmoney", statement, ref, seen,
+                                                      security["classification_ref"]))
+                print(f"东财 {report} 第{page}/{pages}页 原始{len(data)}行", flush=True)
+                page += 1
+    return pd.concat(frames, ignore_index=True)
+
+
+def probe_revision_fields() -> list[dict]:
+    """探测原始完整返回的报告类型、调整/重述字段；取值原文而非猜测语义。"""
+    output = []
+    for source, pattern in (("sina", "stock_financial_report_sina/**/*.parquet"),
+                            ("eastmoney", "RPT_F10_FINANCE_*/**/*.bin")):
+        for path in sorted((RAW_ROOT / source).glob(pattern)):
+            if source == "sina":
+                frame = pd.read_parquet(path)
+            else:
+                payload = json.loads(path.read_text(encoding="utf-8"))
+                if not payload.get("result"):
+                    continue
+                frame = pd.DataFrame(payload["result"]["data"])
+            for field in frame.columns:
+                if any(token in field.upper() for token in ("调整", "重述", "更正", "类型", "REPORT_TYPE", "ADJUST", "RESTAT", "CORRECT", "REPORT_DATE_NAME", "DATA_TYPE")):
+                    output.append({"source": source, "field": field,
+                                   "values": frame[field].dropna().astype(str).unique().tolist()[:12],
+                                   "raw_ref": str(path)})
+    return output

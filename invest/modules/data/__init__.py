@@ -89,3 +89,15 @@ __all__ += [
     "backfill_history", "history_sample", "history_universe",
     "latest_history_day", "reconcile_history",
 ]
+
+from .financials import (
+    FIELD_MAPPING_PATH, FINANCIALS_ROOT, field_mapping, financial_asset_classes,
+    financial_sample, fetch_sina_financials, fetch_em_financials, ingest_financials,
+    load_financials, normalize_financials, probe_revision_fields, statement_asof, ttm,
+)
+
+__all__ += [
+    "FIELD_MAPPING_PATH", "FINANCIALS_ROOT", "field_mapping", "financial_asset_classes",
+    "financial_sample", "fetch_sina_financials", "fetch_em_financials", "ingest_financials",
+    "load_financials", "normalize_financials", "probe_revision_fields", "statement_asof", "ttm",
+]
