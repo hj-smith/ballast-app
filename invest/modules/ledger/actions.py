@@ -25,7 +25,7 @@ from .core import apply_bonus_shares, apply_cash_dividend, total_qty
 
 BJ = timezone(timedelta(hours=8))
 ZERO = Decimal("0")
-IMPLEMENTED_STATUSES = {"实施", "实施分配"}
+IMPLEMENTED_STATUSES = {"实施", "实施分配", "实施（表语义：基金分红记录）"}
 AMOUNT_SOURCE_ORDER = ("sina", "cninfo", "eastmoney")
 PAY_DATE_SOURCE_ORDER = ("cninfo", "sina", "eastmoney")
 SHARE_TYPES = ("BONUS_SHARE", "TRANSFER_SHARE")

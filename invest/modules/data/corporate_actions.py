@@ -12,23 +12,30 @@
   送转比例、现金分红比例和公告日期。缺的照实为 None，不猜。
 - 新浪配股表没有进度列，配股行的 `plan_status` 为 None（不猜"实施"）；东财的表是配股之外
   的现金分红与送转，不产 RIGHTS 行。
-- 巨潮接口只对股票有历史分红表（ETF 走基金分红口径，不在本卡）；非股票不调巨潮。
+- 巨潮接口只对股票有历史分红表；非股票不调巨潮。ETF 分红另走新浪 getJJFHAll
+  （主源，每十份除十、使用场内日期）与东财 fund_fh_em（年度对照，元/份）。ETF 的 std
+  只写新浪场内主源，东财全部留 raw 与 scratch 对照，避免场内/场外日期键不同而重复派息。基金历史表
+  没有公告日，announce_date / available_at 留空；实施状态按已定基金分红记录的表语义标记。
 - 复权因子对账用 §3.4 的交易所口径算除权参考价，与新浪后复权因子在除权日前后的比值比，
   差在万分之五以内算对上。因子由 `modules.data.bars` 落在 `std/adj_factor`，本卡只读。
 """
 from __future__ import annotations
 
+import ast
+import json
 import time
+from pathlib import Path
 from datetime import date, datetime, timedelta, timezone
 
 import akshare as ak
 import pandas as pd
+import requests
 
 from invest.modules.data.bars import ADJ_FACTOR_ROOT, _read_partitions, load_daily
-from invest.modules.data.securities import get_security, resolve
+from invest.modules.data.securities import get_security, resolve, universe
 from invest.platform.calendar import available_at
-from invest.platform.persistence.raw import write_sdk_frame
-from invest.platform.runtime.paths import STD_ROOT
+from invest.platform.persistence.raw import write_http_bytes, write_sdk_frame
+from invest.platform.runtime.paths import STD_ROOT, SYSTEM_ROOT
 
 BJ = timezone(timedelta(hours=8))
 STD_CORPORATE_ACTIONS_PATH = STD_ROOT / "corporate_actions" / "corporate_actions.parquet"
@@ -41,6 +48,11 @@ ENDPOINT_CNINFO_DIVIDEND = "stock_dividend_cninfo"
 ENDPOINT_EM_DIVIDEND = "stock_fhps_em"
 PAUSE_SECONDS = 1.2
 EM_PAUSE_SECONDS = 6.0
+ENDPOINT_SINA_ETF_DIVIDEND = "FdFundService.getJJFHAll"
+ENDPOINT_EM_FUND_DIVIDEND = "fund_fh_em"
+ETF_IMPLEMENTED_STATUS = "实施（表语义：基金分红记录）"
+ETF_PAUSE_SECONDS = 1.0
+ETF_HTTP = requests.Session()
 
 DATE_COLUMNS = ["announce_date", "record_date", "ex_date", "pay_date", "listing_date"]
 CORPORATE_ACTION_COLUMNS = [
@@ -222,6 +234,203 @@ def fetch_em_actions(report_date: date, fetched_at: datetime) -> tuple[pd.DataFr
     return pd.DataFrame(rows, columns=CORPORATE_ACTION_COLUMNS), unmapped
 
 
+def fetch_sina_etf_actions(security_id: str, exchange: str, code: str,
+                           fetched_at: datetime, start: date = date(2015, 1, 1)
+                           ) -> pd.DataFrame:
+    """新浪基金分红历史：每十份金额除十，ETF 只用场内除息日、场内发放日。
+
+    两张基金历史分红表均为已定分红记录，进度按掌门核定的表语义标记；没有公告日，
+    announce_date 与 available_at 留空。JSON 原文（包括空分红、拆分等非本卡字段）全存 raw。
+    """
+    url = ("https://stock.finance.sina.com.cn/fundInfo/api/openapi.php/"
+           + ENDPOINT_SINA_ETF_DIVIDEND)
+    params = {"symbol": code}
+    requested_at = datetime.now(timezone.utc)
+    response = ETF_HTTP.get(url, params=params, timeout=30)
+    raw_ref = str(write_http_bytes(SOURCE_SINA, ENDPOINT_SINA_ETF_DIVIDEND, url, params,
+                                   response.content, requested_at, response.status_code))
+    response.raise_for_status()
+    time.sleep(ETF_PAUSE_SECONDS)
+    return _sina_etf_from_raw(security_id, exchange, fetched_at, raw_ref, start)
+
+
+def _sina_etf_from_raw(security_id: str, exchange: str, fetched_at: datetime,
+                        raw_ref: str, start: date) -> pd.DataFrame:
+    """网络返回与已取得的 raw 共用同一映射；续跑不重取已有证券。"""
+    data = json.loads(Path(raw_ref).read_text(encoding="utf-8"))["result"]["data"]
+    rows = []
+    for item in data["fh"]:
+        ex_date = _to_date(item["cqcxr_cn"] or None)
+        record_date = _to_date(item["qydjr"] or None)
+        if (ex_date or record_date) < start:
+            continue
+        rows.append(_row(
+            security_id, "CASH_DIVIDEND", exchange=exchange, source=SOURCE_SINA,
+            fetched_at=fetched_at, raw_ref=raw_ref,
+            cash_per_share=_per_share(item["sqhlmsf"]),
+            record_date=record_date, ex_date=ex_date,
+            pay_date=item["hlffr_cn"] or None, plan_status=ETF_IMPLEMENTED_STATUS,
+        ))
+    return pd.DataFrame(rows, columns=CORPORATE_ACTION_COLUMNS)
+
+
+def fetch_em_etf_actions(year: int, fetched_at: datetime, etfs: pd.DataFrame,
+                         page_raw_refs: dict[int, str] | None = None
+                         ) -> tuple[pd.DataFrame, list[str], list[dict]]:
+    """东财年度全市场基金分红对照，逐页请求并间隔至少六秒，原文与原始表均存 raw。
+
+    与 AKShare fund_fh_em 使用同一接口与列映射；直接读 pageinfo 决定页数，避免
+    page=-1 内部连续请求。只映射当日在市 ETF，其他基金与 LOF 不入本表。
+    """
+    url = "https://fund.eastmoney.com/Data/funddataIndex_Interface.aspx"
+    mapping = {(row.exchange, row.code): row.security_id
+               for row in etfs.itertuples(index=False)}
+    scope_codes = set(etfs["code"])
+    rows = []
+    unmapped = []
+    anomalies = []
+    page_raw_refs = page_raw_refs or {}
+    page, total_pages = 1, 1
+    while page <= total_pages:
+        params = {"dt": "8", "page": str(page), "rank": "BZDM", "sort": "desc",
+                  "gs": "", "ftype": "", "year": str(year)}
+        if page in page_raw_refs:
+            raw_ref = page_raw_refs[page]
+            text = Path(raw_ref).read_text(encoding="utf-8-sig")
+        else:
+            requested_at = datetime.now(timezone.utc)
+            response = ETF_HTTP.get(url, params=params, timeout=30)
+            raw_ref = str(write_http_bytes(SOURCE_EM, ENDPOINT_EM_FUND_DIVIDEND, url, params,
+                                           response.content, requested_at, response.status_code))
+            response.raise_for_status()
+            text = response.text
+        page_info = ast.literal_eval(text[text.find("=") + 1:text.find(";")])
+        if page == 1:
+            total_pages = page_info[0]
+        if page_info[0] != total_pages:
+            anomalies.append({"page": page, "expected_pages": total_pages,
+                              "reported_pages": page_info[0], "raw_ref": raw_ref})
+        data = ast.literal_eval(text[text.find("[["):text.find(";var jjfh_jjgs")])
+        frame = pd.DataFrame(data, columns=["基金代码", "基金简称", "权益登记日", "除息日期",
+                                            "分红", "分红发放日", "-"])
+        if page not in page_raw_refs:
+            write_sdk_frame(SOURCE_EM, ENDPOINT_EM_FUND_DIVIDEND, params, frame)
+            time.sleep(EM_PAUSE_SECONDS)
+        for code, name, record, ex, cash, pay, extra in frame.itertuples(index=False, name=None):
+            code = str(code).zfill(6)
+            exchange = _exchange_of(code)
+            security_id = mapping.get((exchange, code))
+            if security_id is None:
+                # 普通开放式基金、LOF 不在范围内；目标 ETF 交易所对不上则列出。
+                if code in scope_codes:
+                    unmapped.append(f"{exchange}.{code}")
+                continue
+            rows.append(_row(
+                security_id, "CASH_DIVIDEND", exchange=exchange, source=SOURCE_EM,
+                fetched_at=fetched_at, raw_ref=raw_ref, cash_per_share=float(cash),
+                record_date=record or None, ex_date=ex or None, pay_date=pay or None,
+                plan_status=ETF_IMPLEMENTED_STATUS,
+            ))
+        print(f"东财基金分红 {year} 年第 {page}/{total_pages} 页，累计在市 ETF {len(rows)} 条",
+              flush=True)
+        page += 1
+    return pd.DataFrame(rows, columns=CORPORATE_ACTION_COLUMNS), unmapped, anomalies
+
+
+def reconcile_etf_comparison(primary: pd.DataFrame, comparison: pd.DataFrame
+                             ) -> tuple[pd.DataFrame, pd.DataFrame]:
+    """新浪场内主源与 raw 东财对照逐字段核对；行动日不匹配的另列，不入有效 std。"""
+    keys = ["security_id", "action_type", "ex_date"]
+    joined = primary.merge(comparison, on=keys, suffixes=("_sina", "_eastmoney"))
+    unmatched = comparison.merge(primary[keys], on=keys, how="left", indicator=True)
+    unmatched = unmatched[unmatched["_merge"] == "left_only"].drop(columns="_merge")
+    rows = []
+    for item in joined.to_dict("records"):
+        for field in RECONCILE_FIELDS:
+            a = item[field] if field in keys else item[field + "_sina"]
+            b = item[field] if field in keys else item[field + "_eastmoney"]
+            if pd.isna(a) or pd.isna(b):
+                agree = None
+            elif field in DATE_COLUMNS:
+                agree = _to_date(a) == _to_date(b)
+            else:
+                agree = abs(a - b) <= 1e-9
+            rows.append({"security_id": item["security_id"], "action_type": item["action_type"],
+                         "action_date": item["ex_date"], "field": field,
+                         "sina": a, "eastmoney": b, "agree": agree})
+    columns = ["security_id", "action_type", "action_date", "field", "sina", "eastmoney", "agree"]
+    return pd.DataFrame(rows, columns=columns), unmatched.reset_index(drop=True)
+
+
+def ingest_etf_actions(on_date: date, start: date = date(2015, 1, 1),
+                       em_years: tuple[int, ...] = (),
+                       sina_raw_refs: dict[str, str] | None = None,
+                       em_raw_refs: dict[int, dict[int, str]] | None = None) -> dict:
+    """在市 ETF 串行回补：std 只写新浪场内主源，东财年度对照只留 raw 与 scratch。
+
+    来源出错直接报原文停止；已取得的 raw 可由调用者提供，不重取。
+    sina_raw_refs 是 security_id → raw 路径；em_raw_refs 是年份 → 页码 → raw 路径。
+    """
+    fetched_at = datetime.now(timezone.utc)
+    etfs = universe(on_date, ("ETF",)).sort_values(["exchange", "code"])
+    blocks = []
+    sina_raw_refs = sina_raw_refs or {}
+    for index, item in enumerate(etfs.itertuples(index=False), 1):
+        if item.security_id in sina_raw_refs:
+            frame = _sina_etf_from_raw(item.security_id, item.exchange, fetched_at,
+                                       sina_raw_refs[item.security_id], start)
+        else:
+            frame = fetch_sina_etf_actions(item.security_id, item.exchange, item.code,
+                                           fetched_at, start)
+        blocks.append(frame)
+        if index % 25 == 0 or index == len(etfs):
+            print(f"新浪 ETF {index}/{len(etfs)} 只，累计 {sum(len(b) for b in blocks)} 条",
+                  flush=True)
+    actions = pd.concat(blocks, ignore_index=True)
+    std_rows = _write_actions(actions)
+    print(f"新浪 ETF 主源已入库 {len(actions)} 行，std 累计 {std_rows} 行；东财只作 raw 对照",
+          flush=True)
+    unmapped = []
+    em_status = {}
+    comparison_blocks = []
+    em_raw_refs = em_raw_refs or {}
+    for year in em_years:
+        frame, missing, anomalies = fetch_em_etf_actions(
+            year, fetched_at, etfs, em_raw_refs.get(year))
+        comparison_blocks.append(frame)
+        unmapped += missing
+        em_status[str(year)] = {"status": "部分" if anomalies else "完整",
+                                "rows": len(frame), "page_anomalies": anomalies}
+    comparison_rows = sum(len(block) for block in comparison_blocks)
+    if comparison_blocks:
+        comparison = pd.concat(comparison_blocks, ignore_index=True)
+        for column in DATE_COLUMNS:
+            comparison[column] = pd.to_datetime(comparison[column])
+            actions[column] = pd.to_datetime(actions[column])
+        folder = SYSTEM_ROOT / "scratch" / "INV-021"
+        folder.mkdir(parents=True, exist_ok=True)
+        comparison.to_parquet(folder / "东财ETF对照.parquet", index=False)
+        recon, unmatched = reconcile_etf_comparison(
+            actions[actions["ex_date"] <= pd.Timestamp(on_date)],
+            comparison[comparison["ex_date"] <= pd.Timestamp(on_date)])
+        names = etfs[["security_id", "code", "name"]]
+        recon.merge(names, on="security_id").to_csv(
+            folder / "逐字段对照.csv", index=False, encoding="utf-8-sig")
+        recon[recon["agree"] == False].merge(names, on="security_id").to_csv(
+            folder / "对照差异.csv", index=False, encoding="utf-8-sig")
+        unmatched.merge(names, on="security_id").to_csv(
+            folder / "未匹配行动日.csv", index=False, encoding="utf-8-sig")
+    return {
+        "fetched_at": fetched_at.isoformat(), "on_date": on_date.isoformat(),
+        "start": start.isoformat(), "etfs": len(etfs),
+        "securities_with_dividends": actions["security_id"].nunique(),
+        "rows_written": len(actions), "by_source": actions["source"].value_counts().to_dict(),
+        "missing_announce_date": int(actions["announce_date"].isna().sum()),
+        "unmapped": unmapped, "eastmoney": em_status,
+        "comparison_rows": comparison_rows, "std_rows": std_rows,
+    }
+
+
 def _write_actions(frame: pd.DataFrame) -> int:
     """并入 std：同一 security_id + action_type + 行动日 + source 以新的一次为准。"""
     if STD_CORPORATE_ACTIONS_PATH.exists():
@@ -244,7 +453,7 @@ def _write_actions(frame: pd.DataFrame) -> int:
 
 
 FETCHERS = {SOURCE_SINA: fetch_sina_actions, SOURCE_CNINFO: fetch_cninfo_actions}
-# 巨潮只对股票有历史分红表；ETF 走基金分红口径，本卡不接。
+# 巨潮只对股票有历史分红表；ETF 由 ingest_etf_actions 单独接基金分红口径。
 STOCK_ONLY_SOURCES = {SOURCE_CNINFO}
 
 

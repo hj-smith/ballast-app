@@ -11,7 +11,7 @@
 - 已公布未除权 = 公告日不晚于估值日、除权日在估值日之后（或还没定除权日）的派息预案 /
   股东大会通过 / 董事会通过 / 实施未除权，列原文进度与每股金额。同一金额若后面已有实施记录，
   旧预案不再重复列出。
-- 缺价或该证券没有行动数据时照实标出，不补零；ETF 没有行动数据时写"ETF 分红未接入"。
+- 缺价或该证券没有行动数据时照实标出，不补零；ETF 没有行动数据时写"该 ETF 无分红记录"。
 """
 from __future__ import annotations
 
@@ -122,7 +122,7 @@ def _holding_row(state, security_id: str, on_date: date) -> dict:
     price, price_date = _close(security_id, on_date)
     actions = _actions(security_id)
     if not actions:
-        note = ("ETF 分红未接入（基金分红口径不在公司行动表里）"
+        note = ("该 ETF 无分红记录"
                 if security["instrument_type"] == "ETF"
                 else "公司行动表里没有这只证券的记录，TTM 每股分红未知")
         ttm, ttm_reason = None, note

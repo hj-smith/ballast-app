@@ -225,7 +225,7 @@ def main():
           [("董事会决议通过", D("0.015"), date(2026, 11, 7))])
     check("513650 分红未接入 / 原因",
           (rows["513650"]["ttm_cash_per_share"], rows["513650"]["ttm_reason"]),
-          (None, "ETF 分红未接入（基金分红口径不在公司行动表里）"))
+          (None, "该 ETF 无分红记录"))
     check("缺记录时年度估算不补零", rows["513650"]["annual_dividend"], None)
     check("组合股息率不可用 / 原因",
           (view["totals"]["dividend_yield"], view["totals"]["yield_reason"]),
