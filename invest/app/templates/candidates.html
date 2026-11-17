@@ -1,0 +1,43 @@
+{% extends "base.html" %}
+{% block title %}今日候选 · {{ day }}{% endblock %}
+{% block main %}
+<div class="head">
+  <div>
+    <h1>今日候选</h1>
+    <div class="sub">{{ day }} 收盘后扫描；每条规则按当日成交额从大到小。规则含义见 设计\线2规则_v1.md</div>
+  </div>
+  <div class="actions">
+    <form method="get" action="/candidates">
+      <input type="hidden" name="account" value="{{ account or '' }}">
+      <label class="f">交易日<input type="date" name="day" value="{{ day }}" onchange="this.form.submit()"></label>
+    </form>
+  </div>
+</div>
+<div class="legend" style="margin-bottom: 14px">
+  {% for g in groups %}<span><a href="#{{ g.rule }}">{{ g.label }}</a> {{ g.rows|length }} 只</span>{% endfor %}
+</div>
+{% for g in groups %}
+<h2 id="{{ g.rule }}">{{ g.label }} <span class="hint">{{ g.rows|length }} 只</span></h2>
+{% if g.rows %}
+<div class="tablewrap">
+<table>
+  <thead><tr><th class="l">名称</th><th>收盘</th><th>当日涨跌</th><th>成交额</th><th class="l">命中条件</th><th class="l"></th></tr></thead>
+  <tbody>
+  {% for r in g.rows[:50] %}
+  <tr>
+    <td class="l"><span class="name">{{ r.name }}</span><span class="s">{{ r.code }}</span></td>
+    <td class="num">{{ r.close|price }}</td>
+    <td class="num {{ r.chg|signed }}">{{ r.chg|pct }}</td>
+    <td class="num">{{ (r.amount / 100000000)|round(2) if r.amount else '—' }} 亿</td>
+    <td class="l wrap"><div class="cand-hits">{{ r.hits|join('；') }}</div></td>
+    <td class="l"><a href="{{ url('/valuation', account=account, security=r.security_id) }}">估值</a></td>
+  </tr>
+  {% endfor %}
+  </tbody>
+</table>
+</div>
+{% if g.rows|length > 50 %}<p class="muted">只列成交额前 50 只，共 {{ g.rows|length }} 只。</p>{% endif %}
+{% else %}<p class="muted">这一天没有命中。</p>{% endif %}
+{% endfor %}
+<p class="muted">候选是规则在当天收盘后的命中，不是买入建议；模型评级（值得买 / 观望 / 剔除）接入后显示在这一页。规则过去一年的胜率与收益分布见"规则回测"（明天回补后上线）。</p>
+{% endblock %}

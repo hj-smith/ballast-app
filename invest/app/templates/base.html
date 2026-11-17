@@ -20,16 +20,31 @@
   </form>
   {% endif %}
   <ul class="nav">
-    {% if account %}
-    <li><a class="{{ 'on' if section == 'checkup' }}" href="{{ url('/checkup', account=account) }}">
+    <li><a class="{{ 'on' if section == 'home' }}" href="{{ url('/', account=account) }}">
+      <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M2.5 7.5 8 3l5.5 4.5V13h-11z"/></svg>总览</a></li>
+
+    <li class="group">线 1 · 持仓</li>
+    {% set need = '' if account else ' dim' %}
+    <li><a class="{{ 'on' if section == 'checkup' }}{{ need }}" href="{{ url('/checkup', account=account) if account else url('/accounts') }}">
       <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M2 14V7M6 14V3M10 14V9M14 14V5"/></svg>持仓体检</a></li>
-    <li><a class="{{ 'on' if section == 'import' }}" href="{{ url('/import', account=account) }}">
+    <li><a class="{{ 'on' if section == 'import' }}{{ need }}" href="{{ url('/import', account=account) if account else url('/accounts') }}">
       <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M8 2v8M4.5 6.5 8 10l3.5-3.5M2.5 13.5h11"/></svg>导入持仓</a></li>
-    <li><a class="{{ 'on' if section in ('batches', 'batch') }}" href="{{ url('/batches', account=account) }}">
+    <li><a class="{{ 'on' if section in ('batches', 'batch') }}{{ need }}" href="{{ url('/batches', account=account) if account else url('/accounts') }}">
       <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M3 3.5h10M3 8h10M3 12.5h6"/></svg>导入记录</a></li>
-    {% endif %}
     <li><a class="{{ 'on' if section == 'accounts' }}" href="{{ url('/accounts', account=account) }}">
       <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="2" y="4" width="12" height="9" rx="1.5"/><path d="M2 7h12M10.5 10h1.5"/></svg>账户与现金</a></li>
+
+    <li class="group">线 2 · 选股</li>
+    <li><a class="{{ 'on' if section == 'candidates' }}" href="{{ url('/candidates', account=account) }}">
+      <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="7" cy="7" r="4.5"/><path d="m10.5 10.5 3 3"/></svg>今日候选</a></li>
+
+    <li class="group">研究</li>
+    <li><a class="{{ 'on' if section in ('research', 'valuation') }}" href="{{ url('/research', account=account) }}">
+      <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M3 13V3h10v10zM6 10V7M8 10V5M10 10V8"/></svg>估值查询</a></li>
+
+    <li class="group">数据</li>
+    <li><a class="{{ 'on' if section == 'data' }}" href="{{ url('/data', account=account) }}">
+      <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><ellipse cx="8" cy="4" rx="5" ry="2"/><path d="M3 4v8c0 1.1 2.2 2 5 2s5-.9 5-2V4M3 8c0 1.1 2.2 2 5 2s5-.9 5-2"/></svg>数据状态</a></li>
   </ul>
   <div class="rail-foot">北京时间 {{ now }}<br>数据只存在这台电脑</div>
 </aside>

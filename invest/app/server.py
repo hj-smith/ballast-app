@@ -8,6 +8,7 @@
 """
 from __future__ import annotations
 
+import json
 import sqlite3
 import threading
 from datetime import date, datetime, timedelta, timezone
@@ -15,6 +16,7 @@ from decimal import Decimal
 from pathlib import Path
 from urllib.parse import urlencode
 
+import pandas as pd
 from fastapi import FastAPI, File, Form, Request, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
@@ -36,7 +38,13 @@ from invest.modules.portfolio.report_html import BOARD_LABELS, INSTRUMENT_LABELS
 from invest.modules.valuation import load_latest_valuation, valuation_summary, value_many
 from invest.modules.research.daily_view import daily_view
 from invest.modules.research.store import load_daily_views
-from invest.platform.runtime.paths import ACCOUNTS_DB, DATA_ROOT, PROJECT_ROOT, SEED_ROOT
+from invest.platform.runtime.paths import ACCOUNTS_DB, BUSINESS_DB, DATA_ROOT, PROJECT_ROOT, SEED_ROOT, STD_ROOT
+from invest.modules.data.rates import treasury_yield
+from invest.modules.data.erp import equity_risk_premium
+from invest.modules.data.index_bars import load_index_daily
+from invest.modules.data.securities import universe
+from invest.modules.valuation import value_company
+from invest.modules.data.financials import load_financials
 
 BJ = timezone(timedelta(hours=8))
 HERE = Path(__file__).resolve().parent
@@ -198,12 +206,116 @@ def _back(path, **params):
     return RedirectResponse(_url(path, **params), status_code=303)
 
 
+RULE_LABELS = {
+    "trend_breakout@1": "趋势突破", "support_pullback@1": "缩量回踩", "turtle_breakout@1": "海龟通道",
+    "main_wave@1": "主升浪", "bottom_first_limit@1": "底部首板", "dragon_pullback@1": "龙回头",
+    "oversold_reversal@1": "超跌反转", "value_dip@1": "价值低吸",
+}
+
+
+def _market():
+    """总览用的大盘与利率：沪深 300、10 年国债、Damodaran 中国 ERP、股债利差。"""
+    now = datetime.now(BJ)
+    idx = load_index_daily("000300", _today() - timedelta(days=380), _today()).sort_values("trading_date")
+    last, prev = idx.iloc[-1], idx.iloc[-2]
+    rf, erp = treasury_yield(now), equity_risk_premium(now)
+    pe = Decimal(str(last["pe_ttm"]))
+    return {"close": last["close"], "date": last["trading_date"], "chg": last["close"] / prev["close"] - 1,
+            "chg_1y": last["close"] / idx.iloc[0]["close"] - 1, "pe": pe, "ey": 1 / pe,
+            "rf": rf["value"], "rf_date": rf["trading_date"], "erp": erp["value"], "erp_date": erp["data_date"],
+            "spread": 1 / pe - rf["value"]}
+
+
+def _scan_runs(conn, day):
+    """每条规则取 day 当天最近一次成功扫描。"""
+    chosen = {}
+    for run_id, rule_ids in conn.execute(
+            "SELECT run_id, rule_ids FROM scan_run WHERE trading_date=? AND status='成功' ORDER BY finished_at DESC", (str(day),)):
+        for rule in json.loads(rule_ids):
+            chosen.setdefault(rule, run_id)
+    return chosen
+
+
+def _scan_candidates(day=None):
+    conn = sqlite3.connect(BUSINESS_DB)
+    day = day or conn.execute("SELECT MAX(trading_date) FROM scan_run WHERE status='成功'").fetchone()[0]
+    runs = _scan_runs(conn, day)
+    names = universe(date.fromisoformat(str(day)), ("STOCK",)).set_index("security_id")[["code", "name"]].to_dict("index")
+    groups = []
+    for rule, run_id in sorted(runs.items(), key=lambda kv: list(RULE_LABELS).index(kv[0]) if kv[0] in RULE_LABELS else 99):
+        rows = []
+        for sid, hit, snap in conn.execute(
+                "SELECT security_id, hit_reason, feature_snapshot FROM scan_candidate WHERE run_id=? AND rule_id=?", (run_id, rule)):
+            f = json.loads(snap)["features"]
+            rows.append({"security_id": sid, **names.get(sid, {"code": sid, "name": sid}),
+                         "close": f["close"]["value"], "chg": f.get("chg1", {}).get("value"),
+                         "amount": f.get("amount", {}).get("value"),
+                         "hits": [f"{h['condition']} {h['actual']}" for h in json.loads(hit)]})
+        rows.sort(key=lambda r: r["amount"] or 0, reverse=True)
+        groups.append({"rule": rule, "label": RULE_LABELS.get(rule, rule), "run_id": run_id, "rows": rows})
+    conn.close()
+    return day, groups
+
+
 @app.get("/", response_class=HTMLResponse)
-def home(account: str | None = None):
+def home(request: Request, account: str | None = None):
     accounts = _accounts()
-    if not accounts:
-        return _back("/accounts")
-    return _back("/checkup", account=account or accounts[0]["account_id"])
+    account = account or (accounts[0]["account_id"] if accounts else None)
+    day, groups = _scan_candidates()
+    views = load_daily_views(account, _today()) if account else []
+    return _page(request, "home.html", account, market=_market(), scan_day=day,
+                 scan_counts=[(g["label"], len(g["rows"])) for g in groups],
+                 portfolio_view=next((v for v in views if v["security_id"] == "组合"), None),
+                 status=_data_status(), VERDICT_KIND=VERDICT_KIND)
+
+
+@app.get("/candidates", response_class=HTMLResponse)
+def candidates_page(request: Request, account: str = "", day: str = ""):
+    day, groups = _scan_candidates(day or None)
+    return _page(request, "candidates.html", account or None, day=day, groups=groups)
+
+
+@app.get("/research", response_class=HTMLResponse)
+def research_page(request: Request, account: str = "", code: str = ""):
+    found = None
+    if code.strip():
+        u = universe(_today(), ("STOCK", "ETF"))
+        hit = u[u.code == code.strip()]
+        if not hit.empty:
+            row = hit.iloc[0]
+            found = {"security_id": row.security_id, "code": row.code, "name": row["name"],
+                     "summary": valuation_summary(row.security_id) if load_latest_valuation(row.security_id) else None}
+    return _page(request, "research.html", account or None, code=code.strip(), found=found)
+
+
+@app.post("/research/value")
+def research_value(account: str = Form(""), security: str = Form(...)):
+    value_company(security, _today())
+    return _back("/valuation", account=account, security=security)
+
+
+def _data_status():
+    """数据更新到哪一天：每日作业日志、夜间回补日志、各类数据的最新日期与覆盖。"""
+    runlog = DATA_ROOT / "runlog"
+    daily = sorted(runlog.glob("daily_*.json"))
+    job = json.loads(daily[-1].read_text(encoding="utf-8")) if daily else None
+    night = sorted(runlog.glob("夜间回补_*.log"))
+    night_tail = night[-1].read_text(encoding="utf-8").strip().splitlines()[-3:] if night else []
+    bars_year = sorted((STD_ROOT / "daily_bars").glob("year=*"))[-1]
+    bars_last = max(pd.read_parquet(bars_year / "part-000.parquet", columns=["trading_date"]).trading_date)
+    conn = sqlite3.connect(BUSINESS_DB)
+    scan_last = conn.execute("SELECT MAX(trading_date) FROM scan_run WHERE status='成功'").fetchone()[0]
+    conn.close()
+    fin = load_financials()
+    actions = pd.read_parquet(STD_ROOT / "corporate_actions" / "corporate_actions.parquet", columns=["security_id"])
+    return {"job": job, "job_file": daily[-1].name if daily else None, "night_tail": night_tail,
+            "bars_last": bars_last, "scan_last": scan_last,
+            "fin_count": fin.security_id.nunique(), "actions_count": actions.security_id.nunique()}
+
+
+@app.get("/data", response_class=HTMLResponse)
+def data_page(request: Request, account: str = ""):
+    return _page(request, "data.html", account or None, status=_data_status())
 
 
 # ---------- 持仓体检 ----------
@@ -367,16 +479,16 @@ def valuation_refresh(account: str = Form(...), on: str = Form("")):
 
 
 @app.get("/valuation", response_class=HTMLResponse)
-def valuation_page(request: Request, account: str, security: str):
+def valuation_page(request: Request, security: str, account: str = ""):
     run = load_latest_valuation(security)
     security_row = get_security(security, _today())
     if run is None:
-        return _page(request, "valuation.html", account, run=None, security=security_row)
+        return _page(request, "valuation.html", account or None, run=None, security=security_row)
     summary = valuation_summary(security)
     rows = sorted(run["results"], key=lambda r: (ROLE_ORDER.get(r["role"], 9), r["method"]))
     inputs = [(key, item) for key, item in run["inputs"].items()
               if isinstance(item, dict) and "@" not in key and key not in ("discount", "price", "shares")]
-    return _page(request, "valuation.html", account, run=run, security=security_row, summary=summary,
+    return _page(request, "valuation.html", account or None, run=run, security=security_row, summary=summary,
                  verdict=_verdict(summary), implied=_implied(run, summary), basis=_discount_basis(run),
                  label=CLASS_LABELS.get(run["asset_class"], run["asset_class"]),
                  rows=rows, inputs=inputs, METHOD_LABELS=METHOD_LABELS, INPUT_LABELS=INPUT_LABELS,

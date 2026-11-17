@@ -1,0 +1,33 @@
+{% extends "base.html" %}
+{% block title %}估值查询{% endblock %}
+{% block main %}
+<div class="head">
+  <div>
+    <h1>估值查询</h1>
+    <div class="sub">输入任意一只 A 股或 ETF 的代码；银行 / 保险 / 普通企业 / 周期股 / ETF 按类别用不同方法</div>
+  </div>
+</div>
+<form class="panel" method="get" action="/research" style="display: flex; gap: 10px; align-items: end">
+  <input type="hidden" name="account" value="{{ account or '' }}">
+  <label class="f">代码<input name="code" value="{{ code }}" placeholder="如 600036" autofocus></label>
+  <button class="primary">查</button>
+</form>
+{% if code and not found %}<div class="note err">没找到代码 {{ code }}（只认在市的 A 股与 ETF）。</div>{% endif %}
+{% if found %}
+<div class="panel" style="margin-top: 14px">
+  <h3>{{ found.name }} <span class="hint">{{ found.code }}</span></h3>
+  {% if found.summary %}{% set s = found.summary %}
+    <p>现价 {{ s.price|price }}（{{ s.price_date }}）{% if s.value_low is not none %} · 模型价值 {{ s.value_low|money }}{% if s.value_high != s.value_low %} — {{ s.value_high|money }}{% endif %}{% endif %}
+    {% if s.implied_roe is not none %} · 现价隐含长期 ROE {{ s.implied_roe|pct }}{% elif s.implied_growth is not none %} · 现价隐含未来 5 年增长 {{ s.implied_growth|pct }} / 年{% endif %}</p>
+    <a class="btn primary" href="{{ url('/valuation', account=account, security=found.security_id) }}">看结论与方法表</a>
+  {% else %}
+    <p>还没估过值。点下面的按钮现算（约 15 秒；财报还没入库的公司会显示缺什么）。</p>
+  {% endif %}
+  <form method="post" action="/research/value" style="margin-top: 10px">
+    <input type="hidden" name="account" value="{{ account or '' }}"><input type="hidden" name="security" value="{{ found.security_id }}">
+    <button>{{ '重新估值' if found.summary else '估值' }}</button>
+  </form>
+</div>
+{% endif %}
+<p class="muted" style="margin-top: 18px">今晚起全市场财报与分红送转回补（明天中午前后完成），之后任意一只都能估；现在已入库约 107 只。</p>
+{% endblock %}

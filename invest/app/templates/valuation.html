@@ -6,11 +6,15 @@
     <h1>{{ security.name }} <span class="hint">{{ security.code }}</span></h1>
     <div class="sub">{% if run %}{{ label }} · 估值于 {{ run.created_at|bj }} · 现价 {{ summary.price|price }}（{{ summary.price_date }} 收盘）{% else %}还没有估值{% endif %}</div>
   </div>
-  <div class="actions"><a class="btn" href="{{ url('/checkup', account=account) }}">回到体检</a></div>
+  <div class="actions">
+    <form method="post" action="/research/value"><input type="hidden" name="account" value="{{ account or '' }}"><input type="hidden" name="security" value="{{ security.security_id }}"><button>重新估值</button></form>
+    {% if account %}<a class="btn" href="{{ url('/checkup', account=account) }}">回到体检</a>{% endif %}
+    <a class="btn" href="{{ url('/research', account=account, code=security.code) }}">估值查询</a>
+  </div>
 </div>
 
 {% if not run %}
-<div class="panel empty"><p>这只证券还没估过值。回到体检页点"重新估值"。</p></div>
+<div class="panel empty"><p>这只证券还没估过值，点右上角"重新估值"（约 15 秒）。</p></div>
 {% else %}
 <div class="kpis">
   <div class="kpi lead">

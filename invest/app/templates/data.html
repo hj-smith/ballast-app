@@ -1,0 +1,40 @@
+{% extends "base.html" %}
+{% block title %}数据状态{% endblock %}
+{% block main %}
+{% set s = status %}
+<div class="head">
+  <div>
+    <h1>数据状态</h1>
+    <div class="sub">每天北京 16:00 自动采集；今晚 18:00 起全市场财报与分红送转回补（台式机 19:30 停机，22:00 续跑）</div>
+  </div>
+</div>
+<div class="kpis">
+  <div class="kpi lead"><div class="k">日线到</div><div class="v">{{ s.bars_last }}</div><div class="n">全市场原价日线（新浪 / 腾讯 / 通达信三源）</div></div>
+  <div class="kpi"><div class="k">扫描到</div><div class="v">{{ s.scan_last }}</div><div class="n">线 2 规则扫描</div></div>
+  <div class="kpi"><div class="k">财报入库</div><div class="v">{{ s.fin_count }} 只</div><div class="n">回补完成后约 5400 只</div></div>
+  <div class="kpi"><div class="k">分红送转</div><div class="v">{{ s.actions_count }} 只</div><div class="n">含 ETF 分红</div></div>
+</div>
+
+<h2>今日采集 <span class="hint">{{ s.job_file }} · {{ s.job.status if s.job else '没有日志' }}</span></h2>
+{% if s.job %}
+<div class="tablewrap">
+<table>
+  <thead><tr><th class="l">作业</th><th>成功</th><th>失败</th><th>耗时</th><th class="l">说明</th></tr></thead>
+  <tbody>
+  {% for j in s.job.jobs %}
+  <tr>
+    <td class="l">{{ j.job }}</td>
+    <td class="num">{{ j.ok }}</td>
+    <td class="num {{ 'up' if j.failed else '' }}">{{ j.failed }}</td>
+    <td class="num">{{ '%.0f'|format(j.seconds or 0) }} 秒</td>
+    <td class="l wrap"><span class="s">{{ (j.errors or j.message or '')|string|truncate(160) }}</span></td>
+  </tr>
+  {% endfor %}
+  </tbody>
+</table>
+</div>
+{% endif %}
+
+<h2>夜间回补 <span class="hint">日志最后几行</span></h2>
+<div class="panel"><pre style="white-space: pre-wrap; margin: 0; font-size: 12.5px">{{ s.night_tail|join('\n') or '还没开始' }}</pre></div>
+{% endblock %}
