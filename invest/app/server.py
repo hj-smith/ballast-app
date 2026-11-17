@@ -315,7 +315,9 @@ def _data_status():
     conn.close()
     fin = load_financials()
     actions = pd.read_parquet(STD_ROOT / "corporate_actions" / "corporate_actions.parquet", columns=["security_id"])
-    return {"job": job, "job_file": daily[-1].name if daily else None, "night_tail": night_tail,
+    research_files = sorted(runlog.glob("research_*.json"))
+    research = json.loads(research_files[-1].read_text(encoding="utf-8")) if research_files else None
+    return {"job": job, "job_file": daily[-1].name if daily else None, "night_tail": night_tail, "research": research,
             "bars_last": bars_last, "scan_last": scan_last,
             "fin_count": fin.security_id.nunique(), "actions_count": actions.security_id.nunique()}
 

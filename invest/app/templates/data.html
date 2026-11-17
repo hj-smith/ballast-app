@@ -35,6 +35,25 @@
 </div>
 {% endif %}
 
+<h2>每日研究作业 <span class="hint">{% if s.research %}{{ s.research.day }} · 每天 16:10 起、等采集结束后跑 · 模型 token 入 {{ s.research.输入token }} / 出 {{ s.research.输出token }}{% else %}还没有运行记录{% endif %}</span></h2>
+{% if s.research %}
+<div class="tablewrap">
+<table>
+  <thead><tr><th class="l">步骤</th><th class="l">结果</th><th>耗时</th><th class="l">要点</th></tr></thead>
+  <tbody>
+  {% for st in s.research.steps %}
+  <tr>
+    <td class="l">{{ st.名称 }}</td>
+    <td class="l {{ 'up' if st.status == '失败' }}">{{ st.status }}</td>
+    <td class="num">{{ '%.0f'|format(st.seconds or 0) }} 秒</td>
+    <td class="l wrap"><span class="s">{% if st.error %}{{ st.error|string|truncate(200) }}{% else %}{{ st.detail|string|truncate(220) }}{% endif %}</span></td>
+  </tr>
+  {% endfor %}
+  </tbody>
+</table>
+</div>
+{% endif %}
+
 <h2>夜间回补 <span class="hint">日志最后几行</span></h2>
 <div class="panel"><pre style="white-space: pre-wrap; margin: 0; font-size: 12.5px">{{ s.night_tail|join('\n') or '还没开始' }}</pre></div>
 {% endblock %}
