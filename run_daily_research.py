@@ -138,12 +138,15 @@ def step_disclosures(day, options):
 
 
 def real_accounts():
-    """正式账本里的真实账户；验收例子写的“虚构”账户不算。"""
+    """正式账本里的真实账户；验收例子写的“虚构”账户与线 2 的规则模拟账户（SIM:）都不算。
+
+    SIM: 账户在第 5 步推进，不估值、不出每日结论；口径与工作台 `_accounts()` 一致。
+    """
     conn = sqlite3.connect(BUSINESS_DB)
     init_schema(conn)
     rows = conn.execute("SELECT account_id FROM ledger_account ORDER BY account_id").fetchall()
     conn.close()
-    return [row[0] for row in rows if "虚构" not in row[0]]
+    return [row[0] for row in rows if "虚构" not in row[0] and not row[0].startswith("SIM:")]
 
 
 def held_ids(account_id):
