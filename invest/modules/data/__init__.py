@@ -76,3 +76,16 @@ __all__ += [
     "refresh_name_history",
     "risk_status_on",
 ]
+
+from .history_backfill import (
+    backfill_history,
+    history_sample,
+    history_universe,
+    latest_history_day,
+    reconcile_history,
+)
+
+__all__ += [
+    "backfill_history", "history_sample", "history_universe",
+    "latest_history_day", "reconcile_history",
+]
