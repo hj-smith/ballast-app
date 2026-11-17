@@ -39,6 +39,7 @@ from invest.modules.valuation import load_latest_valuation, valuation_summary, v
 from invest.modules.research.daily_view import daily_view
 from invest.modules.research.store import load_daily_views
 from invest.modules.research.candidate_review import load_candidate_reviews
+from invest.modules.simulation.paper import paper_accounts, paper_overview
 from invest.platform.runtime.paths import ACCOUNTS_DB, BUSINESS_DB, DATA_ROOT, PROJECT_ROOT, SEED_ROOT, STD_ROOT
 from invest.modules.data.rates import treasury_yield
 from invest.modules.data.erp import equity_risk_premium
@@ -184,9 +185,9 @@ def _accounts():
     conn = _conn()
     rows = conn.execute("SELECT account_id, account_type, cash, as_of FROM ledger_account ORDER BY account_id").fetchall()
     conn.close()
-    # 验收例子写的"虚构"账户不进工作台。
+    # 验收例子写的"虚构"账户不进工作台；线 2 的规则模拟账户（SIM:）在"模拟交易"页，不进线 1 账户列表。
     return [{"account_id": a, "account_type": t, "cash": Decimal(c), "as_of": d}
-            for a, t, c, d in rows if "虚构" not in a]
+            for a, t, c, d in rows if "虚构" not in a and not a.startswith("SIM:")]
 
 
 def _state(account_id):
@@ -388,6 +389,23 @@ def backtest_page(request: Request, account: str = ""):
             a["nav_svg"] = _nav_svg(a["nav_series"])
     return _page(request, "backtest.html", account or None, data=data, SCENARIO_LABELS=SCENARIO_LABELS,
                  EXIT_LABELS=EXIT_LABELS, STRATEGY_COLOR=STRATEGY_COLOR, BENCH_COLOR=BENCH_COLOR)
+
+
+@app.get("/paper", response_class=HTMLResponse)
+def paper_page(request: Request, account: str = ""):
+    names = universe(_today(), ("STOCK", "ETF")).set_index("security_id")[["code", "name"]].to_dict("index")
+    books = []
+    for acct in paper_accounts():
+        o = paper_overview(acct["account_id"])
+        series = [{"date": p["trading_date"], "normalized_nav": float(p["unit_nav"]),
+                   "benchmark_normalized": None if p["benchmark_nav"] is None else float(p["benchmark_nav"])}
+                  for p in o["nav_series"]]
+        skips = {}
+        for k in o["skips"]:
+            skips[k["reason"]] = skips.get(k["reason"], 0) + 1
+        books.append({**o, "names": names, "nav_svg": _nav_svg(series) if len(series) >= 2 else None,
+                      "skip_counts": skips, "rules": [RULE_LABELS.get(r, r) for r in acct["rule_ids"]]})
+    return _page(request, "paper.html", account or None, books=books, STRATEGY_COLOR=STRATEGY_COLOR, BENCH_COLOR=BENCH_COLOR)
 
 
 @app.get("/data", response_class=HTMLResponse)

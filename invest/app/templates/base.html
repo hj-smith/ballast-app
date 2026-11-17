@@ -39,6 +39,8 @@
       <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="7" cy="7" r="4.5"/><path d="m10.5 10.5 3 3"/></svg>今日候选</a></li>
     <li><a class="{{ 'on' if section == 'backtest' }}" href="{{ url('/backtest', account=account) }}">
       <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M2 12l3.5-4 3 2.5L14 4"/></svg>规则回测</a></li>
+    <li><a class="{{ 'on' if section == 'paper' }}" href="{{ url('/paper', account=account) }}">
+      <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="2.5" y="3" width="11" height="10" rx="1.5"/><path d="M5 9.5l2-2 2 1.5 2.5-3"/></svg>模拟交易</a></li>
 
     <li class="group">研究</li>
     <li><a class="{{ 'on' if section in ('research', 'valuation') }}" href="{{ url('/research', account=account) }}">
