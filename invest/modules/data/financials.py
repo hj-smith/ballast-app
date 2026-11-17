@@ -1,6 +1,7 @@
-"""财报三表、分资产科目映射与可见版本（FIN-1）。
+"""财报三表、分资产科目映射与可见版本（FIN-1、FIN-2）。
 
-CURRENT_TABLE 仅证明本次聚合表内容；历史查询属假设情景。OBSERVED_CHANGE
+CURRENT_TABLE 仅证明本次聚合表内容；历史查询属假设情景。公告日之后第 1 个交易日
+收盘前观察到的值标 OBSERVED_AT_PUBLICATION（FIN-2）。OBSERVED_CHANGE
 从实际观察时刻起生效。UPDATE_DATE 原样保存，绝不作为公开时间证据。
 """
 from __future__ import annotations
@@ -20,7 +21,7 @@ import requests
 
 from invest.platform.persistence.files import write_parquet
 from invest.modules.data.securities import universe
-from invest.platform.calendar import available_at
+from invest.platform.calendar import available_at, next_trading_day, session_close_utc
 from invest.platform.persistence.raw import write_http_bytes, write_sdk_frame
 from invest.platform.runtime.paths import BUSINESS_DB, RAW_ROOT, SEED_ROOT, STD_ROOT
 
@@ -76,6 +77,14 @@ def _pick(row: dict, expression: str) -> tuple[Decimal | None, dict]:
     return total, originals
 
 
+def evidence_at(exchange: str, notice_date: date | None, version_seen_at: datetime) -> str:
+    """公告后 1 个交易日内抓到的值才算当时已公开的证据；公告日缺则不猜。"""
+    if notice_date is None:
+        return "CURRENT_TABLE"
+    deadline = session_close_utc(exchange, next_trading_day(exchange, notice_date))
+    return "OBSERVED_AT_PUBLICATION" if version_seen_at <= deadline else "CURRENT_TABLE"
+
+
 def normalize_financials(frame: pd.DataFrame, security_id: str, exchange: str,
                          asset_class: str, source: str, statement: str, raw_ref: str,
                          version_seen_at: datetime, classification_ref: str = "") -> pd.DataFrame:
@@ -101,7 +110,8 @@ def normalize_financials(frame: pd.DataFrame, security_id: str, exchange: str,
                 "source_value": json.dumps(originals, ensure_ascii=False, default=str),
                 "notice_date": notice,
                 "available_at": None if notice is None else available_at(exchange, notice),
-                "version_seen_at": version_seen_at, "pit_evidence": "CURRENT_TABLE",
+                "version_seen_at": version_seen_at,
+                "pit_evidence": evidence_at(exchange, notice, version_seen_at),
                 "raw_ref": raw_ref,
                 "source_update_date": row.get("更新日期" if source == "sina" else "UPDATE_DATE"),
                 "source_report_type": row.get("类型" if source == "sina" else "REPORT_TYPE"),
