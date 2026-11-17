@@ -130,7 +130,15 @@ def _signed(value):
     return "" if value is None else ("up" if Decimal(value) > 0 else "down" if Decimal(value) < 0 else "")
 
 
-templates.env.filters.update(money=_money, qty=_qty, price=_price, pct=_pct, signed=_signed)
+def _auto(value):
+    """触发条件的当时值 / 新值：小于 1 的按比例显示成百分数，其余按价格。"""
+    if value is None:
+        return "未知"
+    number = Decimal(str(value))
+    return _pct(number) if abs(number) < 1 else f"{number:,.2f}"
+
+
+templates.env.filters.update(money=_money, qty=_qty, price=_price, pct=_pct, signed=_signed, auto=_auto)
 templates.env.globals.update(STATUS_LABELS=STATUS_LABELS, BATCH_LABELS=BATCH_LABELS, KIND_LABELS=KIND_LABELS,
                              SOURCE_LABELS=SOURCE_LABELS, FIELD_LABELS=FIELD_LABELS,
                              BOARD_LABELS=BOARD_LABELS, INSTRUMENT_LABELS=INSTRUMENT_LABELS)

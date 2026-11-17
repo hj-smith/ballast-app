@@ -96,7 +96,7 @@
     <td class="l"><span class="name">{{ h.name }}</span><span class="s">{{ h.code }}</span></td>
     {% if v %}{% set o = v.output %}
     <td class="l"><span class="verdict {{ VERDICT_KIND.get(o.verdict, 'none') }}">{{ o.verdict }}</span><span class="s">信心 {{ o.confidence }}</span></td>
-    <td class="l wrap">{% for r in o.reasons %}<div>{{ r }}</div>{% endfor %}</td>
+    <td class="l wrap">{% set fired = (v.trigger_checks or [])|selectattr('triggered')|list %}{% if fired %}<div class="note err" style="margin: 0 0 6px">已触发上次写下的条件：{% for c in fired %}{{ c.trigger.text }}（{{ c.old_value|auto }} → {{ c.new_value|auto }}）{% if not loop.last %}；{% endif %}{% endfor %}{% if o.trigger_response %}<br>处理：{{ o.trigger_response }}{% endif %}</div>{% endif %}{% for r in o.reasons %}<div>{{ r }}</div>{% endfor %}</td>
     <td class="l wrap">{{ o.counter }}</td>
     <td class="l wrap">{{ o.change_mind }}</td>
     <td class="l wrap">{{ o.today }}{% if o.watch %}<span class="s">接下来盯：{{ o.watch|join('；') }}</span>{% endif %}</td>
