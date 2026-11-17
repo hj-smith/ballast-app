@@ -7,6 +7,7 @@ from invest.modules.data import risk_status_on
 from invest.modules.ledger import (
     AccountState, BrokerProfile, Fill, apply_fill, compute_fees, sellable_qty,
 )
+from invest.modules.screening.filters import name_index
 from invest.platform import calendar as trading_calendar
 from .model import (
     Attempt, DailyBar, Event, EventCapacity, MarketEvent, Order, OrderStatus,
@@ -23,6 +24,25 @@ TERMINAL = {OrderStatus.FILLED, OrderStatus.CANCELLED,
 def _risk_on(security_id: str, trading_date: date) -> str | None:
     """当日风险警示状态取名称历史；同一（证券, 交易日）只查一次（撮合逐事件重复判定）。"""
     return risk_status_on(security_id, trading_date)
+
+
+@lru_cache(maxsize=None)
+def _delisting_day(security_id: str, trading_date: date, exchange: str) -> int | None:
+    """该日是退市整理期的第几个交易日（1 = 首个交易日）；不在整理期返回 None。
+
+    整理期区间取名称历史的 `delisting_period` 段（左闭右开），序号按交易所交易日历数，
+    与 `limit_band(delisting_day=...)` 对应；同一（证券, 交易日）只算一次。
+    """
+    entry = name_index().get(security_id)
+    if entry is None:
+        return None
+    ordinal = trading_date.toordinal()
+    for position, start in enumerate(entry["start"]):
+        end = entry["end"][position]
+        if entry["delisting"][position] and ordinal >= start and (not end or ordinal < end):
+            return len(trading_calendar.trading_days_between(
+                exchange, date.fromordinal(int(start)), trading_date))
+    return None
 
 
 def adv20(exchange, trading_date, history: list[DailyBar],
@@ -130,7 +150,10 @@ def match_order(order: Order, event: MarketEvent, scenario: Scenario,
             security.exchange, security.list_date, event.trading_date))
     band = state.rules.limit_band(security.exchange, security.board, security.instrument_type,
                                  risk, event.trading_date, listing_session,
-                                 limit_20pct=security.limit_20pct)
+                                 limit_20pct=security.limit_20pct,
+                                 delisting_day=_delisting_day(security.security_id,
+                                                              event.trading_date,
+                                                              security.exchange))
     attempt.limit_rule_id = band["rule_id"]
     quantity = state.rules.quantity_rule(security.exchange, security.board,
                                          security.instrument_type, event.trading_date)

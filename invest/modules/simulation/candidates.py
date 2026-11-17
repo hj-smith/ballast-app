@@ -234,13 +234,13 @@ class CachedRuleBook(RuleBook):
         self._limit, self._quantity, self._fee, self._resale = {}, {}, {}, {}
 
     def limit_band(self, exchange, board, instrument_type, risk_status, trading_date,
-                   listing_session=None, limit_20pct=False):
+                   listing_session=None, limit_20pct=False, delisting_day=None):
         key = (exchange, board, instrument_type, risk_status, trading_date,
-               listing_session, limit_20pct)
+               listing_session, limit_20pct, delisting_day)
         if key not in self._limit:
             self._limit[key] = super().limit_band(
                 exchange, board, instrument_type, risk_status, trading_date,
-                listing_session, limit_20pct)
+                listing_session, limit_20pct, delisting_day)
         return self._limit[key]
 
     def quantity_rule(self, exchange, board, instrument_type, trading_date):

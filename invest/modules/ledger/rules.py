@@ -82,8 +82,12 @@ class RuleBook:
 
 
     def limit_band(self, exchange, board, instrument_type, risk_status, trading_date,
-                   listing_session=None, limit_20pct=False) -> dict:
-        """名单标记只影响限幅；省略参数沿用旧接口，明确未知不冒充10%。"""
+                   listing_session=None, limit_20pct=False, delisting_day=None) -> dict:
+        """名单标记只影响限幅；省略参数沿用旧接口，明确未知不冒充10%。
+
+        `delisting_day` 是该日处于退市整理期的第几个交易日（1 = 首个交易日），
+        None = 不在整理期；RULE-2 按它取整理期首日豁免与整理期后续档位。
+        """
         if instrument_type.startswith("ETF"):
             if limit_20pct is None:
                 return {"status": "UNKNOWN", "rule_id": None, "up_ratio": None,
@@ -107,6 +111,20 @@ class RuleBook:
             return {"status": "UNKNOWN", "rule_id": legacy[0]["record_id"],
                     "up_ratio": None, "down_ratio": None,
                     "source_ref": legacy[0]["source_ref"]}
+        if delisting_day is not None:
+            period = [row for row in rows
+                      if (row["policy_kind"] == "DELISTING_FIRST_DAY" and delisting_day == 1)
+                      or (row["policy_kind"] == "DELISTING_PERIOD" and delisting_day > 1)]
+            if period:
+                row, = period
+                if row["policy_kind"] == "DELISTING_FIRST_DAY":
+                    return {"status": "UNLIMITED", "rule_id": row["record_id"],
+                            "up_ratio": None, "down_ratio": None,
+                            "source_ref": row["source_ref"]}
+                return {"status": "LIMITED", "rule_id": row["record_id"],
+                        "up_ratio": Decimal(row["up_ratio"]),
+                        "down_ratio": Decimal(row["down_ratio"]),
+                        "source_ref": row["source_ref"]}
         daily = [row for row in rows if row["policy_kind"] == "DAILY_LIMIT"
                  and (not row["risk_status"] or risk_status in row["risk_status"].split("|"))]
         # ETF 当日明确名单优先于通用 ETF 档位。
