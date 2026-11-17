@@ -14,6 +14,9 @@
   "00"，subClass 十一类都是 ETF；深交所基金列表的 `基金类别` 原文 "ETF" 是 ETF，
   "LOF"、"不动产基金" 等不是。官方有、主数据没有的 ETF 新建（名称用官方简称、
   valid_from 用官方上市日）；新浪名单仍是一份来源。
+- ETF 规则属性（INV-017）：rule_class 与可空的 limit_20pct 随SCD版本保存，来源另列并
+  追加到 source。沪市按官方subClass、回转名单和20%分类；深市按投资类别及官方季度报告
+  标题中的基金全称，名称判定标 NAME_RULE。未确认的类别/名单标记留空，不猜。
 - ETF 退市日（INV-014）：官方列表里已没有、且新浪日线末根 K 线早于今天往前第 5 个交易日
   的，判为已退市；退市日记末根 K 线的下一个交易日、来源 LAST_BAR，就地写进当前版本的
   valid_to 与 delist_date（不新建版本）。两个官方列表都没有终止上市日字段。
@@ -21,6 +24,7 @@
 from __future__ import annotations
 
 import io
+import re
 import sqlite3
 import time
 from collections import Counter
@@ -55,14 +59,27 @@ ETF_LIST_SZSE_HEADERS = {"Referer": "https://fund.szse.cn/marketdata/fundslist/i
 LIST_DATE_SOURCE = {"SSE": "SSE_FUND_LIST", "SZSE": "SZSE_FUND_LIST"}
 # 上交所 FUND_LIST 的 fundType 原文一律 "00"；subClass 是基金子类，本次 949 行的十一类
 # （原文 01/02/03/05/06/08/09/31/32/33/37）都是 ETF，名称全含 "ETF"。
-SSE_ETF_SUBCLASSES = frozenset({"01", "02", "03", "05", "06", "08", "09", "31", "32", "33", "37"})
+SSE_ETF_SUBCLASSES = frozenset({"01", "02", "03", "04", "05", "06", "07", "08", "09", "31", "32", "33", "34", "35", "36", "37", "38"})
+# 官方 search_fund_2021.js 的 typeConversion 与“20%涨跌幅比例基金”选项。
+SSE_RULE_CLASSES = {
+    "01": "ETF_DOMESTIC_EQUITY", "03": "ETF_DOMESTIC_EQUITY",
+    "09": "ETF_DOMESTIC_EQUITY", "31": "ETF_DOMESTIC_EQUITY",
+    "02": "ETF_BOND", "32": "ETF_BOND", "36": "ETF_BOND", "37": "ETF_BOND",
+    "05": "ETF_MONEY_TRADED", "07": "ETF_MONEY_TRADED", "06": "ETF_GOLD",
+    "38": "ETF_COMMODITY_FUTURES",
+}
+CROSS_NAME_WORDS = ("跨境", "港股", "恒生", "纳斯达克", "纳指", "标普", "日经", "德国",
+                    "法国", "沙特", "巴西", "东南亚", "亚太", "美国", "日本", "海外", "全球", "中韩", "中日", "中美", "中概", "香港")
+ETF_CLASS_COLUMNS = ["rule_class", "limit_20pct", "rule_class_source", "limit_20pct_source"]
+ETF_LIMIT_START = {"SSE": date(2023, 4, 10), "SZSE": date(2020, 8, 24)}
 
 STD_COLUMNS = [
     "security_id", "exchange", "code", "name", "board", "instrument_type",
     "list_date", "delist_date", "risk_status", "valid_from", "valid_to",
-    "source", "fetched_at",
+    "source", "fetched_at", *ETF_CLASS_COLUMNS,
 ]
-ATTRIBUTES = ["name", "board", "instrument_type", "list_date", "delist_date", "risk_status"]
+ATTRIBUTES = ["name", "board", "instrument_type", "list_date", "delist_date", "risk_status",
+              "rule_class", "limit_20pct"]
 DATE_COLUMNS = ["list_date", "delist_date", "valid_from", "valid_to"]
 
 # 板块只按交易所 + 代码前缀判；识别不了的不猜，进"未识别"清单。
@@ -187,6 +204,75 @@ def _take_etf(items: dict, unrecognized: list, df: pd.DataFrame,
         }
 
 
+def _szse_fund_names(codes: list[str], today: date) -> dict:
+    """交易所基金公告的季度报告标题含基金全称；不把简称冒充全称。"""
+    url = "https://www.szse.cn/api/disc/announcement/annList"
+    quarter = date(today.year, (today.month - 1) // 3 * 3 + 1, 1)
+    previous = quarter - timedelta(days=1)
+    previous = date(previous.year, (previous.month - 1) // 3 * 3 + 1, 1)
+    names = {}
+    for start in (quarter, previous):
+        page, pages = 1, 1
+        count = 0
+        while page <= pages:
+            params = {"seDate": [start.isoformat(), today.isoformat()], "stock": codes,
+                      "channelCode": ["fundinfoNotice_disc"], "searchKey": ["季度报告"],
+                      "pageSize": 50, "pageNum": page}
+            requested_at = datetime.now(timezone.utc)
+            response = requests.post(url, json=params, headers=ETF_LIST_SZSE_HEADERS, timeout=60)
+            write_http_bytes("szse", "fund_quarter_names", url, params, response.content,
+                             requested_at, response.status_code)
+            payload = response.json()
+            count = payload["announceCount"]
+            pages = (count + 49) // 50
+            for announcement in payload["data"]:
+                title = announcement["title"]
+                body = title.partition("：")[2] or title
+                full_name = re.split(r"\d{4}年", body, maxsplit=1)[0].strip()
+                if "证券投资基金" in full_name:
+                    for code in announcement["secCode"]:
+                        names.setdefault(code, {"full_name": full_name,
+                                                "ann_id": str(announcement["annId"])})
+            page += 1
+            time.sleep(PAUSE_SECONDS)
+        if count:
+            break
+    return names
+
+
+def _szse_etf_class(name: str, investment: str, name_source: str = "UNKNOWN") -> dict:
+    """官方投资类别先区分债券/货币；股票的跨境例外及其它基金按授权的名称线索。
+
+    “股票基金”是粗分类，含港股通；跨境名称用于细分它，不能被粗分类覆盖。
+    未取得深市完整20%名单：只有明确线索赋True，其余境内股票保持未知。
+    """
+    direct = {"债券基金": "ETF_BOND", "货币市场基金": "ETF_MONEY_TRADED"}
+    kind = direct.get(investment)
+    source = f"SZSE_INVESTMENT:{investment}+{name_source}"
+    if kind is None:
+        if investment == "股票基金" and any(word in name for word in ("沪港深", "沪深港")):
+            # 混合A/H指数不等于合资格跨境；现有六类未单列该品种，保持未知。
+            return {"rule_class": None, "rule_class_source": "UNKNOWN",
+                    "limit_20pct": None, "limit_20pct_source": "UNKNOWN"}
+        if any(word in name for word in CROSS_NAME_WORDS):
+            kind = "ETF_CROSS_BORDER_ELIGIBLE"
+            source = f"NAME_RULE:{name_source}:{investment}"
+        elif investment == "股票基金":
+            kind = "ETF_DOMESTIC_EQUITY"
+        elif "黄金" in name or "上海金" in name:
+            kind, source = "ETF_GOLD", f"NAME_RULE:{name_source}"
+        elif any(word in name for word in ("商品期货", "金属期货", "豆粕", "能源化工")):
+            kind, source = "ETF_COMMODITY_FUTURES", f"NAME_RULE:{name_source}"
+    limit = None
+    limit_source = "UNKNOWN"
+    if kind == "ETF_DOMESTIC_EQUITY" and any(word in name for word in ("创业板", "科创")):
+        limit, limit_source = True, f"NAME_RULE:{name_source}"
+    elif kind is not None and kind != "ETF_DOMESTIC_EQUITY":
+        limit, limit_source = False, f"ASSET_CLASS:{source}"
+    return {"rule_class": kind, "rule_class_source": source if kind else "UNKNOWN",
+            "limit_20pct": limit, "limit_20pct_source": limit_source}
+
+
 def _official_etf_list() -> tuple[dict[tuple[str, str], dict], dict[str, int]]:
     """两所官方基金列表里的 ETF：代码、官方简称、上市日；非 ETF 只计数。
 
@@ -207,9 +293,29 @@ def _official_etf_list() -> tuple[dict[tuple[str, str], dict], dict[str, int]]:
             etfs[("SSE", str(row["fundCode"]).strip())] = {
                 "name": str(row["secNameFull"]).strip(),
                 "list_date": datetime.strptime(row["listingDate"], "%Y%m%d").date(),
+                "rule_class": SSE_RULE_CLASSES.get(row["subClass"]),
+                "rule_class_source": f"SSE_SUBCLASS:{row['subClass']}",
+                "limit_20pct": row["subClass"] in ("09", "31"),
+                "limit_20pct_source": "SSE_20PCT_LIST:09,31",
+                "subclass": row["subClass"],
             }
         else:
             others[f"SSE subClass={row['subClass']}"] += 1
+    time.sleep(PAUSE_SECONDS)
+
+    requested_at = datetime.now(timezone.utc)
+    params = {**ETF_LIST_SSE_PARAMS, "swingTrade": "是"}
+    response = requests.get(ETF_LIST_SSE_URL, params=params,
+                            headers=ETF_LIST_SSE_HEADERS, timeout=60)
+    write_http_bytes("sse", "fund_swing_trade", ETF_LIST_SSE_URL, params,
+                     response.content, requested_at, response.status_code)
+    eligible = {str(row["fundCode"]).strip() for row in response.json()["result"]}
+    for (exchange, code), info in etfs.items():
+        if info["subclass"] in ("04", "33", "34") and code in eligible:
+            info.update(rule_class="ETF_CROSS_BORDER_ELIGIBLE",
+                        rule_class_source=f"SSE_SUBCLASS:{info['subclass']}+SSE_SWING_TRADE")
+        elif info["rule_class"] is None:
+            info["rule_class_source"] = f"UNKNOWN:SSE_SUBCLASS:{info['subclass']}"
     time.sleep(PAUSE_SECONDS)
 
     requested_at = datetime.now(timezone.utc)
@@ -219,11 +325,23 @@ def _official_etf_list() -> tuple[dict[tuple[str, str], dict], dict[str, int]]:
                      response.content, requested_at, response.status_code)
     frame = pd.read_excel(io.BytesIO(response.content), engine="openpyxl",
                           dtype={"基金代码": str})
-    for code, name, kind, list_date in zip(frame["基金代码"], frame["基金简称"],
-                                           frame["基金类别"], frame["上市日期"]):
+    time.sleep(PAUSE_SECONDS)
+    names = _szse_fund_names(frame.loc[frame["基金类别"] == "ETF", "基金代码"].tolist(),
+                             datetime.now(BJ).date())
+    for code, name, kind, investment, list_date in zip(
+        frame["基金代码"], frame["基金简称"], frame["基金类别"], frame["投资类别"], frame["上市日期"]
+    ):
         if kind == "ETF":
-            etfs[("SZSE", str(code).strip())] = {
-                "name": str(name).strip(), "list_date": _to_date(list_date)}
+            info = {"name": str(name).strip(), "list_date": _to_date(list_date)}
+            detail = names.get(str(code).strip(), {})
+            full_name = detail.get("full_name", "")
+            name_source = f"SZSE_ANNOUNCEMENT:{detail['ann_id']}" if detail else "UNKNOWN"
+            info.update(_szse_etf_class(full_name, investment, name_source))
+            # 新基金尚无季度报告时，明确的跨境简称只提示未知，不能按粗类误记境内股票。
+            if not full_name and any(word in str(name) for word in CROSS_NAME_WORDS):
+                info.update(rule_class=None, rule_class_source="UNKNOWN",
+                            limit_20pct=None, limit_20pct_source="UNKNOWN")
+            etfs[("SZSE", str(code).strip())] = info
         else:
             others[str(kind)] += 1
     time.sleep(PAUSE_SECONDS)
@@ -324,10 +442,20 @@ def _snapshot(today: date) -> tuple[dict, list[str], dict]:
 
     df = ak.fund_etf_category_sina(symbol="ETF基金")
     write_sdk_frame("sina", "fund_etf_category_sina", {"symbol": "ETF基金"}, df)
+    time.sleep(PAUSE_SECONDS)
     official, official_non_etf = _official_etf_list()
     _take_etf(items, unrecognized, df, official)
     added = _take_official_etfs(items, official)
     delisted = _fill_history_dates(items, official, today)
+
+    for key, item in items.items():
+        info = official.get(key, {})
+        for column in ETF_CLASS_COLUMNS:
+            item[column] = info.get(column) if item["instrument_type"] == "ETF" else None
+        if item["instrument_type"] == "ETF" and not info:
+            item.update(rule_class_source="UNKNOWN", limit_20pct_source="UNKNOWN")
+        if item["instrument_type"] == "ETF":
+            item["source"] = _classification_source(item["source"], item)
 
     return items, unrecognized, {
         "sina_etfs": len(df), "official_etf_added": added,
@@ -335,10 +463,57 @@ def _snapshot(today: date) -> tuple[dict, list[str], dict]:
     }
 
 
+def _classification_source(source: str, values: dict) -> str:
+    parts = [part for part in source.split("|")
+             if not part.startswith(("rule_class=", "limit_20pct="))]
+    return "|".join([*parts, f"rule_class={values['rule_class_source']}",
+                     f"limit_20pct={values['limit_20pct_source']}"])
+
+
+def _seed_etf_classes(std: pd.DataFrame, items: dict) -> pd.DataFrame:
+    """首次扩列补入既有SCD版本（含退市版本）；已分类版本不被当前快照覆盖。
+
+    20%肯定成员只在种子已核实区间赋True；此前保持未知，不倒填成10%。
+    后续分类变化仍由refresh的普通SCD分支在观测日开新版本。
+    """
+    records = []
+    for row in std.to_dict("records"):
+        if row["instrument_type"] != "ETF":
+            records.append(row)
+            continue
+        info = items.get((row["exchange"], row["code"]))
+        if (row["rule_class_source"] is None
+                or (row["rule_class_source"] == "UNKNOWN" and info and info["rule_class"] is not None)):
+            values = ({column: info[column] for column in ETF_CLASS_COLUMNS} if info else
+                      {"rule_class": None, "limit_20pct": None,
+                       "rule_class_source": "UNKNOWN", "limit_20pct_source": "UNKNOWN"})
+            row.update(values)
+            row["source"] = _classification_source(row["source"], row)
+        start = pd.Timestamp(ETF_LIMIT_START[row["exchange"]])
+        if row["limit_20pct"] is True and pd.Timestamp(row["valid_from"]) < start:
+            end = row["valid_to"]
+            before = {**row, "limit_20pct": None, "limit_20pct_source": "UNKNOWN"}
+            before["source"] = _classification_source(before["source"], before)
+            if pd.isna(end) or pd.Timestamp(end) > start:
+                before["valid_to"] = start
+                row["valid_from"] = start
+                records.extend([before, row])
+            else:
+                records.append(before)
+        else:
+            records.append(row)
+    return pd.DataFrame(records, columns=STD_COLUMNS)
+
+
 def _load_std() -> pd.DataFrame:
     if not STD_SECURITIES_PATH.exists():
         return pd.DataFrame(columns=STD_COLUMNS)
     std = pd.read_parquet(STD_SECURITIES_PATH)
+    # 旧主数据没有分类列；保留全部原版本，再由刷新补入已核实的分类。
+    for column in ETF_CLASS_COLUMNS:
+        if column not in std:
+            std[column] = None
+        std[column] = std[column].astype(object).where(std[column].notna(), None)
     for column in DATE_COLUMNS:
         std[column] = pd.to_datetime(std[column])
     return std
@@ -362,6 +537,8 @@ def _version_changed(old: pd.Series, new: dict) -> bool:
         old_value, new_value = old[field], new[field]
         if field in ("list_date", "delist_date"):
             old_value = _to_date(old_value)
+        elif pd.isna(old_value):
+            old_value = None
         if old_value != new_value:
             return True
     return False
@@ -382,7 +559,7 @@ def refresh_securities() -> dict:
     items, unrecognized, extras = _snapshot(today)
     delisted = extras["delisted"]
 
-    std = _load_std()
+    std = _seed_etf_classes(_load_std(), items)
     conn = _connect()
     new_ids = 0
     version_changes = 0
@@ -420,6 +597,7 @@ def refresh_securities() -> dict:
             "valid_to": None,
             "source": item["source"],
             "fetched_at": fetched_at,
+            **{column: item[column] for column in ETF_CLASS_COLUMNS},
         }
         current = std[(std["security_id"] == security_id) & std["valid_to"].isna()]
         if current.empty:
@@ -452,11 +630,16 @@ def refresh_securities() -> dict:
             version["valid_from"] = today
             new_rows.append(version)
             version_changes += 1
+        elif item["instrument_type"] == "ETF":
+            # 分类依据补全只更新来源；资产类别/名单标记变化仍走上面的SCD分支。
+            for column in ("source", "rule_class_source", "limit_20pct_source"):
+                std.loc[current.index, column] = version[column]
 
     conn.commit()
     conn.close()
 
     std = pd.concat([std, pd.DataFrame(new_rows, columns=STD_COLUMNS)], ignore_index=True)
+    std = _seed_etf_classes(std, items)
     for column in DATE_COLUMNS:
         std[column] = pd.to_datetime(std[column])
     std = std.sort_values(["security_id", "valid_from"]).reset_index(drop=True)
@@ -482,6 +665,11 @@ def refresh_securities() -> dict:
         "version_changes": version_changes,
         "corrected_valid_from": corrected,
         "unrecognized": unrecognized,
+        "etf_rule_classes": dict(Counter(
+            item["rule_class"] or "UNKNOWN" for item in items.values()
+            if item["instrument_type"] == "ETF")),
+        "unclassified_etfs": sorted(f"{exchange}.{code}" for (exchange, code), item in items.items()
+                                    if item["instrument_type"] == "ETF" and item["rule_class"] is None),
         "fetched_at": fetched_at.isoformat(),
     }
 

@@ -7,7 +7,7 @@ from uuid import uuid4
 
 import pandas as pd
 
-from invest.modules.data import get_security, load_daily
+from invest.modules.data import get_security, load_daily, universe
 from invest.modules.ledger import (
     Account, AccountState, BrokerProfile, init_schema as init_ledger,
     save_state, value,
@@ -49,7 +49,7 @@ def _load_inputs(intents, start, end, calendar):
         security = Security(security_id, metadata["exchange"], metadata["board"],
                             metadata["instrument_type"], metadata["risk_status"],
                             metadata["fetched_at"].astimezone(timezone(timedelta(hours=8))).date(),
-                            metadata["list_date"])
+                            metadata["list_date"], metadata.get("limit_20pct"))
         codes[security_id] = metadata["code"]
         securities[security_id] = security
         prior = calendar.trading_days_between(
@@ -138,14 +138,19 @@ def run(intents, account_spec, scenario, start, end, params=None, *,
             # PRE_OPEN：按交易日推进可卖和到期应收；本卡不生成任何公司行动。
             state.advance_to(day)
             mapped = {}
+            etf_metadata = ({row["security_id"]: row for row in universe(day, ("ETF",)).to_dict("records")}
+                            if any(sec.instrument_type == "ETF" for sec in securities.values()) else {})
             for identity, security in securities.items():
+                metadata = etf_metadata.get(identity, {})
                 kind = state.rules.rule_instrument_type(
                     identity, security.exchange, security_codes.get(identity, ""),
-                    security.instrument_type, day)
-                mapped[identity] = replace(security, instrument_type=kind)
+                    security.instrument_type, day, security=metadata)
+                limit = metadata.get("limit_20pct", security.limit_20pct)
+                mapped[identity] = replace(security, instrument_type=kind, limit_20pct=limit)
                 changes = recorded_params["rule_instrument_types"].setdefault(identity, [])
-                if not changes or changes[-1]["instrument_type"] != kind:
-                    changes.append({"from": day, "instrument_type": kind})
+                if (not changes or changes[-1]["instrument_type"] != kind
+                        or changes[-1]["limit_20pct"] != limit):
+                    changes.append({"from": day, "instrument_type": kind, "limit_20pct": limit})
             capacity = EventCapacity()
             for exchange in sorted(exchanges):
                 if day not in exchange_days[exchange]:

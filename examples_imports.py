@@ -1,4 +1,5 @@
 """INV-007 可复跑验收：全部持仓、成交与账户均为编造数据。"""
+import csv
 import sqlite3
 from datetime import date
 from decimal import Decimal
@@ -44,6 +45,33 @@ def batch_status(batch):
         result = conn.execute("SELECT status FROM imports_batch WHERE batch_id=?", (batch,)).fetchone()[0]
     conn.close()
     return result
+
+
+def etf_fills():
+    """虚构ETF成交CSV：境内股票次日卖、跨境同日卖，共用真实导入确认路径。"""
+    state = account("ETF成交")
+    path = SYSTEM_ROOT / "scratch" / "INV-017" / f"etf_fills_{RUN}.csv"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    rows = [
+        ("510300", "BUY", "2026-11-16", "09:30:00", "4.00"),
+        ("513650", "BUY", "2026-11-16", "10:00:00", "2.00"),
+        ("513650", "SELL", "2026-11-16", "11:00:00", "2.10"),
+        ("510300", "SELL", "2026-11-17", "10:00:00", "4.10"),
+    ]
+    with path.open("w", encoding="utf-8-sig", newline="") as handle:
+        writer = csv.writer(handle)
+        writer.writerow(["code", "side", "trading_date", "executed_at", "price", "qty", "fee_total"])
+        writer.writerows([*row, 100, "0"] for row in rows)
+    batch = import_csv(path, state.account.account_id, "FILLS")
+    check("ETF成交CSV四行入账", len(confirm(batch)["applied"]), 4)
+    loaded = restored(state)
+    check("ETF成交按主数据分类（证券专属行仍优先）", [fill.instrument_type for fill in loaded.fills],
+          ["ETF_DOMESTIC_EQUITY", "ETF_CROSS_BORDER_513650", "ETF_CROSS_BORDER_513650", "ETF_DOMESTIC_EQUITY"])
+    check("境内股票ETF次日可卖、跨境ETF当日可卖", [lot.sellable_from for lot in loaded.lots],
+          [date(2026, 11, 17), date(2026, 11, 16)])
+    check("两只ETF最终持仓与现金", (sum(lot.qty_remaining for lot in loaded.lots), loaded.cash),
+          (0, Decimal("100020.00")))
+    return loaded
 
 
 def main():
@@ -137,7 +165,9 @@ def main():
     check("其他持仓不受影响", (total_qty(restored(state), stock), total_qty(restored(state), etf)), (1100, 5000))
     drop_snapshot_position(identity, etf)
     check("确认已清仓后", total_qty(restored(state), etf), 0)
-    print("验收通过：五个例子与补核全部实际 = 期望。")
+    print("例6：ETF成交导入接统一规则子类")
+    etf_fills()
+    print("验收通过：六个例子与补核全部实际 = 期望。")
 
 
 if __name__ == "__main__":

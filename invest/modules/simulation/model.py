@@ -60,6 +60,7 @@ class Security:
     risk_status: str = "NORMAL"
     risk_observed_from: date | None = None
     list_date: date | None = None
+    limit_20pct: bool | None = False
 
 
 @dataclass(frozen=True)

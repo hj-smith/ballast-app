@@ -82,8 +82,14 @@ class RuleBook:
 
 
     def limit_band(self, exchange, board, instrument_type, risk_status, trading_date,
-                   listing_session=None) -> dict:
-        """返回限幅比例及种子出处；未知与无常规限幅分开，不解析备注猜申报带。"""
+                   listing_session=None, limit_20pct=False) -> dict:
+        """名单标记只影响限幅；省略参数沿用旧接口，明确未知不冒充10%。"""
+        if instrument_type.startswith("ETF"):
+            if limit_20pct is None:
+                return {"status": "UNKNOWN", "rule_id": None, "up_ratio": None,
+                        "down_ratio": None, "source_ref": None}
+            if limit_20pct:
+                instrument_type = "ETF_20PCT_LIST"
         rule_board = "FUND" if instrument_type.startswith("ETF") else board
         rows = [row for row in self.rows
                 if row["table_type"] == "limit_policy"
@@ -133,14 +139,23 @@ class RuleBook:
                 "source_ref": row["source_ref"]}
 
     def rule_instrument_type(self, security_id, exchange, code, instrument_type,
-                             trading_date):
-        """只按当日生效的证券专属种子行映射规则子类，不猜代码前缀。"""
+                             trading_date, *, security=None):
+        """当日证券专属种子优先，其次主数据ETF类别；其它品种保持原值。"""
         rows = [row for row in self.rows
                 if row["security_id"] and row["security_id"] in (security_id, f"{exchange}:{code}")
                 and exchange in row["exchange"].split("|")
                 and date.fromisoformat(row["effective_from"]) <= trading_date
                 and (not row["effective_to"] or trading_date < date.fromisoformat(row["effective_to"]))]
-        return rows[0]["instrument_type"] if rows else instrument_type
+        if rows:
+            return rows[0]["instrument_type"]
+        if instrument_type == "ETF":
+            if security is None:
+                from invest.modules.data import universe
+                frame = universe(trading_date, ("ETF",))
+                found = frame[frame["security_id"] == security_id]
+                security = found.iloc[0].to_dict() if not found.empty else {}
+            return security.get("rule_class") or instrument_type
+        return instrument_type
 
 
 def load_seed(path: str | Path) -> RuleBook:

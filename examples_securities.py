@@ -24,6 +24,7 @@ REF = date(2026, 11, 16)
 def show(name: str, actual: object, expected: object) -> None:
     mark = "对上" if actual == expected else "不符"
     print(f"{name}\n  实际 {actual}\n  期望 {expected}  [{mark}]")
+    assert actual == expected, name
 
 
 def main() -> None:
@@ -70,6 +71,8 @@ def main() -> None:
     etf = get_security(resolve("SSE", "513650", today), today)
     show("5a) 513650 类型", etf["instrument_type"], "ETF")
     show("5b) 513650 板块", etf["board"], "ETF")
+    show("5c) 513650 规则类别", etf["rule_class"], "ETF_CROSS_BORDER_ELIGIBLE")
+    show("5d) 513650 非20%名单", etf["limit_20pct"], False)
     print()
 
     print("6) 官方列表补进来的 ETF 抽样（官方简称、上市日、来源）")
@@ -79,7 +82,8 @@ def main() -> None:
         ("SZSE", "158000", "港股通金融ETF鹏华", date(2026, 8, 26)),
     ):
         record = get_security(resolve(exchange, code, REF), REF)
-        source = record["source"].partition("|list_date=")[2] or "NONE"
+        source = next((part.partition("=")[2] for part in record["source"].split("|")
+                       if part.startswith("list_date=")), "NONE")
         print(f"   {exchange}.{code} {record['name']}　上市日 {record['list_date']}　来源 {source}")
         show(f"   {code} 名称", record["name"], name)
         show(f"   {code} 上市日", record["list_date"], list_date)
@@ -95,7 +99,8 @@ def main() -> None:
     ):
         security_id = resolve(exchange, code, REF)
         record = get_security(security_id, REF)
-        source = record["source"].partition("|list_date=")[2] or "NONE"
+        source = next((part.partition("=")[2] for part in record["source"].split("|")
+                       if part.startswith("list_date=")), "NONE")
         print(f"   {exchange}.{code} {record['name']}　上市日 {record['list_date']}　来源 {source}")
         show(f"   {code} 上市日", record["list_date"], list_date)
         show(f"   {code} 上市日来源", source, list_date_source)

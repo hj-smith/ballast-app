@@ -119,7 +119,8 @@ def match_order(order: Order, event: MarketEvent, scenario: Scenario,
         listing_session = len(calendar.trading_days_between(
             security.exchange, security.list_date, event.trading_date))
     band = state.rules.limit_band(security.exchange, security.board, security.instrument_type,
-                                 risk, event.trading_date, listing_session)
+                                 risk, event.trading_date, listing_session,
+                                 limit_20pct=security.limit_20pct)
     attempt.limit_rule_id = band["rule_id"]
     quantity = state.rules.quantity_rule(security.exchange, security.board,
                                          security.instrument_type, event.trading_date)

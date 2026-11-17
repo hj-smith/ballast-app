@@ -310,7 +310,9 @@ def confirm(batch_id, row_ids=None):
                 day = date.fromisoformat(values["trading_date"])
                 security = get_security(values["security_id"], day)
                 fill = Fill(ref, values["order_id"], values["security_id"], values["exchange"],
-                            security["board"], security["instrument_type"], values["side"],
+                            security["board"], rules.rule_instrument_type(
+                                values["security_id"], values["exchange"], security["code"],
+                                security["instrument_type"], day, security=security), values["side"],
                             values["qty"], Decimal(values["price"]), day,
                             datetime.fromisoformat(values["executed_at"]), "IMPORT")
                 apply_fill(state, fill, _fees(values), calendar)
