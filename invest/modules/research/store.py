@@ -1,4 +1,4 @@
-"""每日研究意见存取；仅新建 llm_daily_view 表。"""
+"""每日研究意见和改主意条件核查结果存取。"""
 from __future__ import annotations
 
 import json
@@ -31,6 +31,11 @@ def ensure_tables():
             output_json TEXT, input_tokens INTEGER, output_tokens INTEGER,
             elapsed_seconds REAL, created_at TEXT
         )""")
+        conn.execute("""CREATE TABLE IF NOT EXISTS llm_trigger_check (
+            id INTEGER PRIMARY KEY, account TEXT, security_id TEXT, day TEXT,
+            source_view_id INTEGER, trigger_index INTEGER, trigger_json TEXT,
+            old_value_json TEXT, new_value_json TEXT, triggered INTEGER
+        )""")
 
 
 def save_daily_view(record):
@@ -58,9 +63,58 @@ def load_daily_views(account, day):
             SELECT MAX(id) FROM llm_daily_view WHERE account=? AND day=? GROUP BY security_id
         ) ORDER BY id""", (account, str(day))).fetchall()
     result = []
+    checks = load_trigger_checks(account, day)
     for row in rows:
         record = dict(row)
         record["fact_sheet"] = json.loads(record.pop("fact_sheet_json"))
         record["output"] = json.loads(record.pop("output_json"))
+        record["trigger_checks"] = [check for check in checks
+                                    if record["security_id"] == "组合" or check["security_id"] == record["security_id"]]
         result.append(record)
+    return result
+
+
+def load_previous_daily_views(account, day):
+    """每只证券严格早于分析日的最近结论，同日多次结论取最新 id。"""
+    ensure_tables()
+    with sqlite3.connect(ACCOUNTS_DB) as conn:
+        conn.row_factory = sqlite3.Row
+        rows = conn.execute("""SELECT * FROM llm_daily_view AS v
+            WHERE v.account=? AND v.day<? AND v.security_id!='组合'
+              AND v.id=(SELECT p.id FROM llm_daily_view AS p
+                  WHERE p.account=v.account AND p.security_id=v.security_id AND p.day<?
+                  ORDER BY p.day DESC, p.id DESC LIMIT 1)
+            ORDER BY v.security_id""", (account, str(day), str(day))).fetchall()
+    return [{**dict(row), "fact_sheet": json.loads(row["fact_sheet_json"]),
+             "output": json.loads(row["output_json"])} for row in rows]
+
+
+def save_trigger_checks(account, day, checks):
+    """保存当天的代码核查结果；重复计算替换本日结果，不改结论或源事实。"""
+    ensure_tables()
+    with sqlite3.connect(ACCOUNTS_DB) as conn:
+        conn.execute("DELETE FROM llm_trigger_check WHERE account=? AND day=?", (account, str(day)))
+        conn.executemany("""INSERT INTO llm_trigger_check
+            (account, security_id, day, source_view_id, trigger_index, trigger_json,
+             old_value_json, new_value_json, triggered) VALUES (?,?,?,?,?,?,?,?,?)""",
+            [(account, check["security_id"], str(day), check["source_view_id"], check["trigger_index"],
+              dumps(check["trigger"]), dumps(check["old_value"]), dumps(check["new_value"]),
+              check["triggered"]) for check in checks])
+    return load_trigger_checks(account, day)
+
+
+def load_trigger_checks(account, day):
+    ensure_tables()
+    with sqlite3.connect(ACCOUNTS_DB) as conn:
+        conn.row_factory = sqlite3.Row
+        rows = conn.execute("""SELECT * FROM llm_trigger_check
+            WHERE account=? AND day=? ORDER BY security_id, trigger_index""", (account, str(day))).fetchall()
+    result = []
+    for row in rows:
+        check = dict(row)
+        check["trigger"] = json.loads(check.pop("trigger_json"))
+        check["old_value"] = json.loads(check.pop("old_value_json"))
+        check["new_value"] = json.loads(check.pop("new_value_json"))
+        check["triggered"] = None if check["triggered"] is None else bool(check["triggered"])
+        result.append(check)
     return result

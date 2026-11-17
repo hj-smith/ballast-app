@@ -7,6 +7,7 @@ import time
 from dataclasses import asdict
 from datetime import date, datetime, time as day_time, timedelta, timezone
 from decimal import Decimal, ROUND_HALF_UP, localcontext
+from operator import ge, gt, le, lt
 
 import akshare as ak
 import pandas as pd
@@ -23,15 +24,29 @@ from invest.platform.calendar import trading_days_between
 from invest.platform.persistence.raw import write_http_bytes, write_sdk_frame
 from invest.platform.runtime.paths import RAW_ROOT
 from . import llm
-from .store import dumps, save_daily_view
+from .store import (dumps, load_previous_daily_views, save_daily_view,
+                    save_trigger_checks)
 
 BJ = timezone(timedelta(hours=8))
-PROMPT_VERSION = "LLM-1-v0.8"
+PROMPT_VERSION = "LLM-2-v0"
 EM_URL = "https://np-anotice-stock.eastmoney.com/api/security/ann"
 EM_HEADERS = {"Referer": "https://data.eastmoney.com/notices/",
               "User-Agent": "Mozilla/5.0"}
 NOTICE = "结论是模型基于事实表的研究意见，数字以事实表为准。"
 
+TRIGGERS_SCHEMA = {
+    "type": "array", "items": {
+        "type": "object", "additionalProperties": False,
+        "properties": {
+            "field": {"type": "string"},
+            "op": {"type": "string", "enum": ["<", "<=", ">", ">="]},
+            "value": {"type": "number"},
+            "action": {"type": "string", "enum": ["加仓", "减仓", "复核"]},
+            "text": {"type": "string"},
+        },
+        "required": ["field", "op", "value", "action", "text"],
+    },
+}
 STOCK_SCHEMA = {
     "type": "object", "additionalProperties": False,
     "properties": {
@@ -42,9 +57,11 @@ STOCK_SCHEMA = {
         "today": {"type": "string"},
         "watch": {"type": "array", "items": {"type": "string"}, "minItems": 1, "maxItems": 2},
         "refs": {"type": "array", "items": {"type": "string"}},
+        "triggers": TRIGGERS_SCHEMA,
+        "trigger_response": {"type": "string"},
         "suggested_thresholds": {"type": "array", "items": {"type": "string"}},
     },
-    "required": ["verdict", "confidence", "reasons", "counter", "change_mind", "today", "watch", "refs", "suggested_thresholds"],
+    "required": ["verdict", "confidence", "reasons", "counter", "change_mind", "today", "watch", "refs", "suggested_thresholds", "triggers", "trigger_response"],
 }
 PORTFOLIO_SCHEMA = {
     "type": "object", "additionalProperties": False,
@@ -54,9 +71,11 @@ PORTFOLIO_SCHEMA = {
         "confidence": {"type": "string", "enum": ["高", "中", "低"]},
         "counter": {"type": "string"}, "change_mind": {"type": "string"},
         "refs": {"type": "array", "items": {"type": "string"}},
+        "triggers": TRIGGERS_SCHEMA,
+        "trigger_response": {"type": "string"},
         "suggested_thresholds": {"type": "array", "items": {"type": "string"}},
     },
-    "required": ["position", "concentration", "rebalance_priority", "confidence", "counter", "change_mind", "refs", "suggested_thresholds"],
+    "required": ["position", "concentration", "rebalance_priority", "confidence", "counter", "change_mind", "refs", "suggested_thresholds", "triggers", "trigger_response"],
 }
 SYSTEM_PROMPT = """你是偏价值与股息的 A 股长期投资者的研究助手。请直接给出可用的研究判断。
 所有已知数字只用输入事实表，不能凭记忆补行情或财报。
@@ -71,6 +90,13 @@ valuation 是已落库研究估值，作为事实表的一部分用于判断；�
 给出最强反方和具体到数值或事件的改主意条件。拟议触发阈值必须明确称“建议阈值”，不要伪装成事实。
 建议阈值只放在 change_mind 与 suggested_thresholds 数组，不要在理由、反方或观察项里重复。
 suggested_thresholds 用自然中文逐条列出 change_mind 中的数值建议阈值；若只有事件条件，则给空数组。
+结论还须输出 triggers：把改主意的数值条件逐条写为 {field, op, value, action, text}。组合条件只用 metrics 下的代码事实字段。
+field 必须是输入事实表真实存在的数值字段路径，如 dividend.dividend_yield、market.close、financials.net_income_parent.yoy；
+op 只用 <、<=、>、>=，value 必须是数值，比例仍为小数，例如3.5%写0.035；action 只用加仓、减仓、复核。
+text 用自然中文写出建议阈值、对应行动和必要前提。纯事件条件留在 change_mind，不编造字段。
+多个条件“或”须拆为独立条目；有额外前提的条件被触发表示需要重新判断，不代表代码自动下单。
+triggered 是代码对上次结论条件的核查结果，不是外部材料。先在 trigger_response 中逐条说明已触发条件怎么处理，再给新结论；
+没有已触发条件时写“无已触发条件”。正文中可以说明已触发的原建议阈值与新值。
 输出严格符合所给 JSON 结构，不加 Markdown 围栏。全部文字用简体中文。
 请简洁：单只正文总计约300个汉字，组合约500个汉字；理由只写关键事实，refs按实际引用列出。
 FAILED 记录表示调用失败，不是减仓或看空判断，不要替失败证券编造单只结论。"""
@@ -284,6 +310,44 @@ def fact_sheet(account_id, security_id, day):
     return _fact_sheet(account_id, security_id, day, checkup(account_id, day))
 
 
+def _fields(value, prefix=""):
+    """展开事实字段路径，数组采用 news.0.title 这样的已有路径写法。"""
+    if isinstance(value, dict):
+        return {path: leaf for key, child in value.items()
+                for path, leaf in _fields(child, f"{prefix}.{key}" if prefix else key).items()}
+    if isinstance(value, list):
+        return {path: leaf for index, child in enumerate(value)
+                for path, leaf in _fields(child, f"{prefix}.{index}").items()}
+    return {prefix: value}
+
+
+def check_triggers(account_id, day):
+    """用新事实核查严格早于 day 的最近单只结论；缺值记录为未知。"""
+    day = _day(day)
+    portfolio = checkup(account_id, day)
+    previous = {row["security_id"]: row for row in load_previous_daily_views(account_id, day)}
+    checks = []
+    operators = {"<": lt, "<=": le, ">": gt, ">=": ge}
+    for holding in portfolio["holdings"]:
+        source = previous.get(holding.security_id)
+        if source is None:
+            continue
+        triggers = source["output"].get("triggers", [])
+        if not triggers:
+            continue
+        old = _fields(source["fact_sheet"])
+        new = _fields(_fact_sheet(account_id, holding.security_id, day, portfolio))
+        for index, trigger in enumerate(triggers):
+            value = new.get(trigger["field"])
+            triggered = (operators[trigger["op"]](Decimal(str(value)), Decimal(str(trigger["value"])))
+                         if value is not None else None)
+            checks.append({"security_id": holding.security_id, "source_view_id": source["id"],
+                           "trigger_index": index, "trigger": trigger,
+                           "old_value": old.get(trigger["field"]), "new_value": value,
+                           "triggered": triggered})
+    return save_trigger_checks(account_id, day, checks)
+
+
 NUMBER = re.compile(r"(?<![\d.])[-+]?\d+(?:,\d{3})*(?:\.\d+)?(?:%|％|万亿|亿|万|千|个百分点)?")
 SCALES = {"%": Decimal("0.01"), "％": Decimal("0.01"), "个百分点": Decimal("0.01"),
           "万亿": Decimal("1e12"), "亿": Decimal("1e8"), "万": Decimal("1e4"), "千": Decimal("1e3")}
@@ -323,7 +387,7 @@ def unverified_numbers(output, facts):
     known = [value * scale for _, value, scale in _numbers(facts)]
     missing = []
     verified_output = {key: value for key, value in output.items() if key not in (
-        "refs", "change_mind", "suggested_thresholds", "unverified_numbers")}
+        "refs", "change_mind", "suggested_thresholds", "triggers", "dropped_triggers", "unverified_numbers")}
     for raw, value, scale in _numbers(verified_output):
         quantum = Decimal(1).scaleb(value.as_tuple().exponent)
         with localcontext() as context:
@@ -384,7 +448,12 @@ def _call(account, security_id, day, facts, schema, instruction, model, number_f
                                 "output": {"status": "FAILED", "error_type": type(error).__name__, "error": str(error),
                                            "finish_reason": reply["finish_reason"], "raw_content": reply["content"],
                                            "unverified_numbers": []}})
-    output = {key: value if key == "refs" else _readable(value) for key, value in parsed.items()}
+    output = {key: value if key in ("refs", "triggers") else _readable(value) for key, value in parsed.items()}
+    if "triggers" in output:
+        fields = _fields(facts)
+        output["dropped_triggers"] = [{"trigger": trigger, "reason": "字段不在事实表中"}
+                                      for trigger in output["triggers"] if trigger["field"] not in fields]
+        output["triggers"] = [trigger for trigger in output["triggers"] if trigger["field"] in fields]
     output["unverified_numbers"] = unverified_numbers(output, facts if number_facts is None else number_facts)
     return save_daily_view({**record, "actual_model": reply["actual_model"], "output": output,
                             "input_tokens": reply["input_tokens"], "output_tokens": reply["output_tokens"],
@@ -394,10 +463,13 @@ def _call(account, security_id, day, facts, schema, instruction, model, number_f
 def daily_view(account_id, day, model=llm.DEFAULT_MODEL):
     """每只持仓一次调用，最后组合一次调用；返回本轮新行，保存每次实际用量。"""
     day = _day(day)
+    checks = check_triggers(account_id, day)
     portfolio = checkup(account_id, day)
     rows = []
     for holding in portfolio["holdings"]:
         facts = _fact_sheet(account_id, holding.security_id, day, portfolio)
+        facts["triggered"] = [check for check in checks
+                              if check["security_id"] == holding.security_id and check["triggered"]]
         rows.append(_call(account_id, holding.security_id, day, facts, STOCK_SCHEMA,
                           "给出单只持仓结论：verdict、confidence、最多3条reasons、counter、change_mind、today、1—2条watch。", model))
     totals = portfolio["totals"]
@@ -411,6 +483,7 @@ def daily_view(account_id, day, model=llm.DEFAULT_MODEL):
                "dividend": portfolio["dividend"]["totals"],
                "weight_basis": "单只权重、集中度与股息率以证券市值为分母；现金比例以证券市值加现金为分母"}
     facts = _plain({"account": account_id, "day": day, "metrics": metrics,
+                    "triggered": [check for check in checks if check["triggered"]],
                     "holdings": [{"security_id": row["security_id"],
                                   "code": row["fact_sheet"]["security"]["code"],
                                   "name": row["fact_sheet"]["security"]["name"],
@@ -421,4 +494,7 @@ def daily_view(account_id, day, model=llm.DEFAULT_MODEL):
                       "结合全部单只结论和组合指标给出组合建议：position（仓位）、concentration（集中度）、"
                       "rebalance_priority（调仓优先级）、confidence、counter、change_mind。单只结论属于模型观点，不能当作新事实。",
                       model, number_facts=number_facts))
+    for row in rows:
+        row["trigger_checks"] = [check for check in checks
+                                 if row["security_id"] == "组合" or check["security_id"] == row["security_id"]]
     return rows
