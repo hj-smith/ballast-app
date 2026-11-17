@@ -26,7 +26,7 @@ from . import llm
 from .store import dumps, save_daily_view
 
 BJ = timezone(timedelta(hours=8))
-PROMPT_VERSION = "LLM-1-v0.7"
+PROMPT_VERSION = "LLM-1-v0.8"
 EM_URL = "https://np-anotice-stock.eastmoney.com/api/security/ann"
 EM_HEADERS = {"Referer": "https://data.eastmoney.com/notices/",
               "User-Agent": "Mozilla/5.0"}
@@ -362,7 +362,7 @@ def _call(account, security_id, day, facts, schema, instruction, model, number_f
     try:
         reply = llm.chat([{"role": "system", "content": SYSTEM_PROMPT + "\n" + instruction},
                           {"role": "user", "content": dumps(_prompt_facts(facts))}], model, json_schema=schema,
-                         max_tokens=6000 if security_id == "组合" else 4000, reasoning_effort="low")
+                         max_tokens=6000 if security_id == "组合" else 4000, thinking={"type": "disabled"})
     except requests.exceptions.RequestException as error:
         # 掌门要求逐只独立：保留请求失败原文，不重试，继续下一只；未知用量不填零。
         error_text = str(error)

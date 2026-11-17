@@ -19,7 +19,7 @@ DAY = date(2026, 11, 16)
 def main():
     print(NOTICE, flush=True)
     print(f"示例库：{ACCOUNTS_DB.name}；编造账户：{ACCOUNT}；分析日：{DAY}", flush=True)
-    print("请求参数：单只max_tokens=4000，组合max_tokens=6000，reasoning_effort=low", flush=True)
+    print("请求参数：单只max_tokens=4000，组合max_tokens=6000，thinking={type: disabled}", flush=True)
     assert ACCOUNTS_DB.name == "示例业务.sqlite"
     # 四舍五入、百分比、金额单位与建议阈值的业务核对样本。
     assert unverified_numbers({"理由": "价格12.35元，股息率4.17%，收入1.23亿，99元"},
