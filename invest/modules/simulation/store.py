@@ -51,6 +51,29 @@ SCHEMA = (
         blocked_sell_json TEXT, r TEXT, invested_r TEXT, invested_cost TEXT,
         mfe TEXT, mae TEXT, benchmark_r TEXT, benchmark_fixed_r TEXT,
         benchmark_status TEXT, computed_at TEXT, detail_json TEXT, gross_r TEXT)""",
+    # SIM-4 追加：规则账户（一个账户 = 一个 run × 一个执行情景）与逐日前向模拟的状态。
+    """CREATE TABLE IF NOT EXISTS strategy_account (
+        account_id TEXT PRIMARY KEY, name TEXT, run_id TEXT, scenario TEXT,
+        policy_json TEXT, rule_ids TEXT, start_day TEXT, current_day TEXT,
+        status TEXT, created_at TEXT)""",
+    """CREATE TABLE IF NOT EXISTS strategy_position (
+        position_id TEXT PRIMARY KEY, account_id TEXT, security_id TEXT, rule_ids TEXT,
+        entry_day TEXT, entry_order_id TEXT, entry_qty INTEGER, qty INTEGER,
+        entry_price TEXT, entry_fees TEXT, exit_mode TEXT, horizon INTEGER,
+        exit_due_day TEXT, exit_order_id TEXT, exit_day TEXT, exit_price TEXT,
+        exit_fees TEXT, exit_gross TEXT, status TEXT, realized_pnl TEXT)""",
+    """CREATE TABLE IF NOT EXISTS strategy_order (
+        order_id TEXT PRIMARY KEY, account_id TEXT, kind TEXT, security_id TEXT,
+        rule_id TEXT, rule_ids TEXT, position_id TEXT, attempt INTEGER,
+        signal_day TEXT, exit_mode TEXT, horizon INTEGER, exit_due_day TEXT,
+        status TEXT, note TEXT)""",
+    """CREATE TABLE IF NOT EXISTS strategy_skip (
+        account_id TEXT, seq INTEGER, trading_date TEXT, security_id TEXT, rule_id TEXT,
+        reason TEXT, detail TEXT, PRIMARY KEY (account_id, seq))""",
+    """CREATE TABLE IF NOT EXISTS strategy_step (
+        account_id TEXT, trading_date TEXT, nav TEXT, cash TEXT, stock_value TEXT,
+        receivable TEXT, entries INTEGER, exits INTEGER, orders_created INTEGER,
+        note TEXT, completed_at TEXT, PRIMARY KEY (account_id, trading_date))""",
 )
 
 CANDIDATE_COLUMNS = (
@@ -191,6 +214,182 @@ def save_nav(conn, item):
     with conn:
         conn.execute("INSERT INTO sim_nav VALUES (?, ?, ?, ?, ?, ?, ?)",
                      tuple(encode(value) for value in asdict(item).values()))
+
+
+# ------------------------------------------------------- SIM-4 规则账户
+
+ACCOUNT_COLUMNS = (
+    "account_id", "name", "run_id", "scenario", "policy_json", "rule_ids",
+    "start_day", "current_day", "status", "created_at",
+)
+ACCOUNT_DATE_COLUMNS = ("start_day", "current_day")
+ACCOUNT_JSON_COLUMNS = ("policy_json", "rule_ids")
+
+POSITION_COLUMNS = (
+    "position_id", "account_id", "security_id", "rule_ids", "entry_day",
+    "entry_order_id", "entry_qty", "qty", "entry_price", "entry_fees", "exit_mode",
+    "horizon", "exit_due_day", "exit_order_id", "exit_day", "exit_price",
+    "exit_fees", "exit_gross", "status", "realized_pnl",
+)
+POSITION_MONEY_COLUMNS = ("entry_price", "entry_fees", "exit_price", "exit_fees",
+                         "exit_gross", "realized_pnl")
+POSITION_DATE_COLUMNS = ("entry_day", "exit_due_day", "exit_day")
+POSITION_JSON_COLUMNS = ("rule_ids",)
+
+STRATEGY_ORDER_COLUMNS = (
+    "order_id", "account_id", "kind", "security_id", "rule_id", "rule_ids",
+    "position_id", "attempt", "signal_day", "exit_mode", "horizon", "exit_due_day",
+    "status", "note",
+)
+STRATEGY_ORDER_DATE_COLUMNS = ("signal_day", "exit_due_day")
+STRATEGY_ORDER_JSON_COLUMNS = ("rule_ids",)
+
+SKIP_COLUMNS = ("account_id", "seq", "trading_date", "security_id", "rule_id",
+                "reason", "detail")
+SKIP_DATE_COLUMNS = ("trading_date",)
+
+STEP_COLUMNS = ("account_id", "trading_date", "nav", "cash", "stock_value",
+                "receivable", "entries", "exits", "orders_created", "note",
+                "completed_at")
+STEP_MONEY_COLUMNS = ("nav", "cash", "stock_value", "receivable")
+STEP_DATE_COLUMNS = ("trading_date",)
+
+
+def _row_value(value):
+    if isinstance(value, (dict, list)):
+        return to_json(value)
+    return encode(value)
+
+
+def _write(conn, table, columns, rows):
+    with conn:
+        conn.executemany(
+            f"INSERT OR REPLACE INTO {table} (" + ", ".join(columns) + ") VALUES (" +
+            ", ".join("?" for _ in columns) + ")",
+            [tuple(_row_value(row[column]) for column in columns) for row in rows])
+
+
+def _read(conn, table, columns, clauses, values):
+    query = f"SELECT " + ", ".join(columns) + f" FROM {table}" + (
+        " WHERE " + " AND ".join(clauses) if clauses else "") + " ORDER BY rowid"
+    return [dict(zip(columns, row)) for row in conn.execute(query, values)]
+
+
+def _decode(row, money=(), dates=(), jsons=()):
+    for column in money:
+        if row[column] is not None:
+            row[column] = Decimal(row[column])
+    for column in dates:
+        if row[column] is not None:
+            row[column] = date.fromisoformat(row[column])
+    for column in jsons:
+        if row[column] is not None:
+            row[column] = json.loads(row[column])
+    return row
+
+
+def save_account(conn, row):
+    _write(conn, "strategy_account", ACCOUNT_COLUMNS, [row])
+
+
+def load_account(conn, account_id):
+    rows = _read(conn, "strategy_account", ACCOUNT_COLUMNS, ["account_id=?"], (account_id,))
+    return _decode(rows[0], dates=ACCOUNT_DATE_COLUMNS, jsons=ACCOUNT_JSON_COLUMNS)
+
+
+def load_accounts(conn):
+    return [_decode(row, dates=ACCOUNT_DATE_COLUMNS, jsons=ACCOUNT_JSON_COLUMNS)
+            for row in _read(conn, "strategy_account", ACCOUNT_COLUMNS, [], ())]
+
+
+def load_account_by_run(conn, run_id):
+    rows = _read(conn, "strategy_account", ACCOUNT_COLUMNS, ["run_id=?"], (run_id,))
+    return _decode(rows[0], dates=ACCOUNT_DATE_COLUMNS, jsons=ACCOUNT_JSON_COLUMNS)
+
+
+def load_run_of(conn, account_id):
+    return load_account(conn, account_id)["run_id"]
+
+
+def update_account(conn, account_id, current_day, end_day, status):
+    with conn:
+        conn.execute("UPDATE strategy_account SET current_day=?, status=? WHERE account_id=?",
+                     (encode(current_day), status, account_id))
+        conn.execute("UPDATE sim_run SET end=? WHERE run_id=(SELECT run_id FROM "
+                     "strategy_account WHERE account_id=?)", (encode(end_day), account_id))
+
+
+def save_positions(conn, rows):
+    _write(conn, "strategy_position", POSITION_COLUMNS, rows)
+
+
+def load_positions(conn, account_id=None):
+    clauses, values = (["account_id=?"], (account_id,)) if account_id else ([], ())
+    return [_decode(row, money=POSITION_MONEY_COLUMNS, dates=POSITION_DATE_COLUMNS,
+                    jsons=POSITION_JSON_COLUMNS)
+            for row in _read(conn, "strategy_position", POSITION_COLUMNS, clauses, values)]
+
+
+def save_strategy_orders(conn, rows):
+    _write(conn, "strategy_order", STRATEGY_ORDER_COLUMNS, rows)
+
+
+def load_strategy_orders(conn, account_id):
+    return [_decode(row, dates=STRATEGY_ORDER_DATE_COLUMNS,
+                    jsons=STRATEGY_ORDER_JSON_COLUMNS)
+            for row in _read(conn, "strategy_order", STRATEGY_ORDER_COLUMNS,
+                             ["account_id=?"], (account_id,))]
+
+
+def save_skips(conn, rows):
+    _write(conn, "strategy_skip", SKIP_COLUMNS, rows)
+
+
+def load_skips(conn, account_id):
+    return [_decode(row, dates=SKIP_DATE_COLUMNS)
+            for row in _read(conn, "strategy_skip", SKIP_COLUMNS,
+                             ["account_id=?"], (account_id,))]
+
+
+def save_step(conn, row):
+    _write(conn, "strategy_step", STEP_COLUMNS, [row])
+
+
+def load_steps(conn, account_id):
+    return [_decode(row, money=STEP_MONEY_COLUMNS, dates=STEP_DATE_COLUMNS)
+            for row in _read(conn, "strategy_step", STEP_COLUMNS,
+                             ["account_id=?"], (account_id,))]
+
+
+def get_step(conn, account_id, trading_date):
+    rows = _read(conn, "strategy_step", STEP_COLUMNS, ["account_id=?", "trading_date=?"],
+                 (account_id, trading_date.isoformat()))
+    return None if not rows else _decode(rows[0], money=STEP_MONEY_COLUMNS,
+                                         dates=STEP_DATE_COLUMNS)
+
+
+def next_skip_seq(conn, account_id):
+    row = conn.execute("SELECT COALESCE(MAX(seq) + 1, 0) FROM strategy_skip WHERE account_id=?",
+                       (account_id,)).fetchone()
+    return row[0]
+
+
+def next_attempt_seq(conn, run_id):
+    row = conn.execute("SELECT COALESCE(MAX(seq) + 1, 0) FROM sim_attempt WHERE run_id=?",
+                       (run_id,)).fetchone()
+    return row[0]
+
+
+def next_order_index(conn, run_id):
+    return conn.execute("SELECT COUNT(*) FROM sim_order WHERE run_id=?", (run_id,)).fetchone()[0]
+
+
+def load_order_details(conn, run_id):
+    """读回本 run 已落库的委托（含 `detail_json` 里的完整委托），供前向模拟次日续跑。"""
+    rows = conn.execute("SELECT order_id, status, detail_json FROM sim_order WHERE run_id=? "
+                        "ORDER BY rowid", (run_id,)).fetchall()
+    return [{"order_id": order_id, "status": status, "detail": json.loads(detail)}
+            for order_id, status, detail in rows]
 
 
 def load_nav(run_id):
