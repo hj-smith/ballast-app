@@ -1,0 +1,88 @@
+{% extends "base.html" %}
+{% block title %}估值 · {{ security.name if security else '' }}{% endblock %}
+{% block main %}
+<div class="head">
+  <div>
+    <h1>{{ security.name }} <span class="hint">{{ security.code }}</span></h1>
+    <div class="sub">{% if run %}{{ label }} · 估值于 {{ run.created_at|bj }} · 现价 {{ summary.price|price }}（{{ summary.price_date }} 收盘）{% else %}还没有估值{% endif %}</div>
+  </div>
+  <div class="actions"><a class="btn" href="{{ url('/checkup', account=account) }}">回到体检</a></div>
+</div>
+
+{% if not run %}
+<div class="panel empty"><p>这只证券还没估过值。回到体检页点"重新估值"。</p></div>
+{% else %}
+<div class="kpis">
+  <div class="kpi lead">
+    <div class="k">结论</div>
+    <div class="v">{{ verdict.text }}</div>
+    <div class="n">{{ verdict.note or '' }}{% if summary.value_low is not none %}：模型价值 {{ summary.value_low|money }}{% if summary.value_high != summary.value_low %} — {{ summary.value_high|money }}{% endif %} 元{% endif %}</div>
+  </div>
+  <div class="kpi">
+    <div class="k">现价隐含</div>
+    {% if implied and implied.roe is defined %}
+    <div class="v">ROE {{ implied.roe|pct }}</div>
+    <div class="n">现在 {{ implied.roe_now|pct }}{% if implied.coe is not none %}；ROE 不变则隐含股权成本 {{ implied.coe|pct }}{% endif %}</div>
+    {% elif implied and implied.growth is defined %}
+    <div class="v">{{ implied.growth|pct }} / 年</div>
+    <div class="n">现价对应未来 5 年的增长，之后按永续 {{ basis.g|pct }}</div>
+    {% elif implied and implied.yield is defined %}
+    <div class="v">股息率 {{ implied.yield|pct }}</div>
+    <div class="n">近 12 个月已实施分红 ÷ 现价</div>
+    {% else %}<div class="v">—</div><div class="n">这一类不用反推</div>{% endif %}
+  </div>
+  {% if run.asset_class != 'ETF' %}
+  <div class="kpi">
+    <div class="k">折现率</div>
+    <div class="v">{{ basis.coe|pct }}</div>
+    <div class="n">10 年国债 {{ basis.rf|pct }} + 风险溢价 {{ basis.erp|pct }}（Damodaran 中国 {{ basis.erp_date or '' }}）× β 1</div>
+  </div>
+  <div class="kpi">
+    <div class="k">永续增长</div>
+    <div class="v">{{ basis.g|pct }}</div>
+    <div class="n">敏感性看下表 2% / 3% / 4%</div>
+  </div>
+  {% endif %}
+</div>
+
+<h2>各方法 <span class="hint">主锚给出模型价值区间；辅证作参照；禁用的写明原因</span></h2>
+<div class="tablewrap">
+<table>
+  <thead><tr><th class="l">方法</th><th class="l">角色</th><th>每股价值</th><th>模型价值比现价</th><th>结果</th><th class="l">说明</th></tr></thead>
+  <tbody>
+  {% for r in rows if r.role != '禁用' %}{% set x = r.result %}
+  <tr>
+    <td class="l">{{ METHOD_LABELS.get(r.method, r.method) }}</td>
+    <td class="l"><span class="chip {{ 'APPLIED' if r.role == '主锚' else '' }}">{{ r.role }}</span></td>
+    <td class="num">{{ r.per_share|money if r.per_share is not none else '—' }}</td>
+    <td class="num {{ r.discount_premium|signed }}">{{ r.discount_premium|pct if r.discount_premium is not none else '—' }}</td>
+    <td class="num">{% if x.status != 'SOLVED' %}<span class="pend">{{ x.status }}</span>{% elif x.unit == 'RATIO' %}{{ x.value|pct }}{% elif x.unit == 'MULTIPLE' %}{{ '%.2f'|format(x.value) }} 倍{% elif x.unit == 'TABLE' %}{% for c in x.intermediates.grid %}{{ c.g|pct }}→{{ c.per_share|money if c.per_share is not none else c.status }}{% if not loop.last %}；{% endif %}{% endfor %}{% else %}—{% endif %}</td>
+    <td class="l wrap"><span class="s">{{ x.formula }}{% if x.reason %} · {{ x.reason }}{% endif %}</span></td>
+  </tr>
+  {% endfor %}
+  </tbody>
+</table>
+</div>
+
+<h2>用到的数 <span class="hint">每个数的来源与报告期；研究口径用当前财报表值</span></h2>
+<div class="tablewrap">
+<table>
+  <thead><tr><th class="l">项目</th><th>数值</th><th class="l">报告期</th><th class="l">来源 · 公式</th></tr></thead>
+  <tbody>
+  {% for key, item in inputs %}
+  <tr>
+    <td class="l">{{ INPUT_LABELS.get(key, key) }}</td>
+    <td class="num">{% if item.value is none %}—{% elif key in RATIO_INPUTS %}{{ item.value|pct }}{% elif item.value|abs < 1000 %}{{ item.value|price }}{% else %}{{ item.value|money }}{% endif %}</td>
+    <td class="l">{{ item.report_date or '' }}</td>
+    <td class="l wrap"><span class="s">{{ item.formula or item.source or '' }}{% if item.note %} · {{ item.note }}{% endif %}</span></td>
+  </tr>
+  {% endfor %}
+  </tbody>
+</table>
+</div>
+
+<details style="margin-top: 18px"><summary>不适用的方法（{{ rows|selectattr('role', 'equalto', '禁用')|list|length }} 个）</summary>
+<ul class="muted">{% for r in rows if r.role == '禁用' %}<li>{{ METHOD_LABELS.get(r.method, r.method) }}：{{ r.result.reason }}{% if r.result.rule_id %}（{{ r.result.rule_id }}）{% endif %}</li>{% endfor %}</ul>
+</details>
+{% endif %}
+{% endblock %}

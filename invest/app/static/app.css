@@ -169,3 +169,10 @@ details summary::before { content: "▸ "; } details[open] summary::before { con
   main { padding: 18px 16px 48px; }
   .grid2, .grid3 { grid-template-columns: 1fr; }
 }
+
+/* 估值结论：便宜用跌绿（对买方是好事），偏贵用涨红，区间内用中性 */
+.verdict { display: inline-block; font-size: 12.5px; padding: 1px 9px; border-radius: 10px; border: 1px solid var(--line); background: var(--page); white-space: nowrap; }
+.verdict.cheap { color: var(--down); border-color: #b9d6c4; background: #e7f1ea; }
+.verdict.dear { color: var(--up); border-color: #e6c0b8; background: #f6e5e1; }
+.verdict.fair { color: var(--ink-2); }
+.verdict.none { color: var(--ink-3); }

@@ -33,6 +33,7 @@ from invest.modules.ledger import (
 )
 from invest.modules.portfolio import checkup, render_checkup_html
 from invest.modules.portfolio.report_html import BOARD_LABELS, INSTRUMENT_LABELS
+from invest.modules.valuation import load_latest_valuation, valuation_summary, value_many
 from invest.platform.runtime.paths import ACCOUNTS_DB, DATA_ROOT, PROJECT_ROOT, SEED_ROOT
 
 BJ = timezone(timedelta(hours=8))
@@ -45,6 +46,41 @@ app.mount("/static", StaticFiles(directory=HERE / "static"), name="static")
 templates = Jinja2Templates(directory=HERE / "templates")
 
 REFRESH: dict[str, dict] = {}   # 账户 → 后台补价状态
+VAL_REFRESH: dict[str, dict] = {}   # 账户 → 后台估值状态
+
+CLASS_LABELS = {"BANK": "银行", "INSURER": "保险", "GENERIC": "普通工商", "CYCLICAL": "周期",
+                "ETF": "ETF", "OTHER_FINANCIAL": "其他金融"}
+ROLE_ORDER = {"主锚": 0, "辅证": 1, "禁用": 2}
+METHOD_LABELS = {
+    "JUSTIFIED_PB": "合理市净率（PB-ROE）", "RI": "剩余收益模型",
+    "DDM_STEADY": "多阶段股利折现 · 终期按稳态派息", "DDM_0.80": "多阶段股利折现 · 终期派息 80%",
+    "EQUITY_BRIDGE_STEADY": "权益桥检查 · 稳态派息", "EQUITY_BRIDGE_0.80": "权益桥检查 · 80% 派息",
+    "PB_RI_SENSITIVITY": "永续增长敏感性（2% / 3% / 4%）", "IMPLIED_ROE": "现价隐含长期 ROE",
+    "DIVIDEND_YIELD": "近 12 个月股息率", "PB": "市净率", "PE": "市盈率（TTM）",
+    "REVERSE_DCF": "反向 DCF：现价隐含未来 5 年增长", "FCFF_DCF_0": "自由现金流折现 · 显式期增长 0%",
+    "FCFF_DCF_0.05": "自由现金流折现 · 显式期增长 5%", "FCFF_DCF_0.10": "自由现金流折现 · 显式期增长 10%",
+    "FCFF_SENSITIVITY": "终期增长敏感性", "EPV": "零增长盈利能力价值（EPV）",
+    "NORMALIZED_EBIT_EPV": "正常化：平均经营利润率 × 当前营收", "NORMALIZED_ROE_EPV": "正常化：平均 ROE × 当前净资产",
+    "EV": "内含价值（EV）", "NBV": "新业务价值（NBV）", "DDM": "股利折现",
+}
+INPUT_LABELS = {
+    "dividend_ttm": "近 12 个月每股分红", "equity_parent": "归母权益", "other_equity_instruments": "其他权益工具",
+    "common_book": "普通股权益 B0", "preferred_equity": "其中：优先股", "perpetual_equity": "其中：永续债",
+    "net_income_parent_ttm": "归母净利（TTM）", "average_common_book": "平均普通股权益",
+    "perpetual_equity_distribution_ttm": "永续债分配（TTM）", "preferred_equity_distribution_ttm": "优先股股利（TTM）",
+    "annual_distribution": "永续 / 优先年度分配", "common_profit_ttm": "普通股利润（TTM）", "roe_ttm": "ROE（TTM）",
+    "bvps": "每股普通股权益", "eps": "每股收益（TTM）", "roe1": "预测 ROE（下一年）",
+    "short_term_borrowings": "短期借款", "long_term_borrowings": "长期借款", "bonds_payable": "应付债券",
+    "current_portion_noncurrent_liabilities": "一年内到期的非流动负债", "lease_liabilities": "租赁负债",
+    "minority_equity": "少数股东权益", "monetary_funds": "货币资金", "revenue_ttm": "营业收入（TTM）",
+    "income_before_tax_ttm": "利润总额（TTM）", "interest_expense_ttm": "利息费用（TTM）",
+    "income_tax_expense_ttm": "所得税（TTM）", "debt": "有息负债合计", "debt_previous": "上一期有息负债",
+    "average_debt": "平均有息负债", "operating_cash": "经营必需现金（营收 × 2%）", "cash_addable": "可加回现金",
+    "tax_rate": "实际税率", "ebit": "EBIT（利润总额 + 利息，近似）", "nopat": "税后经营利润 NOPAT",
+    "invested_capital": "投入资本", "roic": "ROIC", "pretax_debt_cost": "税前债务成本",
+    "equity_market_value": "股权市值", "wacc": "WACC",
+}
+RATIO_INPUTS = {"roe_ttm", "roe1", "tax_rate", "roic", "pretax_debt_cost", "wacc"}
 # 持仓按市值从大到小用同一陶土色系由深到浅，现金用米灰：一种意思一种颜色。
 SEGMENT_COLORS = ("#8c3b22", "#b55432", "#c66f4c", "#d38a69", "#dea488", "#e6bba5", "#eecdbd")
 
@@ -214,10 +250,102 @@ def checkup_page(request: Request, account: str, on: str = ""):
             segments.append({"label": "现金", "share": totals["cash"] / total_assets, "color": "var(--cash)"})
         for segment in segments:
             segment["width"] = round(float(segment["share"]) * 100, 3)
+    valuations = [_valuation_row(h) for h in holdings]
+    basis = next((_discount_basis(v["run"]) for v in valuations if v["run"] and v["run"]["asset_class"] != "ETF"), None)
     return _page(request, "checkup.html", account, result=result, holdings=holdings, on=on_date.isoformat(),
                  total_assets=total_assets, pnl_total=pnl_total, pnl_ratio=pnl_ratio, segments=segments,
-                 pnl_count=len(pnl_known),
+                 pnl_count=len(pnl_known), valuations=valuations, basis=basis, val_refresh=VAL_REFRESH.get(account),
                  refresh=REFRESH.get(account), cash_weight=None if total_assets in (None, 0) else totals["cash"] / total_assets)
+
+
+# ---------- 估值 ----------
+
+def _value(run, key):
+    item = run["inputs"].get(key)
+    return item.get("value") if isinstance(item, dict) else None
+
+
+def _discount_basis(run):
+    """折现率怎么来的：10 年国债 + 风险溢价 × β，一行话放在估值表头。"""
+    item = run["inputs"].get("discount") or {}
+    parts = (item.get("operator") or {}).get("intermediates") or {}
+    erp = parts.get("erp") or {}
+    return {"coe": item.get("value"), "rf": (parts.get("treasury") or {}).get("value"),
+            "erp": erp.get("total_erp", erp.get("value")), "beta": run["params"].get("beta_choice"),
+            "g": run["params"].get("g"), "erp_date": erp.get("data_date")}
+
+
+def _verdict(summary):
+    low, high, price = summary.get("value_low"), summary.get("value_high"), summary.get("price")
+    if summary.get("asset_class") == "ETF":
+        return {"kind": "none", "text": "ETF 看股息率", "note": "基金不套企业估值法"}
+    if low is None or price is None:
+        return {"kind": "none", "text": "没有可用的模型价值"}
+    if price < low:
+        return {"kind": "cheap", "text": f"便宜 {_pct(1 - price / low)}", "note": "现价低于模型价值下沿"}
+    if price > high:
+        return {"kind": "dear", "text": f"偏贵 {_pct(price / high - 1)}", "note": "现价高于模型价值上沿"}
+    return {"kind": "fair", "text": "在区间内", "note": "现价落在模型价值区间里"}
+
+
+def _implied(run, summary):
+    """现价隐含了什么：银行 / 保险看隐含长期 ROE 与隐含股权成本，工商看隐含增长。"""
+    if summary.get("implied_roe") is not None:
+        roe1, bvps, price, g = _value(run, "roe1"), _value(run, "bvps"), _value(run, "price"), run["params"]["g"]
+        coe = g + (roe1 - g) / (price / bvps) if None not in (roe1, bvps, price) else None
+        return {"roe": summary["implied_roe"], "roe_now": roe1, "coe": coe}
+    if summary.get("implied_growth") is not None:
+        return {"growth": summary["implied_growth"]}
+    if summary.get("asset_class") == "ETF":
+        found = [r["result"]["value"] for r in run["results"] if r["method"] == "DIVIDEND_YIELD"]
+        return {"yield": found[0]} if found else None
+    return None
+
+
+def _valuation_row(holding):
+    run = load_latest_valuation(holding.security_id)
+    if run is None:
+        return {"holding": holding, "run": None}
+    summary = valuation_summary(holding.security_id)
+    return {"holding": holding, "run": run, "summary": summary, "verdict": _verdict(summary),
+            "implied": _implied(run, summary), "label": CLASS_LABELS.get(summary["asset_class"], summary["asset_class"])}
+
+
+def _valuation_job(account_id, on_date):
+    status = VAL_REFRESH[account_id]
+    try:
+        ids = _held(account_id)
+        status["total"] = len(ids)
+        runs = value_many(ids, on_date)
+        status.update(state="done", count=len(runs))
+    except Exception as error:   # 后台线程的错误要显示在页面上
+        status.update(state="error", message=f"{type(error).__name__}: {error}")
+    status["finished"] = datetime.now(BJ).strftime("%H:%M:%S")
+
+
+@app.post("/valuation/refresh")
+def valuation_refresh(account: str = Form(...), on: str = Form("")):
+    if VAL_REFRESH.get(account, {}).get("state") != "running":
+        VAL_REFRESH[account] = {"state": "running", "started": datetime.now(BJ).strftime("%H:%M:%S")}
+        threading.Thread(target=_valuation_job, args=(account, _today()), daemon=True).start()
+    return _back("/checkup", account=account, on=on)
+
+
+@app.get("/valuation", response_class=HTMLResponse)
+def valuation_page(request: Request, account: str, security: str):
+    run = load_latest_valuation(security)
+    security_row = get_security(security, _today())
+    if run is None:
+        return _page(request, "valuation.html", account, run=None, security=security_row)
+    summary = valuation_summary(security)
+    rows = sorted(run["results"], key=lambda r: (ROLE_ORDER.get(r["role"], 9), r["method"]))
+    inputs = [(key, item) for key, item in run["inputs"].items()
+              if isinstance(item, dict) and "@" not in key and key not in ("discount", "price", "shares")]
+    return _page(request, "valuation.html", account, run=run, security=security_row, summary=summary,
+                 verdict=_verdict(summary), implied=_implied(run, summary), basis=_discount_basis(run),
+                 label=CLASS_LABELS.get(run["asset_class"], run["asset_class"]),
+                 rows=rows, inputs=inputs, METHOD_LABELS=METHOD_LABELS, INPUT_LABELS=INPUT_LABELS,
+                 RATIO_INPUTS=RATIO_INPUTS)
 
 
 @app.get("/checkup/report")
