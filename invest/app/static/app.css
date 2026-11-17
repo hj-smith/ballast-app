@@ -176,3 +176,5 @@ details summary::before { content: "▸ "; } details[open] summary::before { con
 .verdict.dear { color: var(--up); border-color: #e6c0b8; background: #f6e5e1; }
 .verdict.fair { color: var(--ink-2); }
 .verdict.none { color: var(--ink-3); }
+.viewtab td.wrap div + div { margin-top: 4px; }
+.viewtab td.wrap { min-width: 180px; max-width: 320px; font-size: 13px; line-height: 1.55; }

@@ -64,6 +64,51 @@
   </div>
 </div>
 
+<div class="head" style="margin-top: 26px">
+  <h2 style="margin: 0">今日结论 <span class="hint">{% if portfolio_view %}{{ on }} · 模型 {{ portfolio_view.actual_model }} · 生成于 {{ portfolio_view.created_at|bj }}{% else %}{{ on }} 还没有生成{% endif %}</span></h2>
+  <form method="post" action="/views/refresh">
+    <input type="hidden" name="account" value="{{ account }}"><input type="hidden" name="on" value="{{ on }}">
+    <button {% if view_refresh and view_refresh.state == 'running' %}disabled{% endif %}>{{ '重新生成' if portfolio_view else '生成今日结论' }}</button>
+  </form>
+</div>
+{% if view_refresh %}
+  {% if view_refresh.state == 'running' %}<div class="note">正在逐只生成（{{ view_refresh.started }} 开始，每只约 10 秒），算完刷新本页即可。</div>
+  {% elif view_refresh.state == 'done' %}<div class="note ok">已生成（{{ view_refresh.finished }}，{{ view_refresh.count }} 条，约 {{ view_refresh.tokens }} token）。</div>
+  {% else %}<div class="note err">生成出错（{{ view_refresh.finished }}）：{{ view_refresh.message }}</div>{% endif %}
+{% endif %}
+{% if portfolio_view %}{% set p = portfolio_view.output %}
+<div class="panel" style="margin-top: 10px">
+  <h3>组合 <span class="verdict fair">信心 {{ p.confidence }}</span></h3>
+  <p><b>仓位：</b>{{ p.position }}</p>
+  <p><b>集中度：</b>{{ p.concentration }}</p>
+  {% if p.rebalance_priority %}<p><b>调仓先后：</b></p><ol>{% for x in p.rebalance_priority %}<li>{{ x }}</li>{% endfor %}</ol>{% endif %}
+  <p class="muted"><b>反方：</b>{{ p.counter }}</p>
+  <p class="muted"><b>什么情况改主意：</b>{{ p.change_mind }}</p>
+</div>
+{% endif %}
+{% if views %}
+<div class="tablewrap" style="margin-top: 12px">
+<table class="viewtab">
+  <thead><tr><th class="l">名称</th><th class="l">结论</th><th class="l">理由</th><th class="l">反方</th><th class="l">什么情况改主意</th><th class="l">今天</th></tr></thead>
+  <tbody>
+  {% for h in holdings %}{% set v = views.get(h.security_id) %}
+  <tr>
+    <td class="l"><span class="name">{{ h.name }}</span><span class="s">{{ h.code }}</span></td>
+    {% if v %}{% set o = v.output %}
+    <td class="l"><span class="verdict {{ VERDICT_KIND.get(o.verdict, 'none') }}">{{ o.verdict }}</span><span class="s">信心 {{ o.confidence }}</span></td>
+    <td class="l wrap">{% for r in o.reasons %}<div>{{ r }}</div>{% endfor %}</td>
+    <td class="l wrap">{{ o.counter }}</td>
+    <td class="l wrap">{{ o.change_mind }}</td>
+    <td class="l wrap">{{ o.today }}{% if o.watch %}<span class="s">接下来盯：{{ o.watch|join('；') }}</span>{% endif %}</td>
+    {% else %}<td class="l" colspan="5"><span class="muted">这只还没有结论</span></td>{% endif %}
+  </tr>
+  {% endfor %}
+  </tbody>
+</table>
+</div>
+<p class="muted">结论由大模型根据代码算好的事实（行情、估值、股息、财报、你的持仓、当天公告与新闻）写出，数字以事实表为准。</p>
+{% endif %}
+
 {% if segments %}
 <h2>资产构成 <span class="hint">按总资产</span></h2>
 <div class="stack" role="img" aria-label="资产构成">

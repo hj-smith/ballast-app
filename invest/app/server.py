@@ -34,6 +34,8 @@ from invest.modules.ledger import (
 from invest.modules.portfolio import checkup, render_checkup_html
 from invest.modules.portfolio.report_html import BOARD_LABELS, INSTRUMENT_LABELS
 from invest.modules.valuation import load_latest_valuation, valuation_summary, value_many
+from invest.modules.research.daily_view import daily_view
+from invest.modules.research.store import load_daily_views
 from invest.platform.runtime.paths import ACCOUNTS_DB, DATA_ROOT, PROJECT_ROOT, SEED_ROOT
 
 BJ = timezone(timedelta(hours=8))
@@ -47,6 +49,8 @@ templates = Jinja2Templates(directory=HERE / "templates")
 
 REFRESH: dict[str, dict] = {}   # 账户 → 后台补价状态
 VAL_REFRESH: dict[str, dict] = {}   # 账户 → 后台估值状态
+VIEW_REFRESH: dict[str, dict] = {}  # 账户 → 后台生成每日结论状态
+VERDICT_KIND = {"加仓": "cheap", "减仓": "dear", "持有": "fair", "观望": "none"}
 
 CLASS_LABELS = {"BANK": "银行", "INSURER": "保险", "GENERIC": "普通工商", "CYCLICAL": "周期",
                 "ETF": "ETF", "OTHER_FINANCIAL": "其他金融"}
@@ -252,8 +256,11 @@ def checkup_page(request: Request, account: str, on: str = ""):
             segment["width"] = round(float(segment["share"]) * 100, 3)
     valuations = [_valuation_row(h) for h in holdings]
     basis = next((_discount_basis(v["run"]) for v in valuations if v["run"] and v["run"]["asset_class"] != "ETF"), None)
+    views = {row["security_id"]: row for row in load_daily_views(account, on_date)}
     return _page(request, "checkup.html", account, result=result, holdings=holdings, on=on_date.isoformat(),
                  total_assets=total_assets, pnl_total=pnl_total, pnl_ratio=pnl_ratio, segments=segments,
+                 views=views, portfolio_view=views.get("组合"), view_refresh=VIEW_REFRESH.get(account),
+                 VERDICT_KIND=VERDICT_KIND,
                  pnl_count=len(pnl_known), valuations=valuations, basis=basis, val_refresh=VAL_REFRESH.get(account),
                  refresh=REFRESH.get(account), cash_weight=None if total_assets in (None, 0) else totals["cash"] / total_assets)
 
@@ -321,6 +328,26 @@ def _valuation_job(account_id, on_date):
     except Exception as error:   # 后台线程的错误要显示在页面上
         status.update(state="error", message=f"{type(error).__name__}: {error}")
     status["finished"] = datetime.now(BJ).strftime("%H:%M:%S")
+
+
+def _view_job(account_id, on_date):
+    status = VIEW_REFRESH[account_id]
+    try:
+        rows = daily_view(account_id, on_date)
+        status.update(state="done", count=len(rows),
+                      tokens=sum(int(r.get("input_tokens") or 0) + int(r.get("output_tokens") or 0) for r in rows))
+    except Exception as error:   # 后台线程的错误要显示在页面上
+        status.update(state="error", message=f"{type(error).__name__}: {error}")
+    status["finished"] = datetime.now(BJ).strftime("%H:%M:%S")
+
+
+@app.post("/views/refresh")
+def views_refresh(account: str = Form(...), on: str = Form("")):
+    on_date = date.fromisoformat(on) if on else _today()
+    if VIEW_REFRESH.get(account, {}).get("state") != "running":
+        VIEW_REFRESH[account] = {"state": "running", "started": datetime.now(BJ).strftime("%H:%M:%S")}
+        threading.Thread(target=_view_job, args=(account, on_date), daemon=True).start()
+    return _back("/checkup", account=account, on=on)
 
 
 @app.post("/valuation/refresh")
