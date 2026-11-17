@@ -1,4 +1,4 @@
-"""SIM-3 验收：候选状态机（一字板、部分成交、跌停到期未平）与候选研究口径。"""
+"""SIM-3 验收：候选状态机（一字板、部分成交、跌停到期未平、数据截止）与候选研究口径。"""
 from datetime import date, datetime
 from decimal import Decimal, ROUND_HALF_UP
 
@@ -213,6 +213,48 @@ def turtle_exit_variant():
           f"turtle horizon = {HORIZONS['turtle_breakout@1']}")
 
 
+def data_cutoff_states():
+    """例 7：数据截止 ≠ 受阻——等待入场与观察期未结束两种状态（不算尝试、不定终态）。"""
+    days = calendar.trading_days_between("SSE", date(2026, 3, 2), date(2026, 6, 30))
+    window = days[:40]                                  # 已落盘行情到 window[-1]
+    # 7a：信号在数据末前 2 个交易日，此后两天都是一字涨停 → 2 次真尝试后数据用完
+    history = flat_bars(window[:38])
+    price = D("10")
+    for day in window[38:]:
+        price = limit_price(price)
+        history[day] = bar(day, price, price, price, price, 120_000)
+    market = Market({SYNTHETIC.security_id: SYNTHETIC}, {SYNTHETIC.security_id: history}, window)
+    for scenario in (Scenario.OPEN_SCENARIO, Scenario.DAY_SCENARIO):
+        outcome = evaluate(signal(window[37]), scenario, market)
+        print(f"例 7a {scenario.value}：状态 {outcome.state} ｜ 数据内尝试 {outcome.entry_attempts} ｜ "
+              f"入场受阻 {outcome.blocked_buy} ｜ 入场日 {outcome.entry_day} ｜ R {outcome.r}")
+        check(f"例 7a {scenario.value} 状态", outcome.state, CandidateState.WAITING_ENTRY.value)
+        check(f"例 7a {scenario.value} 只算数据内的尝试", outcome.entry_attempts, 2)
+        check(f"例 7a {scenario.value} 受阻原因", outcome.blocked_buy, {"LIMIT_LOCKED": 2})
+        check(f"例 7a {scenario.value} 未入场但不是终态", outcome.entry_day, None)
+        check(f"例 7a {scenario.value} 收益不定义", outcome.r, None)
+    # 7b：入场后观察期未走完数据就结束 → 观察期未结束（按最后收盘浮动估值）
+    history = flat_bars(window[:38])
+    for day in window[38:]:
+        history[day] = bar(day, D("10"), D("10.40"), D("9.90"), D("10.30"), 1_000_000)
+    market = Market({SYNTHETIC.security_id: SYNTHETIC}, {SYNTHETIC.security_id: history}, window)
+    for scenario in (Scenario.OPEN_SCENARIO, Scenario.DAY_SCENARIO):
+        outcome = evaluate(signal(window[36], horizon=5), scenario, market)
+        identity = (outcome.cash + outcome.stock_value + outcome.receivable
+                    - outcome.payable - DEFAULT_CASH) / DEFAULT_CASH
+        print(f"例 7b {scenario.value}：状态 {outcome.state} ｜ 入场日 {outcome.entry_day} ｜ "
+              f"出场尝试 {outcome.exit_attempts} ｜ 估值日 {outcome.valuation_day} ｜ "
+              f"浮动 R {outcome.r} ｜ 备注 {None if outcome.detail is None else outcome.detail['note']}")
+        check(f"例 7b {scenario.value} 状态", outcome.state, CandidateState.WAITING_EXIT.value)
+        check(f"例 7b {scenario.value} 到期日在数据末之后不算尝试", outcome.exit_attempts, 0)
+        check(f"例 7b {scenario.value} 没有成交出场", outcome.exit_day, None)
+        check(f"例 7b {scenario.value} 仍持仓估值", outcome.stock_value,
+              outcome.entry_qty * D("10.30"))
+        check(f"例 7b {scenario.value} 浮动 R 等于恒等式", outcome.r, identity)
+        check(f"例 7b {scenario.value} 标注观察期未结束", outcome.detail["note"],
+              "FLOATING_HOLDING_PERIOD_NOT_FINISHED")
+
+
 def main():
     print(f"示例账本：{ACCOUNTS_DB}")
     one_word_entry()
@@ -220,11 +262,12 @@ def main():
     partial_fill()
     limit_down_exit()
     design_counterexample()
+    data_cutoff_states()
     turtle_exit_variant()
     started = datetime.now()
     real_candidates()
     print(f"例 5 用时：{(datetime.now() - started).total_seconds():.1f} 秒")
-    print("验收通过：一字板、部分成交、跌停到期、反例算术与真实候选全部实际 = 期望。")
+    print("验收通过：一字板、部分成交、跌停到期、数据截止、反例算术与真实候选全部实际 = 期望。")
 
 
 if __name__ == "__main__":

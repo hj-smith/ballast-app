@@ -10,8 +10,13 @@
   交易收益不定义。
 - **持有与退出**：N 为 E 之后第 N 个交易日（N ≥ 1），默认取规则文档的建议观察期；海龟另跑
   规则自带的 10 日低点退出（`TURTLE_LOW10`），并另报固定 horizon。到期用"到期后下一可参与
-  事件"卖出，**不回填 E+N 当日收盘价**；退出同样 a0 起最多 6 次。6 次仍持仓 → `OPEN_AT_END`，
-  按最后可用收盘价估值、保留风险，不删仓、不返本金。
+  事件"卖出，**不回填 E+N 当日收盘价**；退出同样 a0 起最多 6 次。数据内 6 次都卖不出 →
+  `OPEN_AT_END`，按最后可用收盘价估值、保留风险，不删仓、不返本金。
+- **数据截止 ≠ 受阻**：需要的事件日落在已落盘行情最后一个交易日之后时，**不算一次尝试、
+  不定终态**——没入场的留 `WAITING_ENTRY`，已入场但到期退出事件在数据末之后的留
+  `WAITING_EXIT`（按最后收盘估值，R 是"浮动·观察期未结束"）。`NOT_ENTERED` 只表示数据内
+  6 次真实尝试都零成交，`OPEN_AT_END` 只表示数据内 6 次退出都卖不出；数据内的停牌 / 缺行情
+  （`NO_BAR`）照旧算一次尝试。
 - **收益**：全部已入场候选统一 `R = (期末现金 + 证券市值 + 应收 − 应付 − 100000) / 100000`；
   另列"已投资本金收益"（分母是实际投入的本金含买入费用），两者不混。应付一律 0（无融资融券）。
 - 公司行动本轮 `corporate_actions = "NOT_APPLIED"`（等账本公司行动接进模拟后再改）。
@@ -51,7 +56,7 @@ from .timeline import accept_order, make_order
 ZERO = Decimal("0")
 DEFAULT_CASH = Decimal("100000")
 MAX_ATTEMPTS = 6
-CALC_VERSION = "SIM3-v0"
+CALC_VERSION = "SIM3-v1"
 TURTLE_EXIT_WINDOW = 10
 TURTLE_LOW10 = "TURTLE_LOW10"
 HORIZON_EXIT = "HORIZON"
@@ -85,7 +90,10 @@ class CandidateState(str, Enum):
     NO_DATA = "NO_DATA"
 
 
-ENTERED_STATES = (CandidateState.CLOSED.value, CandidateState.OPEN_AT_END.value)
+ENTERED_STATES = (CandidateState.CLOSED.value, CandidateState.OPEN_AT_END.value,
+                  CandidateState.WAITING_EXIT.value)
+# 观察期未走完（到期事件日在已落盘行情之后）：R 是浮动估值，不是完成交易收益。
+FLOATING_NOTE = "FLOATING_HOLDING_PERIOD_NOT_FINISHED"
 
 
 # ---------------------------------------------------------------- 候选与结果
@@ -437,13 +445,6 @@ def _attempt_record(index: int, attempt) -> dict:
     }
 
 
-def _out_of_window_record(index: int, event) -> dict:
-    """下一可参与事件落在数据窗口之外：记缺数据，不外推、不借用其他日子。"""
-    return {"attempt": index, "day": event.trading_date.isoformat(),
-            "event": event.event.value, "reason": "NO_BAR", "filled_qty": 0,
-            "price": None}
-
-
 def evaluate(candidate: Candidate, scenario: Scenario, market: Market, *,
              cash: Decimal = DEFAULT_CASH, params: SimulationParams | None = None,
              broker: BrokerProfile | None = None, calendar=trading_calendar) -> CandidateOutcome:
@@ -463,6 +464,7 @@ def evaluate(candidate: Candidate, scenario: Scenario, market: Market, *,
     blocked_sell: Counter = Counter()
     first_buy_reason = None
     entry = None
+    data_cutoff = False
     common = dict(candidate_id=candidate.candidate_id, scan_run_id=candidate.scan_run_id,
                   rule_id=candidate.rule_id, security_id=candidate.security_id,
                   signal_day=candidate.signal_day, signal_at=candidate.signal_at,
@@ -480,10 +482,8 @@ def evaluate(candidate: Candidate, scenario: Scenario, market: Market, *,
         event = accept_order(order, scenario, calendar)
         day = event.trading_date
         if day not in market.index_of:
-            entry_attempts.append(_out_of_window_record(index, event))
-            blocked_buy["NO_BAR"] += 1
-            if first_buy_reason is None:
-                first_buy_reason = "NO_BAR"
+            # 需要的事件日在已落盘行情之后：不算一次尝试、不定终态（数据截止 ≠ 受阻）。
+            data_cutoff = True
             break
         reference = market.last_close_before(candidate.security_id, day)
         if reference is None:
@@ -505,9 +505,13 @@ def evaluate(candidate: Candidate, scenario: Scenario, market: Market, *,
         previous_effective = calendar.session_close_utc(security.exchange, day)
 
     if entry is None:
+        # 数据内 6 次真实尝试都零成交才是未入场；数据截止只记"等待入场"。
         return CandidateOutcome(
-            state=CandidateState.NOT_ENTERED.value, entry_attempts=len(entry_attempts),
-            first_buy_reason=first_buy_reason, blocked_buy=dict(blocked_buy),
+            state=(CandidateState.WAITING_ENTRY.value if data_cutoff
+                   else CandidateState.NOT_ENTERED.value),
+            entry_attempts=len(entry_attempts), first_buy_reason=first_buy_reason,
+            blocked_buy=dict(blocked_buy),
+            detail={"entry": entry_attempts, "exit": [], "note": "数据截止" if data_cutoff else None},
             computed_at=datetime.now(timezone.utc), **common)
 
     entry_day = entry.trading_date
@@ -523,6 +527,9 @@ def evaluate(candidate: Candidate, scenario: Scenario, market: Market, *,
     exit_day = exit_event = exit_price = None
     exit_qty = 0
     exit_gross = exit_fees = ZERO
+    if exit_signal_day is None:
+        # 到期日（或海龟的 10 日低点信号）在已落盘行情之后：观察期还没走完。
+        data_cutoff = True
     if exit_signal_day is not None:
         previous_effective = calendar.session_close_utc(security.exchange, exit_signal_day)
         for index in range(MAX_ATTEMPTS):
@@ -533,9 +540,8 @@ def evaluate(candidate: Candidate, scenario: Scenario, market: Market, *,
                                previous_effective, params)
             event = accept_order(order, scenario, calendar)
             if event.trading_date not in market.index_of:
-                exit_attempts.append(_out_of_window_record(index, event))
-                blocked_sell["NO_BAR"] += 1
-                break                       # 下一事件已超出数据窗口，按最后可用收盘估值
+                data_cutoff = True          # 下一可参与事件在数据末之后：不算一次尝试
+                break
             attempt = match_order(order, event, scenario, history.get(event.trading_date),
                                   market.previous_close(candidate.security_id,
                                                         event.trading_date), state,
@@ -560,7 +566,10 @@ def evaluate(candidate: Candidate, scenario: Scenario, market: Market, *,
         valuation_day, valuation_price = exit_day, exit_price
         stock_value = ZERO
     else:
-        state_name = CandidateState.OPEN_AT_END.value
+        # 数据内 6 次退出都卖不出才是未完成；观察期没走完只记"观察期未结束"。
+        state_name = (CandidateState.WAITING_EXIT.value
+                      if data_cutoff or len(exit_attempts) < MAX_ATTEMPTS
+                      else CandidateState.OPEN_AT_END.value)
         last = market.last_bar(candidate.security_id)
         if last is None:
             return CandidateOutcome(
@@ -604,7 +613,9 @@ def evaluate(candidate: Candidate, scenario: Scenario, market: Market, *,
         mfe=mfe, mae=mae,
         benchmark_r=benchmark_r, benchmark_fixed_r=benchmark_fixed_r,
         benchmark_status=benchmark_status,
-        detail={"entry": entry_attempts, "exit": exit_attempts},
+        detail={"entry": entry_attempts, "exit": exit_attempts,
+                "note": FLOATING_NOTE if state_name == CandidateState.WAITING_EXIT.value
+                else None},
         computed_at=datetime.now(timezone.utc), **common)
 
 
@@ -704,6 +715,9 @@ def _summarise(rows: list[dict]) -> dict:
     entered = [row for row in rows if row["state"] in ENTERED_STATES]
     closed = [row for row in rows if row["state"] == CandidateState.CLOSED.value]
     open_end = [row for row in rows if row["state"] == CandidateState.OPEN_AT_END.value]
+    waiting_exit = [row for row in rows
+                    if row["state"] == CandidateState.WAITING_EXIT.value]
+    observed = [row for row in entered if row["state"] != CandidateState.WAITING_EXIT.value]
     blocked_buy, blocked_sell, first = Counter(), Counter(), Counter()
     for row in rows:
         blocked_buy.update(row["blocked_buy_json"] or {})
@@ -716,9 +730,13 @@ def _summarise(rows: list[dict]) -> dict:
         "entered": len(entered),
         "not_entered": sum(1 for row in rows
                            if row["state"] == CandidateState.NOT_ENTERED.value),
+        "waiting_entry": sum(1 for row in rows
+                             if row["state"] == CandidateState.WAITING_ENTRY.value),
         "no_data": sum(1 for row in rows if row["state"] == CandidateState.NO_DATA.value),
         "closed": len(closed),
         "open_at_end": len(open_end),
+        "waiting_exit": len(waiting_exit),
+        "observed_entered": len(observed),
         "missing_valuation": sum(1 for row in entered if row["r"] is None),
         "entry_blocked_attempts": dict(blocked_buy),
         "exit_blocked_attempts": dict(blocked_sell),
@@ -728,7 +746,9 @@ def _summarise(rows: list[dict]) -> dict:
         "fees": _stats([(row["entry_fees"] or ZERO) + (row["exit_fees"] or ZERO)
                         for row in entered]),
         "all_entered_r": _stats(all_r),
+        "observed_r": _stats([row["r"] for row in observed]),
         "open_at_end_r": _stats([row["r"] for row in open_end]),
+        "waiting_exit_r": _stats([row["r"] for row in waiting_exit]),
         "not_entered_excluded": True,
         "invested_r": _stats([row["invested_r"] for row in entered]),
         "mfe": _stats([row["mfe"] for row in entered]),
@@ -778,19 +798,30 @@ def format_report(reports) -> list[str]:
         lines.append(f"规则 {report['rule_id']} ｜ {report['scenario']} ｜ 退出 "
                      f"{report['exit_mode']} ｜ horizon={report['horizon']}")
         lines.append(f"  信号 {report['signals']} ｜ 已入场 {report['entered']} ｜ "
-                     f"未入场 {report['not_entered']} ｜ 缺数据 {report['no_data']}")
+                     f"未入场（6 次受阻） {report['not_entered']} ｜ 等待入场（数据截止） "
+                     f"{report['waiting_entry']} ｜ 缺数据 {report['no_data']}")
         lines.append(f"  入场受阻（尝试数）: {_counts(report['entry_blocked_attempts'])}")
         lines.append(f"  首次尝试受阻: {_counts(report['first_attempt_blocked'])}")
-        lines.append(f"  已完成 {report['closed']} ｜ 未完成（仍持仓估值） "
-                     f"{report['open_at_end']} ｜ 缺估值 {report['missing_valuation']}")
+        lines.append(f"  已完成 {report['closed']} ｜ 6 次卖不出 {report['open_at_end']} ｜ "
+                     f"观察期未结束（数据截止） {report['waiting_exit']} ｜ 缺估值 "
+                     f"{report['missing_valuation']}")
         lines.append(f"  出场受阻（尝试数）: {_counts(report['exit_blocked_attempts'])}")
-        lines.append(f"  完成交易 R: {_distribution(report['closed_r'])}")
+        lines.append(f"  完成交易 R（样本 {report['closed']} / 信号 {report['signals']}）: "
+                     f"{_distribution(report['closed_r'])}")
         lines.append(f"  完成交易 R（未扣费）: {_distribution(report['gross_r'])}")
         lines.append(f"  平均费用（入场+出场）: "
                      f"{'—' if report['fees'] is None else format(report['fees']['mean'], '.2f') + ' 元'}")
-        lines.append(f"  全部已入场 R（含未完成估值）: {_distribution(report['all_entered_r'])}")
-        lines.append(f"  未完成持仓 R: {_distribution(report['open_at_end_r'])}")
-        lines.append(f"  已投资本金收益: {_distribution(report['invested_r'])}")
+        lines.append(f"  全部已入场 R（含 6 次卖不出与观察期未结束估值；样本 "
+                     f"{report['entered']} / 信号 {report['signals']}）: "
+                     f"{_distribution(report['all_entered_r'])}")
+        lines.append(f"  全部已入场 R（不含观察期未结束；样本 {report['observed_entered']} / "
+                     f"已入场 {report['entered']}）: {_distribution(report['observed_r'])}")
+        lines.append(f"  6 次卖不出 R（样本 {report['open_at_end']}）: "
+                     f"{_distribution(report['open_at_end_r'])}")
+        lines.append(f"  观察期未结束 R（浮动·数据截止；样本 {report['waiting_exit']}）: "
+                     f"{_distribution(report['waiting_exit_r'])}")
+        lines.append(f"  已投资本金收益（样本 {report['entered']}）: "
+                     f"{_distribution(report['invested_r'])}")
         lines.append(f"  MFE {_percent(None if report['mfe'] is None else report['mfe']['mean'])} ｜ "
                      f"MAE {_percent(None if report['mae'] is None else report['mae']['mean'])}")
         lines.append(f"  基准（实际持有区间）: {_distribution(report['benchmark_actual'])}")
