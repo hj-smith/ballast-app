@@ -311,9 +311,12 @@ def _official_etf_list() -> tuple[dict[tuple[str, str], dict], dict[str, int]]:
                      response.content, requested_at, response.status_code)
     eligible = {str(row["fundCode"]).strip() for row in response.json()["result"]}
     for (exchange, code), info in etfs.items():
-        if info["subclass"] in ("04", "33", "34") and code in eligible:
+        if info["subclass"] in ("04", "08", "33", "34", "35") and code in eligible:
             info.update(rule_class="ETF_CROSS_BORDER_ELIGIBLE",
                         rule_class_source=f"SSE_SUBCLASS:{info['subclass']}+SSE_SWING_TRADE")
+        elif info["subclass"] in ("08", "35"):
+            info.update(rule_class="ETF_DOMESTIC_EQUITY",
+                        rule_class_source=f"SSE_SUBCLASS_{info['subclass']}_NOT_ON_SWING_LIST")
         elif info["rule_class"] is None:
             info["rule_class_source"] = f"UNKNOWN:SSE_SUBCLASS:{info['subclass']}"
     time.sleep(PAUSE_SECONDS)

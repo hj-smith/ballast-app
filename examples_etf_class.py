@@ -31,11 +31,24 @@ def coverage():
     classes = Counter(frame["rule_class"].fillna("UNKNOWN"))
     print("各类别只数：", dict(classes))
     unknown = frame[frame["rule_class"].isna()]
+    check("裁决后仅深市19只在市分类未知", dict(Counter(unknown["exchange"])), {"SZSE": 19})
+    ordinary = frame[frame["rule_class_source"].isin((
+        "SSE_SUBCLASS_08_NOT_ON_SWING_LIST", "SSE_SUBCLASS_35_NOT_ON_SWING_LIST"))]
+    check("沪市08/35不在回转名单只数", len(ordinary), 32)
+    check("沪市08/35未命中回转名单：类别/20%标记",
+          (set(ordinary["rule_class"]), set(ordinary["limit_20pct"])), ({"ETF_DOMESTIC_EQUITY"}, {False}))
+    check("沪市08/35未命中回转名单：再卖出延迟/日限幅",
+          {(RULES.resale_delay("SSE", "ETF", row.rule_class, today), RULES.limit_band(
+              "SSE", "ETF", row.rule_class, "NORMAL", today, limit_20pct=row.limit_20pct)["up_ratio"])
+           for row in ordinary.itertuples()}, {(1, D("0.10"))})
+    on_swing = frame[frame["rule_class_source"].isin((
+        "SSE_SUBCLASS:08+SSE_SWING_TRADE", "SSE_SUBCLASS:35+SSE_SWING_TRADE"))]
+    print("沪市08/35命中回转名单的代码：", on_swing["code"].tolist())
     print(f"分类留空 {len(unknown)} 只：", unknown[["exchange", "code", "name"]].to_dict("records"))
     source_counts = Counter(
         "UNKNOWN" if row.rule_class is None else
         "NAME_RULE" if row.rule_class_source.startswith("NAME_RULE") else
-        "官方名单" if "SWING_TRADE" in row.rule_class_source else "官方字段"
+        "官方名单" if "SWING_TRADE" in row.rule_class_source or "SWING_LIST" in row.rule_class_source else "官方字段"
         for row in frame.itertuples())
     print("分类来源只数：", dict(source_counts))
     print("20%标记只数：", Counter("UNKNOWN" if value is None else str(value)
