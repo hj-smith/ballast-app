@@ -10,6 +10,20 @@
 - 涨跌停用交易所精确价：前收 × (1 ± 限幅) 按申报价位（tick）四舍五入；前收在除权日用除权
   参考价（按 tick 取整后的公布价）。限幅由 `ledger.rules.limit_band` 按板块、ST、日期给出。
 - 缺失一律 None（DataFrame 里是 NaN），不用 0 代替。
+
+SCR-2 追加的算子（`设计/线2规则_v1.md` §0、§3、§4、§7）：
+- `rsi14` 用 **Wilder 平滑**：种子是前 14 个变化量的简单均值，之后按 α = 1/14 递推（标准口径；
+  源码 llm_trade 用简单滚动均值，两种口径的差值在例子 2 打印）。
+- `macd_dif` / `macd_dea` / `macd_hist`：EMA12 − EMA26，DEA = EMA9(DIF)，柱 = 2 × (DIF − DEA)；
+  EMA 以**输入窗口第一根**为种子（`adjust=False`），起算点固定故可复现。扫描窗口固定热身 400
+  自然日（约 250 根），种子权重按 (1−α)^n 衰减，EMA26 在 250 根后小于 1e-8，与"从上市第一根
+  起算"的稳态值相同到浮点精度以下。
+- `macd_divergence`：最近 w 根收盘最小值 < 此前 w 根收盘最小值，且最近 w 根柱最小值 > 此前
+  w 根柱最小值（w = 6，源码定义）；两边都不要求同一天、不要求柱为负。
+- `limit_up_count10`：截至 t−1 的最近 10 个交易日里涨停收盘的次数，按每天**精确涨停价**判，
+  不用"涨幅 ≥ 9.5%"近似。
+- `range_pos120`：C[t−1] 在此前 120 个交易日（t−120 … t−1）收盘区间里的位置；**不含 t**，
+  区间上下相等时记 0.5。
 """
 from __future__ import annotations
 
@@ -42,6 +56,8 @@ FEATURE_UNITS = {
     "h60": "比例", "l60": "比例", "vol20_annual": "比例", "amount_ma20": "元",
     "vma5": "股", "up_limit": "元", "down_limit": "元", "limit_up_close": "布尔",
     "limit_down_close": "布尔", "bars_count": "根",
+    "rsi14": "点", "rsi14_min3": "点", "macd_dif": "元", "macd_dea": "元", "macd_hist": "元",
+    "macd_divergence": "布尔", "limit_up_count10": "次", "range_pos120": "比例",
 }
 FEATURE_COLUMNS = list(FEATURE_UNITS)
 
@@ -57,6 +73,14 @@ class FeatureParams:
     volatility_window: int = 20
     amount_window: int = 20
     trading_days_per_year: int = 252
+    rsi_window: int = 14
+    rsi_min_window: int = 3
+    macd_fast: int = 12
+    macd_slow: int = 26
+    macd_signal: int = 9
+    divergence_window: int = 6
+    limit_up_window: int = 10
+    bottom_range_window: int = 120
 
 
 def fmt_value(value, unit: str | None) -> str:
@@ -73,6 +97,10 @@ def fmt_value(value, unit: str | None) -> str:
         return f"{float(value):.0f}股"
     if unit == "根":
         return f"{int(value)}根"
+    if unit == "次":
+        return f"{int(round(float(value)))}次"
+    if unit == "点":
+        return f"{float(value):.2f}点"
     if unit == "布尔":
         return "是" if bool(value) else "否"
     return f"{value}"
@@ -192,6 +220,47 @@ def _sum_of(group: pd.DataFrame, action_type: str, column: str) -> float:
     return 0.0 if rows.empty or rows.isna().all() else float(rows.fillna(0.0).sum())
 
 
+def _wilder_rsi(closes: np.ndarray, window: int) -> np.ndarray:
+    """Wilder RSI：第 window 根用前 window 个变化量的简单均值做种子，其后 α = 1/window 递推。"""
+    rsi = np.full(len(closes), np.nan)
+    if len(closes) <= window:
+        return rsi
+    change = np.diff(closes)
+    gain = np.where(change > 0.0, change, 0.0)
+    loss = np.where(change < 0.0, -change, 0.0)
+    avg_gain = float(gain[:window].mean())
+    avg_loss = float(loss[:window].mean())
+    for position in range(window, len(closes)):
+        if position > window:
+            avg_gain = (avg_gain * (window - 1) + gain[position - 1]) / window
+            avg_loss = (avg_loss * (window - 1) + loss[position - 1]) / window
+        rsi[position] = 100.0 if avg_loss == 0.0 else 100.0 - 100.0 / (1.0 + avg_gain / avg_loss)
+    return rsi
+
+
+def _ema(values: np.ndarray, span: int) -> np.ndarray:
+    """EMA：以输入第一根为种子（adjust=False），起算点固定故可复现。"""
+    return pd.Series(values).ewm(span=span, adjust=False).mean().to_numpy()
+
+
+def _macd(closes: np.ndarray, fast: int, slow: int,
+          signal: int) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    dif = _ema(closes, fast) - _ema(closes, slow)
+    dea = _ema(dif, signal)
+    return dif, dea, 2.0 * (dif - dea)
+
+
+def _macd_divergence(closes: np.ndarray, hist: np.ndarray, window: int) -> pd.Series:
+    """MACD 底背离（源码定义）：最近 window 根收盘最小值创新低、柱最小值不创新低。"""
+    close_series = pd.Series(closes)
+    hist_series = pd.Series(hist)
+    recent_close = close_series.rolling(window, min_periods=window).min()
+    prior_close = close_series.shift(window).rolling(window, min_periods=window).min()
+    recent_hist = hist_series.rolling(window, min_periods=window).min()
+    prior_hist = hist_series.shift(window).rolling(window, min_periods=window).min()
+    return (recent_close < prior_close) & (recent_hist > prior_hist)
+
+
 def _listing_sessions(security: dict, day: date) -> int | None:
     """上市第几个交易日（只有上市 45 个自然日内才查日历，其余给 None）。"""
     list_date = security.get("list_date")
@@ -294,6 +363,28 @@ def build_features(bars: pd.DataFrame, actions: pd.DataFrame | None, security: d
     frame["limit_down_close"] = close_mills <= np.rint(down_limit * PRICE_SCALE)
     frame.loc[np.isnan(up_limit), "limit_up_close"] = False
     frame.loc[np.isnan(down_limit), "limit_down_close"] = False
+
+    rsi = _wilder_rsi(closes, p.rsi_window)
+    frame["rsi14"] = rsi
+    frame["rsi14_min3"] = pd.Series(rsi).rolling(
+        p.rsi_min_window, min_periods=p.rsi_min_window).min().to_numpy()
+    dif, dea, hist = _macd(closes, p.macd_fast, p.macd_slow, p.macd_signal)
+    frame["macd_dif"] = dif
+    frame["macd_dea"] = dea
+    frame["macd_hist"] = hist
+    frame["macd_divergence"] = _macd_divergence(closes, hist, p.divergence_window)
+    lag_close = frame["close"].shift(1)
+    low_window = lag_close.rolling(p.bottom_range_window,
+                                   min_periods=p.bottom_range_window).min()
+    high_window = lag_close.rolling(p.bottom_range_window,
+                                    min_periods=p.bottom_range_window).max()
+    span_window = high_window - low_window
+    range_position = (lag_close - low_window) / span_window
+    range_position[span_window == 0.0] = 0.5
+    frame["range_pos120"] = range_position
+    prior_limit = frame["limit_up_close"].astype("float64").shift(1)
+    frame["limit_up_count10"] = prior_limit.rolling(
+        p.limit_up_window, min_periods=p.limit_up_window).sum()
 
     keep = ["trading_date", *FEATURE_COLUMNS]
     return frame[keep].reset_index(drop=True)

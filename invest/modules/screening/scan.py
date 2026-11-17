@@ -6,7 +6,11 @@
 口径：
 - 池子 = 当日版本的沪深主板 A 股（`securities` 的 SCD 版本 + 上市 / 退市日），只取本窗口内有日线的；
 - 共同过滤按 `filters.check` 的固定顺序，第一个不通过的是剔除原因；当日没有行情的记 `NO_BAR`；
-- 规则只在通过共同过滤的行上判；命中写一条 `scan_candidate`；
+  `scan_run` 里的过滤数、`excluded_json` 一律记**默认（最严）口径**的一份；规则自带 `filter_params`
+  时再按规则各算一份（龙回头豁免"最近 5 根不得有跌停"），命中与否按各自那份算；
+- 规则只在通过本规则过滤的行上判；命中写一条 `scan_candidate`；
+- `WAITING_DATA` 的规则（本期 `value_dip@1`）不进待评列表，在 `excluded_json` 里记
+  `WAITING_DATA:value_dip@1 = 0`；`rule_def.status` 按规则自带的状态写；
 - 一次扫描一个 run：零命中且无错 → `零命中`；有证券出错 → `partial` 并留 `scan_error` 行；
   重跑永远是新 run，不覆盖旧 run。
 """
@@ -50,6 +54,9 @@ SCHEMA = (
 
 WARMUP_CALENDAR_DAYS = 400      # 规则最多要 120 根热身，400 个自然日约 270 个交易日
 DEFAULT_RULE_IDS = tuple(sorted(rules_module.RULES))
+RULE_ACTIVE = "ACTIVE"
+WAITING_DATA = "WAITING_DATA"
+WAITING_PREFIX = f"{WAITING_DATA}:"      # excluded_json 里记 WAITING_DATA 规则的键前缀
 STATUS_OK = "成功"
 STATUS_EMPTY = "零命中"
 STATUS_PARTIAL = "partial"
@@ -70,7 +77,7 @@ def register_rules(conn, rules) -> int:
         conn.executemany(
             "INSERT OR REPLACE INTO rule_def VALUES (?, ?, ?, ?, ?, ?, ?)",
             [(rule.rule_id, rule.version, rule.rule_hash, rule.params_json, rule.description,
-              "ACTIVE", now) for rule in rules])
+              rule.status, now) for rule in rules])
     return len(rules)
 
 
@@ -102,7 +109,9 @@ def _day_bounds(security: dict, days_index: pd.DatetimeIndex) -> tuple[int, int]
 
 
 def _execute(rule_ids, days: list[date], universe_ids=None, mode: str = "DAY") -> list[str]:
-    rules = [rules_module.get(rule_id) for rule_id in rule_ids]
+    requested = [rules_module.get(rule_id) for rule_id in rule_ids]
+    rules = [rule for rule in requested if rule.status == RULE_ACTIVE]
+    waiting = [rule for rule in requested if rule.status != RULE_ACTIVE]
     start, end = days[0], days[-1]
     days_index = pd.DatetimeIndex(pd.to_datetime(days))
     pool = _pool(start, end, universe_ids)
@@ -146,10 +155,12 @@ def _execute(rule_ids, days: list[date], universe_ids=None, mode: str = "DAY") -
         in_range = np.array([start <= day <= end for day in frame["trading_date"]], dtype=bool)
         if not in_range.any():
             continue
-        reason = filters.check(frame, security, risk, delisting)
+        strict = filters.check(frame, security, risk, delisting)
+        keeps = {rule.rule_id: (strict if rule.filter_params is None else filters.check(
+            frame, security, risk, delisting, rule.filter_params)).isna().to_numpy() & in_range
+            for rule in rules}
         day_rows.append(ordinals[in_range])
-        reason_rows.append(reason.to_numpy()[in_range])
-        keep = reason.isna().to_numpy() & in_range
+        reason_rows.append(strict.to_numpy()[in_range])
         try:
             hits = [(rule,) + rules_module.evaluate(rule, frame) for rule in rules]
         except Exception as error:
@@ -159,7 +170,7 @@ def _execute(rule_ids, days: list[date], universe_ids=None, mode: str = "DAY") -
                            "occurred_at": datetime.now(timezone.utc).isoformat()})
             continue
         for rule, hit, conditions in hits:
-            for position in np.flatnonzero(hit.to_numpy() & keep):
+            for position in np.flatnonzero(hit.to_numpy() & keeps[rule.rule_id]):
                 signal_day = frame["trading_date"].iloc[position]
                 candidates.append({
                     "trading_date": signal_day,
@@ -191,7 +202,7 @@ def _execute(rule_ids, days: list[date], universe_ids=None, mode: str = "DAY") -
     finished_at = datetime.now(timezone.utc)
     run_ids: list[str] = []
     conn = connect()
-    register_rules(conn, rules)
+    register_rules(conn, requested)
     try:
         with conn:
             for day_position, day in enumerate(days):
@@ -206,6 +217,8 @@ def _execute(rule_ids, days: list[date], universe_ids=None, mode: str = "DAY") -
                           for index, count in failures_of_day.items()}
                 counts[filters.NO_DAY_BAR] = pool_count - present_count
                 counts = {key: value for key, value in counts.items() if value}
+                for rule in waiting:                     # 整条跳过的规则：在 run 里记明原因
+                    counts[f"{WAITING_PREFIX}{rule.rule_id}"] = 0
                 filtered_out = sum(value for key, value in counts.items()
                                    if key != filters.NO_DAY_BAR)
                 mine = by_day.get(ordinal, [])
@@ -215,8 +228,8 @@ def _execute(rule_ids, days: list[date], universe_ids=None, mode: str = "DAY") -
                 conn.execute(
                     "INSERT INTO scan_run VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                     (run_id, day.isoformat(), mode,
-                     json.dumps([rule.rule_id for rule in rules], ensure_ascii=False),
-                     json.dumps([rule.rule_hash for rule in rules], ensure_ascii=False),
+                     json.dumps([rule.rule_id for rule in requested], ensure_ascii=False),
+                     json.dumps([rule.rule_hash for rule in requested], ensure_ascii=False),
                      data_through.isoformat(), status, pool_count,
                      present_count - filtered_out, len(mine), day_errors,
                      json.dumps(counts, ensure_ascii=False),
