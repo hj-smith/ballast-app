@@ -210,6 +210,7 @@ def sw_third_compare_job(ctx):
 def index_job(ctx):
     for code in ctx.config.indexes:
         provider = ctx.config.index_providers[code]
+        ctx.detail[code] = {"publisher": provider}
         if provider == "cnindex":
             def fetch(c=code):
                 response = http.get("https://www.cnindex.com.cn/sample-detail/download",
@@ -219,14 +220,17 @@ def index_job(ctx):
             frame = ctx.item(f"cnindex:{code}", "cnindex", "index_sample_download",
                              fetch, {"indexcode": code})
             if frame is not None:
-                ctx.detail[code] = {"provider": provider, "constituents": len(frame),
-                                    "weight_column": "权重（%）" if "权重（%）" in frame else None,
-                                    "weight_unit": "percent" if "权重（%）" in frame else None}
+                ctx.detail[code].update({"download_source": provider, "constituents": len(frame),
+                                        "weight_column": "权重（%）" if "权重（%）" in frame else None,
+                                        "weight_unit": "percent" if "权重（%）" in frame else None})
             continue
         functions = {"csindex": (("index_stock_cons_csindex", ak.index_stock_cons_csindex),
                                   ("index_stock_cons_weight_csindex", ak.index_stock_cons_weight_csindex))}
-        for name, fn in functions[provider]:
-            ctx.item(f"{name}:{code}", provider, name,
+        # 上证系列的官方文件由中证官网提供；发布机构与下载服务分别记清楚。
+        source = {"csindex": "csindex", "sse": "csindex"}[provider]
+        ctx.detail[code]["download_source"] = source
+        for name, fn in functions[source]:
+            ctx.item(f"{provider}:{name}:{code}", source, name,
                      lambda f=fn, c=code: f(symbol=c), {"symbol": code})
 
 

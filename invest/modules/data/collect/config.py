@@ -29,11 +29,11 @@ class CollectConfig:
     indexes: tuple[str, ...] = (
         "000300", "000905", "000852", "000016", "000688", "399006", "000922", "000015",
     )
-    # 按官方文件的发布服务分路；上证系列现有文件由中证官网承载。
+    # 按发布机构分路；sse（上证系列）的官方成分文件当前由中证官网承载。
     index_providers: dict[str, str] = field(default_factory=lambda: {
         "000300": "csindex", "000905": "csindex", "000852": "csindex",
-        "000016": "csindex", "000688": "csindex", "399006": "cnindex",
-        "000922": "csindex", "000015": "csindex",
+        "000016": "sse", "000688": "sse", "399006": "cnindex",
+        "000922": "csindex", "000015": "sse",
     })
     jobs: tuple[str, ...] = (
         "calendar", "securities", "snapshot", "minute", "fund_flow",
