@@ -118,3 +118,51 @@ def load_trigger_checks(account, day):
         check["triggered"] = None if check["triggered"] is None else bool(check["triggered"])
         result.append(check)
     return result
+
+
+def ensure_candidate_review_table():
+    """候选评级固定写业务库；与示例账户库的路由无关。"""
+    from invest.platform.runtime.paths import BUSINESS_DB
+    with sqlite3.connect(BUSINESS_DB) as conn:
+        conn.execute("""CREATE TABLE IF NOT EXISTS llm_candidate_review (
+            id INTEGER PRIMARY KEY, day TEXT, scan_run_id TEXT, candidate_id TEXT,
+            security_id TEXT, rule_id TEXT, model TEXT, actual_model TEXT,
+            prompt_version TEXT, fact_sheet_json TEXT, output_json TEXT,
+            input_tokens INTEGER, output_tokens INTEGER, elapsed_seconds REAL,
+            created_at TEXT
+        )""")
+
+
+def save_candidate_review(record):
+    from invest.platform.runtime.paths import BUSINESS_DB
+    ensure_candidate_review_table()
+    created_at = datetime.now(BJ).isoformat()
+    with sqlite3.connect(BUSINESS_DB) as conn:
+        cursor = conn.execute("""INSERT INTO llm_candidate_review
+            (day, scan_run_id, candidate_id, security_id, rule_id, model, actual_model,
+             prompt_version, fact_sheet_json, output_json, input_tokens, output_tokens,
+             elapsed_seconds, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)""", (
+                str(record["day"]), record["scan_run_id"], record["candidate_id"],
+                record["security_id"], record["rule_id"], record["model"], record["actual_model"],
+                record["prompt_version"], dumps(record["fact_sheet"]), dumps(record["output"]),
+                record["input_tokens"], record["output_tokens"], record["elapsed_seconds"], created_at))
+        row_id = cursor.lastrowid
+    return {**record, "id": row_id, "created_at": created_at}
+
+
+def load_candidate_reviews(day):
+    """每个扫描候选读同日最新评级，保留其他扫描批次的候选来源。"""
+    from invest.platform.runtime.paths import BUSINESS_DB
+    ensure_candidate_review_table()
+    with sqlite3.connect(BUSINESS_DB) as conn:
+        conn.row_factory = sqlite3.Row
+        rows = conn.execute("""SELECT * FROM llm_candidate_review WHERE id IN (
+            SELECT MAX(id) FROM llm_candidate_review WHERE day=? GROUP BY candidate_id
+        ) ORDER BY rule_id, id""", (str(day),)).fetchall()
+    result = []
+    for row in rows:
+        record = dict(row)
+        record["fact_sheet"] = json.loads(record.pop("fact_sheet_json"))
+        record["output"] = json.loads(record.pop("output_json"))
+        result.append(record)
+    return result
