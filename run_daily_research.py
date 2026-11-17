@@ -1,0 +1,279 @@
+"""每日研究作业（RUN-1）：全市场采集完成后按顺序把当天研究跑一遍，结果直接进工作台。
+
+跑法：`.venv\\Scripts\\python.exe -X utf8 -B run_daily_research.py --day 2026-11-17`
+
+步骤（每步独立：失败照记原文、继续下一步）：
+① 等采集完成：读 `数据\\runlog\\daily_<day>.json`，`status` 不是 `running` 就算完成，每 60 秒看一次；
+② 国债增量：中债全期限收益率，当天一次请求；
+③ 指数增量：000300 / 000905 / 000852 / 399006 的当天日线，中证 / 国证官网，间隔 ≥5 秒；
+   403 等 HTTP 错误照原文记下跳过，不拿新浪顶替；
+④ 扫描：当天对全部已登记规则扫一次（`scan_range` 单日，mode=RANGE）；WAITING_DATA 的规则由扫描自己跳过
+   并记进 `excluded_json`。用 RANGE 而不是 DAY：模拟账户推进只认 mode=RANGE 的当日扫描（见 SIM-7）；
+⑤ 推进模拟账户：`simulation.paper.step_all(day)`，记每账户的新委托数、成交数、跳过数、净值；
+⑥ 新披露财报：交易所清单 + 当晚三表。三表走新浪，18:00 起夜间回补在用，这一步要 18:00 前跑或 `--skip`；
+⑦ 持仓估值：正式账本里每个真实账户的持仓 `value_many`；
+⑧ 每日结论：每个真实账户 `daily_view`（模型调用，记 token）；正式库没有真实账户时记“无账户”跳过；
+⑨ 候选评级：LLM-3 的 `candidate_review.review_candidates` 在就按每规则前 10 只跑一次，不在就记“待 LLM-3”；
+⑩ 写 `数据\\runlog\\research_<day>.json`：每步开始 / 结束时刻、成功与否、关键条数、原文错误。
+
+同一天重跑：runlog 里已成功的步骤跳过，失败的重做；`--skip 步骤名…` 按步骤名跳过，`--wait-minutes` 改等采集的上限。
+"""
+from __future__ import annotations
+
+import argparse
+import importlib.util
+import json
+import sqlite3
+import time
+import traceback
+from datetime import date, datetime, timedelta, timezone
+
+from invest.modules.data.disclosures import fetch_disclosures, ingest_new_disclosures
+from invest.modules.data.index_bars import ingest_index_bars
+from invest.modules.data.rates import ingest_treasury_yield
+from invest.modules.ledger import init_schema, load_seed, load_state
+from invest.modules.research.daily_view import daily_view
+from invest.modules.screening.scan import (
+    DEFAULT_RULE_IDS, load_candidates, load_run, rule_defs, scan_range,
+)
+from invest.modules.simulation.paper import step_all
+from invest.modules.valuation import value_many
+from invest.platform.runtime.paths import BUSINESS_DB, DATA_ROOT, SEED_ROOT
+
+BJ = timezone(timedelta(hours=8))
+RUNLOG_ROOT = DATA_ROOT / "runlog"
+INDEX_CODES = ("000300", "000905", "000852", "399006")
+POLL_SECONDS = 60
+STATUS_OK = "成功"
+STATUS_FAILED = "失败"
+STATUS_SKIPPED = "跳过"
+STATUS_CARRIED = "跳过（已成功）"   # 上次运行沿用下来的成功记录
+STATUS_WAITING = "待 LLM-3"
+
+
+def say(text):
+    print(f"{datetime.now(BJ):%Y-%m-%d %H:%M:%S} {text}", flush=True)
+
+
+def collection_record(day):
+    path = RUNLOG_ROOT / f"daily_{day.isoformat()}.json"
+    return json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
+
+
+def failed_jobs(collected):
+    """采集里失败的作业名与失败条数，记进研究 runlog。"""
+    return [{"job": job["job"], "失败条数": job["failed"]}
+            for job in (collected["jobs"] if collected else []) if job["failed"]]
+
+
+def step_wait_collect(day, options):
+    """等当天采集记录不再 running；超过 --wait-minutes 就报超时原文。
+
+    `failed` 也算采集结束：东财限流这类失败不影响本作业往下跑，把失败的作业名记进 runlog。
+    """
+    path = RUNLOG_ROOT / f"daily_{day.isoformat()}.json"
+    deadline = time.monotonic() + options.wait_minutes * 60
+    polls = 0
+    while True:
+        collected = collection_record(day)
+        status = collected["status"] if collected else "无记录"
+        if status != "running":
+            return STATUS_OK, {"采集记录": path.name, "采集状态": status,
+                               "采集失败作业": failed_jobs(collected), "轮询次数": polls}
+        if time.monotonic() >= deadline:
+            raise TimeoutError(f"等满 {options.wait_minutes} 分钟仍未完成：{path} 的 status 仍是 running")
+        say(f"采集 status={status}，{POLL_SECONDS} 秒后重看（已轮询 {polls} 次）")
+        time.sleep(POLL_SECONDS)
+        polls += 1
+
+
+def step_treasury(day, options):
+    result = ingest_treasury_yield(day, day)
+    return STATUS_OK, {"条数": result["rows"], "起": str(result["start"]), "止": str(result["end"])}
+
+
+def step_index_bars(day, options):
+    counts = ingest_index_bars(INDEX_CODES, day, day)
+    return STATUS_OK, {"每只新增条数": counts, "合计": sum(counts.values())}
+
+
+def step_scan(day, options):
+    registered = sorted(rule_defs()["rule_id"])
+    rule_ids = registered if registered else list(DEFAULT_RULE_IDS)
+    run_id = scan_range(rule_ids, day, day)[0]
+    run = load_run(run_id)
+    candidates = load_candidates(run_id)
+    counts = candidates["rule_id"].value_counts().to_dict() if len(candidates) else {}
+    waiting = sorted(key.split(":", 1)[1] for key in run["excluded"]
+                     if key.startswith("WAITING_DATA:"))
+    return STATUS_OK, {"run_id": run_id, "运行模式": run["mode"], "运行状态": run["status"],
+                       "池子": run["pool_count"],
+                       "评估": run["evaluated_count"], "命中": run["hit_count"],
+                       "出错": run["error_count"],
+                       "每规则命中": {rule_id: int(counts.get(rule_id, 0)) for rule_id in rule_ids},
+                       "WAITING_DATA 跳过": waiting}
+
+
+def step_paper(day, options):
+    """推进所有运行中的模拟账户；当天没有含本账户规则的 RANGE 扫描时 note 记“当天无扫描”。"""
+    results = step_all(day)
+    rows = [{"account": row.account_id, "交易日": row.trading_date.isoformat(),
+             "新委托数": row.orders_created, "成交数": row.entries + row.exits,
+             "买入成交": row.entries, "卖出成交": row.exits,
+             "跳过数": len(row.skipped),
+             "跳过明细": [f"{security_id}:{reason}" for security_id, reason in row.skipped],
+             "净值": None if row.nav is None else str(row.nav), "说明": row.note}
+            for row in results]
+    return STATUS_OK, {"账户数": len(results), "每账户": rows}
+
+
+def step_disclosures(day, options):
+    listed = fetch_disclosures(day)
+    ingested = ingest_new_disclosures(day)
+    return STATUS_OK, {"清单条数": listed["rows"], "来源条数": listed["sources"],
+                       "对不上身份": len(listed["unmatched"]),
+                       "抓三表证券数": ingested["securities"], "新增行": ingested["rows_added"],
+                       "证据分类": ingested["rows_added_by_evidence"],
+                       "抓取失败": [item["code"] for item in ingested["failed"]]}
+
+
+def real_accounts():
+    """正式账本里的真实账户；验收例子写的“虚构”账户不算。"""
+    conn = sqlite3.connect(BUSINESS_DB)
+    init_schema(conn)
+    rows = conn.execute("SELECT account_id FROM ledger_account ORDER BY account_id").fetchall()
+    conn.close()
+    return [row[0] for row in rows if "虚构" not in row[0]]
+
+
+def held_ids(account_id):
+    conn = sqlite3.connect(BUSINESS_DB)
+    state = load_state(conn, account_id, load_seed(SEED_ROOT / "A股交易规则种子.csv"))
+    conn.close()
+    return sorted({lot.security_id for lot in state.lots if lot.qty_remaining})
+
+
+def step_valuation(day, options):
+    accounts = real_accounts()
+    if not accounts:
+        return STATUS_SKIPPED, {"账户": 0, "说明": "无账户"}
+    detail = {"账户": len(accounts), "估值只数": 0, "每账户": []}
+    for account in accounts:
+        ids = held_ids(account)
+        runs = value_many(ids, day)
+        detail["估值只数"] += len(ids)
+        detail["每账户"].append({"account": account, "只数": len(ids), "估值运行": len(runs)})
+    return STATUS_OK, detail
+
+
+def step_daily_view(day, options):
+    accounts = real_accounts()
+    if not accounts:
+        return STATUS_SKIPPED, {"账户": 0, "说明": "无账户"}
+    detail = {"账户": len(accounts), "结论条数": 0, "输入token": 0, "输出token": 0, "每账户": []}
+    for account in accounts:
+        rows = daily_view(account, day)
+        detail["结论条数"] += len(rows)
+        detail["输入token"] += sum(row["input_tokens"] or 0 for row in rows)
+        detail["输出token"] += sum(row["output_tokens"] or 0 for row in rows)
+        detail["每账户"].append({"account": account, "结论条数": len(rows),
+                                 "证券": [row["security_id"] for row in rows]})
+    return STATUS_OK, detail
+
+
+def step_candidate_review(day, options):
+    """LLM-3 交回前只记“待 LLM-3”；交回后按每规则前 10 只逐只评级一次。"""
+    if importlib.util.find_spec("invest.modules.research.candidate_review") is None:
+        return STATUS_WAITING, {"说明": "待 LLM-3：candidate_review 模块尚未交回"}
+    from invest.modules.research.candidate_review import review_candidates
+    rows = review_candidates(day, top_n=10)
+    counts = {}
+    for row in rows:
+        counts[row["rule_id"]] = counts.get(row["rule_id"], 0) + 1
+    return STATUS_OK, {"评级条数": len(rows), "每规则条数": dict(sorted(counts.items())),
+                       "输入token": sum(row["input_tokens"] or 0 for row in rows),
+                       "输出token": sum(row["output_tokens"] or 0 for row in rows)}
+
+
+STEPS = (
+    ("wait_collect", "等采集完成", step_wait_collect),
+    ("treasury", "国债增量", step_treasury),
+    ("index_bars", "指数增量", step_index_bars),
+    ("scan", "扫描", step_scan),
+    ("paper", "推进模拟账户", step_paper),
+    ("disclosures", "新披露财报", step_disclosures),
+    ("valuation", "持仓估值", step_valuation),
+    ("daily_view", "每日结论", step_daily_view),
+    ("candidate_review", "候选评级", step_candidate_review),
+)
+
+
+def load_record(day):
+    path = RUNLOG_ROOT / f"research_{day.isoformat()}.json"
+    return json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+
+
+def main():
+    parser = argparse.ArgumentParser(description="每日研究作业（采集完成后跑当天研究）")
+    parser.add_argument("--day", type=date.fromisoformat,
+                        default=datetime.now(BJ).date(), help="交易日 YYYY-MM-DD")
+    parser.add_argument("--skip", nargs="*", default=[], help="跳过的步骤名，可多个")
+    parser.add_argument("--wait-minutes", type=int, default=180, help="等采集完成的上限分钟数")
+    options = parser.parse_args()
+    day = options.day
+    began = datetime.now(BJ)
+    previous = load_record(day)
+    previous_steps = {step["step"]: step for step in previous.get("steps", [])}
+    done = {key for key, step in previous_steps.items()
+            if step["status"] in (STATUS_OK, STATUS_CARRIED)}
+    record = {"day": day.isoformat(), "started_at": began.isoformat(),
+              "wait_minutes": options.wait_minutes, "skip": options.skip,
+              "上次记录": bool(previous), "steps": []}
+    say(f"开始：交易日 {day}；--skip {options.skip or '无'}；runlog 里已成功 {sorted(done) or '无'}")
+    for key, label, function in STEPS:
+        started = datetime.now(BJ)
+        say(f"{label}（{key}）开始")
+        if key in options.skip:
+            record["steps"].append({"step": key, "名称": label, "status": "跳过（--skip）",
+                                    "started_at": started.isoformat(),
+                                    "finished_at": datetime.now(BJ).isoformat(),
+                                    "seconds": 0.0, "detail": {}, "error": None})
+            say(f"{label}：--skip，跳过")
+            continue
+        if key in done:                     # 今天已经成功过：沿用那次记录，不盖掉条数
+            record["steps"].append({**previous_steps[key], "本次": "沿用上次成功记录"})
+            say(f"{label}：runlog 已成功，跳过")
+            continue
+        clock = time.perf_counter()
+        try:
+            status, detail = function(day, options)
+            error = error_trace = None
+        except Exception as exc:            # 一步失败照原文记下，继续下一步
+            status, detail = STATUS_FAILED, {}
+            error, error_trace = f"{type(exc).__name__}: {exc}", traceback.format_exc()
+        record["steps"].append({"step": key, "名称": label, "status": status,
+                                "started_at": started.isoformat(),
+                                "finished_at": datetime.now(BJ).isoformat(),
+                                "seconds": round(time.perf_counter() - clock, 3),
+                                "detail": detail, "error": error, "traceback": error_trace})
+        say(f"{label}：{status}，{time.perf_counter() - clock:.0f} 秒"
+            + (f"；错误原文 {error}" if error else "")
+            + (f"；{json.dumps(detail, ensure_ascii=False, default=str)}" if detail else ""))
+    record.update({
+        "finished_at": datetime.now(BJ).isoformat(),
+        "seconds": round((datetime.now(BJ) - began).total_seconds(), 3),
+        "采集状态": (collection_record(day) or {}).get("status"),
+        "采集失败作业": failed_jobs(collection_record(day)),
+        "输入token": sum(step["detail"].get("输入token") or 0 for step in record["steps"]),
+        "输出token": sum(step["detail"].get("输出token") or 0 for step in record["steps"]),
+    })
+    path = RUNLOG_ROOT / f"research_{day.isoformat()}.json"
+    record["runlog"] = str(path)
+    path.write_text(json.dumps(record, ensure_ascii=False, indent=2, default=str), encoding="utf-8")
+    say(f"结束：{[(step['名称'], step['status']) for step in record['steps']]}")
+    say(f"runlog：{path}")
+    return 1 if any(step["status"] == STATUS_FAILED for step in record["steps"]) else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
