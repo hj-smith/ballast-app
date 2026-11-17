@@ -442,3 +442,111 @@ def sensitivity(model, rates: Sequence[Decimal], growths: Sequence[Decimal], **i
     rate_parameter = inputs.pop("rate_parameter", "r")
     return {(r, g): model(**{**inputs, rate_parameter: r, "g": g})
             for r in rates for g in growths}
+
+
+# VAL-4：只追加；显式期增长与再投资耦合，不改变 VAL-1 固定金额情景。
+def wacc(equity_market_value, debt, coe, pretax_debt_cost, tax_rate, **metadata):
+    inputs = {"equity_market_value": equity_market_value, "debt": debt, "coe": coe,
+              "pretax_debt_cost": pretax_debt_cost, "tax_rate": tax_rate}
+    out = _result("WACC=E/(E+D)×CoE+D/(E+D)×Kd×(1−税率)", inputs, "RATIO", **metadata)
+    if _missing(out, inputs):
+        return out
+    if equity_market_value + debt <= ZERO:
+        out.status, out.reason = "NOT_APPLICABLE", "市场股权与债务合计非正，WACC 权重无意义"
+        return out
+    total = equity_market_value + debt
+    out.value = equity_market_value / total * coe + debt / total * pretax_debt_cost * (ONE - tax_rate)
+    out.intermediates.update({"equity_weight": equity_market_value / total, "debt_weight": debt / total})
+    return out
+
+
+def implied_roe_from_pb(pb, r, g=DEFAULT_G, *, policy=None, **metadata):
+    inputs = {"pb": pb, "r": r, "g": g}
+    out = _result("隐含长期ROE=g+PB×(r−g)", inputs, "RATIO", **metadata)
+    if _missing(out, inputs) or not _domain(out, r, g, policy or {}):
+        return out
+    out.value = g + pb * (r - g)
+    return out
+
+
+def coupled_growth_dcf(nopat0, growth, years, roic, wacc, g=DEFAULT_G, *, policy=None, **metadata):
+    """显式每期再投资=x/ROIC×NOPAT_t；终期仍使用 g/ROIC。"""
+    inputs = {"nopat0": nopat0, "growth": growth, "years": years, "roic": roic, "wacc": wacc, "g": g}
+    out = _result("NOPAT_t=NOPAT0×(1+x)^t；再投资_t=x/ROIC×NOPAT_t；FCFF_t=NOPAT_t−再投资_t", inputs, "CNY", **metadata)
+    if _missing(out, inputs) or not _domain(out, wacc, g, policy or {}):
+        return out
+    if roic <= ZERO:
+        out.status, out.rule_id, out.reason = "NOT_APPLICABLE", "R7", "非正 ROIC，增长再投资耦合不适用"
+        return out
+    reinvestments = tuple(growth / roic * nopat0 * (ONE + growth) ** t for t in range(1, years + 1))
+    forward = growth_dcf(nopat0, growth, reinvestments, roic, wacc, g, policy=policy)
+    out.value, out.status, out.rule_id, out.reason = forward.value, forward.status, forward.rule_id, forward.reason
+    out.intermediates.update({**forward.intermediates, "reinvestments": reinvestments})
+    out.assumptions["reinvestment_coupling"] = "显式x/ROIC，终期g/ROIC；ROIC保持当前研究情景"
+    return out
+
+
+def reverse_coupled_dcf(price, shares, nopat0, years, roic, wacc, g=DEFAULT_G, *,
+                        common_equity_adjustment, lower=Decimal("-0.10"), upper=Decimal("0.50"),
+                        tolerance=Decimal("1e-12"), policy=None, **metadata):
+    """对同一耦合函数求根；按驻点拆分单调区间，记录全部区间内根。"""
+    inputs = {"price": price, "shares": shares, "nopat0": nopat0, "years": years,
+              "roic": roic, "wacc": wacc, "g": g, "common_equity_adjustment": common_equity_adjustment}
+    out = _result("求x：[coupled_growth_dcf(x)+普通股桥调整]/股数=价格", inputs, "RATIO", **metadata)
+    out.assumptions.update({"lower": lower, "upper": upper, "tolerance": tolerance,
+                            "root_choice": "区间内多根并列，主值取最小增长根；不是经济可行性证明"})
+    if _missing(out, inputs) or not _domain(out, wacc, g, policy or {}):
+        return out
+    if nopat0 <= ZERO or roic <= ZERO:
+        out.status, out.rule_id, out.reason = "NOT_APPLICABLE", "R7", "本耦合模型要求正 NOPAT 与正 ROIC"
+        return out
+    probe = coupled_growth_dcf(nopat0, lower, years, roic, wacc, g, policy=policy)
+    if probe.status != "SOLVED":
+        out.status, out.rule_id, out.reason = probe.status, probe.rule_id, probe.reason
+        return out
+
+    def model_price(x):
+        return (coupled_growth_dcf(nopat0, x, years, roic, wacc, g, policy=policy).value
+                + common_equity_adjustment) / shares
+
+    # 令 y=1+x；EV=N0 Σ[y^t(1+1/ROIC−y/ROIC)/(1+w)^t]+尾项系数×y^T。
+    # 导数的系数按升幂排列；正实驻点用于分区，根值再以 Decimal 二分求精。
+    import numpy as np
+    coefficients = [ZERO] * (years + 2)
+    for t in range(1, years + 1):
+        scale = nopat0 / (ONE + wacc) ** t
+        coefficients[t] += scale * (ONE + ONE / roic)
+        coefficients[t + 1] -= scale / roic
+    coefficients[years] += nopat0 * (ONE + g) * (ONE - g / roic) / (wacc - g) / (ONE + wacc) ** years
+    derivative = [Decimal(t) * coefficients[t] for t in range(1, len(coefficients))]
+    stationary = sorted(Decimal(str(root.real)) - ONE for root in np.polynomial.polynomial.polyroots(
+        [float(x) for x in derivative]) if abs(root.imag) < 1e-9 and float(ONE + lower) < root.real < float(ONE + upper))
+    knots = [lower, *stationary, upper]
+    roots = []
+    for lo, hi in zip(knots, knots[1:]):
+        flo, fhi = model_price(lo) - price, model_price(hi) - price
+        if abs(flo) <= Decimal("1e-10"):
+            roots.append(lo)
+        if flo * fhi < ZERO:
+            while hi - lo > tolerance:
+                mid = (lo + hi) / 2
+                fm = model_price(mid) - price
+                if flo * fm <= ZERO:
+                    hi = mid
+                else:
+                    lo, flo = mid, fm
+            roots.append((lo + hi) / 2)
+    if abs(model_price(knots[-1]) - price) <= Decimal("1e-10"):
+        roots.append(knots[-1])
+    out.intermediates.update({"stationary_growths": stationary,
+                              "search_prices": [{"growth": x, "price": model_price(x)} for x in knots],
+                              "roots": roots})
+    if not roots:
+        out.status, out.reason = "OUT_OF_RANGE", "给定增长搜索区间内无根；不外推为全域数学无解"
+        return out
+    out.value = min(roots)
+    out.intermediates.update({"model_price": model_price(out.value),
+                              "price_residual": model_price(out.value) - price,
+                              "forward_result": coupled_growth_dcf(nopat0, out.value, years, roic, wacc, g, policy=policy)})
+    out.reason = "方程回代通过；多根、再投资及经济可行性仍需研究判断"
+    return out
