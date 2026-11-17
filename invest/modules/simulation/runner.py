@@ -1,13 +1,13 @@
 """逐交易日回放；撮合复用 SIM-1，现金、批次与费用复用统一账本。"""
 from dataclasses import asdict, dataclass, field, replace
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, timedelta
 from decimal import Decimal
 from hashlib import sha256
 from uuid import uuid4
 
 import pandas as pd
 
-from invest.modules.data import get_security, load_daily, universe
+from invest.modules.data import get_security, load_daily, observed_from, universe
 from invest.modules.ledger import (
     Account, AccountState, BrokerProfile, init_schema as init_ledger,
     save_state, value,
@@ -48,7 +48,7 @@ def _load_inputs(intents, start, end, calendar):
         metadata = get_security(security_id, end)
         security = Security(security_id, metadata["exchange"], metadata["board"],
                             metadata["instrument_type"], metadata["risk_status"],
-                            metadata["fetched_at"].astimezone(timezone(timedelta(hours=8))).date(),
+                            observed_from(security_id),
                             metadata["list_date"], metadata.get("limit_20pct"))
         codes[security_id] = metadata["code"]
         securities[security_id] = security

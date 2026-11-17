@@ -20,6 +20,10 @@
 - ETF 退市日（INV-014）：官方列表里已没有、且新浪日线末根 K 线早于今天往前第 5 个交易日
   的，判为已退市；退市日记末根 K 线的下一个交易日、来源 LAST_BAR，就地写进当前版本的
   valid_to 与 delist_date（不新建版本）。两个官方列表都没有终止上市日字段。
+- 风险状态口径（INV-019）：`risk_status` 只取 `*ST` / `ST` / `NORMAL`，照
+  `种子/A股交易规则种子.csv` 的 limit_policy 行写（那里写的是 `ST|*ST`）；名称带"退"的
+  退市整理期另用布尔列 `delisting_period`，与 `name_history` 一致，不占 risk_status。
+  旧数据里的 `STAR_ST`（*ST 股）、`DELISTING`（退市整理期）就地改错，不新建版本。
 """
 from __future__ import annotations
 
@@ -75,11 +79,11 @@ ETF_LIMIT_START = {"SSE": date(2023, 4, 10), "SZSE": date(2020, 8, 24)}
 
 STD_COLUMNS = [
     "security_id", "exchange", "code", "name", "board", "instrument_type",
-    "list_date", "delist_date", "risk_status", "valid_from", "valid_to",
+    "list_date", "delist_date", "risk_status", "delisting_period", "valid_from", "valid_to",
     "source", "fetched_at", *ETF_CLASS_COLUMNS,
 ]
 ATTRIBUTES = ["name", "board", "instrument_type", "list_date", "delist_date", "risk_status",
-              "rule_class", "limit_20pct"]
+              "delisting_period", "rule_class", "limit_20pct"]
 DATE_COLUMNS = ["list_date", "delist_date", "valid_from", "valid_to"]
 
 # 板块只按交易所 + 代码前缀判；识别不了的不猜，进"未识别"清单。
@@ -124,13 +128,23 @@ def _to_date(value) -> date | None:
 
 
 def _risk_status(name: str) -> str:
-    if "退" in name:
-        return "DELISTING"
-    if "*ST" in name:
-        return "STAR_ST"
-    if "ST" in name:
+    """按简称前缀判风险警示状态，取值照种子：`*ST` / `ST` / `NORMAL`。
+
+    S 股标记（`SST华塑`、`S*ST聚友`）剥掉再判，与 name_history 同一口径。
+    """
+    text = "".join(str(name).split())
+    if text.startswith("S") and text[1:].startswith(("*ST", "ST")):
+        text = text[1:]
+    if text.startswith("*ST"):
+        return "*ST"
+    if text.startswith("ST"):
         return "ST"
     return "NORMAL"
+
+
+def _delisting_period(name: str) -> bool:
+    """退市整理期的简称带"退"（退市银鸽、齐鲁退市）；另用布尔列，不占 risk_status。"""
+    return "退" in str(name)
 
 
 def _board(exchange: str, code: str, instrument_type: str) -> str | None:
@@ -496,6 +510,11 @@ def _load_std() -> pd.DataFrame:
     if not STD_SECURITIES_PATH.exists():
         return pd.DataFrame(columns=STD_COLUMNS)
     std = pd.read_parquet(STD_SECURITIES_PATH)
+    # INV-019 改错：*ST 记成了 STAR_ST、名称带"退"记成了 DELISTING。旧值就地改成本卡口径，
+    # 退市整理期换成布尔列，都不新建版本。
+    std["risk_status"] = std["risk_status"].replace({"STAR_ST": "*ST", "DELISTING": "NORMAL"})
+    if "delisting_period" not in std:
+        std["delisting_period"] = std["name"].map(_delisting_period)
     # 旧主数据没有分类列；保留全部原版本，再由刷新补入已核实的分类。
     for column in ETF_CLASS_COLUMNS:
         if column not in std:
@@ -580,6 +599,7 @@ def refresh_securities() -> dict:
             "list_date": item["list_date"],
             "delist_date": item["delist_date"],
             "risk_status": _risk_status(item["name"]),
+            "delisting_period": _delisting_period(item["name"]),
             "valid_from": version_start,
             "valid_to": None,
             "source": item["source"],

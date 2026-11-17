@@ -1,8 +1,8 @@
 """SIM-1：声明执行假设，打印实际/期望；真实行情只读，不写真实账本。"""
-from datetime import date, timedelta, timezone
+from datetime import date, timedelta
 from decimal import Decimal
 
-from invest.modules.data import get_security, load_daily, resolve
+from invest.modules.data import get_security, load_daily, observed_from, resolve
 from invest.modules.ledger import (
     Account, AccountState, BrokerProfile, Lot, load_seed, value,
 )
@@ -199,19 +199,22 @@ def main():
     check("滑点后超过涨停价", execute(daily=bar("10.99", "11", "10", "10.99"),
          params=SimulationParams(slippage_bps=D("30"))).reason, "PRICE_LIMIT")
     check("未知 ADV20 不借当日容量", execute(daily=bar(), average_volume=None).reason, "CAPACITY")
-    check("ST 历史缺口不回填当前 ST 属性",
-          execute(order(security=Security("历史ST", "SSE", "MAIN", risk_status="ST",
-                                          risk_observed_from=NEXT)), bar()).limit_rule_id, "L_MAIN10")
-    check("已观测 ST 属性选 ST 档位",
-          execute(order(security=Security("当前ST", "SSE", "MAIN", risk_status="ST",
-                                          risk_observed_from=DAY)), bar()).limit_rule_id, "L_MAINST10")
+    check("名称历史缺口不回填当前 ST 属性",
+          execute(order(security=Security("无历史证券", "SSE", "MAIN", risk_status="ST",
+                                          st_observed_from=NEXT)), bar()).limit_rule_id, "L_MAIN10")
+    history_st = resolve("SZSE", "000070", DAY)
+    st_day = date(2024, 8, 1)
+    st_security = Security(history_st, "SZSE", "MAIN", st_observed_from=observed_from(history_st))
+    in_cap = execute(order("戴帽期", security=st_security, day=st_day), bar(day=st_day))
+    check("名称历史里 2024-08-01 是 ST：当日档位", in_cap.limit_rule_id, "L_MAINST5")
+    check("有名称覆盖的日子记 NAME_HISTORY", in_cap.st_history, "NAME_HISTORY")
     check("attempt 显式记录 ST 历史缺口", execute(daily=bar()).st_history, "UNAVAILABLE")
 
     print("例 8：600036 2026-11-16 真实日线，两种情景各买 1000 股")
     security_id = resolve("SSE", "600036", DAY)
     metadata = get_security(security_id, DAY)
     security = Security(security_id, metadata["exchange"], metadata["board"], metadata["instrument_type"],
-                        metadata["risk_status"], metadata["fetched_at"].astimezone(timezone(timedelta(hours=8))).date(),
+                        metadata["risk_status"], observed_from(security_id),
                         metadata["list_date"])
     data = load_daily(security_id, DAY - timedelta(days=90), DAY)
     history = [DailyBar(row.trading_date, *(D(str(getattr(row, field))) for field in ("open", "high", "low", "close")),

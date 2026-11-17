@@ -1,7 +1,9 @@
 """单线程日线撮合；调用者按预先固定顺序传入委托，共享事件容量。"""
-from datetime import timedelta
+from datetime import date, timedelta
 from decimal import Decimal, ROUND_HALF_UP
+from functools import lru_cache
 
+from invest.modules.data import risk_status_on
 from invest.modules.ledger import (
     AccountState, BrokerProfile, Fill, apply_fill, compute_fees, sellable_qty,
 )
@@ -15,6 +17,12 @@ from .timeline import accept_order, target_event
 ZERO = Decimal("0")
 TERMINAL = {OrderStatus.FILLED, OrderStatus.CANCELLED,
             OrderStatus.REJECTED, OrderStatus.EXPIRED}
+
+
+@lru_cache(maxsize=None)
+def _risk_on(security_id: str, trading_date: date) -> str | None:
+    """当日风险警示状态取名称历史；同一（证券, 交易日）只查一次（撮合逐事件重复判定）。"""
+    return risk_status_on(security_id, trading_date)
 
 
 def adv20(exchange, trading_date, history: list[DailyBar],
@@ -100,9 +108,14 @@ def match_order(order: Order, event: MarketEvent, scenario: Scenario,
                          else params.close_participation)
         total_capacity = int(participation * average_volume) if average_volume is not None else 0
     remaining_capacity = max(0, total_capacity - capacity.used.get(key, 0))
+    # 当日是不是 ST 取名称历史（INV-019）；没有历史覆盖的日子按 SIM-1 旧做法当 NORMAL，
+    # 并在 attempt 里标出这个缺口，不拿主数据当前属性回填。
+    risk = _risk_on(security.security_id, event.trading_date)
     attempt = Attempt(order.order_id, event.trading_date, event.event, scenario,
                       "NO_BAR", None, total_capacity, remaining_capacity,
-                      st_history=params.st_history)
+                      st_history="UNAVAILABLE" if risk is None else "NAME_HISTORY")
+    if risk is None:
+        risk = "NORMAL"
     if bar is None:
         return attempt
     if bar.volume == 0:
@@ -111,9 +124,6 @@ def match_order(order: Order, event: MarketEvent, scenario: Scenario,
     proxy = {Event.OPEN: bar.open, Event.DAY: bar.amount / bar.volume,
              Event.CLOSE: bar.close}[event.event]
     attempt.price_proxy = proxy
-    risk = security.risk_status
-    if security.risk_observed_from is None or event.trading_date < security.risk_observed_from:
-        risk = "NORMAL"
     listing_session = None
     if security.list_date is not None:
         listing_session = len(calendar.trading_days_between(

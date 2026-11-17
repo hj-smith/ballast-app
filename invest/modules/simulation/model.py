@@ -39,7 +39,6 @@ class SimulationParams:
     slippage_bps: Decimal = Decimal("0")
     compute_delay: timedelta = timedelta(0)
     submit_delay: timedelta = timedelta(0)
-    st_history: str = "UNAVAILABLE"
     corporate_actions: str = "NOT_APPLIED"
 
 
@@ -53,12 +52,19 @@ class MarketEvent:
 
 @dataclass
 class Security:
+    """撮合用的证券快照。
+
+    `risk_status` 只是主数据当前版本的属性，不参与判档；当日是不是 ST 一律取名称历史
+    `risk_status_on(security_id, 交易日)`（INV-019）。`st_observed_from` 是这只证券名称历史的
+    覆盖起点（`observed_from`），写进 run 参数便于回看哪些日子是盖的、哪些是按 NORMAL 兜底。
+    """
+
     security_id: str
     exchange: str
     board: str
     instrument_type: str = "STOCK"
     risk_status: str = "NORMAL"
-    risk_observed_from: date | None = None
+    st_observed_from: date | None = None
     list_date: date | None = None
     limit_20pct: bool | None = False
 
