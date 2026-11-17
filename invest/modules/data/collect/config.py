@@ -16,6 +16,8 @@ class CollectConfig:
         "GP-A": 100, "GP-A-CYB": 100, "GP-A-KCB": 1, "GP": 100, "ETF": 100,
     })
     rotation_groups: int = 20
+    corporate_actions_priority_holdings: bool = True
+    corporate_actions_rotation_groups: int = 20
     # 概念板块按交易日轮转批次；分页仍逐请求限速，为收盘后两小时窗口分配范围。
     concept_batch_size: int = 50
     sw_third_source: str = "official"
@@ -36,6 +38,7 @@ class CollectConfig:
         "000922": "csindex", "000015": "sse",
     })
     jobs: tuple[str, ...] = (
-        "calendar", "securities", "snapshot", "minute", "fund_flow",
-        "concept_cons", "industry_cons", "sw_cons", "index_cons", "pcf", "news",
+        "calendar", "securities", "snapshot", "minute",
+        "sw_cons", "index_cons", "pcf", "news", "corporate_actions",
+        "fund_flow", "concept_cons", "industry_cons",
     )

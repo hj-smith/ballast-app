@@ -11,10 +11,11 @@ import pandas as pd
 from akshare.utils import http
 
 from invest.modules.data import DAILY_ROOT, refresh_securities, universe
+from invest.modules.data.corporate_actions import ingest_corporate_actions
 from invest.platform.calendar import refresh_cn_calendar, trading_days_between
 from invest.platform.marketdata import tdx
 from invest.platform.persistence.raw import write_sdk_frame
-from invest.platform.runtime.paths import BUSINESS_DB
+from invest.platform.runtime.paths import ACCOUNTS_DB, BUSINESS_DB
 
 PREFIX = {"SSE": "sh", "SZSE": "sz", "BSE": "bj"}
 DAILY_COLUMNS = [
@@ -288,10 +289,42 @@ def news_job(ctx):
                  {"symbol": row.code})
 
 
+def corporate_actions_job(ctx):
+    securities = _universe(ctx)
+    stocks = securities[securities.instrument_type == "STOCK"]
+    held = set()
+    if ctx.config.corporate_actions_priority_holdings:
+        with sqlite3.connect(ACCOUNTS_DB) as conn:
+            held = {row[0] for row in conn.execute(
+                "SELECT DISTINCT security_id FROM ledger_position_lot WHERE qty_remaining > 0")}
+    groups = ctx.config.corporate_actions_rotation_groups
+    slot = (len(trading_days_between("SSE", date(1990, 12, 19), ctx.trade_date)) - 1) % groups
+    focus = stocks[stocks.security_id.isin(held)]
+    others = stocks[~stocks.security_id.isin(held)]
+    rotating = others[others.security_id.str[3:].astype("int64") % groups == slot]
+    chosen = _sample(ctx, pd.concat([focus, rotating], ignore_index=True))
+    ctx.detail.update({
+        "universe_count": len(stocks), "rotation_groups": groups, "rotation_slot": slot,
+        "priority_count": len(focus), "priority_security_ids": list(focus.security_id),
+        "rotating_count": len(rotating), "scheduled_count": len(focus) + len(rotating),
+        "sample_count": len(chosen), "selected_security_ids": list(chosen.security_id),
+        "sources": ["sina", "cninfo"],
+    })
+    for row in chosen.itertuples():
+        for source in ("sina", "cninfo"):
+            def fetch(security_id=row.security_id, src=source):
+                result = ingest_corporate_actions([security_id], sources=(src,))
+                stats = result["sources"][src]
+                if stats["failed"]:
+                    raise RuntimeError(stats["errors"][security_id])
+                return result
+            ctx.item(f"{row.security_id}:{source}", source, "corporate_actions", fetch)
+
+
 JOBS = {
     "calendar": calendar_job, "securities": securities_job, "snapshot": snapshot_job,
     "minute": minute_job, "fund_flow": fund_flow_job, "concept_cons": concept_job,
     "industry_cons": industry_job, "sw_cons": sw_job, "index_cons": index_job,
     "sw_third_compare": sw_third_compare_job,
-    "pcf": pcf_job, "news": news_job,
+    "pcf": pcf_job, "news": news_job, "corporate_actions": corporate_actions_job,
 }
