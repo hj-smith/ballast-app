@@ -474,37 +474,21 @@ def _classification_source(source: str, values: dict) -> str:
 
 
 def _seed_etf_classes(std: pd.DataFrame, items: dict) -> pd.DataFrame:
-    """首次扩列补入既有SCD版本（含退市版本）；已分类版本不被当前快照覆盖。
+    """ETF类别和20%成员属性作为改错写入全部历史版本，日期切换交给规则种子。
 
-    20%肯定成员只在种子已核实区间赋True；此前保持未知，不倒填成10%。
-    后续分类变化仍由refresh的普通SCD分支在观测日开新版本。
+    保留原有版本边界、名称和风险状态；同一证券的分类属性及来源统一。
+    快照中未出现的证券沿用已保存的最新分类属性。
     """
-    records = []
-    for row in std.to_dict("records"):
+    records = std.to_dict("records")
+    latest = {(row["exchange"], row["code"]): row for row in records}
+    for row in records:
         if row["instrument_type"] != "ETF":
-            records.append(row)
             continue
-        info = items.get((row["exchange"], row["code"]))
-        if (row["rule_class_source"] is None
-                or (row["rule_class_source"] == "UNKNOWN" and info and info["rule_class"] is not None)):
-            values = ({column: info[column] for column in ETF_CLASS_COLUMNS} if info else
-                      {"rule_class": None, "limit_20pct": None,
-                       "rule_class_source": "UNKNOWN", "limit_20pct_source": "UNKNOWN"})
-            row.update(values)
-            row["source"] = _classification_source(row["source"], row)
-        start = pd.Timestamp(ETF_LIMIT_START[row["exchange"]])
-        if row["limit_20pct"] is True and pd.Timestamp(row["valid_from"]) < start:
-            end = row["valid_to"]
-            before = {**row, "limit_20pct": None, "limit_20pct_source": "UNKNOWN"}
-            before["source"] = _classification_source(before["source"], before)
-            if pd.isna(end) or pd.Timestamp(end) > start:
-                before["valid_to"] = start
-                row["valid_from"] = start
-                records.extend([before, row])
-            else:
-                records.append(before)
-        else:
-            records.append(row)
+        key = (row["exchange"], row["code"])
+        info = items.get(key, latest[key])
+        row.update({column: (info[column] or "UNKNOWN") if column.endswith("_source")
+                    else info[column] for column in ETF_CLASS_COLUMNS})
+        row["source"] = _classification_source(row["source"], row)
     return pd.DataFrame(records, columns=STD_COLUMNS)
 
 

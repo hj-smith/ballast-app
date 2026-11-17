@@ -24,6 +24,7 @@ def check(label, actual, expected):
 
 
 def coverage():
+    previous = pd.read_parquet(STD_SECURITIES_PATH)
     summary = refresh_securities()
     today = datetime.now(timezone(timedelta(hours=8))).date()
     frame = universe(today, ("ETF",))
@@ -59,6 +60,20 @@ def coverage():
     check("留空分类不写伪造来源", all(str(value).startswith("UNKNOWN") for value in unknown["rule_class_source"]), True)
     check("限幅未知来源", set(missing_limit["limit_20pct_source"]), {"UNKNOWN"})
     std = pd.read_parquet(STD_SECURITIES_PATH)
+    check("类别改错保留全部版本边界", std[["security_id", "valid_from", "valid_to"]].equals(
+        previous[["security_id", "valid_from", "valid_to"]]), True)
+    etf_versions = std[std.instrument_type == "ETF"]
+    check("全部历史版本类别/20%标记及来源一致的异常证券数",
+          {column: int((etf_versions.groupby("security_id")[column].nunique(dropna=False) > 1).sum())
+           for column in ("rule_class", "limit_20pct", "rule_class_source", "limit_20pct_source")},
+          {"rule_class": 0, "limit_20pct": 0, "rule_class_source": 0, "limit_20pct_source": 0})
+    known = frame.loc[frame.rule_class.notna(), "security_id"]
+    check("已确认类别的ETF历史版本缺类别数",
+          int(etf_versions.loc[etf_versions.security_id.isin(known), "rule_class"].isna().sum()), 0)
+    ordinary_versions = etf_versions[etf_versions.security_id.isin(ordinary.security_id)]
+    check("沪市08/35全部历史版本类别及标记",
+          (set(ordinary_versions.rule_class), set(ordinary_versions.limit_20pct)),
+          ({"ETF_DOMESTIC_EQUITY"}, {False}))
     closed = std[(std.instrument_type == "ETF") & std.delist_date.notna()]
     check("保留17只摘牌ETF", closed.security_id.nunique(), 17)
     print("摘牌ETF分类仍未知代码：", sorted(closed.loc[closed.rule_class.isna(), "code"].unique().tolist()))
@@ -76,6 +91,7 @@ def samples():
         ("SSE", "518880", "ETF_GOLD", 0, "0.10"),
         ("SSE", "511990", "ETF_MONEY_TRADED", 0, "0.10"),
         ("SZSE", "159981", "ETF_COMMODITY_FUTURES", 0, "0.10"),
+        ("SSE", "517000", "ETF_DOMESTIC_EQUITY", 1, "0.10"),
         ("SSE", "588000", "ETF_DOMESTIC_EQUITY", 1, "0.20"),
     ):
         identity = resolve(exchange, code, DAY)
@@ -90,7 +106,7 @@ def samples():
     identity = resolve("SSE", "588000", DAY)
     before = get_security(identity, date(2021, 1, 4))
     after = get_security(identity, date(2023, 4, 10))
-    check("20% SCD已核区间前后", (before["limit_20pct"], after["limit_20pct"]), (None, True))
+    check("20%成员属性在规则生效日前后不变", (before["limit_20pct"], after["limit_20pct"]), (True, True))
     check("沪市种子缺口保持未知", RULES.limit_band("SSE", "ETF", "ETF_DOMESTIC_EQUITY", "NORMAL",
           date(2021, 1, 4), limit_20pct=before["limit_20pct"])["status"], "UNKNOWN")
     check("跨境T+0切换仍由规则日期决定", [RULES.resale_delay("SSE", "ETF", "ETF_CROSS_BORDER_ELIGIBLE", day)
@@ -125,7 +141,7 @@ def main():
     samples()
     etf_fills()
     simulation_limit()
-    print("验收通过：ETF分类覆盖、七只抽样、历史区间、CSV导入与20%撮合全部实际 = 期望。")
+    print("验收通过：ETF分类覆盖、八只抽样、全部历史版本、CSV导入与20%撮合全部实际 = 期望。")
 
 
 if __name__ == "__main__":
