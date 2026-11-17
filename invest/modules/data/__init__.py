@@ -56,3 +56,23 @@ __all__ = [
 from .aliases import lookup_by_name, rebuild_source_aliases, remember_alias
 
 __all__ += ["lookup_by_name", "rebuild_source_aliases", "remember_alias"]
+
+from .name_history import (
+    STD_NAME_HISTORY_PATH,
+    current_risk_warning,
+    load_name_history,
+    name_on,
+    observed_from,
+    refresh_name_history,
+    risk_status_on,
+)
+
+__all__ += [
+    "STD_NAME_HISTORY_PATH",
+    "current_risk_warning",
+    "load_name_history",
+    "name_on",
+    "observed_from",
+    "refresh_name_history",
+    "risk_status_on",
+]
