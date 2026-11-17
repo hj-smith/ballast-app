@@ -344,3 +344,87 @@ def probe_revision_fields() -> list[dict]:
                                    "values": frame[field].dropna().astype(str).unique().tolist()[:12],
                                    "raw_ref": str(path)})
     return output
+
+
+def restandardize_financials() -> int:
+    """从业务std引用的raw补入新科目；已有业务键连同缺值和版本均不改。
+
+    不联网。沿用原采集的观察时刻与分类，多个raw提供同一新键时取最后观察，
+    不因映射扩展给已有科目生出版本；模拟验收raw不在业务引用中，不参与回补。
+    """
+    previous = load_financials()
+    mapping = field_mapping()
+    existing_keys = set(map(tuple, previous[KEY].itertuples(index=False, name=None)))
+    added = []
+    for (security_id, source, statement, raw_ref), rows in previous.groupby(
+            ["security_id", "source", "statement", "raw_ref"], sort=False):
+        path = Path(raw_ref)
+        if source == "sina":
+            raw = pd.read_parquet(path)
+            period_field = "报告日"
+        else:
+            payload = json.loads(path.read_text(encoding="utf-8"), parse_float=Decimal)
+            raw = pd.DataFrame(payload["result"]["data"])
+            # 一个东财raw含多只证券；已有行的原字段值不用于反推证券身份。
+            with sqlite3.connect(BUSINESS_DB) as conn:
+                code = conn.execute("SELECT code FROM security_identifier WHERE security_id=?",
+                                    (security_id,)).fetchone()[0]
+            raw = raw[raw.SECURITY_CODE == code]
+            period_field = "REPORT_DATE"
+        originals = {_date(r[period_field]): r for r in raw.to_dict("records")}
+        entries = mapping[(mapping.asset_class == rows.iloc[0].asset_class)
+                          & (mapping.source == source) & (mapping.statement == statement)]
+        templates = rows.sort_values("version_seen_at").drop_duplicates("report_date", keep="last")
+        for template in templates.to_dict("records"):
+            for entry in entries.to_dict("records"):
+                key = (security_id, template["report_date"], statement, entry["std_item"], source)
+                if key in existing_keys:
+                    continue
+                value, source_values = _pick(originals[template["report_date"]], entry["source_field"])
+                if value is not None:
+                    value *= Decimal(entry["sign"]) * Decimal(entry["scale"])
+                # 时点、版本、分类与raw引用沿用该次原采集；只计算新科目。
+                row = dict(template)
+                row.update(std_item=entry["std_item"], value=value, unit=entry["unit"],
+                           source_field=entry["source_field"],
+                           source_value=json.dumps(source_values, ensure_ascii=False, default=str),
+                           pit_evidence="CURRENT_TABLE", is_derived="+" in entry["source_field"])
+                added.append(row)
+    frame = pd.DataFrame(added, columns=COLUMNS)
+    frame = frame.sort_values("version_seen_at").drop_duplicates(KEY, keep="last")
+    return ingest_financials(frame)
+
+
+def current_shares(security_id: str, as_of: datetime) -> dict | None:
+    """截至as_of已采集的最新腾讯快照总股数（含H股），单位股。
+
+    读取每日作业spot_quotes_http的第73项原始股数，不以市值/股价反推，
+    不以股本金额代替。quote_at是行情日期，fetched_at是实际观察时刻；
+    当前快照不冒充历史股本变更表。没有当时已保存的快照返回None。
+    """
+    import re
+
+    securities = universe(as_of.astimezone(BJ).date()).set_index("security_id")
+    security = securities.loc[security_id]
+    symbol = {"SSE": "sh", "SZSE": "sz", "BSE": "bj"}[security.exchange] + security.code
+    paths = sorted((RAW_ROOT / "tencent" / "spot_quotes_http").rglob("*.bin"), reverse=True)
+    for path in paths:
+        meta = json.loads(path.with_suffix(".bin.meta.json").read_text(encoding="utf-8"))
+        fetched_at = datetime.fromisoformat(meta["fetched_at"])
+        if fetched_at > as_of:
+            continue
+        content = path.read_bytes().decode("gb18030")
+        match = re.search(r'v_' + symbol + r'="([^"]*)"', content)
+        if match is None:
+            continue
+        fields = match[1].split("~")
+        quote_at = datetime.strptime(fields[30], "%Y%m%d%H%M%S").replace(tzinfo=BJ)
+        if quote_at > as_of:
+            continue
+        shares = _number(fields[73])
+        return {"security_id": security_id, "value": shares, "unit": "股",
+                "source": "tencent", "source_field": "quote[73]", "source_value": fields[73],
+                "date": quote_at.date(), "quote_at": quote_at, "fetched_at": fetched_at,
+                "raw_ref": str(path), "scope": "公司全部普通股（含H股）",
+                "status": "MISSING" if shares is None else "OK"}
+    return None
