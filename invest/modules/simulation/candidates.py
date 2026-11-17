@@ -20,8 +20,9 @@
 - **收益**：全部已入场候选统一 `R = (期末现金 + 证券市值 + 应收 − 应付 − 100000) / 100000`；
   另列"已投资本金收益"（分母是实际投入的本金含买入费用），两者不混。应付一律 0（无融资融券）。
 - 公司行动本轮 `corporate_actions = "NOT_APPLIED"`（等账本公司行动接进模拟后再改）。
-- **基准**：本地没有沪深300指数日线，默认用沪深300ETF（510300）原价持有收益代替并显式标注；
-  缺数据时列状态、不补零。同时列"实际持有区间"和"固定信号期限"两种基准。
+- **基准**：默认沪深300**价格指数**（中证官网 000300 收盘，不含分红）；`benchmark` 参数可换
+  `510300`（ETF 原价，旧口径对照）或其他已入库指数代码。缺数据时列状态、不补零。同时列
+  "实际持有区间"和"固定信号期限"两种基准，报告里写明用的是哪一个；给了对照就两行并列。
 - 报告按规则 × 情景给信号数、入场受阻（按原因）、未入场、已完成、未完成、缺数据、完成交易
   R 分布、全部已入场的 R 均值、MFE/MAE、基准。**完成组均值不是总体**（反例见 §6.4）。
 - 这些是执行假设下的候选研究统计，不构成规则有效性判断；第一次宣称有效前须过关口 2。
@@ -40,6 +41,7 @@ import numpy as np
 import pandas as pd
 
 from invest.modules.data import STD_SECURITIES_PATH
+from invest.modules.data.index_bars import load_index_daily
 from invest.modules.ledger import (
     Account, AccountState, BrokerProfile, RuleBook, load_seed, total_qty,
 )
@@ -56,7 +58,7 @@ from .timeline import accept_order, make_order
 ZERO = Decimal("0")
 DEFAULT_CASH = Decimal("100000")
 MAX_ATTEMPTS = 6
-CALC_VERSION = "SIM3-v1"
+CALC_VERSION = "SIM3-v2"
 TURTLE_EXIT_WINDOW = 10
 TURTLE_LOW10 = "TURTLE_LOW10"
 HORIZON_EXIT = "HORIZON"
@@ -74,8 +76,11 @@ HORIZONS = {
 }
 TURTLE_RULES = ("turtle_breakout@1",)
 
-BENCHMARK_CODE = "510300"
-BENCHMARK_LABEL = "沪深300ETF 510300 原价持有收益（本地无沪深300指数日线，非指数本身）"
+BENCHMARK_CODE = "000300"
+BENCHMARK_LABELS = {"000300": "沪深 300 价格指数（中证官网，不含分红）"}
+BENCHMARK_LABEL = BENCHMARK_LABELS[BENCHMARK_CODE]
+BENCHMARK_COMPARE_CODE = "510300"
+BENCHMARK_COMPARE_LABEL = "沪深300ETF 510300 原价（旧口径对照，不含分红，非指数本身）"
 BENCHMARK_OK = "OK"
 BENCHMARK_MISSING = "NO_BENCHMARK_BARS"
 
@@ -289,17 +294,19 @@ def use_bulk_risk_status() -> None:
 
 
 class Market:
-    """一次读入所需证券日线；逐候选撮合只查内存。`benchmark` 是基准证券的收盘价。"""
+    """一次读入所需证券日线；逐候选撮合只查内存。`benchmark` 是基准收盘价（指数日线或 ETF 原价）。"""
 
     def __init__(self, securities: dict[str, Security], bars: dict[str, dict[str, DailyBar]],
                  days: list[date], benchmark: dict[date, Decimal] | None = None,
-                 benchmark_label: str = BENCHMARK_LABEL, rules: RuleBook | None = None):
+                 benchmark_label: str = BENCHMARK_LABEL, rules: RuleBook | None = None,
+                 benchmark_code: str | None = BENCHMARK_CODE):
         self.securities = securities
         self.bars = bars
         self.days = list(days)
         self.index_of = {day: i for i, day in enumerate(self.days)}
         self.benchmark = benchmark or {}
         self.benchmark_label = benchmark_label
+        self.benchmark_code = benchmark_code
         self.rules = rules or CachedRuleBook(load_seed(SEED_ROOT / "A股交易规则种子.csv").rows)
         self._adv20: dict[tuple[str, date], Decimal | None] = {}
         self._previous: dict[tuple[str, date], Decimal | None] = {}
@@ -308,6 +315,7 @@ class Market:
     def load(cls, security_ids, start: date, end: date, *,
              benchmark_code: str = BENCHMARK_CODE, calendar=trading_calendar,
              rules: RuleBook | None = None) -> "Market":
+        """`benchmark_code` 是指数代码（中证官网指数日线）或 ETF 代码（证券日线原价）。"""
         identity = sorted(set(security_ids))
         std = pd.read_parquet(STD_SECURITIES_PATH)
         versions = std[(std["security_id"].isin(identity))
@@ -325,12 +333,9 @@ class Market:
                 None if pd.isna(row["list_date"]) else row["list_date"].date(),
                 row.get("limit_20pct"))
         days = calendar.trading_days_between("SSE", start, end)
-        benchmark_id = None
-        benchmark = {}
-        if benchmark_code:
-            found = std[std["code"] == benchmark_code]
-            if not found.empty:
-                benchmark_id = found.iloc[0]["security_id"]
+        # ETF 代码（510300）走证券日线原价作旧口径对照；其余一律按指数日线，不与深市股票代码混淆。
+        found = std[(std["code"] == benchmark_code) & (std["instrument_type"] == "ETF")]
+        benchmark_id = None if found.empty else found.iloc[0]["security_id"]
         frame = load_bars(start, end, set(identity) | ({benchmark_id} if benchmark_id else set()))
         bars: dict[str, dict[str, DailyBar]] = {}
         for row in frame.itertuples():
@@ -341,9 +346,15 @@ class Market:
         if benchmark_id:
             benchmark = {day: bar.close for day, bar in bars.get(benchmark_id, {}).items()
                          if bar.close is not None}
-        return cls(securities, bars, days, benchmark,
-                   BENCHMARK_LABEL if benchmark_id else "基准缺数据：本地无沪深300指数与510300日线",
-                   rules)
+            label = (BENCHMARK_COMPARE_LABEL if benchmark_code == BENCHMARK_COMPARE_CODE
+                     else f"{benchmark_code} ETF 原价（旧口径对照，不含分红）")
+        else:
+            index = load_index_daily(benchmark_code, start, end)
+            benchmark = {row.trading_date: Decimal(str(row.close))
+                         for row in index.itertuples() if not pd.isna(row.close)}
+            label = BENCHMARK_LABELS.get(benchmark_code,
+                                         f"指数 {benchmark_code} 收盘（中证官网，不含分红）")
+        return cls(securities, bars, days, benchmark, label, rules, benchmark_code)
 
     def previous_close(self, security_id: str, day: date) -> Decimal | None:
         key = (security_id, day)
@@ -711,7 +722,7 @@ def _stats(values) -> dict | None:
     }
 
 
-def _summarise(rows: list[dict]) -> dict:
+def _summarise(rows: list[dict], compare_market: Market | None = None) -> dict:
     entered = [row for row in rows if row["state"] in ENTERED_STATES]
     closed = [row for row in rows if row["state"] == CandidateState.CLOSED.value]
     open_end = [row for row in rows if row["state"] == CandidateState.OPEN_AT_END.value]
@@ -725,7 +736,7 @@ def _summarise(rows: list[dict]) -> dict:
         if row["first_buy_reason"]:
             first[row["first_buy_reason"]] += 1
     all_r = [row["r"] for row in entered]
-    return {
+    report = {
         "signals": len(rows),
         "entered": len(entered),
         "not_entered": sum(1 for row in rows
@@ -757,17 +768,33 @@ def _summarise(rows: list[dict]) -> dict:
         "benchmark_fixed": _stats([row["benchmark_fixed_r"] for row in entered]),
         "benchmark_status": dict(Counter(row["benchmark_status"] for row in rows)),
     }
+    if compare_market is not None:
+        report["benchmark_compare_label"] = compare_market.benchmark_label
+        report["benchmark_actual_compare"] = _stats([
+            compare_market.benchmark_return(row["entry_day"], row["valuation_day"])[0]
+            for row in entered])
+        report["benchmark_fixed_compare"] = _stats([
+            compare_market.benchmark_return(
+                row["signal_day"], compare_market.add_days(row["signal_day"], row["horizon"]))[0]
+            for row in entered])
+    return report
 
 
-def compare_rule(outcomes, *, group_by=("rule_id", "scenario", "exit_mode", "horizon")):
-    """按规则 × 情景 × 退出方式分组给候选研究口径的统计；完成组与全部已入场分开列。"""
+def compare_rule(outcomes, *, group_by=("rule_id", "scenario", "exit_mode", "horizon"),
+                 market: Market | None = None, compare_market: Market | None = None):
+    """按规则 × 情景 × 退出方式分组给候选研究口径的统计；完成组与全部已入场分开列。
+
+    `market` 提供基准口径的名称，`compare_market` 另给一份对照基准（如 510300 原价）。
+    """
     groups: dict[tuple, list[dict]] = {}
     for row in outcomes:
         groups.setdefault(tuple(row[key] for key in group_by), []).append(row)
     reports = []
     for key, rows in groups.items():
         report = dict(zip(group_by, key))
-        report.update(_summarise(rows))
+        report.update(_summarise(rows, compare_market))
+        report["benchmark_label"] = (market.benchmark_label if market is not None
+                                     else "未指定基准来源")
         reports.append(report)
     return reports
 
@@ -824,7 +851,14 @@ def format_report(reports) -> list[str]:
                      f"{_distribution(report['invested_r'])}")
         lines.append(f"  MFE {_percent(None if report['mfe'] is None else report['mfe']['mean'])} ｜ "
                      f"MAE {_percent(None if report['mae'] is None else report['mae']['mean'])}")
-        lines.append(f"  基准（实际持有区间）: {_distribution(report['benchmark_actual'])}")
-        lines.append(f"  基准（固定信号期限）: {_distribution(report['benchmark_fixed'])}")
+        lines.append(f"  基准（实际持有区间；{report['benchmark_label']}）: "
+                     f"{_distribution(report['benchmark_actual'])}")
+        lines.append(f"  基准（固定信号期限；{report['benchmark_label']}）: "
+                     f"{_distribution(report['benchmark_fixed'])}")
+        if "benchmark_actual_compare" in report:
+            lines.append(f"  基准对照（实际持有区间；{report['benchmark_compare_label']}）: "
+                         f"{_distribution(report['benchmark_actual_compare'])}")
+            lines.append(f"  基准对照（固定信号期限；{report['benchmark_compare_label']}）: "
+                         f"{_distribution(report['benchmark_fixed_compare'])}")
         lines.append(f"  基准状态: {_counts(report['benchmark_status'])}")
     return lines

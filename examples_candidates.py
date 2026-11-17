@@ -2,11 +2,15 @@
 from datetime import date, datetime
 from decimal import Decimal, ROUND_HALF_UP
 
+from invest.modules.data.index_bars import load_index_daily
 from invest.modules.simulation import (
     CALC_VERSION, Candidate, CandidateOutcome, CandidateState, DailyBar, DEFAULT_CASH,
     HORIZONS, Market, Scenario, Security, TURTLE_LOW10, compare_rule, evaluate,
     evaluate_candidates, format_report, load_outcomes, load_signals, save_outcomes,
     use_bulk_risk_status,
+)
+from invest.modules.simulation.candidates import (
+    BENCHMARK_CODE, BENCHMARK_COMPARE_CODE, BENCHMARK_COMPARE_LABEL,
 )
 from invest.modules.simulation.store import connect, init_schema
 from invest.platform import calendar
@@ -174,7 +178,7 @@ def design_counterexample():
 
 
 def real_candidates():
-    """例 5：SCR-1 四条规则一年的真实候选，两种执行情景各跑一遍。"""
+    """例 5：SCR-1 四条规则一年的真实候选，两种执行情景各跑一遍；基准 = 沪深 300 价格指数。"""
     start, end = date(2025, 11, 17), date(2026, 11, 16)
     signals = load_signals(SCR1_RULES, start, end)
     print(f"例 5：真实候选 {len(signals)} 条（含海龟的 10 日低点退出另算），区间 {start}—{end}")
@@ -182,8 +186,19 @@ def real_candidates():
     load_start = calendar.trading_days_between("SSE", date(2025, 1, 1), start)[-21]
     use_bulk_risk_status()
     market = Market.load(security_ids, load_start, end)
+    compare = Market.load([], start, end, benchmark_code=BENCHMARK_COMPARE_CODE)
     print(f"  证券 {len(security_ids)} 只 ｜ 行情 {len(market.bars)} 只 ｜ 交易日 "
           f"{len(market.days)} 天 ｜ 基准 {market.benchmark_label}")
+    index = load_index_daily(BENCHMARK_CODE, start, end)
+    first, last = Decimal(str(index.close.iloc[0])), Decimal(str(index.close.iloc[-1]))
+    expected = (last - first) / first
+    print(f"  手算基准：{BENCHMARK_CODE} {index.trading_date.iloc[0]} 收盘 {first} → "
+          f"{index.trading_date.iloc[-1]} 收盘 {last} = {expected * 100:+.2f}%")
+    check("例 5 基准代码", market.benchmark_code, BENCHMARK_CODE)
+    check("例 5 基准等于指数日线手算", market.benchmark_return(start, end), (expected, "OK"))
+    check("例 5 对照为 510300 原价", compare.benchmark_label, BENCHMARK_COMPARE_LABEL)
+    print(f"  对照 {compare.benchmark_label} 同期 "
+          f"{compare.benchmark_return(start, end)[0] * 100:+.2f}%")
     rows = evaluate_candidates(signals, market)
     conn = connect()
     init_schema(conn)
@@ -197,7 +212,7 @@ def real_candidates():
     check("例 5 情景各自成行", len({row["scenario"] for row in rows}), 2)
     print("执行假设：每候选独立 10 万元；参与率 开盘 1% / 全日 5% / 收盘 1%；滑点 0；"
           "入场与出场各 6 次尝试；公司行动 NOT_APPLIED。")
-    for line in format_report(compare_rule(rows)):
+    for line in format_report(compare_rule(rows, market=market, compare_market=compare)):
         print(line)
     print("以上为执行假设下的候选研究统计，不构成规则有效性判断；第一次宣称有效前须过关口 2。")
 

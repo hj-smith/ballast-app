@@ -16,6 +16,8 @@
   卖不出次日再试，不强平、不删仓、不返本金。
 - **记账**：复用 SIM-2 的 `save_state` / `sim_nav` 逐日推进与账本（T+1、费用、印花税、过户费、
   整手），公司行动按 `NOT_APPLIED` 并写进参数。
+- **基准**：默认沪深 300 价格指数（中证官网 000300，不含分红），账户参数里的 `benchmark`
+  记下用哪个代码（`510300` 为 ETF 原价旧口径对照）；报告里写明基准名称。
 - **逐日 = 批量**：`paper_step(account, day)` 从库里读回状态前进一步；`backtest()` 用同一套
   逐日逻辑在内存里连续推进。两者共用 `_Run.step`，因此同参数同区间的逐日结果与批量回测
   到分一致；同一天重跑 `paper_step` 直接返回首次结果，不重复记账。
@@ -39,7 +41,7 @@ from invest.platform import calendar as trading_calendar
 from invest.platform.runtime.paths import BUSINESS_DB, SEED_ROOT
 from . import store
 from .candidates import (
-    CachedRuleBook, HORIZON_EXIT, MAX_ATTEMPTS, TURTLE_EXIT_WINDOW, TURTLE_LOW10,
+    BENCHMARK_CODE, CachedRuleBook, HORIZON_EXIT, MAX_ATTEMPTS, TURTLE_EXIT_WINDOW, TURTLE_LOW10,
     Candidate, Market, load_signals, use_bulk_risk_status,
 )
 from .matcher import match_event
@@ -71,6 +73,7 @@ class Policy:
     stop_loss: Decimal | None = None        # 默认不设；以后可开
     turtle_window: int = TURTLE_EXIT_WINDOW
     scenario: Scenario = Scenario.OPEN_SCENARIO
+    benchmark: str = BENCHMARK_CODE          # 基准代码：默认沪深300价格指数 000300
     params: SimulationParams = field(default_factory=SimulationParams)
     broker: BrokerProfile = field(default_factory=BrokerProfile)
 
@@ -80,7 +83,7 @@ class Policy:
             "max_attempts": self.max_attempts, "exit_mode": self.exit_mode,
             "stop_loss": self.stop_loss, "turtle_window": self.turtle_window,
             "scenario": self.scenario, "params": asdict(self.params),
-            "broker": asdict(self.broker),
+            "broker": asdict(self.broker), "benchmark": self.benchmark,
         }
 
 
@@ -92,7 +95,7 @@ def _policy(row: dict) -> Policy:
         max_attempts=row["max_attempts"], exit_mode=row["exit_mode"],
         stop_loss=None if row["stop_loss"] is None else Decimal(row["stop_loss"]),
         turtle_window=row["turtle_window"], scenario=Scenario(row["scenario"]),
-        params=SimulationParams(
+        benchmark=row["benchmark"], params=SimulationParams(
             open_participation=Decimal(params["open_participation"]),
             day_participation=Decimal(params["day_participation"]),
             close_participation=Decimal(params["close_participation"]),
@@ -654,13 +657,14 @@ def _counts(values: dict) -> str:
     return " ".join(f"{key}={count}" for key, count in sorted(values.items())) or "无"
 
 
-_BENCHMARKS: dict[tuple[date, date], tuple] = {}
+_BENCHMARKS: dict[tuple[date, date, str], tuple] = {}
 
 
-def _benchmark(first: date, last: date, calendar=trading_calendar):
-    key = (first, last)
+def _benchmark(first: date, last: date, benchmark: str = BENCHMARK_CODE,
+               calendar=trading_calendar):
+    key = (first, last, benchmark)
     if key not in _BENCHMARKS:
-        market = Market.load([], first, last, calendar=calendar)
+        market = Market.load([], first, last, benchmark_code=benchmark, calendar=calendar)
         _BENCHMARKS[key] = (*market.benchmark_return(first, last), market.benchmark_label)
     return _BENCHMARKS[key]
 
@@ -718,7 +722,8 @@ def account_report(run, calendar=trading_calendar) -> dict:
     occupancy = [item.stock_value / item.nav for item in curve
                  if item.nav is not None and item.stock_value is not None]
     occupied = (sum(occupancy, ZERO) / len(occupancy)) if occupancy else None
-    benchmark, benchmark_status, benchmark_label = _benchmark(navs[0][0], navs[-1][0], calendar)
+    benchmark, benchmark_status, benchmark_label = _benchmark(
+        navs[0][0], navs[-1][0], policy["benchmark"], calendar)
     skip_counts: dict[str, int] = {}
     for item in skips:
         skip_counts[item["reason"]] = skip_counts.get(item["reason"], 0) + 1
@@ -748,6 +753,7 @@ def account_report(run, calendar=trading_calendar) -> dict:
         "skips": skip_counts, "blocked_exits": delayed[:5],
         "signal_rank": policy.get("signal_rank", "RULE_ORDER_THEN_SECURITY_CODE"),
         "benchmark": benchmark, "benchmark_status": benchmark_status,
+        "benchmark_code": policy["benchmark"],
         "benchmark_label": benchmark_label, "positions": positions,
         "unvalued_days": sum(1 for _, nav in navs if nav is None),
         "disclaimer": DISCLAIMER,

@@ -3,12 +3,14 @@ from datetime import date
 from decimal import Decimal, ROUND_HALF_UP
 
 from invest.modules.ledger import load_seed, load_state, sellable_qty
+from invest.modules.data.index_bars import load_index_daily
 from invest.modules.simulation import (
     Candidate, DailyBar, Market, Policy, Scenario, Security, account_report, backtest,
     format_account_report, paper_create, paper_step,
 )
+from invest.modules.simulation.candidates import BENCHMARK_CODE, BENCHMARK_COMPARE_CODE
 from invest.modules.simulation.store import (
-    connect, load_account, load_account_by_run, load_nav, load_positions, load_skips,
+    connect, load_account, load_account_by_run, load_nav, load_positions, load_run, load_skips,
     load_steps,
 )
 from invest.platform import calendar
@@ -256,8 +258,19 @@ def stepwise_equals_batch():
 
 
 def real_accounts():
-    """例 5：SCR-1 四条规则各一个账户、两情景；海龟另跑固定观察期做对照。"""
+    """例 5：SCR-1 四条规则各一个账户、两情景；海龟另跑固定观察期做对照。基准 = 沪深 300 指数。"""
     start, end = date(2025, 11, 17), date(2026, 11, 16)
+    market = Market.load([], start, end)
+    compare = Market.load([], start, end, benchmark_code=BENCHMARK_COMPARE_CODE)
+    index = load_index_daily(BENCHMARK_CODE, start, end)
+    first, last = Decimal(str(index.close.iloc[0])), Decimal(str(index.close.iloc[-1]))
+    expected = (last - first) / first
+    print(f"\n例 5 基准：{market.benchmark_label} ｜ {start} 收盘 {first} → {end} 收盘 "
+          f"{last} = {expected * 100:+.2f}%（手算）")
+    check("例 5 基准代码", market.benchmark_code, BENCHMARK_CODE)
+    check("例 5 基准等于指数日线手算", market.benchmark_return(start, end), (expected, "OK"))
+    print(f"例 5 对照：{compare.benchmark_label} ｜ 同期 "
+          f"{compare.benchmark_return(start, end)[0] * 100:+.2f}%")
     plans = [(rule_id, None) for rule_id in SCR1_RULES]
     plans.append(("turtle_breakout@1", "HORIZON"))
     for rule_id, exit_mode in plans:
@@ -267,7 +280,12 @@ def real_accounts():
                             exit_mode=exit_mode)
             label = f"{rule_id} {exit_mode or '规则默认退出'} {scenario.value}"
             run_id = backtest(f"SIM-4 {label}", policy, [rule_id], start, end)
-            reports.append(account_report(run_id))
+            report = account_report(run_id)
+            reports.append(report)
+            check(f"例 5 {label} 基准", (report["benchmark_code"], report["benchmark_label"]),
+                  (BENCHMARK_CODE, market.benchmark_label))
+            check(f"例 5 {label} run 参数记基准", load_run(run_id)["params"]["benchmark"],
+                  BENCHMARK_CODE)
         print("")
         for line in format_account_report(reports):
             print(line)
