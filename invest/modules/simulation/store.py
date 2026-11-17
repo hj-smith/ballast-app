@@ -38,7 +38,40 @@ SCHEMA = (
         run_id TEXT, trading_date TEXT, cash TEXT, stock_value TEXT,
         receivable TEXT, nav TEXT, unvalued_count INTEGER,
         PRIMARY KEY (run_id, trading_date))""",
+    # SIM-3 追加：候选后评一行 = 一个候选 × 一个情景 × 一种退出方式 × 一个计算版本。
+    """CREATE TABLE IF NOT EXISTS candidate_outcome (
+        outcome_id TEXT PRIMARY KEY, candidate_id TEXT, scan_run_id TEXT, rule_id TEXT,
+        security_id TEXT, signal_day TEXT, signal_at TEXT, scenario TEXT, exit_mode TEXT,
+        horizon INTEGER, calc_version TEXT, state TEXT,
+        entry_day TEXT, entry_event TEXT, entry_price TEXT, entry_qty INTEGER,
+        entry_fees TEXT, exit_day TEXT, exit_event TEXT, exit_price TEXT, exit_qty INTEGER,
+        exit_fees TEXT, valuation_day TEXT, valuation_price TEXT, cash TEXT,
+        stock_value TEXT, receivable TEXT, payable TEXT, entry_attempts INTEGER,
+        exit_attempts INTEGER, first_buy_reason TEXT, blocked_buy_json TEXT,
+        blocked_sell_json TEXT, r TEXT, invested_r TEXT, invested_cost TEXT,
+        mfe TEXT, mae TEXT, benchmark_r TEXT, benchmark_fixed_r TEXT,
+        benchmark_status TEXT, computed_at TEXT, detail_json TEXT, gross_r TEXT)""",
 )
+
+CANDIDATE_COLUMNS = (
+    "outcome_id", "candidate_id", "scan_run_id", "rule_id", "security_id", "signal_day",
+    "signal_at", "scenario", "exit_mode", "horizon", "calc_version", "state",
+    "entry_day", "entry_event", "entry_price", "entry_qty", "entry_fees",
+    "exit_day", "exit_event", "exit_price", "exit_qty", "exit_fees",
+    "valuation_day", "valuation_price", "cash", "stock_value", "receivable", "payable",
+    "entry_attempts", "exit_attempts", "first_buy_reason", "blocked_buy_json",
+    "blocked_sell_json", "r", "invested_r", "invested_cost", "mfe", "mae",
+    "benchmark_r", "benchmark_fixed_r", "benchmark_status", "computed_at", "detail_json",
+    "gross_r",
+)
+CANDIDATE_MONEY_COLUMNS = (
+    "entry_price", "entry_fees", "exit_price", "exit_fees", "valuation_price", "cash",
+    "stock_value", "receivable", "payable", "r", "invested_r", "invested_cost",
+    "mfe", "mae", "benchmark_r", "benchmark_fixed_r", "gross_r",
+)
+CANDIDATE_DATE_COLUMNS = ("signal_day", "entry_day", "exit_day", "valuation_day")
+CANDIDATE_DATETIME_COLUMNS = ("signal_at", "computed_at")
+CANDIDATE_JSON_COLUMNS = ("blocked_buy_json", "blocked_sell_json", "detail_json")
 
 
 def encode(value):
@@ -103,6 +136,55 @@ def save_attempts(conn, run_id, seq, attempts):
                          tuple(encode(value) for value in values))
             seq += 1
     return seq
+
+
+def save_outcomes(conn, rows) -> int:
+    """候选后评按 outcome_id 覆盖写（同一候选、情景、退出方式、计算版本只留一份最新结果）。"""
+    with conn:
+        conn.executemany(
+            "INSERT OR REPLACE INTO candidate_outcome (" +
+            ", ".join(CANDIDATE_COLUMNS) + ") VALUES (" +
+            ", ".join("?" for _ in CANDIDATE_COLUMNS) + ")",
+            [tuple(_outcome_value(row[column]) for column in CANDIDATE_COLUMNS) for row in rows])
+    return len(rows)
+
+
+def _outcome_value(value):
+    if isinstance(value, (dict, list)):
+        return to_json(value)
+    return encode(value)
+
+
+def load_outcomes(rule_id=None, scenario=None, calc_version=None) -> list[dict]:
+    """读候选后评；金额还原成 Decimal、日期还原成 date、JSON 列还原成字典（缺数据保持 None）。"""
+    query = "SELECT " + ", ".join(CANDIDATE_COLUMNS) + " FROM candidate_outcome"
+    clauses, values = [], []
+    for column, value in (("rule_id", rule_id), ("scenario", scenario),
+                          ("calc_version", calc_version)):
+        if value is not None:
+            clauses.append(f"{column}=?")
+            values.append(value.value if isinstance(value, Enum) else value)
+    if clauses:
+        query += " WHERE " + " AND ".join(clauses)
+    with connect() as conn:
+        rows = conn.execute(query, values).fetchall()
+    return [_decode_outcome(dict(zip(CANDIDATE_COLUMNS, row))) for row in rows]
+
+
+def _decode_outcome(row: dict) -> dict:
+    for column in CANDIDATE_MONEY_COLUMNS:
+        if row[column] is not None:
+            row[column] = Decimal(row[column])
+    for column in CANDIDATE_DATE_COLUMNS:
+        if row[column] is not None:
+            row[column] = date.fromisoformat(row[column])
+    for column in CANDIDATE_DATETIME_COLUMNS:
+        if row[column] is not None:
+            row[column] = datetime.fromisoformat(row[column])
+    for column in CANDIDATE_JSON_COLUMNS:
+        if row[column] is not None:
+            row[column] = json.loads(row[column])
+    return row
 
 
 def save_nav(conn, item):
