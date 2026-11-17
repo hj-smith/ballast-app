@@ -10,6 +10,7 @@ from time import monotonic, sleep
 import pandas as pd
 import requests
 
+from invest.platform.persistence.files import write_parquet
 from invest.platform.calendar import available_at
 from invest.platform.persistence.raw import write_http_bytes
 from invest.platform.runtime.paths import STD_ROOT
@@ -57,7 +58,7 @@ def _save(root, frame, keys):
             part = pd.concat([pd.read_parquet(path), part], ignore_index=True)
         part = part.drop_duplicates(keys, keep="last").sort_values(keys)
         path.parent.mkdir(parents=True, exist_ok=True)
-        part.to_parquet(path, index=False)
+        write_parquet(part, path)
 
 
 def _load(root, start, end):

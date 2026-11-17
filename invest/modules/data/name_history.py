@@ -50,6 +50,7 @@ from pathlib import Path
 import pandas as pd
 import requests
 
+from invest.platform.persistence.files import write_parquet
 from invest.modules.data.securities import STD_SECURITIES_PATH
 from invest.platform.calendar.trading_calendar import next_trading_day
 from invest.platform.persistence.raw import write_http_bytes
@@ -220,7 +221,7 @@ def _cninfo_index() -> pd.DataFrame:
     frame["code"] = frame["secCode"].str.strip()
     frame["pulled_on"] = datetime.now(BEIJING).date().isoformat()
     CNINFO_INDEX_CACHE_PATH.parent.mkdir(parents=True, exist_ok=True)
-    frame.to_parquet(CNINFO_INDEX_CACHE_PATH, index=False)
+    write_parquet(frame, CNINFO_INDEX_CACHE_PATH)
     return frame
 
 
@@ -496,7 +497,7 @@ def _save_transition_cache(cached: pd.DataFrame, reparsed: list[dict],
     stale = {row["announcement_id"] for row in reparsed}
     kept = [row for row in cached.to_dict("records") if row["announcement_id"] not in stale]
     frame = pd.DataFrame(kept + reparsed + fresh)
-    frame.to_parquet(CNINFO_TRANSITION_CACHE_PATH, index=False)
+    write_parquet(frame, CNINFO_TRANSITION_CACHE_PATH)
     return frame
 
 
@@ -745,7 +746,7 @@ def refresh_name_history() -> dict:
     frame["delisting_period"] = frame["delisting_period"].astype(bool)
     frame = frame.sort_values(["security_id", "valid_from"]).reset_index(drop=True)
     STD_NAME_HISTORY_PATH.parent.mkdir(parents=True, exist_ok=True)
-    frame.to_parquet(STD_NAME_HISTORY_PATH, index=False)
+    write_parquet(frame, STD_NAME_HISTORY_PATH)
 
     exchange_of = {security_id: exchange for (exchange, _), (security_id, _) in index.items()}
     interval_counts = frame["security_id"].map(exchange_of).value_counts()

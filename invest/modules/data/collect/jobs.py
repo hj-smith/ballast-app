@@ -10,6 +10,7 @@ import akshare as ak
 import pandas as pd
 from akshare.utils import http
 
+from invest.platform.persistence.files import write_parquet
 from invest.modules.data import DAILY_ROOT, refresh_securities, universe
 from invest.modules.data.corporate_actions import ingest_corporate_actions
 from invest.platform.calendar import refresh_cn_calendar, trading_days_between
@@ -57,7 +58,7 @@ def _merge_daily(frame):
         else:
             written += len(part)
         path.parent.mkdir(parents=True, exist_ok=True)
-        part.sort_values(["security_id", "trading_date"]).to_parquet(path, index=False)
+        write_parquet(part.sort_values(["security_id", "trading_date"]), path)
     return {"rows_written": written, "sina_rows_preserved": protected}
 
 

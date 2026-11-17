@@ -31,6 +31,7 @@ import akshare as ak
 import pandas as pd
 import requests
 
+from invest.platform.persistence.files import write_parquet
 from invest.modules.data.bars import ADJ_FACTOR_ROOT, _read_partitions, load_daily
 from invest.modules.data.securities import get_security, resolve, universe
 from invest.platform.calendar import available_at
@@ -448,7 +449,7 @@ def _write_actions(frame: pd.DataFrame) -> int:
         .reset_index(drop=True)
     )
     STD_CORPORATE_ACTIONS_PATH.parent.mkdir(parents=True, exist_ok=True)
-    frame.to_parquet(STD_CORPORATE_ACTIONS_PATH, index=False)
+    write_parquet(frame, STD_CORPORATE_ACTIONS_PATH)
     return len(frame)
 
 

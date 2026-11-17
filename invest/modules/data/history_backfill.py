@@ -13,6 +13,7 @@ import pandas as pd
 from .bars import (CHECK_ROOT, DAILY_COLUMNS, DAILY_ROOT, _agree,
                    _check_frame, _write_partition)
 from .securities import universe
+from invest.platform.persistence.files import write_parquet
 from invest.platform.calendar import session_close_utc, trading_days_between
 from invest.platform.marketdata import sina, tdx, tencent
 from invest.platform.persistence.raw import write_sdk_frame
@@ -177,7 +178,7 @@ def _merge_missing(frame: pd.DataFrame) -> dict:
             old = pd.read_parquet(path) if path.exists() else pd.DataFrame(columns=DAILY_COLUMNS)
             merged = pd.concat([old, missing], ignore_index=True).sort_values(KEYS)
             path.parent.mkdir(parents=True, exist_ok=True)
-            merged[DAILY_COLUMNS].to_parquet(path, index=False)
+            write_parquet(merged[DAILY_COLUMNS], path)
     return {"rows_written": written, "existing_preserved": preserved, "by_year": years_written}
 
 

@@ -38,6 +38,7 @@ import akshare as ak
 import pandas as pd
 import requests
 
+from invest.platform.persistence.files import write_parquet
 from invest.platform.calendar import next_trading_day, trading_days_between
 from invest.platform.persistence.raw import write_http_bytes, write_sdk_frame
 from invest.platform.runtime.paths import BUSINESS_DB, STD_ROOT
@@ -651,7 +652,7 @@ def refresh_securities() -> dict:
         std[column] = pd.to_datetime(std[column])
     std = std.sort_values(["security_id", "valid_from"]).reset_index(drop=True)
     STD_SECURITIES_PATH.parent.mkdir(parents=True, exist_ok=True)
-    std.to_parquet(STD_SECURITIES_PATH, index=False)
+    write_parquet(std, STD_SECURITIES_PATH)
 
     return {
         "total": len(items),

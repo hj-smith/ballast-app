@@ -18,6 +18,7 @@ import pyarrow as pa
 import pyarrow.parquet as pq
 import requests
 
+from invest.platform.persistence.files import write_parquet
 from invest.modules.data.securities import universe
 from invest.platform.calendar import available_at
 from invest.platform.persistence.raw import write_http_bytes, write_sdk_frame
@@ -148,7 +149,7 @@ def ingest_financials(frame: pd.DataFrame, root: Path | None = None) -> int:
         table = table.set_column(position, "value", values)
         folder = root / f"year={year}"
         folder.mkdir(parents=True, exist_ok=True)
-        pq.write_table(table, folder / "financials.parquet")
+        write_parquet(table, folder / "financials.parquet")
     return len(added)
 
 

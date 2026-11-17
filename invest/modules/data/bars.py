@@ -16,6 +16,7 @@ from pathlib import Path
 
 import pandas as pd
 
+from invest.platform.persistence.files import write_parquet
 from invest.modules.data.securities import get_security
 from invest.platform.calendar import trading_days_between
 from invest.platform.marketdata import sina, tdx, tencent
@@ -69,7 +70,7 @@ def _write_partition(root: Path, frame: pd.DataFrame, key_columns: list[str]) ->
             .reset_index(drop=True)
         )
         path.parent.mkdir(parents=True, exist_ok=True)
-        part.to_parquet(path, index=False)
+        write_parquet(part, path)
 
 
 def _read_partitions(root: Path, start: date, end: date, filters=None) -> pd.DataFrame:
