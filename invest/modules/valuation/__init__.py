@@ -15,3 +15,7 @@ __all__ = [
     "reverse_dcf", "epv", "bank_equity_bridge", "sensitivity",
     "Route", "ROUTING", "ASSET_CLASSES", "route",
 ]
+
+from .inputs import DEFAULT_PARAMS, beta, industry_beta, discount_inputs
+
+__all__ += ["DEFAULT_PARAMS", "beta", "industry_beta", "discount_inputs"]
