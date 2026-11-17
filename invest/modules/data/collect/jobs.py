@@ -308,10 +308,12 @@ def corporate_actions_job(ctx):
         "priority_count": len(focus), "priority_security_ids": list(focus.security_id),
         "rotating_count": len(rotating), "scheduled_count": len(focus) + len(rotating),
         "sample_count": len(chosen), "selected_security_ids": list(chosen.security_id),
-        "sources": ["sina", "cninfo"],
+        "sources": {"持仓": ["sina", "cninfo"], "轮转": ["sina"]},
     })
+    # 派息日只有巨潮有，只对持仓要（到账日影响账本现金）；轮转证券只取新浪的金额与除权日，
+    # 少碰巨潮（11-17 巨潮开始对本机返回 403）也省时间。
     for row in chosen.itertuples():
-        for source in ("sina", "cninfo"):
+        for source in (("sina", "cninfo") if row.security_id in held else ("sina",)):
             def fetch(security_id=row.security_id, src=source):
                 result = ingest_corporate_actions([security_id], sources=(src,))
                 stats = result["sources"][src]

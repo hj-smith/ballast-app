@@ -17,7 +17,7 @@ class CollectConfig:
     })
     rotation_groups: int = 20
     corporate_actions_priority_holdings: bool = True
-    corporate_actions_rotation_groups: int = 20
+    corporate_actions_rotation_groups: int = 40   # 非持仓股约 2 个月轮一遍；持仓股每天取
     # 概念板块按交易日轮转批次；分页仍逐请求限速，为收盘后两小时窗口分配范围。
     concept_batch_size: int = 50
     sw_third_source: str = "official"
