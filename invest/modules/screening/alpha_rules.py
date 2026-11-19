@@ -1,0 +1,421 @@
+"""三年实证规则、收盘特征快照和参数方案。"""
+from __future__ import annotations
+
+from collections import Counter
+from contextlib import closing
+from datetime import datetime
+from hashlib import sha256
+import json
+from pathlib import Path
+import sqlite3
+
+import duckdb
+import numpy as np
+import pandas as pd
+
+from invest.app.kit import BJ, cached
+from invest.modules.screening.scan import SCHEMA
+from invest.platform.runtime import paths
+
+HERE = Path(__file__).parent
+SNAPSHOT = HERE / 'alpha_rules_snapshot.json'
+INDUSTRY = HERE / 'sw_industry_map.csv'
+FIN = 'CURRENT_TABLE + available_at ≤ T'
+DIV = '100% 零财报重述 PIT'
+PV = '100% 纯量价零财报'
+BASE = dict(min_amt20=30_000_000, min_listed=120)
+
+
+def _rule(name, short, source, evidence, risk, formula, **params):
+    return dict(name=name, short=short, source=source, evidence=evidence, risk=risk,
+                formula=formula, defaults={**BASE, **params})
+
+
+ALPHA_RULES = {
+    'lowvol_cash_large@1': _rule(
+        '中大盘低波现金流', '中大盘低波', 'ALPHA-4 B7', FIN,
+        '历史财报可能追溯重述，银行和非银金融约占 47%。',
+        '0.6·R(−vol20) + 0.2·R(经营现金流/净利润) + 0.2·R(ROE)',
+        top_k=8, buffer=3, hold=10, min_price=2., trim=.4),
+    'lowvol_cash_sectorcap@1': _rule(
+        '行业分散低波现金流', '行业分散低波', 'ALPHA-4 D8', FIN,
+        '历史财报可能追溯重述，采用申万一级行业上限，金融占比约 27%。',
+        '0.6·R(−vol20) + 0.2·R(经营现金流/净利润) + 0.2·R(ROE)',
+        top_k=8, buffer=3, hold=10, min_price=2., trim=0., sector_cap=3),
+    'dividend_lowvol_smooth@1': _rule(
+        '纯现金红利低波·平滑风控', '平滑红利低波', 'ALPHA-5 A1', DIV,
+        '依赖已实施现金分红及复权行情，弱市最低目标仓位 50%。',
+        '0.5·R(12M 股息率) + 0.5·R(−vol20)，连续派息 ≥ 1 年',
+        top_k=10, buffer=2, hold=10, yield_floor=.03, streak=1,
+        breadth_center=.45, breadth_span=.2, floor=.5),
+    'dividend_lowvol_hold@1': _rule(
+        '持续红利低波·低换手', '低换手红利', 'ALPHA-5 A6', DIV,
+        '三年闭环 75 笔，使用三倍保留区降低换手。',
+        '0.3·R(12M 与 3Y 年均混合股息率) + 0.7·R(−vol60)，连续派息 ≥ 2 年',
+        top_k=10, buffer=3, hold=15, yield_floor=.03, streak=2),
+    'pv_lowvol_steady@1': _rule(
+        '纯量价60日低波稳健轮动', '量价低波', 'ALPHA-6 N', PV,
+        '剔除成交额最低 20%，按 MA20 广度平滑减仓，最低目标仓位 70%。',
+        '2·R(−vol60) + R(−amp20) + R(pos60) + R(−|C/MA20−1|)',
+        top_k=10, buffer=3, hold=15, trim=.2, breadth_center=.35, breadth_span=.4, floor=.7),
+    'vcp_breadth_breakout@1': _rule(
+        '广度门控 VCP 缩量突破', 'VCP 缩量突破', 'ALPHA-2 A', '100% 纯量价右侧突破',
+        '7/12 季盈利，51% 广度硬阈值对 ±20% 扰动敏感。与其他规则日收益相关性为 0.244–0.331。',
+        '均线抬升 + RS20 + 缩量与波动收敛 + 突破 10 日高点放量，按缩量比升序',
+        top_k=10, buffer=1, hold=10, breadth_center=.51, rs=.04, dry=.85,
+        narrow=.85, ignite=1.15, stretch=.18, max_ret1=.075, breakout_days=10,
+        take_profit=.14, stop_loss=.08),
+}
+
+
+def snapshot():
+    return cached('alpha-evidence', 3600, lambda: json.loads(SNAPSHOT.read_text(encoding='utf-8')))
+
+
+def _parquets(table, start=None, end=None):
+    files = sorted((paths.STD_ROOT / table).glob('year=*/*.parquet'))
+    return [str(p) for p in files if (start is None or p.parent.name[5:] >= str(start)[:4])
+            and (end is None or p.parent.name[5:] <= str(end)[:4])]
+
+
+def _latest_day():
+    file = _parquets('daily_bars')[-1]
+    return pd.read_parquet(file, columns=['trading_date']).trading_date.max()
+
+
+def _read(db, table, fields, start, end, extra='', args=()):
+    return db.execute(f'''SELECT {fields} FROM read_parquet(?)
+        WHERE trading_date BETWEEN ? AND ? {extra}''', [_parquets(table, start, end), start, end, *args]).df()
+
+
+def _actions(end):
+    start = end - pd.DateOffset(years=3)
+    cutoff = end.tz_localize(BJ) + pd.Timedelta(hours=15)
+    rows = pd.read_parquet(paths.STD_ROOT / 'corporate_actions/corporate_actions.parquet')
+    priority = rows.source.map({'sina': 0, 'cninfo': 1, 'eastmoney': 2})
+    valid = (rows.ex_date.between(start, end) & rows.available_at.le(cutoff)
+             & (rows.plan_status.str.startswith('实施', na=False) | rows.action_type.eq('RIGHTS'))
+             & priority.notna())
+    return (rows.loc[valid].assign(priority=priority[valid]).sort_values(['priority', 'available_at'], kind='stable')
+            .drop_duplicates(['security_id', 'ex_date', 'action_type']))
+
+
+def _action_fields(actions):
+    kind = actions.action_type
+    ratio = actions.ratio_per_share.fillna(0)
+    return actions.assign(cash=actions.cash_per_share.where(kind.eq('CASH_DIVIDEND'), 0).fillna(0),
+                          shares=ratio.where(kind.isin(['BONUS_SHARE', 'TRANSFER_SHARE', 'RIGHTS']), 0),
+                          paid=(ratio * actions.rights_price).where(kind.eq('RIGHTS'), 0).fillna(0))
+
+
+def _financials(db, end):
+    cutoff = end.tz_localize(BJ) + pd.Timedelta(hours=15)
+    # 季报累计数转 TTM。逐科目选首个已披露版本，再选最近一期报表。
+    rows = db.execute('''SELECT security_id, report_date, std_item, value::DOUBLE AS val
+        FROM read_parquet(?) WHERE report_date BETWEEN ? AND ? AND available_at <= ?
+          AND scope = '合并' AND value IS NOT NULL
+          AND std_item IN ('net_income_parent', 'operating_cash_flow', 'equity_parent')
+        QUALIFY row_number() OVER (PARTITION BY security_id, report_date, std_item
+            ORDER BY available_at, source) = 1''',
+        [_parquets('financials', end - pd.DateOffset(years=3), end),
+         end - pd.DateOffset(years=3), end, cutoff]).df()
+    wide = rows.pivot(index=['security_id', 'report_date'], columns='std_item', values='val')
+    wide = wide.reindex(columns=['net_income_parent', 'operating_cash_flow', 'equity_parent'])
+    last = wide.groupby(level=0).tail(1).copy()
+    security = last.index.get_level_values(0)
+    report = last.index.get_level_values(1)
+    prior = pd.MultiIndex.from_arrays([security, report - pd.DateOffset(years=1)])
+    annual = pd.MultiIndex.from_arrays([security, pd.to_datetime((report.year - 1).astype(str) + '-12-31')])
+    flows = ['net_income_parent', 'operating_cash_flow']
+    ttm = last[flows].to_numpy() + wide[flows].reindex(annual).to_numpy() - wide[flows].reindex(prior).to_numpy()
+    last[flows] = np.where((np.asarray(report.month) == 12)[:, None], last[flows].to_numpy(), ttm)
+    income = last.net_income_parent
+    return pd.DataFrame({'ocf_ni': last.operating_cash_flow.div(income.where(income.gt(0))).to_numpy(),
+                         'roe': income.div(last.equity_parent.where(last.equity_parent.gt(0))).to_numpy()}, index=security)
+
+
+def _dividends(actions, end, ids, close):
+    by_event = actions.groupby(['security_id', 'ex_date'], sort=True)[['cash', 'shares']].sum()
+    after = (1 + by_event.shares).groupby(level=0).transform(lambda s: s.iloc[::-1].cumprod().iloc[::-1])
+    cash = by_event.cash / after
+    ex = cash.index.get_level_values('ex_date')
+    yearly = np.stack([cash[(ex > end - pd.DateOffset(years=k + 1)) & (ex <= end - pd.DateOffset(years=k))]
+                       .groupby(level=0).sum().reindex(ids, fill_value=0).to_numpy() for k in range(3)])
+    with np.errstate(invalid='ignore', divide='ignore'):
+        return yearly[0] / close, yearly.mean(axis=0) / close, np.cumprod(yearly > 0, axis=0).sum(axis=0)
+
+
+def _features(day):
+    std = paths.STD_ROOT
+    calendar = pd.DatetimeIndex(pd.read_parquet(std / 'calendar/exchange=CN').trading_date).sort_values()
+    days = calendar[calendar <= day][-260:]
+    end = days[-1]
+    sec = pd.read_parquet(std / 'securities')
+    sec = sec[sec.instrument_type.eq('STOCK') & sec.exchange.isin(['SSE', 'SZSE'])
+              & sec.board.isin(['MAIN', 'CHINEXT', 'STAR']) & sec.valid_from.le(end)
+              & (sec.valid_to.isna() | sec.valid_to.gt(days[0]))].sort_values('valid_from')
+    ids = pd.Index(sorted(sec.security_id.unique()), name='security_id')
+    meta = sec.drop_duplicates('security_id', keep='last').set_index('security_id').reindex(ids)
+    with closing(duckdb.connect(config={'threads': 4})) as db:
+        bars = _read(db, 'daily_bars', 'security_id, trading_date, open, close, high, low, volume, amount', days[0], end)
+        indexes = _read(db, 'index_daily', 'trading_date, code, close', days[-21], end,
+                        "AND code IN ('000300', '000905')").pivot(index='trading_date', columns='code', values='close')
+        financial = _financials(db, end).reindex(ids)
+    row = days.get_indexer(bars.trading_date)
+    col = ids.get_indexer(bars.security_id)
+    use = (row >= 0) & (col >= 0)
+    rr, cc = row[use], col[use]
+    shape = len(days), len(ids)
+
+    def panel(field):
+        a = np.full(shape, np.nan)
+        a[rr, cc] = bars.loc[use, field].to_numpy()
+        return a
+
+    close, high, low, volume, amount, op = map(panel, ('close', 'high', 'low', 'volume', 'amount', 'open'))
+    seen = (close > 0) & (volume > 0) & (amount > 0)
+    tradable = seen & (op > 0)
+    raw = np.where(seen, close, np.nan)
+    previous = pd.DataFrame(raw).ffill().shift().to_numpy()
+    listing = calendar.searchsorted(meta.list_date)
+    age = calendar.get_indexer(days)[:, None] - listing + 1
+    active = np.zeros(shape, dtype=bool)
+    for rec in sec.itertuples(index=False):
+        start = days.searchsorted(max(rec.list_date, rec.valid_from))
+        stop = min([days.searchsorted(d) for d in (rec.delist_date, rec.valid_to) if pd.notna(d)], default=len(days))
+        active[start:stop, ids.get_loc(rec.security_id)] = True
+    history = pd.read_parquet(std / 'name_history/name_history.parquet').dropna(subset=['valid_from'])
+    history = history[history.valid_from.le(end) & (history.valid_to.isna() | history.valid_to.gt(days[0]))]
+    history = history[history.security_id.isin(ids)].sort_values('valid_from')
+    normal = np.zeros(shape, dtype=bool)
+    risky = np.zeros(shape, dtype=bool)
+    names = meta.name.to_numpy(copy=True)
+    for rec in history.itertuples(index=False):
+        start = days.searchsorted(rec.valid_from)
+        stop = len(days) if pd.isna(rec.valid_to) else days.searchsorted(rec.valid_to)
+        j = ids.get_loc(rec.security_id)
+        if start <= len(days) - 1 < stop:
+            names[j] = rec.name
+        bad = (rec.risk_status != 'NORMAL' or rec.delisting_period or '退市' in rec.name
+               or rec.name.upper().startswith(('ST', '*ST', 'SST', 'S*ST')))
+        (risky if bad else normal)[start:stop, j] = True
+    eligible = active & normal & ~risky & tradable
+    actions = _action_fields(_actions(end))
+    price_events = actions[actions.ex_date.ge(days[0]) & actions.security_id.isin(ids)]
+    # 收盘技术因子使用除权参考价，B7/D8 的收益波动沿用现金再投资口径。
+    grouped = price_events.groupby(['ex_date', 'security_id'])[['cash', 'shares', 'paid']].sum().reset_index()
+    ar = days.searchsorted(grouped.ex_date)
+    ac = ids.get_indexer(grouped.security_id)
+    pre = previous[ar, ac]
+    ref = (pre - grouped.cash.to_numpy() + grouped.paid.to_numpy()) / (1 + grouped.shares.to_numpy())
+    good = (pre > 0) & (ref > 0)
+    jumps = np.ones(shape)
+    jumps[ar[good], ac[good]] = pre[good] / ref[good]
+    limit_ref = previous[-1].copy()
+    session_events = good & (ar == len(days) - 1)
+    limit_ref[ac[session_events]] = np.floor(ref[session_events] * 100 + .500001) / 100
+    adjusted = raw * jumps.cumprod(axis=0)
+    adj = pd.DataFrame(adjusted[-66:])
+    mark = pd.DataFrame(adjusted).ffill().iloc[-66:]
+    returns = adj.pct_change(fill_method=None)
+    mark_returns = mark.pct_change(fill_method=None).where(tradable[-66:])
+    cash_ret = pd.DataFrame(raw[-66:]).pct_change(fill_method=None).to_numpy(copy=True)
+    cash_event = good & (ar >= len(days) - 66) & (ar > 0)
+    er, ec = ar[cash_event], ac[cash_event]
+    events = grouped.loc[cash_event]
+    cash_ret[er - (len(days) - 66), ec] = np.where(
+        np.isfinite(raw[er - 1, ec]),
+        (raw[er, ec] * (1 + events.shares.to_numpy()) + events.cash.to_numpy() - events.paid.to_numpy())
+        / previous[er, ec] - 1, np.nan)
+    ma20 = adj.rolling(20).mean().to_numpy()
+    ma60 = adj.rolling(60).mean().to_numpy()
+    broad_pool = eligible[-5:] & (age[-5:] >= 120)
+    amount20 = pd.DataFrame(np.where(tradable[-25:], amount[-25:], 0.)).rolling(20).mean().to_numpy()[-5:]
+    div_pool = broad_pool & (amount20 >= BASE['min_amt20'])
+    mark_ma60 = mark.rolling(60).mean().to_numpy()[-5:]
+
+    def breadth(pool, values, means):
+        valid = pool & np.isfinite(means)
+        return (valid & (values > means)).sum(axis=1) / valid.sum(axis=1).clip(1)
+
+    b20 = breadth(broad_pool, adjusted[-5:], ma20[-5:])
+    b60 = breadth(broad_pool, adjusted[-5:], ma60[-5:])
+    dividend_b60 = breadth(div_pool, adjusted[-5:], mark_ma60)
+    y1, y3, streak = _dividends(actions, end, ids, raw[-1])
+    benchmark = indexes.reindex(index=days[-21:], columns=['000300', '000905'])
+    index_return = (benchmark.iloc[-1] / benchmark.iloc[0] - 1).mean(skipna=False)
+    prior_high = (high[-61:-1] / raw[-61:-1]) * adjusted[-61:-1]
+    cash_sample = pd.DataFrame(cash_ret[-20:])
+    with np.errstate(invalid='ignore', divide='ignore'):
+        data = pd.DataFrame(dict(code=meta.code, name=names, close=raw[-1],
+            eligible=eligible[-1], age=age[-1], amt20=amount20[-1],
+            amt_cash=pd.DataFrame(amount[-20:]).mean().to_numpy(), cash_age_bar=seen.sum(axis=0),
+            cash_vol20=cash_sample.std().where(cash_sample.count().ge(16)).to_numpy(),
+            div_vol20=mark_returns.iloc[-20:].std().where(mark_returns.iloc[-20:].count().ge(16)).to_numpy(),
+            div_vol60=mark_returns.iloc[-60:].std().where(mark_returns.iloc[-60:].count().ge(48)).to_numpy(),
+            yield12=y1, yield_blend=(y1 + y3) / 2, dividend_years=streak,
+            vol60=returns.iloc[-60:].std(skipna=False).to_numpy(),
+            amp20=np.mean((high[-20:] - low[-20:]) / raw[-20:], axis=0),
+            pos60=(returns.iloc[-60:] > 0).mean().where(returns.iloc[-60:].count().eq(60)).to_numpy(),
+            gap20=adjusted[-1] / ma20[-1] - 1, ma20=ma20[-1], ma60=ma60[-1],
+            slope20=ma20[-1] / ma20[-6] - 1, rs20=adjusted[-1] / adjusted[-21] - 1 - index_return,
+            dry=np.mean(volume[-6:-1], axis=0) / np.mean(volume[-21:-1], axis=0),
+            narrow=returns.iloc[-6:-1].std(skipna=False).to_numpy() / returns.iloc[-21:-1].std(skipna=False).to_numpy(),
+            ignite=volume[-1] / np.mean(volume[-21:-1], axis=0),
+            adjusted_close=adjusted[-1], ret1=returns.iloc[-1].to_numpy(),
+            at_limit=raw[-1] >= np.floor(limit_ref * np.where(meta.board.eq('MAIN'), 1.1, 1.2) * 100 + .500001) / 100 - .00003,
+            ocf_ni=financial.ocf_ni, roe=financial.roe))
+    industries = cached('alpha-industry', 3600, lambda: pd.read_csv(INDUSTRY, dtype=str).set_index('证券代码').industry)
+    data['industry'] = data.code.map(industries).fillna('未知')
+    return dict(day=end.date().isoformat(), data=data, b20=float(b20[-1]), b60=float(b60[-1]),
+                b20_ma5=float(b20.mean()), b60_ma5=float(dividend_b60.mean()),
+                prior_high=prior_high, benchmark_ready=bool(np.isfinite(index_return)))
+
+
+def _panel(day):
+    latest = pd.Timestamp(cached('alpha-latest-date', 30, _latest_day))
+    target = min(pd.Timestamp(day), latest) if day else latest
+    return cached(('alpha-features', target.date()), 300, lambda: _features(target))
+
+
+def parameters(rule_id, overrides=None):
+    defaults = ALPHA_RULES[rule_id]['defaults']
+    return {key: type(value)(overrides[key]) if overrides and overrides.get(key) not in (None, '') else value
+            for key, value in defaults.items()}
+
+
+def _rank(values, factors, style):
+    score = pd.Series(0., index=values.index)
+    for field, weight in factors.items():
+        feature = values[field] * np.sign(weight)
+        if style == 'cash':
+            ok = np.isfinite(feature)
+            if ok.sum() < 50:
+                return score.iloc[:0]
+            ranks = np.argsort(np.argsort(values.loc[ok, field].to_numpy())) / (ok.sum() - 1.)
+            ranks = pd.Series(ranks, index=feature.index[ok]).reindex(feature.index).fillna(.5)
+            score += abs(weight) * (ranks if weight > 0 else 1 - ranks)
+        elif style == 'div':
+            score += abs(weight) * (feature.rank() - 1) / max(len(values) - 1, 1)
+        else:
+            score += abs(weight) * feature.rank(pct=True)
+    return score.sort_values(ascending=False, kind='stable')
+
+
+def _select(rule_id, panel, p):
+    key = rule_id.split('@')[0]
+    data = panel['data']
+    cash = key.startswith('lowvol_cash_')
+    valid = data.eligible & data.age.ge(p['min_listed']) & data['amt_cash' if cash else 'amt20'].ge(p['min_amt20'])
+    if cash:
+        valid &= data.cash_age_bar.ge(p['min_listed']) & data.close.ge(p['min_price'])
+    values = data.loc[valid].copy()
+    count, w, message = len(values), 1., ''
+    if p.get('trim') and count:
+        if cash:
+            values = values[values.amt_cash >= values.amt_cash.quantile(p['trim'])]
+        else:
+            values = values[values.amt20.rank(pct=True, method='first') > p['trim']]
+    factors = {}
+    if cash:
+        factors = dict(cash_vol20=-.6, ocf_ni=.2, roe=.2)
+        order = _rank(values, factors, 'cash')
+    elif key.startswith('dividend_'):
+        hold = key.endswith('_hold')
+        dividend = 'yield_blend' if hold else 'yield12'
+        factors = {dividend: .3 if hold else .5, 'div_vol60' if hold else 'div_vol20': -.7 if hold else -.5}
+        values = values[values.yield12.ge(p['yield_floor']) & values[dividend].ge(p['yield_floor'])
+                        & values.dividend_years.ge(p['streak'])].dropna(subset=list(factors))
+        order = _rank(values, factors, 'div')
+        if not hold:
+            w = p['floor'] + (1 - p['floor']) * np.clip(.5 + (panel['b60_ma5'] - p['breadth_center']) / p['breadth_span'], 0, 1)
+    elif key == 'pv_lowvol_steady':
+        values['abs_gap20'] = values.gap20.abs()
+        factors = dict(vol60=-2., amp20=-1., pos60=1., abs_gap20=-1.)
+        order = _rank(values.dropna(subset=list(factors)), factors, 'pv')
+        w = p['floor'] + (1 - p['floor']) * np.clip(.5 + (panel['b20_ma5'] - p['breadth_center']) / p['breadth_span'], 0, 1)
+    else:
+        if panel['b20'] < p['breadth_center']:
+            w, message = 0., 'MA20 广度低于门槛，今日空仓。'
+        elif not panel['benchmark_ready']:
+            w, message = 0., '指数行情缺失，无法计算 RS20。'
+        factors = dict(dry=-1., narrow=-1., ignite=1., rs20=1., slope20=1., gap20=-1., ret1=1.)
+        peak = np.max(panel['prior_high'][-p['breakout_days']:], axis=0)
+        peak = pd.Series(peak, index=data.index).reindex(values.index)
+        match = (values.ma20.gt(values.ma60) & values.slope20.gt(0) & values.rs20.ge(p['rs'])
+                 & values.dry.le(p['dry']) & values.narrow.le(p['narrow']) & values.ignite.ge(p['ignite'])
+                 & values.adjusted_close.gt(peak) & values.gap20.le(p['stretch'])
+                 & values.ret1.lt(p['max_ret1']) & ~values.at_limit & bool(w))
+        order = -values.loc[match, 'dry'].sort_values(kind='stable')
+
+    selected = []
+    sectors = Counter()
+    capacity = p['top_k']
+    if capacity > 0:
+        for sid in order.index:
+            industry = values.at[sid, 'industry']
+            if 'sector_cap' not in p or sectors[industry] < p['sector_cap']:
+                selected.append(sid)
+                sectors[industry] += 1
+                if len(selected) == capacity:
+                    break
+    buffer = [sid for sid in order.index[:capacity * p['buffer']] if sid not in selected]
+    display = ['code', 'name', 'close', 'industry', 'amt20', *factors]
+    if cash:
+        values['amt20'] = values.amt_cash
+    if key.startswith('dividend_'):
+        display += [field for field in ('yield12', 'yield_blend', 'dividend_years') if field not in display]
+    rank = pd.Series(np.arange(1, len(order) + 1), index=order.index)
+
+    def records(ids):
+        rows = values.loc[ids, display].assign(rank=rank.reindex(ids), score=order.reindex(ids)).reset_index()
+        return rows.astype(object).where(pd.notna(rows), None).to_dict('records')
+
+    return dict(rule_id=rule_id, day=panel['day'], b20=panel['b20'], b60=panel['b60'],
+                b20_ma5=panel['b20_ma5'], b60_ma5=panel['b60_ma5'], target_weight=float(w),
+                pool_count=count, hit_count=len(order), benchmark_ready=panel['benchmark_ready'], message=message,
+                params=p, columns=display[4:], top=records(selected), buffer=records(buffer))
+
+
+def scan_rule(rule_id, day=None, overrides=None):
+    p = parameters(rule_id, overrides)
+    panel = _panel(day)
+    return cached(('alpha-result', id(panel), panel['day'], rule_id, tuple(p.items())), 300,
+                  lambda: _select(rule_id, panel, p))
+
+
+def scan_all(day=None):
+    return {rule_id: scan_rule(rule_id, day) for rule_id in ALPHA_RULES}
+
+
+def register_rules():
+    now = datetime.now(BJ).isoformat()
+    rows = []
+    for rule_id, rule in ALPHA_RULES.items():
+        payload = json.dumps(rule, sort_keys=True, ensure_ascii=False)
+        rows.append((rule_id, 1, sha256(payload.encode()).hexdigest(), json.dumps(rule['defaults']),
+                     f"{rule['name']}｜{rule['formula']}", 'ACTIVE', now))
+    with closing(sqlite3.connect(paths.BUSINESS_DB)) as conn, conn:
+        conn.execute(SCHEMA[0])
+        conn.executemany('INSERT INTO rule_def VALUES (?,?,?,?,?,?,?) ON CONFLICT(rule_id) DO NOTHING', rows)
+
+
+PRESET_SCHEMA = '''CREATE TABLE IF NOT EXISTS alpha_rule_preset (
+    preset_id INTEGER PRIMARY KEY, rule_id TEXT NOT NULL, name TEXT NOT NULL,
+    params_json TEXT NOT NULL, created_at TEXT NOT NULL)'''
+
+
+def save_preset(rule_id, name, overrides=None):
+    payload = json.dumps(parameters(rule_id, overrides), ensure_ascii=False)
+    with closing(sqlite3.connect(paths.BUSINESS_DB)) as conn, conn:
+        conn.execute(PRESET_SCHEMA)
+        return conn.execute('INSERT INTO alpha_rule_preset(rule_id,name,params_json,created_at) VALUES (?,?,?,?)',
+                            (rule_id, name, payload, datetime.now(BJ).isoformat())).lastrowid
+
+
+def presets():
+    with closing(sqlite3.connect(paths.BUSINESS_DB)) as conn:
+        if not conn.execute("SELECT 1 FROM sqlite_master WHERE name = 'alpha_rule_preset'").fetchone():
+            return []
+        return [dict(id=i, rule_id=rule, name=name, params=json.loads(payload))
+                for i, rule, name, payload in conn.execute('SELECT preset_id,rule_id,name,params_json FROM alpha_rule_preset ORDER BY preset_id DESC')]

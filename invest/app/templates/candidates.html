@@ -40,6 +40,10 @@
   </ul>
   <a href="{{ url('/rules', account=account) }}">打开规则中心查看完整条件与参数</a>
 </details>
+<section class="card" style="border-left:4px solid #a65b3f;margin:12px 0">
+  <h2><a href="{{ url('/alpha-rules', account=account) }}">三年实证选股规则（6 条，含今日实时扫描）</a></h2>
+  <p>对照历史净值和风险，查看今日候选、在线调参或导出 CSV。</p>
+</section>
 <div class="legend" style="margin-bottom: 14px">
   {% for g in groups %}<span><a href="#{{ g.rule }}">{{ g.label }}</a> {{ g.rows|length }} 只</span>{% endfor %}
 </div>

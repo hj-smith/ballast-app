@@ -1,0 +1,157 @@
+{% if not partial %}{% extends "base.html" %}{% endif %}
+{% block title %}三年实证规则 · 投资工作台{% endblock %}
+{% block headextra %}
+<script src="/static/vendor/echarts.min.js" defer></script>
+<style>
+.alpha-grid {display:grid;grid-template-columns:repeat(auto-fit,minmax(185px,1fr));gap:12px;margin:14px 0}
+.alpha-grid .card {margin:0}
+.alpha-grid strong {display:block;font-size:1.45rem;margin:4px 0}
+.alpha-controls {display:flex;flex-wrap:wrap;align-items:end;gap:10px;margin:10px 0}
+.alpha-table {overflow-x:auto;margin:10px 0}
+.alpha-table th,.alpha-table td {white-space:nowrap}
+.alpha-table td:last-child.alpha-risk {white-space:normal;min-width:16em}
+.alpha-chart {height:390px}
+.alpha-low {background:#edf4ef;color:#23563f;font-weight:650}
+.alpha-vcp {border-left:4px solid #a65b3f;padding-left:9px}
+.alpha-rule {margin:12px 0}
+.alpha-rule summary {cursor:pointer}
+</style>
+{% endblock %}
+{% macro pct(value, decimals=1) -%}
+  {{ ('%+.*f%%'|format(decimals,value*100)) if value is not none else '—' }}
+{%- endmacro %}
+{% macro ratio(value) -%}{{ '%.2f%%'|format(value*100) }}{%- endmacro %}
+{% macro row_table(rows, result) %}
+<div class="alpha-table"><table><thead><tr><th>名次</th><th>股票</th><th>申万一级</th><th>收盘价</th><th>得分</th>{% for key in result.columns %}<th>{{ factors[key] }}</th>{% endfor %}</tr></thead>
+<tbody>{% for row in rows %}<tr><td>{{ row.rank }}</td><td>{{ row.code|stock(row.name) }}</td><td>{{ row.industry }}</td><td>{{ '%.2f'|format(row.close) }}</td><td>{{ '%.4f'|format(row.score) }}</td>
+{% for key in result.columns %}<td>{% set v = row[key] %}{% if v is none %}—{% elif key == 'amt20' %}{{ '%.0f'|format(v) }}{% elif key == 'dividend_years' %}{{ v }}{% elif key in ['cash_vol20','roe','yield12','yield_blend','div_vol20','div_vol60','vol60','amp20','pos60','abs_gap20','rs20','slope20','gap20','ret1'] %}{{ ratio(v) }}{% else %}{{ '%.4f'|format(v) }}{% endif %}</td>{% endfor %}
+</tr>{% endfor %}</tbody></table></div>
+{% endmacro %}
+{% block main %}
+{% if partial %}
+  {% if saved %}<p class="note" role="status">参数方案已保存。</p>{% endif %}
+  {% for key, result in results.items() %}
+    {% set meta = rules[key] %}
+    <section class="card alpha-rule" aria-label="{{ meta.name }}" data-day="{{ result.day }}">
+      <h3>{{ meta.name }}</h3>
+      <p class="sub">{{ result.day }} · 目标仓位 <b>{{ ratio(result.target_weight) }}</b> · 合格池 {{ result.pool_count }} 只 · 命中 {{ result.hit_count }} 只 · 入选 {{ result.top|length }} 只</p>
+      <p class="sub">MA20 广度 {{ ratio(result.b20) }} · MA60 广度 {{ ratio(result.b60) }}{% if key == 'pv_lowvol_steady@1' %} · 仓位参考 MA20 广度五日均值 {{ ratio(result.b20_ma5) }}{% elif key == 'dividend_lowvol_smooth@1' %} · 仓位参考红利池 MA60 广度五日均值 {{ ratio(result.b60_ma5) }}{% endif %}</p>
+      <p>{{ meta.formula }}。{% if key.startswith('vcp_') %}持有 {{ result.params.hold }} 个交易日，止盈 {{ ratio(result.params.take_profit) }}，止损 {{ ratio(result.params.stop_loss) }}。{% else %}每 {{ result.params.hold }} 个交易日调仓，保留区为 {{ result.params.buffer }} 倍入选数量。{% endif %}</p>
+      {% if key.startswith('vcp_') %}<p class="alpha-vcp"><b>风险提示</b>　{{ meta.risk }}</p>{% endif %}
+      {% if result.top %}{{ row_table(result.top, result) }}{% else %}<p class="note">{{ result.message or '该日没有达到规则条件的候选。' }}</p>{% endif %}
+      {% if result.buffer %}<details><summary>缓冲保留区（{{ result.buffer|length }} 只）</summary>{{ row_table(result.buffer, result) }}</details>{% endif %}
+      <details {% if rule %}open{% endif %}>
+        <summary>在线调参、保存方案与导出</summary>
+        <form method="post" action="/alpha-rules/scan" class="alpha-controls" data-alpha-tune>
+          <input type="hidden" name="rule" value="{{ key }}"><input type="hidden" name="day" value="{{ result.day }}"><input type="hidden" name="account" value="{{ account or '' }}">
+          {% for field, label in fields.items() %}{% if field in result.params %}
+          <label class="f">{{ label }}<input name="{{ field }}" type="number" step="{{ '1' if result.params[field] is integer else 'any' }}" value="{{ result.params[field] }}"></label>
+          {% endif %}{% endfor %}
+          <button class="btn" type="submit">即时重扫</button>
+          <label class="f">方案名称<input name="name" maxlength="80" placeholder="输入名称以保存"></label>
+          <button class="btn" type="submit" formaction="/alpha-rules/preset">保存方案</button>
+          <a class="btn" href="{{ url('/alpha-rules/' ~ key ~ '/export.csv', day=result.day, **result.params) }}">导出当前结果 CSV</a>
+          <a class="btn" href="{{ url('/alpha-rules', rule=key, day=result.day, account=account) }}#alpha-live">恢复默认参数</a>
+        </form>
+        {% for p in presets if p.rule_id == key %}<a class="btn small" href="{{ url('/alpha-rules', rule=key, day=result.day, account=account, preset=p.id) }}#alpha-live">{{ p.name }}</a> {% endfor %}
+      </details>
+    </section>
+  {% endfor %}
+{% else %}
+<div class="head"><div><h1>三年实证选股规则</h1><div class="sub">{{ evidence.dates[0] }} 至 {{ evidence.dates[-1] }} · {{ evidence.dates|length }} 个交易日 · 单回合基础成本 0.35%</div></div>
+<div class="actions"><a class="btn" href="#alpha-live">今日实时选股</a><a class="btn" href="/api/alpha-rules">JSON API</a></div></div>
+{% set six = evidence.combinations.six %}{% set five = evidence.combinations.five %}
+<div class="alpha-grid">
+  <div class="card"><span>三年实证规则</span><strong>{{ rules|length }} 条</strong><span class="sub">现金流、红利、纯量价与突破</span></div>
+  <div class="card"><span>三年等权净收益</span><strong>{{ pct(six.total,2) }} / {{ pct(five.total,2) }}</strong><span class="sub">六规则 / 五规则</span></div>
+  <div class="card"><span>组合最大回撤</span><strong>{{ pct(six.drawdown) }} / {{ pct(five.drawdown) }}</strong><span class="sub">六规则 / 五规则</span></div>
+  <div class="card"><span>Y3 熊市与盈利季</span><strong>{{ pct(six.yearly.Y3) }} / {{ pct(five.yearly.Y3) }}</strong><span class="sub">沪深300 {{ pct(evidence.benchmark.y3) }} · 盈利季 {{ five.winning_quarters }}/12</span></div>
+</div>
+<section class="card"><h2>三年净值走势</h2>
+<p class="sub">初始资金净值为 1。组合每日等权汇总各规则净收益，五规则组合剔除「纯现金红利低波·平滑风控」。沪深300 行情截至 {{ evidence.benchmark.last_day }}。</p>
+<div id="alpha-chart" class="alpha-chart" aria-label="三年净值走势"></div>
+<script id="alpha-chart-data" type="application/json">{{ {'dates':evidence.dates,'series':evidence.series,'labels':evidence.labels,'years':evidence.year_starts,'event':evidence.event_924}|tojson }}</script></section>
+<section class="card"><h2>六条规则验真总表</h2>
+<p class="sub">年度收益采用各研究验收报告口径。剔除 924 和成本压力列显示三年收益。持续红利低波的原研究以 12M 股息率作门槛，实时扫描另要求混合股息率达到同一门槛。</p>
+<div class="alpha-table"><table><thead><tr><th>规则</th><th>3Y</th><th>年化</th><th>夏普</th><th>最大回撤</th><th>Y1</th><th>Y2</th><th>Y3</th><th>盈利季</th><th>月胜率</th><th>单笔胜率 / 笔数</th><th>剔除 924</th><th>0.45% 成本</th><th>各年全正邻域</th><th>证据与风险</th></tr></thead><tbody>
+{% for key, item in rules.items() %}{% set m = evidence.rules[key] %}
+<tr><th><a href="{{ url('/alpha-rules', rule=key, day=day, account=account) }}#alpha-live">{{ item.name }}</a><div class="sub">{{ item.source }}</div></th>
+<td>{{ pct(m.total) }}</td><td>{{ pct(m.annual) }}</td><td>{{ '%.2f'|format(m.sharpe) }}{% if m.sharpe_rf is defined %} / {{ '%.2f'|format(m.sharpe_rf) }}（扣无风险）{% endif %}</td><td>{{ pct(m.drawdown) }}</td>
+{% for y in ['Y1','Y2','Y3'] %}<td>{{ pct(m.yearly[y]) }}</td>{% endfor %}<td>{{ m.winning_quarters }}/12</td><td>{{ ratio(m.month_win) }}</td><td>{{ ratio(m.trade_win) }} / {{ m.trades }}</td>
+<td>{{ pct(m.stress.no924.total) }}</td><td>{{ pct(m.stress.cost045.total) }}</td><td>{{ m.neighbor_pass }}/{{ m.neighbor_count }}</td>
+<td class="alpha-risk{% if key.startswith('vcp_') %} alpha-vcp{% endif %}"><b>{{ item.evidence }}</b><br>{{ item.risk }}</td></tr>
+{% endfor %}</tbody></table></div>
+<details><summary>查看各规则季度收益与额外压力测试</summary><div class="alpha-table"><table><thead><tr><th>规则</th>{% for i in range(1,13) %}<th>Q{{ i }}</th>{% endfor %}<th>剔除 924 Y1</th><th>T+2 Y3</th><th>T+2 加 0.45% 成本 Y3</th></tr></thead><tbody>
+{% for key, item in rules.items() %}{% set m = evidence.rules[key] %}<tr><th>{{ item.short }}</th>{% for q in m.quarterly %}<td>{{ pct(q) }}</td>{% endfor %}<td>{{ pct(m.stress.no924.y1) }}</td><td>{{ pct(m.stress.get('delay',{}).get('y3')) }}</td><td>{{ pct(m.stress.get('delay_cost',{}).get('y3')) }}</td></tr>{% endfor %}
+</tbody></table></div><p class="sub">按各研究的季度定义展示。两条现金流规则使用自然季，其余按研究窗口起点每三个月分组。</p></details></section>
+<section class="card"><h2>跨规则日收益相关性</h2><p class="sub">727 个交易日的 Pearson 相关系数。VCP 与其余五条规则的相关性为 0.244–0.331。</p>
+<div class="alpha-table"><table><thead><tr><th>规则</th>{% for item in rules.values() %}<th>{{ item.short }}</th>{% endfor %}</tr></thead><tbody>
+{% for key, item in rules.items() %}<tr><th>{{ item.short }}</th>{% for other in rules %}<td {% if key != other and (key.startswith('vcp_') or other.startswith('vcp_')) %}class="alpha-low"{% endif %}>{{ '%.3f'|format(evidence.correlation[key][other]) }}</td>{% endfor %}</tr>{% endfor %}
+</tbody></table></div></section>
+<section id="alpha-live" class="card"><h2>今日实时选股</h2>
+<form action="/alpha-rules#alpha-live" method="get" class="alpha-controls">
+  <input type="hidden" name="account" value="{{ account or '' }}">
+  <label class="f">交易日<input type="date" name="day" value="{{ day }}"></label>
+  <label class="f">规则<select name="rule"><option value="">全部六条规则</option>{% for key, item in rules.items() %}<option value="{{ key }}" {% if key == rule %}selected{% endif %}>{{ item.name }}</option>{% endfor %}</select></label>
+  <button class="btn" type="submit">查看</button>
+</form>
+<div id="alpha-results" data-url="{{ url('/alpha-rules', rule=rule, day=day, account=account, scan_body=1, preset=preset) }}" aria-live="polite"><p class="sub">正在读取真实行情和计算候选……</p><noscript><a href="{{ url('/alpha-rules', rule=rule, day=day, account=account, scan_body=1, preset=preset) }}">载入扫描结果</a></noscript></div>
+</section>
+<script>
+window.addEventListener('DOMContentLoaded', () => {
+  const evidence = JSON.parse(document.getElementById('alpha-chart-data').textContent);
+  const node = document.getElementById('alpha-chart');
+  const chart = echarts.init(node);
+  const series = Object.entries(evidence.series).map(([key, data]) => ({
+    type: 'line', name: evidence.labels[key], data, showSymbol: false,
+    lineStyle: {width: key.startsWith('combo') ? 3 : 1.5, type: key === 'benchmark' ? 'dashed' : 'solid'},
+    ...(key === 'combo_five' ? {
+      markArea: {silent:true, itemStyle:{color:'#b0744630'}, data:[[{name:'924 区间',xAxis:evidence.event[0]}, {xAxis:evidence.event[1]}]]},
+      markLine: {silent:true, symbol:'none', data:evidence.years.map((day, index) => ({name:'Y' + (index + 1), xAxis:day, label:{formatter:'{b}'}}))}
+    } : {})
+  }));
+  chart.setOption({
+    color:['#39685f','#c27b39','#819446','#92705c','#338fa7','#8067a3','#385165','#a64834','#7e8790'],
+    tooltip:{trigger:'axis',valueFormatter:value => value == null ? '—' : Number(value).toFixed(3)},
+    legend:{type:'scroll'}, grid:{left:52,right:22,top:55,bottom:60},
+    dataZoom:[{type:'inside'},{type:'slider',height:18,bottom:12}],
+    xAxis:{type:'category',data:evidence.dates}, yAxis:{type:'value',scale:true}, series
+  });
+  new ResizeObserver(() => chart.resize()).observe(node);
+});
+
+const alphaResults = document.getElementById('alpha-results');
+async function loadAlpha(url, options, target) {
+  const response = await fetch(url, options);
+  if (!response.ok) throw new Error(`HTTP ${response.status}`);
+  if (!target) {
+    alphaResults.innerHTML = await response.text();
+    const current = alphaResults.querySelector('[data-day]');
+    if (current) document.querySelector('#alpha-live input[name="day"]').value = current.dataset.day;
+    return;
+  }
+  const body = document.createElement('template');
+  body.innerHTML = await response.text();
+  target.replaceWith(body.content);
+}
+loadAlpha(alphaResults.dataset.url).catch(error => {
+  alphaResults.textContent = `扫描加载失败（${error.message}），请刷新页面重试。`;
+});
+alphaResults.addEventListener('submit', async event => {
+  event.preventDefault();
+  const form = event.target;
+  const endpoint = event.submitter?.getAttribute('formaction') || form.getAttribute('action');
+  const values = new URLSearchParams(new FormData(form));
+  if (endpoint.endsWith('/preset') && !values.get('name').trim()) {
+    form.elements.name.focus();
+    return;
+  }
+  try {
+    await loadAlpha(endpoint, {method:'POST', body:values}, form.closest('.alpha-rule'));
+  } catch (error) {
+    window.alert(`提交失败（${error.message}）`);
+  }
+});
+</script>
+{% endif %}
+{% endblock %}

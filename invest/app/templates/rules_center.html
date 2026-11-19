@@ -36,6 +36,11 @@
 {% else %}
 <h1>规则中心</h1>
 <p class="sub">在同一范围比较信号、可成交的事件收益和账户绩效。</p>
+<section class="card" style="border-left:4px solid #a65b3f;margin:12px 0">
+  <h2><a href="{{ url('/alpha-rules', account=account) }}">三年实证选股规则 · 6 条</a></h2>
+  <p>中大盘低波现金流、行业分散低波现金流、纯现金红利低波、持续红利低波、纯量价低波轮动、广度门控 VCP。</p>
+  <a class="btn" href="{{ url('/alpha-rules', account=account) }}">查看三年实证与今日候选</a>
+</section>
 <nav class="rules-nav" aria-label="规则中心分区">
   <a class="btn small" href="#rule-selection">条件选股</a><a class="btn small" href="#rule-definitions">规则与版本</a>
   <a class="btn small" href="#rule-masters">价值大师</a><a class="btn small" href="#rule-backtest">回测与事件研究</a>
