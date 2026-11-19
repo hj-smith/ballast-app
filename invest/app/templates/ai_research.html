@@ -1,0 +1,11 @@
+{% extends 'base.html' %}
+{% block title %}AI 投研 · 投资工作台{% endblock %}
+{% block main %}
+<h1>AI 投研</h1>
+<form class="card" action="/ai" method="get">
+  <label>证券代码或名称 <input name="code" value="{{ sec.code if sec else request.query_params.get('code', '') }}" required></label>
+  <input type="hidden" name="account" value="{{ account or '' }}">
+  <button type="submit">切换证券</button>
+</form>
+{% if sec %}{% include 'stock_panel_ai.html' %}{% elif ai_error %}<p role="alert" class="card">{{ ai_error }}</p>{% endif %}
+{% endblock %}

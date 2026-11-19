@@ -1,0 +1,346 @@
+{% if not fragment %}{% extends "base.html" %}{% endif %}
+{% block title %}规则中心 · 投资工作台{% endblock %}
+{% block headextra %}
+<script src="/static/vendor/echarts.min.js" defer></script>
+<style>
+.rules-stack {display:grid; gap:14px;}
+.rules-control {display:flex; flex-wrap:wrap; align-items:end; gap:10px; margin:8px 0;}
+.rules-control > label {min-width:110px;}
+.rules-params {display:grid; grid-template-columns:repeat(auto-fit,minmax(175px,1fr)); gap:10px; margin:12px 0;}
+.rules-scroll {overflow-x:auto;}
+.rules-scroll th,.rules-scroll td {white-space:nowrap;}
+.rules-rule {border-top:1px solid var(--line); padding:8px 0;}
+.rules-rule summary {cursor:pointer; font-weight:600;}
+.rules-meta {color:var(--ink-3); font-weight:400; margin-left:8px;}
+.rules-chart {height:310px; margin-top:10px;}
+.rules-condition {display:grid; grid-template-columns:minmax(125px,2fr) minmax(64px,.7fr) minmax(90px,1fr) auto; gap:6px; margin:7px 0;}
+.rules-status:not(:empty) {padding:.5em 0;}
+.rules-nav {display:flex; flex-wrap:wrap; gap:8px; margin:12px 0;}
+.rules-scope {max-width:30rem; width:100%;}
+</style>
+{% endblock %}
+{% block main %}
+{% if fragment %}
+  <p class="sub">{{ result.day }} · 扫描 {{ result.covered }} 只 · 命中 {{ result.matched }} 只 · 显示 {{ result.rows|length }} 只
+    <a class="btn small" href="/rules/jobs/{{ job_id }}/export">导出 CSV</a></p>
+  <div class="small">{% for key, value in result.coverage.items() %}{% if key in ['pe','pb','roe','yield','market_cap','debt_ratio','profit_years'] %}{{ fields.get(key, '连续盈利年数') }} {{ value }}/{{ result.covered }}　{% endif %}{% endfor %}</div>
+  {% if result.rows %}
+  {% set columns = [('close','收盘'),('ret1','涨幅'),('v_ratio','量比'),('rsi14','RSI'),('macd_hist','MACD 柱'),('pe','PE'),('pb','PB'),('roe','ROE'),('yield','股息率'),('debt_ratio','负债率'),('market_cap','总市值（亿元）'),('profit_years','连续盈利年数'),('score','综合名次'),('pe_quantile','PE 分位')] %}
+  <div class="rules-scroll"><table><thead><tr><th>股票</th>{% for key, label in columns %}{% if key in result.rows[0] %}<th>{{ label }}</th>{% endif %}{% endfor %}</tr></thead><tbody>
+  {% for row in result.rows %}<tr><td>{{ row.code|stock(row.name) }}</td>
+    {% for key, label in columns %}{% if key in result.rows[0] %}<td class="num">{% set value = row.get(key) %}
+      {% if value is none %}—{% elif key in ['ret1','roe','yield','debt_ratio','pe_quantile'] %}{{ '%.2f%%'|format(value * 100) }}
+      {% elif key == 'market_cap' %}{{ '%.2f'|format(value / 100000000) }}{% else %}{{ '%.2f'|format(value) }}{% endif %}
+    </td>{% endif %}{% endfor %}</tr>{% endfor %}</tbody></table></div>
+  {% else %}<p class="sub">该范围无满足条件且有数据的股票。</p>{% endif %}
+{% else %}
+<h1>规则中心</h1>
+<p class="sub">在同一范围比较信号、可成交的事件收益和账户绩效。</p>
+<nav class="rules-nav" aria-label="规则中心分区">
+  <a class="btn small" href="#rule-selection">条件选股</a><a class="btn small" href="#rule-definitions">规则与版本</a>
+  <a class="btn small" href="#rule-masters">价值大师</a><a class="btn small" href="#rule-backtest">回测与事件研究</a>
+  <a class="btn small" href="#rule-grid">参数敏感性与滚动验证</a>
+</nav>
+<div class="rules-stack">
+<section class="card" id="rule-selection">
+  <h2>条件选股</h2>
+  <div class="rules-control">
+    <label class="f rules-scope">股票范围（各功能共用）<input id="rc-codes" placeholder="留空为全市场，或填 600036, 000001"></label>
+    <label class="f">扫描日<input type="date" id="rc-day"></label>
+    <label class="f">组合方式<select id="rc-match"><option value="all">满足全部</option><option value="any">满足任一</option></select></label>
+  </div>
+  <p class="small sub">比例填小数，例如 5% 填 0.05。排除 ST 用「风险警示 = 0」，排除次新可用「上市天数 ≥ 180」。有缺项的条件不命中。</p>
+  <form id="rc-conditions-form">
+    <div id="rc-conditions"></div>
+    <div class="rules-control">
+      <button type="button" class="small" id="rc-add">添加条件</button><button type="submit" class="primary">扫描组合</button>
+      <label class="f">自定义名称<input id="rc-custom-name" placeholder="例如：低估趋势组合"></label>
+      <button type="button" id="rc-custom-save">保存组合</button>
+    </div>
+  </form>
+  <div id="rc-list-status" class="rules-status small" role="status"></div>
+  <div id="rc-scan-result"></div>
+</section>
+<section class="card" id="rule-definitions">
+  <h2>规则与版本</h2>
+  <p class="small sub">共 {{ rules|length }} 个已登记版本。保存新版本后旧版本仍可独立扫描和回测。</p>
+  {% for key, rule in rules.items() %}
+  <details class="rules-rule">
+    <summary>{{ rule.name }} <span class="mono small rules-meta">{{ key }}</span></summary>
+    <p class="sub">{% if key == 'value_dip@1' %}价值低吸：自身 PE/PB 分位达标，价格贴近 60 日低位，近 3 日止跌，量比或换手达标，并出现 RSI 超卖或 MACD 柱回升。{% else %}{{ rule.description }}{% endif %}</p>
+    {% if rule.base_id == 'value_dip@1' %}<p class="small sub">规则中心按当时可见的 PE（银行、保险用 PB）计算自身估值分位。估值历史不足时列出覆盖缺口。</p>{% endif %}
+    <form class="rc-version" data-rule="{{ key }}">
+      <div class="rules-params">
+      {% for field, value in rule.params.items() %}
+        <label class="f">{{ labels.get(field, ('条件 ' ~ loop.index ~ ' 的阈值') if rule.expression else field) }}
+          <input type="number" required step="{{ '1' if value is integer else 'any' }}" name="{{ field }}" value="{{ value }}" title="{{ field }}"{% if value is integer %} min="1"{% endif %}></label>
+      {% endfor %}
+      </div>
+      <div class="rules-control"><button type="submit" class="primary">保存为新版本</button>
+        <label class="f">副本名称<input class="rc-copy-name" placeholder="复制时填写"></label>
+        <button type="button" class="rc-copy">另存副本</button>
+        <button type="button" class="rc-run-rule">扫描此版本</button>
+      </div>
+      <div class="rc-version-status small" role="status"></div>
+    </form>
+  </details>
+  {% endfor %}
+</section>
+<section class="card" id="rule-masters">
+  <h2>价值大师</h2>
+  <p class="small sub">共用上方扫描日与股票范围。财报使用本地已见版本，市值和 PB 依赖已归档股数。</p>
+  <div class="grid2">
+  {% for key, model in masters.items() %}
+  <form class="rc-master" data-model="{{ key }}">
+    <h3>{{ model[0] }}</h3><p class="small sub">{{ model[1] }}</p>
+    <div class="rules-params">
+    {% for field, value in model[2].items() %}
+      <label class="f">{{ labels[field] }}<input required type="number" step="{{ '1' if value is integer else 'any' }}" name="{{ field }}" value="{{ value }}"></label>
+    {% endfor %}
+    </div>
+    <button class="primary" type="submit">运行筛选</button>
+  </form>
+  {% endfor %}
+  </div>
+  <div id="rc-master-status" class="rules-status small" role="status"></div><div id="rc-master-result"></div>
+</section>
+<section class="card" id="rule-backtest">
+  <h2>账户回测与事件研究</h2>
+  <p class="small sub">收盘出信号，下一可成交开盘撮合。账户初始 100 万元、最多 5 个持仓，计入交易费用。事件期为实际入场后第 N 个交易日发出平仓信号，再次按可成交开盘执行。未闭合事件单列状态，收益不进入直方图。</p>
+  <form id="rc-backtest-form">
+    <div class="rules-control"><label class="f">开始日<input id="rc-start" type="date" value="{{ default_start }}" required></label>
+      <label class="f">结束日<input id="rc-end" type="date" value="{{ default_end }}" required></label>
+      <label class="f">规则范围<select id="rc-backtest-rule"><option value="">全部规则及版本</option>{% for key, rule in rules.items() %}<option value="{{ key }}">{{ rule.name }} · {{ key }}</option>{% endfor %}</select></label>
+      <label class="f"><span><input id="rc-refresh" type="checkbox"> 重新计算缓存</span></label>
+      <button type="submit" class="primary">运行回测</button>
+    </div>
+  </form>
+  <div class="rules-control">
+    <label class="f">已保存报告<select id="rc-reports"><option value="">请选择</option>
+      {% for report in reports %}<option value="{{ report.report_id }}">{{ report.start }} 至 {{ report.end }} · {{ report.rules }} 个版本 · {{ report.codes|length ~ ' 只选定股票' if report.codes else '全市场' }}</option>{% endfor %}
+    </select></label>
+  </div>
+  <div id="rc-backtest-status" class="rules-status small" role="status"></div>
+  <div id="rc-backtest-result"></div><div id="rc-events" hidden>
+    <div class="rules-control"><label class="f">事件研究规则<select id="rc-event-rule"></select></label>
+      <label class="f">直方图期限<select id="rc-horizon">{% for n in [1,3,5,10,20] %}<option value="{{ n }}"{{ ' selected' if n == 5 else '' }}>T+{{ n }}</option>{% endfor %}</select></label></div>
+    <div id="rc-event-table"></div><div id="rc-event-chart" class="rules-chart"></div>
+  </div>
+</section>
+<section class="card" id="rule-grid">
+  <h2>参数敏感性与滚动验证</h2>
+  <p class="small sub">复用上方回测日期与股票范围。颜色表示账户总收益。滚动验证使用训练窗口总收益选出参数，下一窗口从现金账户开始，衰减率按年化收益差除以训练年化绝对值。</p>
+  <form id="rc-grid-form">
+    <div class="rules-control"><label class="f">研究规则<select id="rc-grid-rule">{% for key, rule in rules.items() if rule.params|length > 1 %}<option value="{{ key }}">{{ rule.name }} · {{ key }}</option>{% endfor %}</select></label></div>
+    {% for axis, label in [('x','横轴'),('y','纵轴')] %}
+    <div class="rules-control"><label class="f">{{ label }}参数<select id="rc-{{ axis }}-param"></select></label>
+      <label class="f">下界<input id="rc-{{ axis }}-min" type="number" step="any" required></label>
+      <label class="f">上界<input id="rc-{{ axis }}-max" type="number" step="any" required></label>
+      <label class="f">网格点数<input id="rc-{{ axis }}-steps" type="number" min="2" max="12" value="3" required></label>
+    </div>
+    {% endfor %}
+    <div class="rules-control"><label class="f">训练交易日<input id="rc-train" type="number" min="2" value="60" required></label>
+      <label class="f">检验交易日<input id="rc-test" type="number" min="2" value="40" required></label>
+      <button class="primary" type="submit" value="sensitivity">计算热力图</button><button type="submit" value="walk-forward">运行滚动验证</button>
+    </div>
+  </form>
+  <div id="rc-grid-status" class="rules-status small" role="status"></div>
+  <div id="rc-grid-chart" class="rules-chart" hidden></div><div id="rc-walk-result"></div>
+</section>
+</div>
+<script>
+document.addEventListener('DOMContentLoaded', () => {
+  const defs = {{ rules|tojson }}, fields = {{ fields|tojson }}, labels = {{ labels|tojson }};
+  const byId = id => document.getElementById(`rc-${id}`);
+  const value = id => byId(id).value;
+  const number = id => byId(id).valueAsNumber;
+  const codes = () => value('codes').split(/[\s,，]+/).filter(Boolean);
+  const scope = () => ({day: value('day') || null, codes: codes()});
+  const range = () => ({start: value('start'), end: value('end'), codes: codes()});
+  const pct = x => x == null ? '—' : `${(100*x).toFixed(2)}%`;
+  const decimal = x => x == null ? '—' : x.toFixed(2);
+  const option = (key, label) => new Option(label, key);
+  const params = form => Object.fromEntries([...form.querySelectorAll('input[type=number][name]')].map(el => [el.name, el.valueAsNumber]));
+  const writeStatus = (id, message) => {byId(id).textContent = message;};
+  async function request(url, body) {
+    const response = await fetch(url, body === undefined ? {} : {
+      method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify(body)
+    });
+    const data = await response.json();
+    if (!response.ok) throw new Error(typeof data.detail === 'string' ? data.detail : JSON.stringify(data.detail));
+    return data;
+  }
+  async function run(kind, body, statusId, render) {
+    writeStatus(statusId, '已提交，正在计算…');
+    try {
+      const job = await request(`/rules/${kind}`, body);
+      while (true) {
+        const state = await request(job.status_url);
+        if (state.state === 'error') throw new Error(state.error);
+        if (state.state === 'done') {
+          await render(state.result, job.job_id);
+          writeStatus(statusId, '计算完成');
+          return;
+        }
+        await new Promise(resolve => setTimeout(resolve, 1100));
+      }
+    } catch (error) {writeStatus(statusId, error.message);}
+  }
+  const listRenderer = target => async (_, job) => {
+    const r = await fetch(`/rules/jobs/${job}/list`);
+    if (!r.ok) throw new Error('名单读取失败');
+    byId(target).innerHTML = await r.text();
+  };
+  function addCondition(field = 'ma_stack', op = '=', initial = 1) {
+    const row = document.createElement('div'); row.className = 'rules-condition';
+    const select = document.createElement('select'); select.setAttribute('aria-label','条件字段');
+    select.replaceChildren(...Object.entries(fields).map(([key,label]) => option(key,label))); select.value = field;
+    const compare = document.createElement('select'); compare.setAttribute('aria-label','比较符');
+    compare.replaceChildren(...['=','!=','>=','<=','>','<'].map(key => option(key,key))); compare.value = op;
+    const threshold = document.createElement('input'); threshold.type = 'number'; threshold.step = 'any';
+    threshold.required = true; threshold.value = initial; threshold.setAttribute('aria-label','条件阈值');
+    const remove = document.createElement('button'); remove.type = 'button'; remove.textContent = '移除';
+    remove.addEventListener('click', () => row.remove());
+    row.append(select, compare, threshold, remove); byId('conditions').append(row);
+  }
+  const expression = () => ({match: value('match'), conditions: [...byId('conditions').children].map(row => {
+    const [field,op,threshold] = row.children;
+    return {field:field.value, op:op.value, value:threshold.valueAsNumber};
+  })});
+  addCondition();
+  byId('add').addEventListener('click', () => addCondition('v_ratio', '>=', 1.2));
+  byId('conditions-form').addEventListener('submit', e => {
+    e.preventDefault(); run('scan', {...scope(), expression:expression()}, 'list-status', listRenderer('scan-result'));
+  });
+  byId('custom-save').addEventListener('click', async () => {
+    if (!byId('conditions-form').reportValidity()) return;
+    const name = value('custom-name').trim();
+    if (!name) {writeStatus('list-status','请输入自定义名称'); return;}
+    try {await request('/rules/versions', {name, expression:expression()}); location.reload();}
+    catch (error) {writeStatus('list-status',error.message);}
+  });
+  document.querySelectorAll('.rc-version').forEach(form => {
+    const base = form.dataset.rule, status = form.querySelector('.rc-version-status');
+    const save = async (name = null) => {
+      if (!form.reportValidity()) return;
+      try {await request('/rules/versions', {base, name, params:params(form)}); location.reload();}
+      catch (error) {status.textContent = error.message;}
+    };
+    form.addEventListener('submit', e => {e.preventDefault(); save();});
+    form.querySelector('.rc-copy').addEventListener('click', () => {
+      const name = form.querySelector('.rc-copy-name').value.trim();
+      if (name) save(name); else status.textContent = '请输入副本名称';
+    });
+    form.querySelector('.rc-run-rule').addEventListener('click', () => {
+      document.getElementById('rule-selection').scrollIntoView();
+      run('scan', {...scope(),rule_id:base}, 'list-status', listRenderer('scan-result'));
+    });
+  });
+  document.querySelectorAll('.rc-master').forEach(form => form.addEventListener('submit', e => {
+    e.preventDefault(); run('masters', {...scope(), model:form.dataset.model, params:params(form)},
+      'master-status', listRenderer('master-result'));
+  }));
+  function table(target, headings, rows) {
+    const region = document.createElement('div'); region.className = 'rules-scroll';
+    const tableEl = document.createElement('table'), head = tableEl.createTHead().insertRow(), body = tableEl.createTBody();
+    headings.forEach(label => {const cell = document.createElement('th'); cell.textContent = label; head.append(cell);});
+    rows.forEach(values => {const row = body.insertRow(); values.forEach(v => {row.insertCell().textContent = v ?? '—';});});
+    region.append(tableEl); target.replaceChildren(region);
+  }
+  const charts = new Map();
+  function chart(id, settings) {
+    const el = byId(id); el.hidden = false;
+    if (!charts.has(id)) charts.set(id, echarts.init(el));
+    charts.get(id).setOption(settings,true); charts.get(id).resize();
+  }
+  window.addEventListener('resize', () => charts.forEach(c => c.resize()));
+  let currentReport;
+  function renderReport(report) {
+    currentReport = report;
+    table(byId('backtest-result'), ['规则版本','可评估股票日','信号','年化','最大回撤','夏普','胜率','盈亏比','闭合交易','成交笔数','期末持仓','沪深300超额','缺估值日'],
+      report.rules.map(r => {const a = r.account; return [`${r.name} · ${r.rule_id}`,r.eligible,r.signals,
+        r.eligible ? pct(a.annualized) : '数据不足', r.eligible ? pct(a.max_drawdown) : '—',decimal(a.sharpe),pct(a.win_rate),
+        decimal(a.payoff),a.closed_positions,a.fill_count,a.open_positions,r.eligible ? pct(a.excess) : '—',a.unvalued_days];}));
+    const coverage = document.createElement('p'); coverage.className = 'sub small';
+    coverage.textContent = `${report.start} 至 ${report.end} · ${report.codes.length ? report.codes.join('、') : '全市场'}`;
+    byId('backtest-result').prepend(coverage);
+    byId('event-rule').replaceChildren(...report.rules.map((r,i) => option(i,`${r.name} · ${r.rule_id}`)));
+    byId('events').hidden = false; renderEvents();
+  }
+  function renderEvents() {
+    const rule = currentReport.rules[Number(value('event-rule'))];
+    table(byId('event-table'), ['期限','全部信号','闭合样本','未入场','等待入场','等待/受阻退出','胜率','均值','中位数','盈亏比'],
+      rule.event_study.map(r => [`T+${r.horizon}`,r.signals,r.closed,r.states.NOT_ENTERED||0,r.states.WAITING_ENTRY||0,
+        (r.states.WAITING_EXIT||0)+(r.states.OPEN_AT_END||0),pct(r.win_rate),pct(r.mean),pct(r.median),decimal(r.payoff)]));
+    const data = rule.event_study.find(r => r.horizon === Number(value('horizon'))).histogram;
+    chart('event-chart',{tooltip:{trigger:'axis'},grid:{left:50,right:16,bottom:55},
+      xAxis:{type:'category',name:'事件收益',data:data.map(b => b.lower == null ? `<${pct(b.upper)}` : (b.upper == null ? `≥${pct(b.lower)}` : `${pct(b.lower)} 至 ${pct(b.upper)}`)), axisLabel:{hideOverlap:true}},
+      yAxis:{type:'value',minInterval:1,name:'样本数'},series:[{type:'bar',data:data.map(b=>b.count),itemStyle:{color:'#b55432'}}]});
+  }
+  byId('event-rule').addEventListener('change', renderEvents);
+  byId('horizon').addEventListener('change', renderEvents);
+  byId('backtest-form').addEventListener('submit', e => {
+    e.preventDefault(); const rule = value('backtest-rule');
+    run('backtests', {...range(),rule_ids:rule ? [rule] : [], refresh:byId('refresh').checked}, 'backtest-status', data => {
+      if (![...byId('reports').options].some(o=>o.value===data.report_id)) byId('reports').append(option(data.report_id,`${data.start} 至 ${data.end} · ${data.rules.length} 个版本`));
+      byId('reports').value = data.report_id;
+      renderReport(data);
+    });
+  });
+  byId('reports').addEventListener('change', async () => {
+    if (!value('reports')) return;
+    try {renderReport(await request(`/rules/reports/${value('reports')}`));}
+    catch (error) {writeStatus('backtest-status',error.message);}
+  });
+  function axisDefaults(axis) {
+    const raw = defs[value('grid-rule')].params[value(`${axis}-param`)];
+    const integer = byId(`${axis}-param`).selectedOptions[0].dataset.integer === '1';
+    const margin = Math.max(Math.abs(raw)*0.2, integer ? 1 : 0.02);
+    byId(`${axis}-min`).value = integer ? Math.max(1,Math.floor(raw-margin)) : +(raw-margin).toPrecision(5);
+    byId(`${axis}-max`).value = integer ? Math.ceil(raw+margin) : +(raw+margin).toPrecision(5);
+  }
+  function gridRule() {
+    ['x','y'].forEach((axis,i) => {
+      const options = Object.keys(defs[value('grid-rule')].params).map((key,j) => {
+        const select = option(key,labels[key] || `条件 ${j+1} 阈值`);
+        const input = [...document.querySelectorAll('.rc-version')].find(f => f.dataset.rule === value('grid-rule')).elements[key];
+        select.dataset.integer = input.step === '1' ? '1' : '0'; return select;
+      });
+      byId(`${axis}-param`).replaceChildren(...options); byId(`${axis}-param`).selectedIndex = i;
+      axisDefaults(axis);
+    });
+  }
+  byId('grid-rule').addEventListener('change',gridRule);
+  ['x','y'].forEach(axis => byId(`${axis}-param`).addEventListener('change',() => axisDefaults(axis)));
+  gridRule();
+  function heatmap(data) {
+    const points = data.points.map(p => [p.x,p.y,p.eligible && p.account.total_return != null ? p.account.total_return*100 : '-',p.signals,p.account.fill_count]);
+    const values = points.map(p => p[2]).filter(x => typeof x === 'number');
+    const scale = Math.max(0.1,...values.map(Math.abs));
+    chart('grid-chart',{grid:{left:75,right:90,bottom:65},
+      tooltip:{formatter:({data:p}) => `总收益 ${typeof p[2] === 'number' ? p[2].toFixed(2)+'%' : '—'}<br>信号 ${p[3]} · 成交 ${p[4]}`},
+      xAxis:{type:'category',data:data.x,name:labels[data.axes[0].parameter]||data.axes[0].parameter, nameLocation:'middle',nameGap:32},
+      yAxis:{type:'category',data:data.y,name:labels[data.axes[1].parameter]||data.axes[1].parameter},
+      visualMap:{dimension:2,min:-scale,max:scale,calculable:true,right:0,top:'center',inRange:{color:['#417862','#f5eee2','#b55432']}},
+      series:[{type:'heatmap',data:points,encode:{x:0,y:1,value:2},label:{show:points.length<=36,formatter:({data:p}) => typeof p[2] === 'number' ? p[2].toFixed(1)+'%' : '—'}}]});
+  }
+  function walk(data) {
+    table(byId('walk-result'),['训练窗口','检验窗口','选中参数','训练总收益','检验总收益','训练年化','检验年化','检验成交','年化衰减率'],
+      data.windows.map(w => [`${w.train_start} 至 ${w.train_end}`,`${w.test_start} 至 ${w.test_end}`,
+        w.chosen ? w.chosen.join(' × ') : '无成交',pct(w.train?.total_return),pct(w.test?.total_return),
+        pct(w.train?.annualized),pct(w.test?.annualized),w.test?.fill_count,pct(w.decay)]));
+  }
+  byId('grid-form').addEventListener('submit', e => {
+    e.preventDefault(); const kind = e.submitter.value;
+    const axes = ['x','y'].map(axis => ({parameter:value(`${axis}-param`),minimum:number(`${axis}-min`),maximum:number(`${axis}-max`),steps:number(`${axis}-steps`)}));
+    run(kind,{...range(),rule_id:value('grid-rule'),axes,train_days:number('train'),test_days:number('test')},
+      'grid-status',kind==='sensitivity' ? heatmap : walk);
+  });
+  request('/rules/data').then(({latest_day}) => {
+    byId('day').value = latest_day; byId('day').max = latest_day; byId('end').max = latest_day;
+    if (value('end') > latest_day) byId('end').value = latest_day;
+  }).catch(error => writeStatus('list-status',error.message));
+});
+</script>
+{% endif %}
+{% endblock %}

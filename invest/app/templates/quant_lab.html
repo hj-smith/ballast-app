@@ -1,0 +1,68 @@
+{% extends 'base.html' %}
+{% block title %}量化实验室 · 投资工作台{% endblock %}
+{% block headextra %}<script src="/static/vendor/echarts.min.js"></script>
+<style>
+.ql-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,300px),1fr));gap:16px;align-items:start}.ql-form{display:flex;flex-wrap:wrap;gap:10px;align-items:end}.ql-form label{display:grid;gap:4px}.ql-form input,.ql-form select{max-width:100%}.ql-wide{width:100%}.ql-chart{height:370px}.ql-kpi{display:flex;gap:2rem;flex-wrap:wrap;margin:12px 0}.ql-kpi strong{display:block;font-size:1.4rem}.ql-scroll{overflow:auto;max-height:400px}.ql-checks{display:flex;flex-wrap:wrap;gap:8px}.ql-checks label{display:flex;align-items:center}.ql-result{margin-top:18px}
+</style>{% endblock %}
+{% macro dates() %}<label>开始日期<input type="date" name="start" value="{{ values.start }}" required></label><label>结束日期<input type="date" name="end" value="{{ values.end }}" required></label>{% endmacro %}
+{% macro sample() %}{{ dates() }}<label>样本池<select name="pool"><option value="300" {{ 'selected' if values.pool=='300' }}>滚动活跃前 300</option><option value="0" {{ 'selected' if values.pool=='0' }}>全部有效股票</option></select></label><label>调仓周期<select name="horizon">{% for n in ['5','10','20'] %}<option value="{{ n }}" {{ 'selected' if values.horizon==n }}>{{ n }} 个交易日</option>{% endfor %}</select></label>{% endmacro %}
+{% macro num(x, p=4) %}{{ ('%.*f'|format(p,x)) if x is not none else '—' }}{% endmacro %}
+{% macro stat(s) %}<td>{{ num(s.mean) }}</td><td>{{ num(s.ir) }}</td><td>{{ num(s.t,2) }}</td><td>{{ s.n }}</td>{% endmacro %}
+{% block main %}
+<h1>量化实验室</h1>
+<p class="muted">选股信号使用调仓日收盘数据，回测按下一交易日开盘换仓。缺少期初或期末开盘价的样本不计入该期收益。组合收益未计手续费。</p>
+<div class="ql-grid">
+<section class="card"><h2>单因子检验</h2><form method="post" class="ql-form"><input type="hidden" name="action" value="factor">{{ sample() }}
+<label>因子<select name="factor">{% for key,title in factors.items() %}<option value="{{ key }}" {{ 'selected' if values.factor==key }}>{{ title }}</option>{% endfor %}</select></label>
+<label>分层<select name="layers">{% for n in ['5','10'] %}<option {{ 'selected' if values.layers==n }}>{{ n }}</option>{% endfor %}</select></label><button class="btn" type="submit">检验因子</button></form>
+<p class="muted">活跃池以当期过去 20 日平均成交额排名。历史个股估值快照不足以支撑连续调仓检验。</p></section>
+<section class="card"><h2>跨资产配置</h2><form method="post" class="ql-form"><input type="hidden" name="action" value="allocation">{{ dates() }}
+<label class="ql-wide">证券代码（2–6 只）<input name="codes" value="{{ values.codes }}" required></label><label class="ql-wide">权重（依代码顺序，逗号分隔）<input name="weights" value="{{ values.weights }}" required></label>
+<label>再平衡<select name="frequency">{% for k,t in [('M','按月'),('Q','按季'),('Y','按年')] %}<option value="{{ k }}" {{ 'selected' if values.frequency==k }}>{{ t }}</option>{% endfor %}</select></label>
+<label>投资年限<input type="number" name="years" min="1" max="50" value="{{ values.years }}" required></label><label>初始资金（元）<input type="number" name="initial" min="0" step="0.01" value="{{ values.initial }}" required></label><label>月末现金流（元，提取填负数）<input type="number" name="monthly" step="0.01" value="{{ values.monthly }}" required></label><button class="btn" type="submit">回测并模拟</button></form></section>
+<section class="card"><h2>多因子选股</h2><form method="post" class="ql-form"><input type="hidden" name="action" value="model">{{ sample() }}
+<div class="ql-checks ql-wide">{% for key,title in factors.items() %}<label><input type="checkbox" name="factors" value="{{ key }}" {{ 'checked' if key in selected }}>{{ title }}</label>{% endfor %}</div>
+<label>打分方式<select name="method">{% for k,t in [('equal','等权'),('icir','ICIR 加权'),('ridge','岭回归（Ridge）')] %}<option value="{{ k }}" {{ 'selected' if values.method==k }}>{{ t }}</option>{% endfor %}</select></label><label>初始训练截止<input type="date" name="training_end" value="{{ values.training_end }}" required></label><button class="btn" type="submit">运行样本外预测</button></form><p class="muted">每次滚动重训最多使用 24 期已兑现收益数据。样本外曲线从训练截止日之后开始。</p></section>
+</div>
+{% if note %}<p class="card ql-result">{{ note }}</p>{% endif %}
+{% if result %}<section class="card ql-result" id="quant-result">
+{% if action=='factor' %}
+<h2>{{ result.name }} · 分层回测</h2>
+<p>最高层减最低层累计收益 {{ num(result.spread * 100 if result.spread is not none else none,2) }}%</p>
+<table><thead><tr><th>统计量</th><th>均值</th><th>IR</th><th>t 统计量</th><th>有效期数</th></tr></thead><tbody><tr><th>IC</th>{{ stat(result.ic) }}</tr><tr><th>RankIC</th>{{ stat(result.rank) }}</tr></tbody></table>
+<div class="ql-chart" id="quant-chart"></div>
+<details><summary>逐期 IC 与 RankIC</summary><div class="ql-scroll"><table><thead><tr><th>信号日期</th><th>IC</th><th>RankIC</th><th>有效股票</th></tr></thead><tbody>{% for date,ic,rank,count in result.rows %}<tr><td>{{ date }}</td><td>{{ num(ic) }}</td><td>{{ num(rank) }}</td><td>{{ count }}</td></tr>{% endfor %}</tbody></table></div></details>
+{% elif action=='allocation' %}
+<h2>配置回测与现金流模拟</h2>
+<div class="ql-kpi"><div>年化收益<strong>{{ num(result.annual * 100,2) }}%</strong></div><div>最大回撤<strong>{{ num(result.drawdown * 100,2) }}%</strong></div><div>夏普（无风险利率取零）<strong>{{ num(result.sharpe,2) }}</strong></div><div>共同交易日<strong>{{ result.dates|length }}</strong></div></div>
+<div class="ql-chart" id="quant-chart"></div><h3>{{ result.paths }} 条蒙特卡洛路径 · 期末资金分位</h3><div class="ql-chart" id="quant-fan"></div>
+<p class="muted">回测使用各标的共同交易日，在期末收盘再平衡。模拟使用历史日对数收益均值及协方差，每月按 21 个交易日换算，现金流于月末计入。余额耗尽时，提取额以账户余额为限。</p>
+{% else %}
+<h2>样本外选股结果</h2>
+<table><thead><tr><th>组合</th><th>RankIC 均值</th><th>RankIC IR</th><th>t 统计量</th><th>有效期数</th></tr></thead><tbody><tr><th>所选模型</th>{{ stat(result.rank) }}</tr><tr><th>等权基准</th>{{ stat(result.baseline) }}</tr></tbody></table><div class="ql-chart" id="quant-chart"></div>
+<div class="ql-grid"><div><h3>最近一期 Top20{% if result.coefficients %} · {{ result.coefficients[-1][0] }}{% endif %}</h3><div class="ql-scroll"><table><thead><tr><th>证券</th><th>得分</th></tr></thead><tbody>{% for code,name,score in result.top %}<tr><td>{{ code|stock(name) }}</td><td>{{ num(score,6) }}</td></tr>{% endfor %}</tbody></table></div></div>
+<div><h3>滚动因子系数</h3><div class="ql-scroll"><table><thead><tr><th>样本外日期</th>{% for name in result.factors %}<th>{{ name }}</th>{% endfor %}</tr></thead><tbody>{% for row in result.coefficients|reverse %}<tr><td>{{ row[0] }}</td>{% for coef in row[1:] %}<td>{{ num(coef,6) }}</td>{% endfor %}</tr>{% endfor %}</tbody></table></div></div></div>
+{% endif %}</section>
+<script id="quant-data" type="application/json">{{ result|tojson }}</script>
+<script>
+(() => {
+  const data = JSON.parse(document.getElementById('quant-data').textContent);
+  const plot = (id, x, series, unit) => {
+    const chart = echarts.init(document.getElementById(id));
+    chart.setOption({tooltip:{trigger:'axis',valueFormatter:v=>typeof v === 'number' ? v.toLocaleString('zh-CN',{maximumFractionDigits:4}) : v}, legend:{type:'scroll',top:4}, grid:{left:75,right:24,top:54,bottom:62}, xAxis:{type:'category',data:x}, yAxis:{type:'value',name:unit,scale:true}, dataZoom:[{type:'inside'},{type:'slider',bottom:10}], series});
+    new ResizeObserver(() => chart.resize()).observe(chart.getDom());
+  };
+  const line = (name, data) => ({name, data, type:'line', showSymbol:false});
+  plot('quant-chart', data.dates, Object.entries(data.curves || {'历史净值':data.nav}).map(([name, series]) => line(name, series)), '累计净值');
+  if (data.fan) {
+    const [p10,p25,p50,p75,p90] = data.fan;
+    const band = (name, top, bottom, color) => ({...line(name,top.map((x,i)=>x-bottom[i])), stack:'fan', lineStyle:{opacity:0}, areaStyle:{color,opacity:1}, tooltip:{show:false}, silent:true});
+    plot('quant-fan', data.months, [
+      {...line('_',p10),stack:'fan',lineStyle:{opacity:0},tooltip:{show:false},silent:true},
+      band('P10–P25',p25,p10,'#ebd8cc'), band('P25–P75',p75,p25,'#d4ab96'), band('P75–P90',p90,p75,'#ebd8cc'),
+      ...[p10,p25,p50,p75,p90].map((p,i)=>({...line('P'+[10,25,50,75,90][i],p),lineStyle:{width:i===2?2:0.7, color:'#875c48'}}))
+    ],'余额（元）');
+  }
+})();
+</script>{% endif %}
+{% endblock %}

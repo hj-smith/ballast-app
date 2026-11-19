@@ -1,0 +1,167 @@
+{% macro hidden(action) %}
+<input type="hidden" name="action" value="{{ action }}"><input type="hidden" name="panel" value="{{ 'true' if panel else 'false' }}"><input type="hidden" name="account" value="{{ account or '' }}">
+{% endmacro %}
+{% macro number(item) %}
+{% if item and item.value is not none %}{{ item.value|pct if item.unit == '比例' else item.value|auto }}{% if item.unit != '比例' %} {{ item.unit }}{% endif %} <span class="sub">{{ item.date }}</span>{% else %}—{% endif %}
+{% endmacro %}
+{% macro refs(citations, prefix) %}
+{% for ref in citations %}<a href="#ai-{{ prefix }}-{{ ref.block }}" onclick="const p=document.getElementById(this.hash.slice(1)); p.parentElement.open=true;">[{{ ref.block }} / {{ ref.quote }}]</a>{% endfor %}
+{% endmacro %}
+{% macro source(parts, prefix, title) %}
+<details class="ai-source"><summary>{{ title }}</summary>{% for part in parts %}<p id="ai-{{ prefix }}-{{ part.id }}"><strong>{{ part.id }} · 第 {{ part.page }} 页</strong><br>{{ part.text }}</p>{% endfor %}</details>
+{% endmacro %}
+{% macro points(rows) %}
+<ul>{% for row in rows %}<li>{{ row.text }}{% if row.refs %}<span class="sub"> · {{ row.refs|join('、') }}</span>{% endif %}</li>{% endfor %}</ul>
+{% endmacro %}
+{% set endpoint = '/ai/' ~ sec.code ~ '/run' %}
+{% set view_query = '?panel=' ~ ('true' if panel else 'false') ~ '&account=' ~ (account or '')|urlencode %}
+<section class="ai-research"
+ onsubmit="const f=event.target;if(f.method!=='post')return;event.preventDefault();const b=event.submitter;if(b)b.disabled=true;const s=f.querySelector('[role=status]');s.hidden=false;s.textContent='正在处理，请稍候…';fetch(f.action,{method:'POST',body:new FormData(f)}).then(async r=>{if(!r.ok)throw new Error(await r.text());const d=new DOMParser().parseFromString(await r.text(),'text/html');const next=d.querySelector('.ai-research');this.replaceWith(next);const result=next.querySelector('.ai-result');if(result)result.scrollIntoView({block:'nearest'});}).catch(e=>{s.textContent='提交失败：'+e.message;if(b)b.disabled=false;});"
+ onclick="const a=event.target.closest('a[data-ai-view]');if(!a)return;event.preventDefault();fetch(a.href).then(async r=>{if(!r.ok)throw new Error(await r.text());const next=new DOMParser().parseFromString(await r.text(),'text/html').querySelector('.ai-research');this.replaceWith(next);next.querySelector('.ai-result')?.scrollIntoView({block:'nearest'});}).catch(e=>{const s=this.querySelector('.ai-nav-status');s.textContent='读取失败：'+e.message;});">
+<style>
+.ai-research { display:grid; gap:14px; margin:14px 0; }
+.ai-research :is(h2,h3,p,form){ margin:.45rem 0; }
+.ai-research .grid2 { align-items:start; }
+.ai-research textarea { width:100%; min-height:5rem; box-sizing:border-box; }
+.ai-research label { display:inline-block; margin:.25rem .5rem .25rem 0; }
+.ai-research summary { cursor:pointer; }
+.ai-research .ai-result { scroll-margin-top:16px; }
+.ai-research .ai-result table { width:100%; }
+.ai-research .ai-source p, .ai-research .ai-message { white-space:pre-wrap; overflow-wrap:anywhere; }
+.ai-research .ai-source p:target { background:#f6e6c9; outline:2px solid #a66a50; }
+.ai-research .ai-results-table { overflow:auto; max-height:28rem; }
+.ai-research .ai-chat-log { max-height:28rem; overflow:auto; }
+.ai-research .ai-raw { white-space:pre-wrap; overflow-wrap:anywhere; max-height:28rem; overflow:auto; }
+.ai-research .ai-empty { color:#776e62; }
+@media(max-width:800px){ .ai-research .grid2 { grid-template-columns:1fr; } }
+</style>
+<div class="card">
+  <h2>{{ sec.code|stock(sec.name) }} · AI 投研</h2>
+  <a href="/ai/{{ sec.code }}/fact-pack{{ view_query }}" data-ai-view>查看事实包与本地公告</a>
+  {% if panel %} · <a href="/ai?code={{ sec.code }}">打开投研中心</a>{% endif %}
+  <span class="ai-nav-status small" role="status"></span>
+</div>
+{% if ai_error %}<div class="card ai-result" role="alert">{{ ai_error }}</div>{% endif %}
+{% if ai_output %}
+{% set r = ai_output %}
+<div class="card ai-result">
+{% if ai_action == 'facts' or ai_action == 'debate' %}
+  {% if ai_action == 'debate' %}
+  <h2>投委会结论 <span class="verdict">{{ r.verdict }}</span></h2>
+  {{ points(r.reasons) }}
+  <div class="grid2"><div><h3>红方看多</h3>{{ points(r.bull) }}</div><div><h3>蓝方看空</h3>{{ points(r.bear) }}</div></div>
+  <h3>最强反方质疑</h3><p>{{ r.counter }}</p>
+  <div class="grid2"><div><h3>盲点检查</h3><ul>{% for item in r.blind_spots %}<li>{{ item }}</li>{% endfor %}</ul></div><div><h3>改主意条件</h3><ul>{% for item in r.change_mind %}<li>{{ item }}</li>{% endfor %}</ul></div></div>
+  {% if r.stages %}<details><summary>查看各角色原始发言</summary>{% for name, stage in r.stages.items() %}<h3>{{ name }}</h3>{{ points(stage.points) }}{% endfor %}</details>{% endif %}
+  {% endif %}
+  {% set facts = r.facts if ai_action == 'debate' else r %}
+  <h3>事实包 <span class="sub">截至 {{ facts.as_of }}</span></h3>
+  <p>收盘 {{ number(facts.market.close) }} · 前复权近5日 {{ number(facts.market.return_5d) }} · 20日均线 {{ number(facts.market.ma20) }} · 成交额放大 {{ number(facts.market.amount_ratio) }}</p>
+  <p>市盈率 {{ number(facts.valuation.pe) }} · 市净率 {{ number(facts.valuation.pb) }} · 近一年市盈率分位 {{ number(facts.valuation.pe_percentile) }}{% if facts.valuation.pe_percentile %}（{{ facts.valuation.pe_percentile.sample_count }} 个历史观测）{% endif %} · 股息率 {{ number(facts.dividend_yield) }} · 风险警示 {{ facts.risk.light or '缺数据' }}</p>
+  <p class="sub">灯号覆盖 ST 和 *ST。公告覆盖本地已采集日期，共 {{ facts.announcements.covered_days|length }} 天。</p>
+  <div class="ai-results-table"><table><thead><tr><th>财报项目</th><th>数值及报告期</th><th>口径</th></tr></thead><tbody>
+  {% for key, label in facts.financial_labels.items() %}{% set item = facts.financials[key] %}<tr><td>{{ label }}</td><td>{{ number(item) }}</td><td>{{ item.basis if item else '缺数据' }}</td></tr>{% endfor %}
+  </tbody></table></div>
+  {% if facts.announcements['items'] %}
+  <form method="post" action="{{ endpoint }}">{{ hidden('close_read') }}
+    <label>本地公告 <select name="disclosure" required>{% for item in facts.announcements['items'] %}<option value="{{ item.id }}">{{ item.published_at }} · {{ item.title }}</option>{% endfor %}</select></label>
+    <button type="submit">读取公告原文</button><span hidden role="status"></span>
+  </form>
+  {% else %}<p class="ai-empty">本地公告清单暂无该证券记录，可上传文件或粘贴原文。</p>{% endif %}
+  <details><summary>查看完整数值、日期与来源</summary><dl>{% for label, value in [('行情与趋势', facts.market), ('财报证据', facts.financials), ('估值', facts.valuation), ('股息率', facts.dividend_yield), ('风险灯号', facts.risk), ('公告', facts.announcements), ('规则信号', facts.signals), ('外部观点', facts.external_views)] %}<dt>{{ label }}</dt><dd class="ai-raw">{{ value }}</dd>{% endfor %}</dl></details>
+{% elif ai_action == 'close_read' %}
+  <h2>原文精读</h2>
+  {% for item in r.findings %}<p>{{ item.text }} {{ refs(item.citations, 'read') }}</p>{% else %}<p>模型未返回可以定位到原文的结论。</p>{% endfor %}
+  {{ source(r.source, 'read', '查看分段原文') }}
+{% elif ai_action == 'guidance_diff' %}
+  <h2>管理层口径对照</h2>
+  <div class="ai-results-table"><table><thead><tr><th>主题</th><th>上期</th><th>本期</th><th>变化</th></tr></thead><tbody>
+  {% for topic in topics %}{% set row = r.rows[topic] %}<tr><td>{{ topic }}</td><td>{{ row.previous }} {{ refs(row.previous_refs, 'old') }}</td><td>{{ row.current }} {{ refs(row.current_refs, 'new') }}</td><td>{{ row.change }}</td></tr>{% endfor %}
+  </tbody></table></div>
+  {{ source(r.previous, 'old', '查看上期原文') }}{{ source(r.current, 'new', '查看本期原文') }}
+{% elif ai_action == 'anomaly' %}
+  <h2>异动归因 · {{ r.day }}</h2>
+  <p>前复权涨跌 {{ number(r.market.get('return_1d')) }} · 成交额放大 {{ number(r.market.get('amount_ratio')) }}</p>
+  {% if r.industry %}<p>申万一级 {{ r.industry.symbol }} · 上涨 {{ r.industry.rise }} / 下跌 {{ r.industry.fall }} / 平盘 {{ r.industry.flat }} · 涨跌中位数 {{ r.industry.median_return|pct }} · 有效 {{ r.industry.sample_count }}/{{ r.industry.member_count }} 只</p>{% else %}<p>该日无可用行业对照。</p>{% endif %}
+  <h3>已证实公告催化</h3><p>{{ r.conclusion }}</p>
+  <h3>时间关联线索 · 近7天</h3>
+  <ul>{% for item in r.related %}<li>{{ item.published_at }} · {{ item.title }}{% if item.url %} · <a href="{{ item.url }}" target="_blank" rel="noopener">原公告</a>{% endif %}</li>{% endfor %}{% for item in r.signals %}<li>{{ item.trading_date }} · {{ item.rule_id }} · {{ item.hit_reason }}</li>{% endfor %}</ul>
+  <p class="sub">本地公告覆盖 {{ r.announcements.covered_days|length }} 天。</p>
+{% elif ai_action == 'screen_proposal' %}
+  <h2>选股条件提案</h2>
+  {% if r.unsupported %}<p>未转成条件的意图：{{ r.unsupported|join('、') }}</p>{% endif %}
+  <form method="post" action="{{ endpoint }}" onsubmit="this.elements.text.value=JSON.stringify([...this.querySelectorAll('tbody tr')].filter(r=>r.querySelector('input[type=checkbox]').checked).map(r=>({field:r.querySelector('.ai-field').value,op:r.querySelector('.ai-op').value,value:Number(r.querySelector('.ai-value').value)})));">
+    {{ hidden('screen') }}<input type="hidden" name="text">
+    <table><thead><tr><th>采用</th><th>白名单指标</th><th>比较</th><th>数值</th></tr></thead><tbody>
+    {% for cond in r.conditions %}<tr><td><input type="checkbox" checked aria-label="采用条件"></td><td><select class="ai-field" aria-label="指标">{% for field, spec in fields.items() %}<option value="{{ field }}" {% if cond.field == field %}selected{% endif %}>{{ spec[0] }}</option>{% endfor %}</select></td><td><select class="ai-op" aria-label="比较符">{% for op in ['<','<=','>','>=','==','!='] %}<option {% if cond.op == op %}selected{% endif %}>{{ op }}</option>{% endfor %}</select></td><td><input class="ai-value" aria-label="数值" type="number" step="any" required value="{{ cond.value }}"></td></tr>{% endfor %}
+    </tbody></table>
+    {% if r.conditions %}<button type="submit">确认并筛选全市场</button>{% endif %}<span hidden role="status"></span>
+  </form>
+{% elif ai_action == 'screen' %}
+  <h2>命中 {{ r.matches|length }} 只 · 全市场 {{ r.universe }} 只</h2>
+  <p>行情日期 {{ r.quote_day or '无数据' }}。{% for key, count in r.coverage.items() %} {{ fields[key][0] }}覆盖 {{ count }} 只。{% endfor %}</p>
+  <div class="ai-results-table"><table><thead><tr><th>股票</th>{% for key in r.coverage %}<th>{{ fields[key][0] }}</th>{% endfor %}</tr></thead><tbody>
+  {% for item in r.matches %}<tr><td>{{ item.code|stock(item.name) }}</td>{% for key in r.coverage %}<td>{{ item[key]|auto }}</td>{% endfor %}</tr>{% endfor %}
+  </tbody></table></div>
+{% elif ai_action == 'note' %}<p>已保存观点，下一轮辩论会引用。</p>
+{% elif ai_action == 'ask' %}<p>已保存答复，见下方对话。</p>{% endif %}
+</div>
+{% endif %}
+<div class="grid2">
+  <div class="card">
+    <h2>多角色辩论</h2>
+    <form method="post" action="{{ endpoint }}">{{ hidden('debate') }}
+      <label>模式 <select name="mode"><option value="quick">快速 · 1 次</option><option value="full">完整 · 3 位分析角色、红蓝军和投委会</option></select></label>
+      <button type="submit">开始辩论</button><span hidden role="status"></span>
+    </form>
+    {% if reports %}<details><summary>往期辩论 · {{ reports|length }} 份</summary><ul>{% for item in reports %}<li><a href="/ai/{{ sec.code }}/report/{{ item.id }}{{ view_query }}" data-ai-view>{{ item.created_at|bj }} · {{ '完整' if item.mode == 'full' else '快速' }} · {{ item.output.verdict }}</a></li>{% endfor %}</ul></details>{% endif %}
+    <h3>外部多空观点</h3>
+    <form method="post" action="{{ endpoint }}" enctype="multipart/form-data">{{ hidden('note') }}
+      <label>立场 <select name="side"><option>看多</option><option>看空</option></select></label>
+      <label>出处 <input name="url" type="url" placeholder="https://…"></label>
+      <textarea name="text" aria-label="外部观点" placeholder="填写观点，或上传材料"></textarea>
+      <label>导入 <input type="file" name="upload" accept=".txt,.md,.pdf"></label>
+      <button type="submit">保存观点</button><span hidden role="status"></span>
+    </form>
+    {% if notes %}<ul>{% for note in notes %}<li><strong>{{ note.side }}</strong> {{ note.text }}{% if note.url %} · <a href="{{ note.url }}" target="_blank" rel="noopener">出处</a>{% endif %}</li>{% endfor %}</ul>{% endif %}
+  </div>
+  <div class="card">
+    <h2>个股追问</h2>
+    <p class="sub">回答会引用当前事实包、最近辩论和本股前序对话。</p>
+    {% if chat %}<div class="ai-chat-log">{% for turn in chat %}<p class="ai-message"><strong>你：</strong>{{ turn.question }}</p><p class="ai-message"><strong>AI：</strong>{{ turn.answer }}</p>{% endfor %}</div>{% endif %}
+    <form method="post" action="{{ endpoint }}">{{ hidden('ask') }}
+      <textarea name="text" required aria-label="追问" placeholder="例如：哪项因素最可能改变当前评级？"></textarea>
+      <button type="submit">发送追问</button><span hidden role="status"></span>
+    </form>
+    {% if chat %}<form method="post" action="{{ endpoint }}" onsubmit="if(!confirm('清空这只证券的对话？')){event.preventDefault();event.stopPropagation();}">{{ hidden('clear') }}<button type="submit">清空对话并重开</button><span hidden role="status"></span></form>{% endif %}
+  </div>
+</div>
+<div class="grid2">
+  <details class="card"><summary>财报或公告精读</summary>
+    <form method="post" action="{{ endpoint }}" enctype="multipart/form-data">{{ hidden('close_read') }}
+      <textarea name="text" aria-label="精读原文" placeholder="粘贴公告或财报原文"></textarea>
+      <label>或上传 <input type="file" name="upload" accept=".txt,.md,.pdf"></label>
+      <button type="submit">精读并定位引文</button><span hidden role="status"></span>
+    </form>
+  </details>
+  <details class="card"><summary>管理层口径对照</summary>
+    <form method="post" action="{{ endpoint }}" enctype="multipart/form-data">{{ hidden('guidance_diff') }}
+      <textarea name="previous" aria-label="上期原文" placeholder="上期原文"></textarea><label>或上传上期 <input type="file" name="previous_file" accept=".txt,.md,.pdf"></label>
+      <textarea name="text" aria-label="本期原文" placeholder="本期原文"></textarea><label>或上传本期 <input type="file" name="upload" accept=".txt,.md,.pdf"></label>
+      <button type="submit">对照两期</button><span hidden role="status"></span>
+    </form>
+  </details>
+  <details class="card"><summary>异动归因</summary>
+    <form method="post" action="{{ endpoint }}">{{ hidden('anomaly') }}
+      <label>日期（留空用最新日线） <input name="day" type="date"></label>
+      <button type="submit">查询异动证据</button><span hidden role="status"></span>
+    </form>
+  </details>
+  <details class="card"><summary>自然语言选股</summary>
+    <form method="post" action="{{ endpoint }}">{{ hidden('screen_proposal') }}
+      <textarea name="text" aria-label="选股问句" required placeholder="近5日放量突破20日均线，PE小于20，股息率大于3%的非ST股票"></textarea>
+      <button type="submit">生成条件提案</button><span hidden role="status"></span>
+    </form>
+  </details>
+</div>
+</section>

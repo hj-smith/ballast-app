@@ -5,7 +5,7 @@
 <div class="head">
   <div>
     <h1>数据状态</h1>
-    <div class="sub">每天北京 16:00 自动采集；今晚 18:00 起全市场财报与分红送转回补（台式机 19:30 停机，22:00 续跑）</div>
+    <div class="sub">每天北京时间 16:00 自动采集，历史数据回补进度见下方作业日志。</div>
   </div>
 </div>
 <div class="kpis">
@@ -15,7 +15,7 @@
   <div class="kpi"><div class="k">分红送转</div><div class="v">{{ s.actions_count }} 只</div><div class="n">含 ETF 分红</div></div>
 </div>
 
-<h2>今日采集 <span class="hint">{{ s.job_file }} · {{ s.job.status if s.job else '没有日志' }}</span></h2>
+<h2>今日采集 <span class="hint">{{ s.job_file }} · {{ JOB_STATUS_LABELS.get(s.job.status, s.job.status) if s.job else '没有日志' }}</span></h2>
 {% if s.job %}
 <div class="tablewrap">
 <table>
@@ -44,7 +44,7 @@
   {% for st in s.research.steps %}
   <tr>
     <td class="l">{{ st.名称 }}</td>
-    <td class="l {{ 'up' if st.status == '失败' }}">{{ st.status }}</td>
+    <td class="l {{ 'up' if st.status in ('失败', 'failed') }}">{{ JOB_STATUS_LABELS.get(st.status, st.status) }}</td>
     <td class="num">{{ '%.0f'|format(st.seconds or 0) }} 秒</td>
     <td class="l wrap"><span class="s">{% if st.error %}{{ st.error|string|truncate(200) }}{% else %}{{ st.detail|string|truncate(220) }}{% endif %}</span></td>
   </tr>

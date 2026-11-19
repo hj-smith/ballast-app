@@ -1,0 +1,191 @@
+{% if not fragment %}{% extends "base.html" %}{% endif %}
+{% macro num(value, digits=2) -%}
+  {{ '—' if value is none else ('{:,.%df}'|format(digits)).format(value) }}
+{%- endmacro %}
+{% macro pct(value, digits=2) -%}
+  {{ '—' if value is none else ('{:.%df}%%'|format(digits)).format(value * 100) }}
+{%- endmacro %}
+{% macro metric(label, value, note='') -%}
+  <div class="kpi"><div class="k">{{ label }}</div><div class="v">{{ value }}</div>{% if note %}<div class="n">{{ note }}</div>{% endif %}</div>
+{%- endmacro %}
+{% block title %}组合分析 · 投资工作台{% endblock %}
+{% block headextra %}{% if not fragment %}
+<script src="/static/vendor/echarts.min.js" defer></script>
+<style>
+.port-head,.port-form,.port-links {display:flex;flex-wrap:wrap;align-items:end;gap:.8rem 1.2rem}
+.port-head {justify-content:space-between;margin-bottom:1rem}
+.port-head h1 {margin:0 0 .3rem}.port-links {margin:1rem 0}.port-form {margin:.9rem 0}
+.port-section {margin:1.8rem 0;scroll-margin-top:1rem}.port-section h2 {margin-bottom:.45rem}
+.port-section details {margin:.9rem 0}.port-section details .tablewrap {margin-top:.5rem}
+.port-plot {height:320px;margin:.8rem 0}.port-heat {height:400px}
+.port-note {color:var(--ink-2);font-size:.9rem;margin:.5rem 0 .8rem}
+.port-alert {color:var(--clay);font-weight:600}.port-right {text-align:right}
+.port-input {width:9em} .port-table td,.port-table th {white-space:nowrap}
+.port-section .kpis {margin:.6rem 0}.port-section .tablewrap {margin:.65rem 0}
+</style>
+{% endif %}{% endblock %}
+{% block main %}
+{% if not fragment %}
+<header class="port-head">
+  <div><h1>组合分析</h1><div class="port-note">按 {{ day }} 最近收盘估值</div></div>
+  <form class="port-form" method="get" action="/portfolio">
+    <label>组合范围 <select name="account">{% for value, label in options %}<option value="{{ value }}" {% if value == selected %}selected{% endif %}>{{ label }}</option>{% endfor %}</select></label>
+    <button type="submit">查看</button>
+    <a href="{{ url('/import', account=selected if real else '') }}">导入持仓</a>
+  </form>
+</header>
+{% if not real %}<p class="port-note">暂无真实账户。可查看内置演示{% if simulated %}，也可切换到已有模拟账户{% endif %}。</p>{% endif %}
+<nav class="port-links" aria-label="组合分析目录"><a href="#portfolio-summary">持仓</a><a href="#portfolio-performance">收益率</a><a href="#portfolio-dividend">红利税</a><a href="#portfolio-attribution">归因</a><a href="#portfolio-risk">风险</a><a href="#portfolio-rebalance">再平衡</a><a href="#portfolio-stress">压力测试</a></nav>
+<div id="portfolio-detail" {% if not model %}data-source="{{ url('/portfolio', account=selected, detail=1) }}" aria-live="polite"{% endif %}>
+{% if not model %}
+{% if real %}<div class="kpis">{{ metric('真实账户数', real|length) }}{{ metric('账本现金（元）', num((real|selectattr('0', 'equalto', selected)|list if selected else real)|sum(attribute='2'))) }}</div>{% endif %}
+<p class="port-note">正在加载持仓估值和风险分析…</p><noscript><a href="{{ url('/portfolio', account=selected, detail=1) }}">查看组合分析明细</a></noscript>
+{% endif %}
+{% endif %}
+{% if model %}
+<section class="port-section" id="portfolio-summary">
+  <h2>{{ '内置演示组合' if demo else (selected if selected else '全部账户合并总览') }}</h2>
+  {% if demo %}<p class="port-note">成交与起始资金为演示设置，行情与公司行动读取本地历史数据。</p>{% endif %}
+  <div class="kpis">
+    {{ metric('资产净值（元）', num(model.equity), '现金 + 证券市值 + 应收股息') }}
+    {{ metric('证券市值（元）', num(model.value)) }}
+    {{ metric('现金（元）', num(model.cash)) }}
+    {{ metric('应收股息（元）', num(model.receivable)) }}
+  </div>
+  {% if model.holdings %}
+  <div class="tablewrap"><table class="port-table"><thead><tr><th>证券</th><th>类别</th><th>数量</th><th>收盘日</th><th>收盘价</th><th>市值（元）</th><th>证券市值权重</th></tr></thead><tbody>
+  {% for row in model.holdings %}<tr><td>{{ row.code|stock(row.name) }}</td><td>{{ row.group }}</td><td>{{ num(row.qty, 0) }}</td><td>{{ row.price_date or '—' }}</td><td>{{ num(row.price, 3) }}</td><td>{{ num(row.value) }}</td><td>{{ pct(row.weight) }}</td></tr>{% endfor %}
+  </tbody></table></div>
+  {% if model.value is none %}<p class="port-alert">部分持仓缺最近有效行情，市值和权重无法汇总。</p>{% endif %}
+  {% else %}<p class="port-note">该范围暂无持仓。</p>{% endif %}
+  {% if model.accounts %}<h3>账户对比</h3><div class="tablewrap"><table class="port-table"><thead><tr><th>账户</th><th>持仓数</th><th>现金（元）</th><th>证券市值（元）</th><th>应收股息（元）</th><th>资产净值（元）</th></tr></thead><tbody>
+  {% for a in model.accounts %}<tr><td>{% if demo %}{{ a.identity }}{% else %}<a href="{{ url('/portfolio', account=a.identity) }}">{{ a.identity }}</a>{% endif %}</td><td>{{ a.holdings|length }}</td><td>{{ num(a.cash) }}</td><td>{{ num(a.value) }}</td><td>{{ num(a.receivable) }}</td><td>{{ num(a.equity) }}</td></tr>{% endfor %}
+  </tbody></table></div>
+  {% for a in model.accounts if a.holdings and model.accounts|length > 1 %}<details><summary>{{ a.identity }}持仓</summary><div class="tablewrap"><table><thead><tr><th>证券</th><th>数量</th><th>市值（元）</th></tr></thead><tbody>{% for h in a.holdings %}<tr><td>{{ h.code|stock(h.name) }}</td><td>{{ num(h.qty, 0) }}</td><td>{{ num(h.value) }}</td></tr>{% endfor %}</tbody></table></div></details>{% endfor %}
+  {% endif %}
+</section>
+<section class="port-section" id="portfolio-performance">
+  <h2>真实收益率</h2>
+  {% set perf = model.performance %}
+  <div class="kpis">{{ metric('时间加权 TWR', pct(perf.twr), '累计 · 剔除外部资金择时') }}{{ metric('年化 TWR', pct(perf.twr_annual)) }}{{ metric('资金加权 XIRR', pct(perf.xirr), '年化 · 反映出入金日期和金额') }}{{ metric('XIRR − 年化 TWR', num((perf.xirr - perf.twr_annual) * 100 if perf.xirr is not none and perf.twr_annual is not none else none), '百分点') }}{{ metric('历史最大回撤', pct(perf.max_drawdown), '组合历史份额净值') }}</div>
+  <p class="port-note">日终估值后按同日单位净值申赎，现金校准差额计入外部现金流。沪深 300 使用价格指数，按起点归一化。</p>
+  {% if model.performance.reason %}<p class="port-note">{{ model.performance.reason }}。</p>{% endif %}
+  {% if model.performance.xirr is none %}<p class="port-note">年化 XIRR 需要可复核的期末估值，以及存在收益率解的现金流。</p>{% endif %}
+  {% if model.performance.curve %}<div class="port-plot" data-chart="nav" aria-label="组合与沪深 300 累计净值"></div>
+  <script type="application/json" data-port-nav>{{ model.performance.curve|tojson }}</script>{% endif %}
+</section>
+<section class="port-section" id="portfolio-dividend">
+  <h2>分红、红利税与摊薄成本</h2>
+  <p class="port-note">持有不超过一个月按 20%，超过一个月至一年按 10%，超过一年免税。未卖批次按估值日测算，已卖批次按实际卖出日计算应补税。</p>
+  {% if model.holdings %}<div class="tablewrap"><table class="port-table"><thead><tr><th>当前持仓</th><th>原始成本（元/股）</th><th>税后分红冲减成本（元/股）</th></tr></thead><tbody>
+  {% for h in model.holdings %}<tr><td>{{ h.code|stock(h.name) }}</td><td>{{ num(h.original_basis, 4) }}</td><td>{{ num(h.net_basis, 4) }}</td></tr>{% endfor %}</tbody></table></div>{% endif %}
+  {% if model.dividend_unknown %}<p class="port-note">以下证券缺批次日期或可核算的公司行动数据：{{ model.dividend_unknown|join('、') }}。</p>{% endif %}
+  {% if model.unbooked %}<p class="port-note">以下证券的分红权益与账本未对齐：{{ model.unbooked|join('、') }}。</p>{% endif %}
+  {% if model.dividend_rows %}<details open><summary>逐批分红明细（{{ model.dividend_rows|length }} 条）</summary><div class="tablewrap"><table class="port-table"><thead><tr><th>证券 / 账户</th><th>买入日</th><th>除息日</th><th>卖出日</th><th>计税股数</th><th>税前（元）</th><th>税率</th><th>预计或应补税（元）</th><th>税后（元）</th><th>原始成本（元/股）</th><th>冲减本次股息后（元/股）</th></tr></thead><tbody>
+  {% for d in model.dividend_rows %}<tr><td>{{ d.code|stock(d.name) }} · {{ d.account }}</td><td>{{ d.acquired }}</td><td>{{ d.ex }}</td><td>{{ d.sold or '持有中' }}</td><td>{{ num(d.qty, 0) }}</td><td>{{ num(d.gross) }}</td><td>{{ pct(d.rate, 0) }}</td><td>{{ num(d.tax) }}</td><td>{{ num(d.net) }}</td><td>{{ num(d.basis, 4) }}</td><td>{{ num(d.net_basis, 4) }}</td></tr>{% endfor %}
+  </tbody></table></div></details>{% else %}<p class="port-note">该范围暂无可匹配的逐批分红。</p>{% endif %}
+</section>
+<section class="port-section" id="portfolio-attribution">
+  <h2>Brinson 业绩归因</h2>
+  {% set br = model.attribution %}
+  {% if br %}
+  <p class="port-note">{{ br.start }} 至 {{ br.end }}。固定当前持股数，以窗口起始日原价计算权重。沪深 300 行业权重缺失，使用持仓证券等权代理，按板块和资产类别分组。</p>
+  <div class="kpis">{{ metric('持仓组合', pct(br.portfolio)) }}{{ metric('等权代理', pct(br.proxy)) }}{{ metric('沪深 300 价格指数', pct(br.actual)) }}{{ metric('组合相对指数', pct(br.active_index)) }}</div>
+  <div class="tablewrap"><table class="port-table"><thead><tr><th>分类</th><th>组合权重</th><th>代理权重</th><th>组合收益</th><th>代理收益</th><th>配置效应</th><th>选股效应</th><th>交互效应</th><th>小计</th></tr></thead><tbody>
+  {% for r in br.rows %}<tr><td>{{ r.group }}</td><td>{{ pct(r.wp) }}</td><td>{{ pct(r.wb) }}</td><td>{{ pct(r.rp) }}</td><td>{{ pct(r.rb) }}</td>{% for item in r.effects %}<td>{{ pct(item) }}</td>{% endfor %}<td>{{ pct(r.total) }}</td></tr>{% endfor %}
+  </tbody></table></div>
+  <p class="port-note">三项效应合计 {{ pct(br.active) }}，等权代理相对指数差额 {{ pct(br.basis) }}，两者合计为组合相对指数收益。</p>
+  <div class="port-plot" data-chart="brinson" aria-label="配置、选股与交互效应"></div>
+  <script type="application/json" data-port-brinson>{{ br.rows|tojson }}</script>
+  {% else %}<p class="port-note">需要完整估值及至少两个日线共同端点。</p>{% endif %}
+</section>
+<section class="port-section" id="portfolio-risk">
+  <h2>风险暴露与集中度</h2>
+  <div class="kpis">{{ metric('HHI', num(model.hhi, 4)) }}{{ metric('前五大证券占比', pct(model.top5)) }}{{ metric('对沪深 300 Beta', num(model.risk.beta, 3)) }}{{ metric('年化波动率', pct(model.risk.volatility)) }}{{ metric('夏普比率', num(model.risk.sharpe, 3)) }}</div>
+  <p class="port-note">{{ model.risk_start }} 至 {{ day }}。HHI 和前五大采用证券市值权重；波动率、Beta 和夏普采用当前净资产权重。共同日收益 {{ model.risk.count }} 个，指数配对 {{ model.risk.benchmark_count }} 个。夏普使用中债 10 年期收益率 {{ pct(model.rate) }}。</p>
+  {% if model.risk.matrix %}
+  <div class="port-plot port-heat" data-chart="correlation" aria-label="近一年日收益率皮尔逊相关性矩阵"></div>
+  <script type="application/json" data-port-correlation>{{ model.risk.matrix|tojson }}</script>
+  <script type="application/json" data-port-symbols>{{ model.holdings|map(attribute='code')|list|tojson }}</script>
+  {% if model.risk.high %}<p class="port-alert">高相关持仓（r &gt; 0.75）</p><ul>{% for a, b, r in model.risk.high %}<li>{{ a.code|stock(a.name) }} 与 {{ b.code|stock(b.name) }} · {{ num(r, 3) }}</li>{% endfor %}</ul>{% endif %}
+  {% endif %}
+</section>
+<section class="port-section" id="portfolio-rebalance">
+  <h2>目标权重与再平衡</h2>
+  {% if model.holdings %}
+  <p class="port-note">目标按净资产占比填写，合计可低于 100%。使用最新有效收盘价，按 100 股取整，先卖后买。费用采用系统交易规则及默认佣金万分之二点五、每笔最低 5 元。</p>
+  {% if model.accounts|length > 1 %}<p class="port-note">合并范围按现金合计测算。券商账户之间的资金分配可切到单账户核算。</p>{% endif %}
+  <form method="post" action="/portfolio/rebalance#portfolio-rebalance">
+    <input type="hidden" name="account" value="{{ selected }}">
+    <div class="tablewrap"><table class="port-table"><thead><tr><th>证券</th><th>当前净资产权重</th><th>目标权重 %</th><th>当前偏离</th><th>已知可卖数量</th></tr></thead><tbody>
+    {% for h in model.holdings %}{% set target = targets[h.sid] %}<tr><td>{{ h.code|stock(h.name) }}</td><td>{{ pct(h.nav_weight) }}</td><td><input class="port-input" aria-label="{{ h.code }} 目标权重" name="target:{{ h.sid }}" type="number" min="0" max="100" step="any" required value="{{ '' if target is none else '{:.8f}'.format(target*100) }}"></td><td>{{ pct(h.nav_weight - target if h.nav_weight is not none and target is not none else none) }}</td><td>{{ num(h.sellable, 0) }}{% if h.sellable_unknown %}（另有 {{ h.sellable_unknown }} 股待确认）{% endif %}</td></tr>{% endfor %}
+    </tbody></table></div>
+    <div class="port-form"><label>追加 / 提取现金（元） <input class="port-input" type="number" name="cash_change" step=".01" value="{{ cash_change }}"></label><button type="submit">计算调仓</button>{% if not demo %}<button type="submit" name="mode" value="save">保存目标并计算</button>{% endif %}</div>
+  </form>
+  {% if plan %}{% if plan.reason %}<p class="port-alert">{{ plan.reason }}</p>{% else %}
+  {% if saved %}<p>目标权重已保存。</p>{% endif %}
+  <div class="kpis">{{ metric('调仓后现金（元）', num(plan.cash)) }}{{ metric('全部预估费用（元）', num(plan.fees)) }}</div>
+  {% if plan.cash < 0 %}<p class="port-alert">可用现金及卖出款不足以覆盖提取额。</p>{% endif %}
+  <div class="tablewrap"><table class="port-table"><thead><tr><th>证券</th><th>方向</th><th>整手股数</th><th>成交额（元）</th><th>手续费（元）</th><th>调仓后权重</th><th>目标偏离</th></tr></thead><tbody>
+  {% for r in plan.rows %}<tr><td>{{ r.holding.code|stock(r.holding.name) }}</td><td>{{ '买入' if r.shares > 0 else ('卖出' if r.shares < 0 else '不交易') }}{% if r.sell_limited %} · 可卖数量限制{% endif %}</td><td>{{ num(r.shares|abs, 0) }}</td><td>{{ num(r.amount) }}</td><td>{{ num(r.fees) }}</td><td>{{ pct(r.actual) }}</td><td>{{ pct(r.deviation) }}</td></tr>{% endfor %}
+  </tbody></table></div>{% endif %}{% endif %}
+  {% else %}<p class="port-note">有持仓后可设定目标权重。</p>{% endif %}
+</section>
+<section class="port-section" id="portfolio-stress">
+  <h2>压力测试与尾部损失</h2>
+  <form class="port-form" method="post" action="/portfolio/stress#portfolio-stress"><input type="hidden" name="account" value="{{ selected }}"><label>自定义指数跌幅（%，输入负数） <input class="port-input" type="number" name="shock" min="-100" max="0" step="any" value="{{ custom }}" required></label><button type="submit">测算情景</button></form>
+  <div class="tablewrap"><table class="port-table"><thead><tr><th>情景</th><th>沪深 300 变动</th><th>组合损失（元）</th><th>净值回撤</th></tr></thead><tbody>
+  {% for s in stresses %}<tr><td>{{ s.name }}</td><td>{{ pct(s.shock) }}</td><td>{{ num(s.loss) }}</td><td>{{ pct(s.drawdown) }}</td></tr>{% endfor %}
+  </tbody></table></div>
+  <p class="port-note">用每只证券的近一年日收益 Beta 乘指数冲击，单一证券跌幅上限为 100%。组合损失为负表示模型下净值上升。{% if stress_missing %} 以下证券缺有效价格或 Beta：{{ stress_missing|join('、') }}。{% endif %}</p>
+  <div class="tablewrap"><table class="port-table"><thead><tr><th>持有期</th><th>置信度</th><th>历史样本数</th><th>历史 VaR</th><th>历史 CVaR</th><th>参数 VaR</th><th>参数 CVaR</th></tr></thead><tbody>
+  {% for v in model.risk.var %}<tr><td>{{ v.horizon }} 日</td><td>{{ pct(v.confidence, 0) }}</td><td>{{ v.count }}</td>{% for rate in v.rates %}<td>{{ pct(rate) }}{% if rate is not none %}<br><small>{{ num(v.amounts[loop.index0]) }} 元</small>{% endif %}</td>{% endfor %}</tr>{% endfor %}
+  </tbody></table></div>
+  <p class="port-note">历史法按当前风险敞口回放，10 日收益按连续日复利。参数法用正态分布，均值按天数、波动按天数平方根缩放。CVaR 为越过 VaR 后的平均尾部损失。</p>
+</section>
+{% endif %}
+{% if not fragment %}
+</div>
+<script>
+window.addEventListener('DOMContentLoaded', async () => {
+  const detail = document.querySelector('#portfolio-detail');
+  if (detail.dataset.source) {
+    const response = await fetch(detail.dataset.source);
+    if (!response.ok) {
+      detail.innerHTML = '<p class="port-alert">分析加载失败（HTTP ' + response.status + '）。</p>';
+      return;
+    }
+    detail.innerHTML = await response.text();
+    document.getElementById(location.hash.slice(1))?.scrollIntoView();
+  }
+  const read = name => JSON.parse(detail.querySelector(`[data-port-${name}]`).textContent);
+  const palette = ['#a45d45', '#57746b', '#9a7948'];
+  const percent = value => (value * 100).toFixed(2) + '%';
+  for (const element of detail.querySelectorAll('[data-chart]')) {
+    const chart = echarts.init(element);
+    let option;
+    if (element.dataset.chart === 'nav') {
+      const rows = read('nav');
+      option = { color: palette, legend: {}, tooltip: { trigger: 'axis' }, xAxis: { type: 'category', data: rows.map(d => d[0]) },
+        yAxis: { type: 'value', scale: true }, dataZoom: [{type: 'inside'}, {type: 'slider', height: 18}], grid: { bottom: 68 },
+        series: ['组合份额净值', '沪深 300'].map((name, i) => ({name, type: 'line', showSymbol: false, data: rows.map(d => d[i+1])})) };
+    } else if (element.dataset.chart === 'brinson') {
+      const rows = read('brinson');
+      option = { color: palette, legend: {}, tooltip: { trigger: 'axis', valueFormatter: percent },
+        xAxis: {type: 'category', data: rows.map(d => d.group)}, yAxis: {type: 'value', axisLabel: {formatter: percent}},
+        series: ['配置', '选股', '交互'].map((name, i) => ({name, type: 'bar', data: rows.map(d => d.effects[i])})) };
+    } else {
+      const labels = read('symbols'), pairs = read('correlation');
+      option = { tooltip: { formatter: ({value: data}) => `${labels[data[0]]} × ${labels[data[1]]}<br>r = ${data[2].toFixed(3)} · ${data[3]} 日` },
+        grid: {bottom: 76}, xAxis: {type: 'category', data: labels, axisLabel: {rotate: labels.length > 6 ? 35 : 0}}, yAxis: {type: 'category', data: labels},
+        visualMap: { dimension: 2, min: -1, max: 1, orient: 'horizontal', left: 'center', bottom: 0, inRange: {color: ['#57746b', '#f5f0e6', '#a45d45']} },
+        series: [{type: 'heatmap', data: pairs.filter(d => d[2] !== null).map(d => ({value: d, itemStyle: d[0] !== d[1] && d[2] > .75 ? {borderColor:'#61331f', borderWidth:2} : {}})),
+          label: { show: labels.length <= 10, formatter: ({value}) => value[2].toFixed(2) } }] };
+    }
+    chart.setOption(option);
+    new ResizeObserver(() => chart.resize()).observe(element);
+  }
+});
+</script>
+{% endif %}
+{% endblock %}

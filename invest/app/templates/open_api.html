@@ -1,0 +1,106 @@
+{% extends 'base.html' %}
+{% block title %}开放接口与联动 · 投资工作台{% endblock %}
+{% block headextra %}
+<style>
+.open-tools .row { display:flex; flex-wrap:wrap; gap:.75rem; align-items:end; margin:.75rem 0; }
+.open-tools label { display:grid; gap:.3rem; }
+.open-tools textarea { display:block; width:100%; min-height:7rem; box-sizing:border-box; }
+.open-tools pre, .open-tools .table-wrap { overflow:auto; }
+.open-tools nav { display:flex; flex-wrap:wrap; gap:1rem; margin-bottom:1rem; }
+.open-tools .check { display:inline-flex; align-items:center; }
+</style>
+{% endblock %}
+{% block main %}
+<div class="open-tools">
+<h1>开放接口与联动</h1>
+<nav><a href="#watchlist">自选池导入</a><a href="#dictionary">数据口径与 Python</a><a href="#sql">只读 SQL</a><a href="#excel">Excel 刷新</a></nav>
+{% if done %}<p role="status">{{ done }}</p>{% endif %}
+<section class="card" id="watchlist">
+<h2>自选池导入</h2>
+<form class="row" method="post" action="/open-api/import" enctype="multipart/form-data">
+  <input type="hidden" name="account" value="{{ account or '' }}">
+  <label>自选池名称 <input name="pool" value="{{ pool }}" required></label>
+  <label>通达信或自定义文件 <input name="file" type="file" accept=".blk,.ebk,.csv,.txt" required></label>
+  <button>导入自选池</button>
+</form>
+<p>可使用代码列或名称列，列顺序不限。无法匹配的行随原文件保留。</p>
+{% if pools %}
+<form class="row" method="get" action="/open-api#watchlist">
+  <input type="hidden" name="account" value="{{ account or '' }}">
+  <label>已保存的自选池 <select name="pool">{% for name in pools %}<option {% if name == pool %}selected{% endif %}>{{ name }}</option>{% endfor %}</select></label><button>查看</button>
+</form>
+{% endif %}
+{% if pool %}
+<h3>{{ pool }} · 已匹配 {{ matched|length }} 只</h3>
+<ul>{% for row in matched %}<li>{{ row.code|stock(row.name) }}</li>{% endfor %}</ul>
+<h3>待核对 {{ pending|length }} 条</h3>
+{% if pending %}<div class="table-wrap"><table><thead><tr><th>行</th><th>原记录</th><th>原文件归档</th></tr></thead><tbody>
+{% for row in pending %}<tr><td>{{ row.row_number }}</td><td>{{ row.raw_row }}</td><td>{{ row.original_file }}</td></tr>{% endfor %}
+</tbody></table></div>{% endif %}
+{% endif %}
+</section>
+<section class="card" id="dictionary">
+<h2>数据口径与 Python</h2>
+<div class="table-wrap"><table><thead><tr><th>标准表或接口</th><th>主要字段</th><th>含义及单位</th><th>可见时间</th></tr></thead><tbody>
+{% for name, fields, units, timing in dictionary %}<tr><td>{{ name }}</td><td>{{ fields }}</td><td>{{ units }}</td><td>{{ timing }}</td></tr>{% endfor %}
+</tbody></table></div>
+<details><summary>本地 Python 示例</summary><p>在系统源码根目录的项目虚拟环境运行。</p><button type="button" id="copy-sdk">复制代码</button><pre id="sdk-code">{{ sdk }}</pre></details>
+</section>
+<section class="card" id="sql">
+<h2>只读 SQL</h2>
+<p>在业务 SQLite 库中运行 SELECT、WITH 或 PRAGMA table_info，每次最多返回 200 行。日线与财报的 Parquet 数据通过上方 Python 接口读取。</p>
+<form method="post" action="/open-api/sql#sql">
+  <input type="hidden" name="account" value="{{ account or '' }}"><input type="hidden" name="pool" value="{{ pool }}">
+  <label>查询语句 <textarea name="sql" required>{{ sql|default('SELECT * FROM security LIMIT 20') }}</textarea></label>
+  <div class="row"><label class="check"><input type="checkbox" name="privacy" value="true" {% if privacy %}checked{% endif %}> 隐私保护模式</label>
+  <button name="output" value="table">运行查询</button><button name="output" value="json">下载 JSON</button><button name="output" value="csv">下载 CSV</button></div>
+</form>
+{% if sql_error %}<p role="alert">{{ sql_error }}</p>{% endif %}
+{% if sql_result %}<p role="status">返回 {{ sql_result.rows|length }} 行</p>
+<div class="table-wrap"><table><thead><tr>{% for column in sql_result.columns %}<th>{{ column }}</th>{% endfor %}</tr></thead><tbody>
+{% for row in sql_result.rows %}<tr>{% for value in row %}<td>{{ '—' if value is none else value }}</td>{% endfor %}</tr>{% endfor %}
+</tbody></table></div>{% endif %}
+</section>
+<section class="card" id="excel">
+<h2>Excel 估值表刷新</h2>
+<form id="excel-refresh" data-no-busy method="post" action="/open-api/excel" enctype="multipart/form-data">
+  <div class="row"><label>配置名称 <input name="profile" list="excel-profiles" required placeholder="例如：银行估值"></label>
+  <datalist id="excel-profiles">{% for profile in profiles %}<option value="{{ profile.name }}">{% endfor %}</datalist>
+  <label>自有估值表 <input name="file" type="file" accept=".xlsx" required></label></div>
+  <label>映射规则 <textarea name="mappings" placeholder="Sheet1, B2, 600036, close&#10;Sheet1, B3, 600036, pe_ttm&#10;Sheet1, B4, 600036, dividend_yield"></textarea></label>
+  <p>每行依次填写工作表名、单元格、证券代码和指标键，以逗号分隔。选择已有配置时可留空。</p>
+  <ul>{% for key, label in metrics.items() %}<li><code>{{ key }}</code> · {{ label }}</li>{% endfor %}</ul>
+  <button>刷新并下载</button><p id="excel-status" role="status" aria-live="polite"></p>
+</form>
+</section>
+</div>
+<script>
+  document.querySelector('#copy-sdk').addEventListener('click', async (event) => {
+    await navigator.clipboard.writeText(document.querySelector('#sdk-code').textContent);
+    event.target.textContent = '已复制';
+  });
+  const refresh = document.querySelector('#excel-refresh');
+  refresh.addEventListener('submit', async (event) => {
+    event.preventDefault();
+    const status = document.querySelector('#excel-status');
+    status.textContent = '正在刷新…';
+    try {
+      const response = await fetch(refresh.action, {method: 'POST', body: new FormData(refresh)});
+      if (!response.ok) {
+        const message = await response.text();
+        status.textContent = `刷新失败 (${response.status})：${message}`;
+        return;
+      }
+      const download = document.createElement('a');
+      download.href = URL.createObjectURL(await response.blob());
+      download.download = decodeURIComponent(response.headers.get('Content-Disposition').split("''").pop());
+      download.click();
+      setTimeout(() => URL.revokeObjectURL(download.href), 1000);
+      const missing = decodeURIComponent(response.headers.get('X-Excel-Missing') || '');
+      status.textContent = missing ? `已下载；以下数据缺失，保留原值：${missing.split('\n').join('、')}` : '刷新完成，已开始下载。';
+    } catch (error) {
+      status.textContent = String(error);
+    }
+  });
+</script>
+{% endblock %}

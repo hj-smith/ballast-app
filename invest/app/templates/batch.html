@@ -38,7 +38,7 @@
       {% if row.reason %}<span class="s">{{ row.reason }}</span>{% endif %}</td>
     {% for c in row.cells %}
     <td class="{{ 'l' if c.field in ('code', 'name', 'side', 'source_fill_id', 'order_id') else 'num' }}">
-      {% if c.status == 'CONFIRMED' %}{{ c.text }}
+      {% if c.status == 'CONFIRMED' %}{{ c.text|stock if c.field == 'code' and row.normalized_fields.security_id else c.text }}
       {% elif c.text %}<span class="pend" title="{{ c.reason }}">{{ c.text }}</span><span class="s">{{ c.reason }}</span>
       {% else %}<span class="s">{{ '未提供' if c.status == 'MISSING' else c.reason }}</span>{% endif %}
     </td>
@@ -89,7 +89,7 @@
   <tbody>
   {% for d in diff %}
   <tr>
-    <td class="l"><span class="name">{{ d.name or '未识别' }}</span><span class="s">{{ d.code or d.security_id }}</span></td>
+    <td class="l">{% if d.security_id %}{{ d.code|stock(d.name) }}{% else %}未识别{% if d.code %}<span class="s">{{ d.code }}</span>{% endif %}{% endif %}</td>
     <td class="num">{{ d.broker_qty|qty }}</td>
     <td class="num">{{ d.ledger_qty|qty }}</td>
     <td class="num">{% if d.difference %}<span class="pend">{{ d.difference }}</span>{% else %}{{ d.difference if d.difference is not none else '—' }}{% endif %}</td>

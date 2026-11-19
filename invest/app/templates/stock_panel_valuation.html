@@ -1,0 +1,190 @@
+{% macro num(v, digits=2, unit='') -%}{% if v is not none and v is defined %}{{ ('%.*f'|format(digits,v)) ~ unit }}{% else %}—{% endif %}{%- endmacro %}
+{% macro pct(v) -%}{{ num(v*100,2,'%') if v is not none and v is defined else '—' }}{%- endmacro %}
+{% macro chart(options, label) %}<research-chart role="img" aria-label="{{ label }}" data-options='{{ options|tojson }}'></research-chart>{% endmacro %}
+{% macro assets() %}
+<style>
+research-panel{display:block}research-panel .rp-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:12px}research-panel .rp-scroll{overflow:auto}research-panel table{width:100%;white-space:nowrap}research-panel .card{margin-bottom:12px}research-panel form{display:flex;align-items:end;flex-wrap:wrap;gap:10px;margin:12px 0}research-panel label{display:grid;gap:4px}research-panel input,research-panel textarea,research-panel select{max-width:100%;padding:5px}research-panel details{margin:.6em 0}research-panel summary{cursor:pointer}research-panel h3{margin-top:0}research-chart{display:block;width:100%;height:300px}research-panel .rp-missing{color:var(--muted,#817c74)}research-panel .rp-red{color:#b23831}research-panel .rp-yellow{color:#97640b}research-panel .rp-green{color:#287551}research-panel meter{width:100%;accent-color:#a15c43}research-panel .rp-formula{white-space:normal;min-width:180px}
+</style>
+<script>
+(() => {
+  if (customElements.get('research-panel')) return;
+  const cache = new Map();
+  let chartLibrary;
+  class ResearchPanel extends HTMLElement {
+    connectedCallback() {
+      if (cache.has(this.dataset.url)) {
+        const saved = cache.get(this.dataset.url);
+        this.dataset.query = saved.query;
+        this.innerHTML = saved.html;
+      }
+    }
+  }
+  class ResearchChart extends HTMLElement {
+    async connectedCallback() {
+      chartLibrary ||= window.echarts ? Promise.resolve(window.echarts) : new Promise((resolve, reject) => {
+        const script = document.createElement('script');
+        script.src = '/static/vendor/echarts.min.js';
+        script.onload = () => resolve(window.echarts);
+        script.onerror = reject;
+        document.head.append(script);
+      });
+      try {
+        const library = await chartLibrary;
+        if (!this.isConnected || this.plot) return;
+        this.plot = library.init(this);
+        this.plot.setOption({color:['#a15c43','#386f74','#69558b','#a4833b'], ...JSON.parse(this.dataset.options)});
+        this.observer = new ResizeObserver(() => this.plot?.resize());
+        this.observer.observe(this);
+      } catch (error) { this.textContent = `图表加载失败：${error.message}`; }
+    }
+    disconnectedCallback() {
+      this.observer?.disconnect();
+      this.plot?.dispose();
+      this.plot = null;
+    }
+  }
+  customElements.define('research-panel', ResearchPanel);
+  customElements.define('research-chart', ResearchChart);
+  const cachePanel = root => {
+    const copy = root.cloneNode(true);
+    copy.querySelectorAll('research-chart').forEach(chart => {
+      chart.replaceChildren();
+      chart.removeAttribute('_echarts_instance_');
+    });
+    cache.set(root.dataset.url, {html:copy.innerHTML,query:root.dataset.query || root.dataset.url});
+  };
+  const replace = async (form, url) => {
+    const response = await fetch(url);
+    if (!response.ok) throw new Error(await response.text());
+    const root = form.closest('research-panel');
+    const update = new DOMParser().parseFromString(await response.text(),'text/html').querySelector('research-panel');
+    root.dataset.query = new URL(url,location.href).href;
+    cache.set(root.dataset.url, {html:update.innerHTML,query:root.dataset.query});
+    root.innerHTML = update.innerHTML;
+  };
+  const output = (form, model) => {
+    const target = form.parentElement.querySelector('.rp-scenario');
+    const stringify = (n, pct=false) => n == null ? '—' : (Number(n)*(pct?100:1)).toFixed(2)+(pct?'%':' 元/股');
+    target.replaceChildren();
+    const line = (text, host = target) => host.append(Object.assign(document.createElement('p'), {textContent:text}));
+    line(`情景主锚 ${stringify(model.low)} 至 ${stringify(model.high)} · 模型输入现价 ${stringify(model.price)}`);
+    for (const item of [...model.anchors,...model.support]) line(`${item.name} ${stringify(item.value)} ${item.reason || ''}`);
+    if (model.implied) line(`${model.implied.name} ${stringify(model.implied.value,true)} ${model.implied.reason || ''}`);
+    if (!model.grid.length) return;
+    const table = target.appendChild(document.createElement('table'));
+    const header = table.createTHead().insertRow();
+    for (const name of ['永续增长',...model.grid[0].cells.map(x => x.name)]) header.append(Object.assign(document.createElement('th'),{textContent:name}));
+    for (const point of model.grid) {
+      const row = table.insertRow();
+      row.insertCell().textContent = stringify(point.terminal,true);
+      for (const item of point.cells) {
+        const cell = row.insertCell();
+        cell.textContent = stringify(item.value);
+        cell.title = item.reason || '';
+      }
+    }
+  };
+  window.stockResearch = async (form, evt) => {
+    evt?.preventDefault();
+    const root = form.closest('research-panel');
+    const url = new URL(form.action,location.href);
+    const fields = new FormData(form);
+    const status = form.querySelector('output');
+    try {
+      if (form.method === 'get') {
+        url.search = new URLSearchParams(fields);
+        await replace(form,url);
+        return false;
+      }
+      if (evt?.submitter?.value === 'snapshot') url.pathname = url.pathname.replace(/recalculate$/,'snapshot');
+      const data = Object.fromEntries([...fields].filter(([, value]) => value !== ''));
+      if (form.dataset.jsonField) data[form.dataset.jsonField] = JSON.parse(data[form.dataset.jsonField]);
+      const response = await fetch(url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)});
+      const result = await response.json();
+      if (!response.ok) throw new Error(typeof result.detail === 'string' ? result.detail : JSON.stringify(result.detail));
+      if (form.dataset.refresh) {
+        await replace(form,root.dataset.query || root.dataset.url);
+        const saved = root.querySelector('output');
+        if (saved) saved.textContent = '已保存';
+      } else {
+        output(form,result);
+        if (evt?.submitter?.value === 'snapshot') {
+          const row = root.querySelector('.rp-snapshots tbody').insertRow(0);
+          const fmt = (x,m=1) => x == null ? '—' : (Number(x)*m).toFixed(3);
+          for (const text of [result.created_at,fmt(result.market_price),fmt(result.low),fmt(result.high),...['rate','growth','terminal','payout'].map(k => fmt(result.params[k],100))]) row.insertCell().textContent = text;
+          root.querySelector('.rp-no-snapshots')?.remove();
+          cachePanel(root);
+        }
+        status.textContent = result.created_at ? `已冻结 · ${result.created_at}` : '已重算';
+      }
+    } catch (error) {
+      if (status) status.textContent = `操作未完成：${error.message}`;
+    }
+    return false;
+  };
+})();
+</script>
+{% endmacro %}
+{% if run is defined %}
+{% set path='/stock/' ~ sec.code ~ '/panel/valuation' %}
+<research-panel data-url="{{ path }}">
+<section class="card">
+  <h3>历史估值分位 · {{ sec.code|stock(sec.name) }}</h3>
+  <p class="sub">不复权收盘价 ÷ 当日可见的滚动财报每股值。历史股数按已披露股本金额相对最新期的比例回推，以腾讯现存总股数为锚，适用于面值不变的情形。PE 优先用普通股盈利，分配明细不全时用归母利润，股数缺失时用报告 EPS。PB 有其他权益工具明细时予以扣除。股息率为此前 365 天实施的每股现金分红合计 ÷ 收盘价，首笔起满 365 天后才纳入。历史财报使用本地公开日口径，当前表可能含重述。</p>
+  <p>最新收盘 <strong>{{ num(market.price,3,' 元') }}</strong> · {{ market.date or '暂无日线' }}</p>
+  {% if run.asset_class == 'ETF' %}<p class="sub">ETF 展示现金分配收益率。企业 PE、PB、PS、ROE 和公司估值模型不适用。</p>{% endif %}
+  <div class="rp-grid">
+  {% for item in market.metrics %}<div class="kpi"><div>{{ item.name }}</div><strong>{{ num(item.value,2,'%' if loop.last else ' 倍') }}</strong>
+    {% if item.percentile is not none %}<meter min="0" max="100" value="{{ item.percentile }}" aria-label="历史分位"></meter>
+    <div class="sub">分位 {{ num(item.percentile,1,'%') }} · {{ item.start }} 起 {{ item.count }} 日</div>
+    <div class="small">P10 {{ num(item.bounds[0]) }} · P50 {{ num(item.bounds[1]) }} · P90 {{ num(item.bounds[2]) }}</div>
+    {% else %}<div class="sub">暂无可计算覆盖</div>{% endif %}</div>{% endfor %}
+  </div>
+  {% for series in market.series %}{% if market.metrics[loop.index0].count %}<details><summary>{{ series.name }}历史通道（月末采样，分位按日计算）</summary>
+    {{ chart({'tooltip':{'trigger':'axis'}, 'xAxis':{'type':'category','data':market.days},'yAxis':{'type':'value','scale':true},'series':[series]}, series.name ~ '历史估值通道') }}</details>{% endif %}{% endfor %}
+</section>
+<section class="card"><h3>同行可比矩阵</h3><p class="sub">优先选择估值库同资产类型的证券，再按同板块、市值接近排序。市值按 A 股价乘总股数，含 H 股的公司按同价口径比较。自动同行使用各自最新入库快照。</p>
+  <form action="{{ path }}" onsubmit="stockResearch(this,event);return false"><label>添加比较代码<input name="extra" value="{{ extra }}" placeholder="多个代码以空格或逗号分隔"></label><button type="submit">更新比较</button><output></output></form>
+  {% if missing %}<p class="sub">未找到 {{ missing|join('、') }}</p>{% endif %}
+  <div class="rp-scroll"><table><thead><tr><th>证券</th><th>类别</th><th>口径日期</th><th>PE</th><th>PB</th><th>普通股 ROE</th><th>股息率</th><th>等价市值（亿元）</th></tr></thead><tbody>
+  {% for row in comps %}<tr><td>{{ row.sec.code|stock(row.sec.name) }}</td><td>{{ row.category }}</td><td>{{ row.date or '—' }}</td><td>{{ num(row.pe) }}</td><td>{{ num(row.pb) }}</td><td>{{ pct(row.roe) }}</td><td>{{ pct(row['yield']) }}</td><td>{{ num(row.cap/100000000 if row.cap is not none else none) }}</td></tr>{% endfor %}</tbody></table></div>
+</section>
+<section class="card"><h3>{{ category }} · 估值主锚与反向估值</h3>
+  {% if run.asset_class in ('BANK','INSURER') %}<p class="sub">PB–ROE、剩余收益与 DDM。显式期每股盈利按设定增长，派息后滚动普通股账面权益。终期派息率为 1−永续增长率÷终期 ROE。</p>
+  {% elif run.asset_class == 'GENERIC' %}  <p class="sub">FCFF 使用显式增长率÷ROIC 计算再投资，终期按永续增长率÷ROIC。零增长 EPV 作辅证。企业价值经普通股权益桥换算为每股价值，派息率不进入 FCFF。情景区间覆盖当前参数与下方敏感性矩阵的有效结果。</p>
+  {% elif run.asset_class == 'CYCLICAL' %}<p class="sub">使用多年年报正常化 EBIT 率和普通股 ROE 两条零增长 EPV 路径。缺少可比年报或完整输入时不出价。</p>
+  {% else %}<p class="sub">该证券类别暂无可用的企业 DCF 情景。仍可冻结当前研究记录。</p>{% endif %}
+  {% if run.run_id %}<p>已保存估值基准 · {{ run.as_of[:10] }}</p><div class="rp-scroll"><table><thead><tr><th>模型</th><th>价值（元/股）</th><th>隐含值或原因</th></tr></thead><tbody>
+    {% for item in run.results if item.role == '主锚' or item.method in ('IMPLIED_ROE','REVERSE_DCF','EPV') %}<tr><td>{{ item.method }}</td><td>{{ num(item.per_share) }}</td><td>{{ pct(item.result.value) if item.method in ('IMPLIED_ROE','REVERSE_DCF') else '' }} {{ item.result.reason }}</td></tr>{% endfor %}</tbody></table></div>
+  {% elif run.asset_class in ('GENERIC','CYCLICAL','BANK','INSURER') %}<p class="sub">本地财报与收盘行情构建的情景。CoE 使用 β=1，工商估值采用 2% 营收为经营现金、缺个别债务列示时沿用估值模块的桥项口径。</p>{% endif %}
+  <form method="post" action="{{ path }}/recalculate" onsubmit="stockResearch(this,event);return false">
+    {% if run.asset_class in ('BANK','INSURER','GENERIC','CYCLICAL') %}<label>{{ 'CoE' if run.asset_class in ('BANK','INSURER') else 'WACC' }}（%）<input name="rate" type="number" min="0.001" step="any" value="{{ num(model.params.rate * 100,8) if model.params.rate is not none else '' }}"></label>
+    {% if run.asset_class != 'CYCLICAL' %}<label>显式期增长（%）<input name="growth" type="number" min="-99.999" step="any" value="{{ num(model.params.growth * 100,8) if model.params.growth is not none else '' }}"></label>
+    <label>永续增长（%）<input name="terminal" type="number" min="2" max="4" step="any" value="{{ num(model.params.terminal * 100,4) }}"></label>{% endif %}
+    {% if run.asset_class in ('BANK','INSURER') %}<label>显式期派息率（%）<input name="payout" type="number" min="0" max="100" step="any" value="{{ num(model.params.payout * 100,8) if model.params.payout is not none else '' }}"></label>{% endif %}
+    <button type="submit">重算</button>{% endif %}
+    <button type="submit" value="snapshot">冻结当前估值快照</button><output></output>
+  </form>
+  <div class="rp-scenario rp-scroll">
+  {% if model.anchors %}<p>情景主锚 <strong>{{ num(model.low) }} – {{ num(model.high) }} 元/股</strong> · 模型输入现价 {{ num(model.price,3,' 元') }}</p>{% endif %}
+  {% for item in model.anchors + model.support %}<p>{{ item.name }} {{ num(item.value,2,' 元/股') }} {{ item.reason }}</p>{% endfor %}
+  {% if model.implied %}<p>{{ model.implied.name }} {{ pct(model.implied.value) }} {{ model.implied.reason }}</p>{% endif %}
+  {% if model.grid %}<table><thead><tr><th>永续增长</th>{% for cell in model.grid[0].cells %}<th>{{ cell.name }}</th>{% endfor %}</tr></thead><tbody>{% for row in model.grid %}<tr><td>{{ pct(row.terminal) }}</td>{% for cell in row.cells %}<td title="{{ cell.reason }}">{{ num(cell.value,2,' 元/股') }}</td>{% endfor %}</tr>{% endfor %}</tbody></table>{% endif %}
+  </div>
+</section>
+<section class="card"><h3>护城河 · 五维评级</h3>
+  {% if ratings %}<p class="sub">规则分 0–100，缺值维度留空。财报期 {{ rating_period }}。</p>
+  {% set radar=namespace(axes=[],data=[]) %}
+  <div class="rp-grid"><div>{% for label,score,data,formula in ratings %}
+    {% set radar.axes=radar.axes+[{'name':label,'max':100}] %}{% set radar.data=radar.data+[score if score is not none else '-'] %}
+    <p><strong>{{ label }} · {{ score if score is not none else '—' }}</strong><br><span class="small">{{ data }}<br>{{ formula }}</span></p>{% endfor %}</div>
+    {{ chart({'tooltip':{},'radar':{'indicator':radar.axes,'radius':'61%'},'series':[{'type':'radar','data':[{'name':'五维规则得分','value':radar.data}]}]},'五维评级雷达图') }}
+  </div>{% else %}<p class="sub">暂无适用的公司财报，无法生成企业五维评级。</p>{% endif %}
+</section>
+<section class="card"><h3>历史快照</h3>{% if not snapshots %}<p class="sub rp-no-snapshots">还没有冻结记录。</p>{% endif %}
+<div class="rp-scroll"><table class="rp-snapshots"><thead><tr><th>北京时间</th><th>现价</th><th>模型低值</th><th>模型高值</th><th>折现率 %</th><th>显式增长 %</th><th>永续增长 %</th><th>派息率 %</th></tr></thead><tbody>
+{% for item in snapshots %}<tr><td>{{ item.created_at }}</td><td>{{ num(item.price,3) }}</td><td>{{ num(item.value_low,3) }}</td><td>{{ num(item.value_high,3) }}</td>{% for key in ('rate','growth','terminal','payout') %}<td>{{ pct(item.params[key]) }}</td>{% endfor %}</tr>{% endfor %}
+</tbody></table></div></section>
+</research-panel>
+{{ assets() }}
+{% endif %}

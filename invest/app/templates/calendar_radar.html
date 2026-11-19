@@ -1,0 +1,345 @@
+{% extends "base.html" %}
+{% block title %}日历与雷达 · 投资工作台{% endblock %}
+{% block main %}
+{% macro num(value, digits=2, suffix='') %}{% if value is none %}—{% else %}{{ ('%.' ~ digits ~ 'f')|format(value|float) }}{{ suffix }}{% endif %}{% endmacro %}
+{% macro light(code) %}<span class="lt lt-{{ code|lower }}">{{ LIGHTS.get(code, code) }}</span>{% endmacro %}
+<style>
+.cal-grid { border-collapse: collapse; width: 100%; font-size: 12.5px; }
+.cal-grid th { background: var(--head); border: 1px solid var(--line); padding: 4px; font-weight: 600; text-align: center; }
+.cal-grid td { border: 1px solid var(--line); vertical-align: top; padding: 4px 5px; height: 74px; width: 14.28%; text-align: left; }
+.cal-grid td.out { background: #f6f2e8; color: var(--ink-3); }
+.cal-grid .d { font-weight: 600; font-size: 12px; color: var(--ink-2); }
+.cal-grid .ev { display: block; font-size: 11.5px; line-height: 1.35; margin-top: 2px; color: var(--clay-deep); }
+.cal-grid .ev.custom { color: #2f5f86; }
+.cal-grid .ev.earn { color: #6b5a2a; }
+.monthnav { display: flex; gap: 8px; align-items: center; }
+.monthnav b { font-size: 15px; }
+.lt { display: inline-block; font-size: 11.5px; padding: 1px 8px; border-radius: 10px; border: 1px solid var(--line); white-space: nowrap; }
+.lt-red { background: #f6dcd3; border-color: #e0b3a4; color: var(--clay-deep); font-weight: 600; }
+.lt-yellow { background: #f8eed3; border-color: #e3d09a; color: #7a5c14; }
+.lt-green { background: var(--ok-soft); border-color: #c5d2b3; color: var(--ok); }
+.lt-unknown { color: var(--ink-3); }
+.kw { display: inline-flex; align-items: center; gap: 4px; margin: 0 4px 4px 0; }
+.kw form { margin: 0; }
+.kw button { border: 0; background: none; color: var(--ink-3); cursor: pointer; padding: 0 2px; font-size: 13px; }
+.kw button:hover { color: var(--clay-deep); }
+.formrow { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: flex-end; }
+.formrow label.f { min-width: 96px; }
+.formrow input[type=text], .formrow input[type=date], .formrow input[type=number] { width: 132px; }
+.formrow input.wide { width: 260px; }
+td.wrap { white-space: normal; min-width: 180px; max-width: 380px; }
+.mark { font-size: 11.5px; }
+table form { margin: 0; display: inline; }
+.badge { font-size: 11px; padding: 0 6px; border-radius: 8px; background: var(--head); color: var(--ink-2); }
+.badge.mine { background: var(--clay-soft); color: var(--clay-deep); }
+</style>
+
+<div class="head">
+  <div>
+    <h1>事件与风险雷达</h1>
+    <p class="sub">账户 {{ account or '（账本里没有账户）' }}{% if account and account.startswith('SIM:') %}（模拟）{% endif %}
+      · 事件窗口 {{ day }} 至 {{ window_end }} · 公告窗口最近 30 天 · 北京时间</p>
+  </div>
+  <div class="actions">
+    <a class="btn small" href="{{ url('/calendar', account=account, month=prev_month) }}">上一月</a>
+    <span class="badge">{{ month_label }}</span>
+    <a class="btn small" href="{{ url('/calendar', account=account, month=next_month) }}">下一月</a>
+    <a class="btn small" href="{{ url('/calendar', account=account) }}">回到本月</a>
+  </div>
+</div>
+{% if error %}<p class="note err">{{ error }}</p>{% endif %}
+{% if done %}<p class="note ok">{{ done }}</p>{% endif %}
+
+<div class="kpis">
+  <div class="kpi"><div class="k">未来 30 天事件</div><div class="v">{{ timeline|length }}</div>
+    <div class="n">除权除息 · 财报披露 · 自定义提醒</div></div>
+  <div class="kpi"><div class="k">当前持仓</div><div class="v">{{ snapshot.holdings|length }} 只</div>
+    <div class="n">市值 {{ snapshot.market_value|money }}{% if snapshot.unpriced %}；{{ snapshot.unpriced|length }} 只缺价{% endif %}</div></div>
+  <div class="kpi"><div class="k">负面公告命中</div><div class="v">{{ notice_total }}</div>
+    <div class="n">{{ disclosure_days|length }} 天有公告落盘</div></div>
+  <div class="kpi{% if red_count %} lead{% endif %}"><div class="k">红灯项</div><div class="v">{{ red_count }}</div>
+    <div class="n">证伪条件已触发 + 红线越线</div></div>
+</div>
+
+<h2>投资事件日历 <span class="hint">04-06 · 持仓与关注池的除权除息、财报披露日、自定义提醒</span></h2>
+<div class="grid2">
+  <div class="panel">
+    <table class="cal-grid">
+      <thead><tr>{% for name in ['一', '二', '三', '四', '五', '六', '日'] %}<th>{{ name }}</th>{% endfor %}</tr></thead>
+      <tbody>
+      {% for week in grid %}<tr>
+        {% for cell in week %}
+        <td class="{{ 'out' if not cell.in_month }}">
+          <span class="d">{{ cell.day.day }}</span>
+          {% for e in cell.events %}
+          <span class="ev {{ 'custom' if e.event_id else 'earn' if e.kind == '财报披露' else '' }}">
+            {{ e.name or '账户' }} · {{ e.kind }}{% if e.text %}（{{ e.text }}）{% endif %}</span>
+          {% endfor %}
+        </td>
+        {% endfor %}
+      </tr>{% endfor %}
+      </tbody>
+    </table>
+  </div>
+  <div class="panel">
+    <h3>未来 30 天时间线</h3>
+    {% if timeline %}
+    <div class="tablewrap" style="max-height:420px;overflow:auto">
+      <table>
+        <thead><tr><th class="l">日期</th><th class="l">证券</th><th class="l">事件</th><th class="l">说明</th></tr></thead>
+        <tbody>
+        {% for e in timeline %}
+        <tr><td class="l">{{ e.day }}</td>
+            <td class="l">{% if e.security_id %}{{ e.code|stock(e.name) }}{% else %}账户{% endif %}</td>
+            <td class="l">{{ e.kind }}</td>
+            <td class="l wrap">{{ e.text }}{% if e.note %}<span class="s">{{ e.note }}</span>{% endif %}</td></tr>
+        {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% else %}<p class="muted">未来 30 天没有已入库的除权除息或财报披露日；解禁、股东大会、业绩会本地没有数据源，请用下面的自定义提醒手工登记。</p>{% endif %}
+    {% if latest_reports %}
+    <h3 style="margin-top:14px">持仓最新财报披露日</h3>
+    <div class="tablewrap">
+      <table><thead><tr><th class="l">证券</th><th class="l">披露日</th><th class="l">报告</th><th class="l">公告类别</th></tr></thead>
+      <tbody>{% for sid, item in latest_reports.items() %}
+        <tr><td class="l">{{ names.get(sid, {}).get('code', sid)|stock(names.get(sid, {}).get('name')) }}</td>
+          <td class="l">{{ item.day }}</td><td class="l">{{ item.report_type }}</td>
+          <td class="l">{{ item.notice_kind }}</td></tr>
+      {% endfor %}</tbody></table>
+    </div>
+    {% elif held %}
+    <p class="muted">已落盘的公告日里没有这几只持仓的定期报告公告（本地公告库按天抓取，覆盖不全），不能据此判断"还没披露财报"。</p>
+    {% endif %}
+  </div>
+</div>
+
+<div class="grid2" style="margin-top:14px">
+  <div class="panel">
+    <h3>新增自定义提醒</h3>
+    <form class="formrow" method="post" action="/calendar/event">
+      <input type="hidden" name="account" value="{{ account or '' }}">
+      <label class="f">证券代码（可空 = 账户级）<input type="text" name="code" placeholder="600036"></label>
+      <label class="f">日期<input type="date" name="event_date" value="{{ day }}" required></label>
+      <label class="f">类型<select name="event_type">{% for t in EVENT_TYPES %}<option>{{ t }}</option>{% endfor %}</select></label>
+      <label class="f">标题<input class="wide" type="text" name="title" placeholder="如：招商银行股东大会" required></label>
+      <label class="f">备注<input class="wide" type="text" name="note"></label>
+      <button class="primary">加入日历</button>
+    </form>
+    {% set custom_rows = timeline|selectattr('event_id')|list %}
+    {% if custom_rows %}
+    <div class="tablewrap" style="margin-top:10px">
+      <table><thead><tr><th class="l">日期</th><th class="l">证券</th><th class="l">类型</th><th class="l">标题</th><th></th></tr></thead>
+      <tbody>{% for e in custom_rows %}
+        <tr><td class="l">{{ e.day }}</td><td class="l">{{ e.name or '账户' }}</td><td class="l">{{ e.kind }}</td>
+          <td class="l wrap">{{ e.text }}</td>
+          <td><form method="post" action="/calendar/event/delete">
+            <input type="hidden" name="account" value="{{ account or '' }}">
+            <input type="hidden" name="event_id" value="{{ e.event_id }}">
+            <button class="small">删除</button></form></td></tr>
+      {% endfor %}</tbody></table>
+    </div>
+    {% endif %}
+  </div>
+  <div class="panel">
+    <h3>关注池（自选）</h3>
+    <form class="formrow" method="post" action="/calendar/watch">
+      <input type="hidden" name="account" value="{{ account or '' }}">
+      <label class="f">代码或名称<input type="text" name="code" placeholder="600519" required></label>
+      <label class="f">备注<input class="wide" type="text" name="note" placeholder="为什么关注"></label>
+      <button class="primary">加入关注池</button>
+    </form>
+    {% if watch %}
+    <div class="tablewrap" style="margin-top:10px">
+      <table><thead><tr><th class="l">证券</th><th class="l">备注</th><th class="l">加入时间</th><th></th></tr></thead>
+      <tbody>{% for w in watch %}
+        <tr><td class="l">{{ names.get(w.security_id, {}).get('code', w.security_id)|stock(names.get(w.security_id, {}).get('name')) }}</td>
+          <td class="l wrap">{{ w.note or '—' }}</td><td class="l">{{ w.created_at }}</td>
+          <td><form method="post" action="/calendar/watch/delete">
+            <input type="hidden" name="account" value="{{ account or '' }}">
+            <input type="hidden" name="security_id" value="{{ w.security_id }}">
+            <button class="small">移出</button></form></td></tr>
+      {% endfor %}</tbody></table>
+    </div>
+    {% else %}<p class="muted">关注池是空的。加入的股票会和持仓一起出现在日历、公告雷达与导出里。</p>{% endif %}
+  </div>
+</div>
+
+<h2>持仓股负面公告与黑天鹅雷达 <span class="hint">10-02 · 最近 30 天公告按负面关键词过滤，持仓与关注池置顶</span></h2>
+<div class="panel">
+  <div>
+    关键词：
+    {% for word in keywords %}
+      <span class="kw chip">{{ word }}{% if word not in default_keywords %}
+        <form method="post" action="/calendar/keyword/delete">
+          <input type="hidden" name="account" value="{{ account or '' }}">
+          <input type="hidden" name="word" value="{{ word }}">
+          <button title="移除自定义关键词">×</button></form>{% endif %}</span>
+    {% endfor %}
+  </div>
+  <form class="formrow" method="post" action="/calendar/keyword" style="margin-top:8px">
+    <input type="hidden" name="account" value="{{ account or '' }}">
+    <label class="f">自定义负面关键词<input type="text" name="word" placeholder="如：商誉减值" required></label>
+    <button>加入关键词</button>
+  </form>
+  {% if notices %}
+  <div class="tablewrap" style="margin-top:12px;max-height:520px;overflow:auto">
+    <table>
+      <thead><tr><th class="l">公告日</th><th class="l">证券</th><th class="l">归属</th><th class="l">命中词</th>
+        <th class="l">公告标题</th><th class="l">来源</th><th class="l">状态</th><th>处理</th></tr></thead>
+      <tbody>
+      {% for n in notices %}
+      <tr>
+        <td class="l">{{ n.day }}</td>
+        <td class="l">{{ n.code|stock(n.name) }}</td>
+        <td class="l"><span class="badge {{ 'mine' if n.group != '其他' }}">{{ n.group }}</span></td>
+        <td class="l">{{ n.keywords|join('、') }}</td>
+        <td class="l wrap">{% if n.url %}<a href="{{ n.url }}" target="_blank" rel="noopener">{{ n.title }}</a>{% else %}{{ n.title }}{% endif %}
+          <span class="s">{{ n.notice_kind }}{% if n.published_at %} · {{ n.published_at }}{% endif %}</span></td>
+        <td class="l">{{ n.source }}</td>
+        <td class="l">{% if n.mark == 'HANDLED' %}<span class="chip APPLIED">已处理</span>{% elif n.mark == 'READ' %}<span class="chip CONFIRMED">已读</span>{% else %}<span class="chip">未读</span>{% endif %}</td>
+        <td class="mark">
+          <form method="post" action="/calendar/radar/mark">
+            <input type="hidden" name="account" value="{{ account or '' }}">
+            <input type="hidden" name="notice_key" value="{{ n.notice_key }}">
+            <input type="hidden" name="state" value="{{ 'READ' if n.mark != 'READ' else 'CLEAR' }}">
+            <button class="small">{{ '已读' if n.mark != 'READ' else '取消已读' }}</button></form>
+          <form method="post" action="/calendar/radar/mark">
+            <input type="hidden" name="account" value="{{ account or '' }}">
+            <input type="hidden" name="notice_key" value="{{ n.notice_key }}">
+            <input type="hidden" name="state" value="{{ 'HANDLED' if n.mark != 'HANDLED' else 'CLEAR' }}">
+            <button class="small">{{ '已处理' if n.mark != 'HANDLED' else '取消处理' }}</button></form>
+        </td>
+      </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% if notice_total > radar_limit %}<p class="muted">命中 {{ notice_total }} 条，按持仓 → 关注池 → 其他排序只列前 {{ radar_limit }} 条。</p>{% endif %}
+  {% else %}
+  <p class="muted" style="margin-top:10px">最近 30 天没有命中负面关键词的公告。已落盘的公告日：{% for d in disclosure_days %}{{ d }}{{ '、' if not loop.last }}{% endfor %}{% if not disclosure_days %}无{% endif %}。</p>
+  {% endif %}
+  <div class="note" style="margin-top:12px">
+    <div>数据覆盖：<code>数据/std/disclosures</code> 只收定期报告与更正/补充公告，没有减持、监管函、立案等全量公告正文。
+      最近 30 天有落盘数据的共 {{ disclosure_days|length }} 天（{% for d in disclosure_days %}{{ d }}{{ '、' if not loop.last }}{% endfor %}{% if not disclosure_days %}无{% endif %}），
+      这 {{ disclosure_days|length }} 天合计 {{ disclosure_total }} 条公告、涉及 {{ disclosure_securities }} 只证券，不是全市场全量。</div>
+    <div>命中主要来自标题里的 ST 名称与"问询"类字样；空结果只能说明这些已落盘的公告里没命中关键词，不能当成"没有负面"。</div>
+    <div>要覆盖全量公告（减持、立案、冻结、违约）需要扩采集并新增公告正文解析，属另一张卡；本页不伪造公告。</div>
+  </div>
+</div>
+
+<h2>买入论点证伪条件核查 <span class="hint">10-03 · 到期日复核 + 量化阈值实时对照</span></h2>
+<div class="grid2">
+  <div class="panel">
+    <h3>模型给出的改主意条件{% if llm.day %}（{{ llm.day }}）{% endif %}</h3>
+    {% if llm.rows %}
+    <div class="tablewrap" style="max-height:300px;overflow:auto">
+      <table><thead><tr><th class="l">证券</th><th class="l">结论</th><th class="l">改主意条件</th><th class="l">建议阈值</th></tr></thead>
+      <tbody>{% for row in llm.rows %}
+        <tr><td class="l">{% if row.security_id == '组合' %}组合{% else %}{{ row.security_id|stock }}{% endif %}</td>
+          <td class="l wrap">{{ row.verdict }}</td>
+          <td class="l wrap">{{ row.change_mind or '—' }}</td>
+          <td class="l wrap">{% for item in row.thresholds %}<div>{{ item }}</div>{% else %}—{% endfor %}</td></tr>
+      {% endfor %}</tbody></table>
+    </div>
+    {% else %}<p class="muted">账户还没有每日研究结论，先在持仓体检页生成一次，模型给出的改主意条件会从这里汇总。</p>{% endif %}
+  </div>
+  <div class="panel">
+    <h3>手工录入的证伪条件</h3>
+    <form class="formrow" method="post" action="/calendar/kill">
+      <input type="hidden" name="account" value="{{ account or '' }}">
+      <label class="f">证券代码<input type="text" name="code" placeholder="600036" required></label>
+      <label class="f">字段<select name="field">{% for key, label in KILL_FIELDS.items() %}<option value="{{ key }}">{{ label }}</option>{% endfor %}</select></label>
+      <label class="f">运算符<select name="op">{% for key, label in KILL_OPS.items() if key != 'due' %}<option value="{{ key }}">{{ label }}</option>{% endfor %}<option value="due">到期复核</option></select></label>
+      <label class="f">阈值<input type="number" name="value" step="0.01" placeholder="-10 或 25"></label>
+      <label class="f">到期日<input type="date" name="due_date"></label>
+      <label class="f">条件说明<input class="wide" type="text" name="text" placeholder="如：股价跌破 10 元就复核买入论点"></label>
+      <button class="primary">加入条件</button>
+    </form>
+    <form method="post" action="/calendar/kill/check" style="margin-top:10px">
+      <input type="hidden" name="account" value="{{ account or '' }}">
+      <button class="primary">一键核查（对照最新收盘与估值快照）</button>
+    </form>
+  </div>
+</div>
+{% if checks %}
+<div class="tablewrap" style="margin-top:14px">
+  <table><thead><tr><th class="l">证券</th><th class="l">条件</th><th class="l">阈值</th><th class="l">当前值</th>
+    <th class="l">对照口径</th><th class="l">状态</th><th class="l">到期日</th><th class="l">上次核查</th><th></th></tr></thead>
+  <tbody>{% for row in checks %}{% set rule = row.rule %}
+    <tr><td class="l">{{ names.get(rule.security_id, {}).get('code', rule.security_id)|stock(names.get(rule.security_id, {}).get('name')) }}</td>
+      <td class="l wrap">{{ rule.text }}</td>
+      <td class="l">{% if rule.op == 'due' %}到期复核{% else %}{{ KILL_OPS.get(rule.op, rule.op) }} {{ num(rule.value, 2) }}{% endif %}</td>
+      <td class="l">{{ num(row.value, 2) }}</td>
+      <td class="l wrap">{{ row.basis or '—' }}</td>
+      <td class="l"><span class="lt lt-{{ 'red' if row.state == 'TRIGGERED' else 'yellow' if row.state == 'DUE' else 'green' if row.state == 'NORMAL' else 'unknown' }}">{{ KILL_STATES.get(row.state, row.state) }}</span>
+        {% if rule.state %}<span class="s">上次：{{ KILL_STATES.get(rule.state, rule.state) }}</span>{% endif %}</td>
+      <td class="l">{{ rule.due_date or '—' }}</td>
+      <td class="l">{{ rule.checked_at or '—' }}</td>
+      <td><form method="post" action="/calendar/kill/delete">
+        <input type="hidden" name="account" value="{{ account or '' }}">
+        <input type="hidden" name="rule_id" value="{{ rule.id }}">
+        <button class="small">删除</button></form></td></tr>
+  {% endfor %}</tbody></table>
+</div>
+{% else %}<p class="muted">还没有手工录入的证伪条件。买入时就写下"什么情况下我认错"，比亏了再找理由有用。</p>{% endif %}
+
+<h2>账户总回撤与单票硬止损红线 <span class="hint">10-04 · 绿黄红灯自动报警</span></h2>
+<div class="grid2">
+  <div class="panel">
+    <h3>账户层</h3>
+    <div class="kpis">
+      <div class="kpi"><div class="k">当前净值</div><div class="v">{{ snapshot.nav|money }}</div>
+        <div class="n">持仓市值 + 现金</div></div>
+      <div class="kpi"><div class="k">净值峰值</div><div class="v">{{ status.peak.peak|money }}</div>
+        <div class="n">{{ status.peak.peak_day or '无净值历史' }}</div></div>
+      <div class="kpi"><div class="k">当前回撤</div><div class="v">{{ num(status.drawdown_pct, 2, '%') }}</div>
+        <div class="n">红线 {{ num(status.config.max_drawdown, 2, '%') }}</div></div>
+      <div class="kpi"><div class="k">回撤状态</div><div class="v">{{ light(status.account_light) }}</div>
+        <div class="n">使用率 {{ num(status.account_usage_100, 1, '%') }}</div></div>
+    </div>
+    {% if not series %}
+    <p class="note" style="margin-top:12px">这个账户在账本里没有日净值历史（净值曲线目前只有规则模拟账户才有），
+      所以回撤只能给持仓市值与现金的当前值，不给"峰值"和"回撤"这两个需要历史的数。
+      真实账户要算回撤，需要先有每日净值落库，属另一张卡。</p>
+    {% endif %}
+  </div>
+  <div class="panel">
+    <h3>红线设置（百分数：-15 表示跌 15% 报警）</h3>
+    <form class="formrow" method="post" action="/calendar/redline">
+      <input type="hidden" name="account" value="{{ account or '' }}">
+      <label class="f">账户最大回撤<input type="number" name="max_drawdown" step="0.1" value="{{ status.config.max_drawdown if status.config.max_drawdown is not none else '' }}" placeholder="-15"></label>
+      <label class="f">单票硬止损<input type="number" name="stop_loss" step="0.1" value="{{ status.config.stop_loss if status.config.stop_loss is not none else '' }}" placeholder="-10"></label>
+      <label class="f">单票仓位上限<input type="number" name="position_cap" step="0.1" value="{{ status.config.position_cap if status.config.position_cap is not none else '' }}" placeholder="25"></label>
+      <button class="primary">保存红线</button>
+    </form>
+    <p class="muted">使用率 = 当前值 ÷ 红线值：到 80% 黄灯，越过红线红灯。未设红线的一律"无法判定"，不拿默认值替你决定风险。</p>
+  </div>
+</div>
+{% if status.rows %}
+<div class="tablewrap" style="margin-top:14px">
+  <table><thead><tr><th class="l">证券</th><th>数量</th><th>成本价</th><th>最新收盘</th><th>市值</th><th>仓位</th>
+    <th>浮动盈亏</th><th>止损线使用</th><th>仓位上限使用</th><th class="l">状态</th></tr></thead>
+  <tbody>{% for row in status.rows %}
+    <tr><td class="l">{{ row.code|stock(row.name) }}{% if row.price_date %}<span class="s">{{ row.price_date }}</span>{% endif %}</td>
+      <td>{{ row.qty|qty }}</td>
+      <td>{{ row.cost_per_share|price }}</td>
+      <td>{{ row.price|price }}</td>
+      <td>{{ row.market_value|money }}</td>
+      <td>{{ num(row.weight_100, 2, '%') }}</td>
+      <td class="{{ row.pnl|signed }}">{{ num(row.pnl_pct_100, 2, '%') }}</td>
+      <td>{{ num(row.stop_usage_100, 1, '%') }}</td>
+      <td>{{ num(row.cap_usage_100, 1, '%') }}</td>
+      <td class="l">{{ light(row.stop_light) }} {{ light(row.cap_light) }}</td></tr>
+  {% endfor %}</tbody></table>
+</div>
+{% endif %}
+
+<h2>口径与缺口</h2>
+<div class="note">
+  <div>持仓数量、成本、最近收盘价与"停更超过 10 个交易日即不可用"的判定，全部复用持仓体检的同一套函数，不另算一套。</div>
+  <div>除权除息来自 <code>数据/std/corporate_actions</code>（多来源按优先级去重），只到已公告的最近一批；解禁批次、股东会、业绩说明会本地没有数据源，只能手工登记。</div>
+  <div>财报披露日是公告日的实际落盘，不是预约披露日；预约日期需要另抓交易所披露计划。</div>
+  <div>证伪条件里的市盈率、ROE、股息率取最近一次估值运行的快照输入（财报期口径），只有股价与持仓浮动盈亏是实时值。</div>
+</div>
+{% endblock %}

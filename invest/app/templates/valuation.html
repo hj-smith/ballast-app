@@ -3,7 +3,7 @@
 {% block main %}
 <div class="head">
   <div>
-    <h1>{{ security.name }} <span class="hint">{{ security.code }}</span></h1>
+    <h1>{{ security.code|stock(security.name) }}</h1>
     <div class="sub">{% if run %}{{ label }} · 估值于 {{ run.created_at|bj }} · 现价 {{ summary.price|price }}（{{ summary.price_date }} 收盘）{% else %}还没有估值{% endif %}</div>
   </div>
   <div class="actions">
@@ -12,10 +12,10 @@
     <a class="btn" href="{{ url('/research', account=account, code=security.code) }}">估值查询</a>
   </div>
 </div>
-{% set running_text = "正在估值，约 15–30 秒" %}{% set done_text = "估值已更新" %}{% include "_job.html" %}
+{% set running_text = '正在估值 · ' ~ eta %}{% set done_text = "估值已更新" %}{% include "_job.html" %}
 
 {% if not run %}
-<div class="panel empty"><p>这只证券还没估过值，点右上角"开始估值"（约 15–30 秒，后台算，页面自动刷新）。</p></div>
+<div class="panel empty"><p>这只证券还没估过值，点右上角"开始估值"（{{ eta }}，页面自动刷新）。</p></div>
 {% else %}
 <div class="kpis">
   <div class="kpi lead">

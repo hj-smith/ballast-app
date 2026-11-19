@@ -21,6 +21,9 @@ router = APIRouter()
 NAV = [dict(group="行情", title="个股详情", path="/stock", section="stock", order=10,
             icon='<path d="M4 2v12M4 5h-1.5v6H4M10 3v10M10 6H8.5v4H10M13.5 4v8"/>')]
 
+COMMON_CODES = {"600036": "招商银行", "600941": "中国移动", "510300": "沪深300ETF"}
+BOARD_LABELS = {"MAIN": "主板", "CHINEXT": "创业板", "STAR": "科创板", "BSE": "北交所", "ETF": "场内基金"}
+
 RULE_LABELS = {
     "main_wave": "主升浪", "support_pullback": "缩量回踩", "trend_breakout": "趋势突破",
     "turtle_breakout": "海龟突破", "bottom_first_limit": "底部首板", "dragon_pullback": "龙回头",
@@ -39,22 +42,28 @@ def api_search(q: str = ""):
 
 @router.get("/stock", response_class=HTMLResponse)
 def stock_index(request: Request, q: str = "", account: str = ""):
-    if q.strip():
+    q = q.strip()
+    if q:
         hit = kit.find_security(q)
         if hit:
             return RedirectResponse(kit.page_url(f"/stock/{hit['code']}", account=account), status_code=303)
-    return kit.page(request, "stock_index.html", account, q=q, recent=_hot_codes())
+    return kit.page(request, "stock_index.html", account, q=q, recent=_hot_codes(),
+                    error=f"未找到与「{q}」匹配的证券，请检查代码或名称" if q else "")
 
 
 def _hot_codes():
-    """没有输入时给几只：最近一次扫描命中的前几只 + 招商银行。"""
+    """常用证券在前，再列最近扫描命中的证券，各代码只出现一次。"""
     conn = sqlite3.connect(BUSINESS_DB)
     day = conn.execute("SELECT MAX(trading_date) FROM scan_candidate").fetchone()[0]
     ids = [r[0] for r in conn.execute(
-        "SELECT DISTINCT security_id FROM scan_candidate WHERE trading_date=? LIMIT 16", (day,))]
+        "SELECT DISTINCT security_id FROM scan_candidate WHERE trading_date=? ORDER BY security_id LIMIT 16", (day,))]
     conn.close()
     table = kit.securities().set_index("security_id")
-    return [{"code": table.at[i, "code"], "name": table.at[i, "name"]} for i in ids if i in table.index]
+    codes = COMMON_CODES.copy()
+    for i in ids:
+        if i in table.index:
+            codes.setdefault(table.at[i, "code"], table.at[i, "name"])
+    return [{"code": code, "name": name} for code, name in codes.items()]
 
 
 @router.get("/stock/{code}", response_class=HTMLResponse)
@@ -67,6 +76,7 @@ def stock_page(request: Request, code: str, account: str = ""):
     head = _header(bars)
     panels = sorted(kit.STOCK_PANELS, key=lambda p: p.get("order", 50))
     return kit.page(request, "stock.html", account, sec=sec, head=head, panels=panels,
+                    board_label=BOARD_LABELS.get(sec["board"], sec["board"]),
                     INSTRUMENT={"STOCK": "股票", "ETF": "ETF"}.get(sec["instrument_type"], sec["instrument_type"]))
 
 
@@ -157,11 +167,12 @@ def api_bars(code: str, period: str = "D", adjust: str = "qfq"):
     def to_time(day_text):
         return key_to_time.get(_period_key(date.fromisoformat(str(day_text)[:10]), period))
 
-    markers = []
+    signals = {}
     for day, rule in _signals(sec["security_id"]):
         t = to_time(day)
         if t:
-            markers.append({"time": t, "kind": "signal", "text": _rule_label(rule)})
+            signals.setdefault(t, {})[_rule_label(rule)] = None
+    markers = [{"time": t, "kind": "signal", "text": "+".join(labels)} for t, labels in signals.items()]
     for row in kit.actions_of(sec["security_id"]).itertuples():
         t = to_time(row.ex_date)
         if t:

@@ -1,0 +1,338 @@
+{% extends 'base.html' %}
+{% block title %}条件单与执行{% endblock %}
+{% block headextra %}
+<script src="/static/vendor/echarts.min.js" defer></script>
+<style>
+.exec-nav{display:flex;flex-wrap:wrap;gap:6px 16px;margin:14px 0}.exec-panel{margin:12px 0;scroll-margin-top:18px}.exec-panel h2{margin-top:0}.exec-form{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:10px 12px;align-items:end}.exec-form label,.exec-check label{display:grid;gap:4px}.exec-form :is(input,select,textarea),.exec-check :is(input,select){min-width:0;width:100%;box-sizing:border-box}.exec-wide,.exec-actions{grid-column:1/-1}.exec-actions{display:flex;gap:8px;flex-wrap:wrap;align-items:center}.exec-check{display:grid;grid-template-columns:repeat(auto-fit,minmax(95px,1fr));gap:6px;align-items:end;margin:6px 0}.exec-results{margin-top:12px;overflow-x:auto}.exec-results table th:first-child,.exec-results table td:first-child{text-align:left}.exec-chart{height:330px;margin-top:12px}.exec-error{color:#a13233}.exec-due{background:#fff0d3}.exec-tags{display:flex;flex-wrap:wrap;gap:8px 16px}.exec-list{padding:0;list-style:none}.exec-list li{padding:6px 8px}.exec-list button{margin-left:8px} .exec-table-wrap{max-height:260px;overflow:auto}
+</style>
+{% endblock %}
+{% macro field(label, name, value='', type='number', required=true, step='any') -%}
+<label>{{ label }}<input name="{{ name }}" value="{{ value }}" type="{{ type }}" {% if type == 'number' %}step="{{ step }}"{% endif %} {% if required %}required{% endif %}></label>
+{%- endmacro %}
+{% macro choice(label, name, options) -%}
+<label>{{ label }}<select name="{{ name }}">{% for value, title in options %}<option value="{{ value }}">{{ title }}</option>{% endfor %}</select></label>
+{%- endmacro %}
+{% macro paper_select(blank='请选择模拟账户') -%}
+<label>模拟账户<select name="account_id" data-paper><option value="">{{ blank }}</option>{% for row in paper %}<option value="{{ row.account_id }}">{{ row.name }}</option>{% endfor %}</select></label>
+{%- endmacro %}
+{% macro span(start='2024-01-02', end='2024-12-31', code='600036') -%}
+{{ field('证券代码', 'code', code, 'text') }}{{ field('起始日', 'start', start, 'date') }}{{ field('结束日', 'end', end, 'date') }}
+{%- endmacro %}
+{% macro actions(label, save=false) -%}
+<div class="exec-actions"><button type="submit">{{ label }}</button>{% if save %}<label style="display:flex"><input name="save" type="checkbox" style="width:auto"> 保存方案</label>{% endif %}</div>
+{%- endmacro %}
+{% block main %}
+<div class="head"><div><h1>条件单与执行</h1><div class="sub">模拟交易沙盘与参考提醒。仅作人工执行参考，绝不自动下单。</div></div></div>
+<nav class="exec-nav" aria-label="页内功能">
+  {% for id, text in [('manual','模拟账户'),('conditions','条件单'),('trail','移动止损'),('grid','网格'),('dca','定投'),('repo','逆回购与打新'),('split','算法拆单'),('alerts','组合预警')] %}<a href="#exec-{{ id }}">{{ text }}</a>{% endfor %}
+</nav>
+<section class="panel exec-panel" id="exec-manual">
+<h2>模拟账户与手工下单</h2>
+<ul id="exec-paper" class="exec-list exec-tags">{% for row in paper %}<li><a href="{{ url('/paper', account=account, book=row.account_id) }}">{{ row.name }}</a> · {{ row.rule_ids|length }} 条规则{% if row.current_day %} · {{ row.current_day }}{% endif %}</li>{% else %}<li class="muted">暂无模拟账户</li>{% endfor %}</ul>
+<form class="exec-form" data-api="accounts">{{ field('新账户名称', 'name', '八规则模拟账户', 'text') }}{{ field('初始资金（元）', 'cash', 1000000) }}{{ field('起始日', 'day', today, 'date') }}{{ actions('按 8 条规则新建账户') }}</form>
+<div id="exec-out-accounts" class="exec-results" aria-live="polite"></div>
+<form class="exec-form" data-api="manual">{{ paper_select() }}{{ field('证券代码','code','600036','text') }}{{ choice('方向','side',[('BUY','买入'),('SELL','卖出')]) }}{{ field('委托价（元）','price') }}{{ field('股数或份额','qty',100,step=100) }}{{ field('交易日（留空用最新）','day','','date',false) }}{{ actions('测算手工委托') }}</form>
+<p class="muted">日线成交区间与账户快照用于单笔试算。保留账户原有账本。样例标的 {{ '600036'|stock('招商银行') }}、{{ '510300'|stock('沪深 300 ETF') }}。</p>
+<div id="exec-out-manual" class="exec-results" aria-live="polite"></div>
+</section>
+<section class="panel exec-panel" id="exec-conditions">
+<h2>预埋条件单</h2>
+<form class="exec-form" data-api="conditions">
+{{ field('证券代码','code','600036','text') }}{{ paper_select('观察池') }}{{ choice('条件','kind',[('above','价格上破'),('below','价格下破'),('high','N 日高点突破'),('range','区间突破')]) }}
+{{ field('触发价（元）','threshold',35,required=false) }}{{ field('区间下限（元）','lower',34,required=false) }}{{ field('区间上限（元）','upper',36,required=false) }}{{ field('高点回看天数','lookback',20,step=1) }}
+{{ choice('方向','side',[('BUY','买入'),('SELL','卖出')]) }}{{ field('委托限价（元）','order_price',36) }}{{ field('股数或份额','qty',100,step=100) }}{{ field('启用日期','start',today,'date') }}{{ actions('登记条件单') }}
+</form>
+<p class="muted">收盘确认突破。回放寻找首个信号，再检验下一交易日开盘价是否满足委托限价。</p>
+<div id="exec-out-conditions" class="exec-results" aria-live="polite"></div>
+<form class="exec-form" data-api="conditions/scan">
+<label>扫描范围<select name="id" id="exec-condition-ids"><option value="">全部条件单</option></select></label>
+{{ choice('运行方式','mode',[('latest','扫描最新日线'),('replay','历史回放')]) }}{{ field('回放起始日（可选）','start','','date',false) }}{{ field('截止日（可选）','end',asof,'date',false) }}{{ actions('运行扫描') }}
+</form>
+<div id="exec-out-conditions/scan" class="exec-results" aria-live="polite"></div>
+</section>
+<section class="panel exec-panel" id="exec-trail">
+<h2>动态回落止盈与移动止损</h2>
+<form class="exec-form" data-api="trail">
+{{ field('证券代码','code','600036','text') }}{{ field('买入日','start','2024-01-02','date') }}{{ field('结束日','end','2024-12-31','date') }}{{ field('买入价（元）','price',27.80) }}{{ field('启动上涨比例','activation',0.15) }}{{ field('高点回落比例','drawdown',0.05) }}{{ field('硬止损比例','hard',0.08) }}{{ field('ATR14 倍数（可选）','atr_multiple','',required=false) }}{{ actions('模拟移动止损') }}
+</form>
+<p class="muted">按收盘更新水位与确认触发，下一可交易日开盘模拟退出。曲线以买入日价格为基准做连续化处理。</p>
+<div id="exec-out-trail" class="exec-results" aria-live="polite"></div><div id="exec-chart-trail" class="exec-chart" hidden></div>
+</section>
+<section class="panel exec-panel" id="exec-grid">
+<h2>震荡网格与底仓保护</h2>
+<form class="exec-form" data-api="grid">
+{{ span('2024-01-02','2024-12-31','510300') }}{{ field('区间下限（元）','lower',3.1) }}{{ field('区间上限（元）','upper',4.2) }}{{ field('格数','count',10,step=1) }}{{ choice('档位','spacing',[('linear','等差'),('ratio','等比')]) }}{{ field('每格股数或份额','qty',100,step=100) }}{{ field('底仓锁定比例','locked_ratio',0.3) }}{{ actions('测算网格',true) }}
+</form>
+<p class="muted">每格开盘前只挂一侧，隔日才重新挂另一侧。用原始报价回放，收益为价差毛收益。锁定底仓按整手向上取整。</p>
+<div id="exec-out-grid" class="exec-results" aria-live="polite"></div><ul id="exec-grids-list" class="exec-list"></ul>
+</section>
+<section class="panel exec-panel" id="exec-dca">
+<h2>智能变额定投</h2>
+<form class="exec-form" data-api="dca">
+{{ span('2024-01-02','2024-12-31','510300') }}{{ field('基础期额（元）','budget',1000) }}{{ choice('周期','period',[('week','每周'),('fortnight','双周'),('month','每月')]) }}{{ choice('估值信号','mode',[('ma','均线偏离'),('pe','PE 历史分位')]) }}{{ field('指标窗口（交易日）','window',60,step=1) }}{{ field('低估系数','low_factor',2) }}{{ field('高估系数','high_factor',0.5) }}{{ field('低估阈值（可选）','low','',required=false) }}{{ field('高估阈值（可选）','high','',required=false) }}{{ actions('对比两种定投',true) }}
+</form>
+<p class="muted">按前一日指标决定金额，在计划交易日开盘投入并用连续化份额估值。默认均线偏离 ±5%，PE 分位 20% 和 80%。缺信号时按基础期额处理。</p>
+<div id="exec-out-dca" class="exec-results" aria-live="polite"></div><div id="exec-chart-dca" class="exec-chart" hidden></div><ul id="exec-dca-list" class="exec-list"></ul>
+</section>
+<section class="panel exec-panel" id="exec-repo">
+<h2>闲置资金逆回购</h2>
+<form class="exec-form" data-api="repo">
+{{ choice('交易所','exchange',[('SSE','上海 GC001 至 GC007'),('SZSE','深圳 R-001 至 R-007')]) }}{{ choice('期限','term',[(1,'1 天'),(2,'2 天'),(3,'3 天'),(4,'4 天'),(7,'7 天')]) }}{{ field('闲置资金（元）','cash',100000) }}{{ field('年化利率（2% 填 0.02）','annual_rate',0.02) }}{{ field('下单日期','day',today,'date') }}{{ actions('计算到期净收益') }}
+</form>
+<div id="exec-out-repo" class="exec-results" aria-live="polite"></div>
+<h2>打新提醒</h2>
+<form class="exec-form" data-api="ipo">
+<input type="text" name="id" hidden>{{ choice('品种','kind',[('新股','新股'),('可转债','可转债')]) }}{{ field('申购代码','code','','text') }}{{ field('名称','name','','text') }}{{ field('申购日','subscribe_day',today,'date') }}{{ field('中签缴款日','pay_day','','date',false) }}{{ field('发行价（元）','price','',required=false) }}{{ field('顶格市值（元）','cap','',required=false) }}
+<div class="exec-actions"><button type="submit">保存提醒</button><button type="reset">清空编辑</button></div>
+</form><div id="exec-out-ipo" class="exec-results" aria-live="polite"></div><ul id="exec-ipo-list" class="exec-list"></ul>
+</section>
+<section class="panel exec-panel" id="exec-split">
+<h2>篮子调仓与算法拆单</h2>
+<form class="exec-form" data-api="split">
+{{ field('执行日期','day',today,'date') }}{{ field('时间片数','slot_count',8,step=1) }}
+<div id="exec-basket" class="exec-wide"></div><template id="exec-basket-row"><div class="exec-check">{{ field('证券代码','code','','text') }}{{ field('目标变动股数','qty','',required=false,step=1) }}{{ field('目标变动金额（元）','amount','',required=false) }}{{ field('参考价（可选）','price','',required=false) }}<button type="button" data-remove>移除</button></div></template>
+<div class="exec-actions"><button type="button" id="exec-add-basket">添加证券</button><button type="submit">生成 TWAP / VWAP</button><button type="button" id="exec-csv">导出 CSV</button></div>
+</form>
+<p class="muted">正数买入，负数卖出。金额换算可使用执行日前最近本地收盘价。仅作人工执行参考，绝不自动下单。</p>
+<div id="exec-out-split" class="exec-results" aria-live="polite"></div>
+</section>
+<section class="panel exec-panel" id="exec-alerts">
+<h2>跨周期组合预警</h2>
+<form class="exec-form" data-api="alerts">
+{{ field('预警名称','name','跨周期趋势预警','text') }}{{ choice('标的池','pool',[('custom','自定义'),('holding','账户持仓'),('watch','账户自选')]) }}{{ field('代码列表（空格或逗号分隔）','codes','600036, 510300','text',false) }}
+<label>持仓或自选账户<select name="account_id" data-paper><option value="">默认自选池</option>{% for row in accounts %}<option value="{{ row.account_id }}" {% if row.account_id == account %}selected{% endif %}>{{ row.account_id }}</option>{% endfor %}{% for row in paper %}<option value="{{ row.account_id }}">{{ row.name }}</option>{% endfor %}</select></label>
+{{ choice('组合方式','logic',[('AND','全部满足（AND）'),('OR','任一满足（OR）')]) }}
+<div id="exec-checks" class="exec-wide"></div><template id="exec-check-row"><div class="exec-check">
+{{ choice('周期','period',[('D','日线'),('W','周线')]) }}{{ choice('比较指标','kind',[('close_ma','收盘与均线'),('volume_ma','成交量与过去均量'),('rsi','RSI'),('close_price','收盘与固定价')]) }}{{ choice('关系','operator',[('>','>'),('>=','≥'),('<','<'),('<=','≤')]) }}{{ field('回看周期数','window',20,step=1) }}{{ field('倍数、RSI 值或价格','value',1) }}<button type="button" data-remove>移除</button></div></template>
+<div class="exec-actions"><button type="button" id="exec-add-check">添加条件</button><button type="submit">保存预警</button></div>
+</form>
+<p class="muted">周线只读已结束的交易周。均量的计算窗口截至上一根日线或周线。</p>
+<div id="exec-out-alerts" class="exec-results" aria-live="polite"></div>
+<form class="exec-form" data-api="alerts/scan"><label>预警方案<select id="exec-alert-ids" name="id" required></select></label>{{ field('扫描日期（可选）','day',asof,'date',false) }}{{ actions('扫描并查看历史') }}</form>
+<div id="exec-out-alerts/scan" class="exec-results" aria-live="polite"></div>
+</section>
+<script>
+(() => {
+const by = id => document.getElementById('exec-' + id);
+const formFor = path => document.querySelector(`form[data-api="${path}"]`);
+const api = '/execution/api/';
+const num = x => x == null ? '—' : Number(x).toLocaleString('zh-CN', {maximumFractionDigits: 4});
+const pct = x => x == null ? '—' : num(100 * x) + '%';
+const element = (tag, text) => {
+  const node = document.createElement(tag);
+  if (text != null) node.textContent = text;
+  return node;
+};
+const stock = row => {
+  const a = element('a', row.name ? `${row.name}（${row.code}）` : row.code);
+  a.className = 'stock-link';
+  a.href = '/stock/' + encodeURIComponent(row.code);
+  return a;
+};
+const direction = side => side === 'BUY' ? '买入' : '卖出';
+const button = (text, click) => {
+  const node = element('button', text); node.type = 'button'; node.addEventListener('click', click); return node;
+};
+function table(headers, rows) {
+  const box = element('div'); box.className = 'exec-table-wrap';
+  const t = element('table'); box.append(t);
+  const head = t.createTHead().insertRow();
+  headers.forEach(text => head.append(element('th', text)));
+  const body = t.createTBody();
+  rows.forEach(row => {
+    const tr = body.insertRow();
+    row.forEach(value => {
+      const td = tr.insertCell();
+      if (value instanceof Node) td.append(value); else td.textContent = value ?? '—';
+    });
+  });
+  return box;
+}
+function fill(form, values) {
+  Object.entries(values).forEach(([key, value]) => {
+    const input = form.querySelector(`[name="${key}"]`);
+    if (input && input.type !== 'checkbox') input.value = value ?? '';
+  });
+}
+function fields(root) {
+  const data = {};
+  root.querySelectorAll('[name]').forEach(input => {
+    if (input.closest('template') || !input.value && input.type !== 'checkbox') return;
+    data[input.name] = input.type === 'checkbox' ? input.checked : input.type === 'number' || input.name === 'term' ? Number(input.value) : input.value;
+  });
+  return data;
+}
+function bodyFor(path, form) {
+  if (path === 'split') {
+    return {day: form.elements.day.value, slot_count: Number(form.elements.slot_count.value),
+            basket: [...by('basket').children].map(fields)};
+  }
+  const data = fields(form);
+  if (path === 'alerts') {
+    const checks = [...by('checks').children];
+    ['period','kind','operator','window','value'].forEach(key => delete data[key]);
+    data.conditions = checks.map(fields);
+    data.codes = (data.codes || '').split(/[\s,，、]+/).filter(Boolean);
+  }
+  return data;
+}
+async function request(path, data) {
+  const response = await fetch(api + path, data === undefined ? {} : {
+    method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(data)
+  });
+  if (response.ok) return response;
+  const content = response.headers.get('content-type') || '';
+  const error = content.includes('application/json') ? (await response.json()).detail : await response.text();
+  throw new Error(Array.isArray(error) ? error.map(x => x.msg).join('；') : error || `HTTP ${response.status}`);
+}
+function message(box, text, error=false) {
+  const p = element('p', text); if (error) p.className = 'exec-error'; box.replaceChildren(p);
+}
+function coverage(c) {
+  return `日线 ${c.bars} 根 · ${c.first_day ?? '—'} 至 ${c.last_day ?? '—'} · ${c.missing_sessions} 个计划交易日无有效日线（含停牌）`;
+}
+function chart(id, data, keys) {
+  const box = by('chart-' + id);
+  box.hidden = !data.length;
+  if (!data.length) return;
+  const plot = echarts.getInstanceByDom(box) || echarts.init(box);
+  plot.resize();
+  plot.setOption({color:['#98624c','#23756a','#b98741','#566882'], tooltip:{trigger:'axis'}, legend:{},
+    grid:{left:80,right:30,top:45,bottom:58}, xAxis:{type:'category',data:data.map(row=>row.day)},
+    yAxis:{type:'value',scale:true}, dataZoom:[{type:'inside'},{height:18}],
+    series:keys.map(([key,name]) => ({name,type:'line',showSymbol:false,data:data.map(row=>row[key])}))}, true);
+}
+window.addEventListener('resize', () => ['trail','dca'].forEach(id => window.echarts?.getInstanceByDom(by('chart-' + id))?.resize()));
+function appendRow(target, row, values) {
+  const node = by(row).content.firstElementChild.cloneNode(true);
+  fill(node, values);
+  node.querySelector('[data-remove]').onclick = () => node.remove();
+  by(target).append(node);
+}
+by('add-basket').onclick = () => appendRow('basket','basket-row',{});
+by('add-check').onclick = () => appendRow('checks','check-row',{});
+appendRow('basket','basket-row',{code:'600036',qty:1800});
+appendRow('basket','basket-row',{code:'510300',amount:-8000});
+[{period:'D',kind:'close_ma',operator:'>',window:20,value:1},
+ {period:'W',kind:'close_ma',operator:'>',window:10,value:1},
+ {period:'D',kind:'rsi',operator:'<',window:14,value:70},
+ {period:'D',kind:'volume_ma',operator:'>',window:5,value:1.5}].forEach(row => appendRow('checks','check-row',row));
+
+async function refresh(kind, active) {
+  const rows = await (await request('records/' + kind)).json();
+  if (kind === 'conditions' || kind === 'alerts') {
+    const select = by(kind === 'conditions' ? 'condition-ids' : 'alert-ids');
+    const selected = active || select.value;
+    const options = rows.map(row => new Option(kind === 'conditions' ? `${row.name} · ${direction(row.side)} · ${row.start}` : row.name, row.id));
+    select.replaceChildren(...(kind === 'conditions' ? [new Option('全部条件单', '')] : []), ...options);
+    if (selected) select.value = selected;
+    return;
+  }
+  const list = by(kind + '-list');
+  list.replaceChildren(...rows.map(row => {
+    const li = element('li');
+    if (kind === 'ipo') {
+      li.classList.toggle('exec-due', !!row.upcoming.length);
+      li.append(element('strong', `${row.name}（${row.code}）`),
+        ` · ${row.kind} · 申购 ${row.subscribe_day} · 缴款 ${row.pay_day ?? '—'} · 发行价 ${num(row.price)} · 顶格市值 ${num(row.cap)}`,
+        row.upcoming.length ? ` · 今日至未来 3 日：${row.upcoming.join('、')}` : '',
+        button('编辑', () => fill(formFor('ipo'), row)), button('移除', async () => {
+          const box = by('out-ipo');
+          try { await request(`ipo/${row.id}/delete`, {}); await refresh('ipo'); message(box,'已移除提醒'); }
+          catch (error) { message(box,error.message,true); }
+        }));
+    } else {
+      const form = formFor(kind === 'grids' ? 'grid' : 'dca');
+      li.append(stock(row), ` · ${row.start} 至 ${row.end}`, button('载入方案', () => fill(form,row)));
+    }
+    return li;
+  }));
+}
+for (const kind of ['conditions','grids','dca','ipo','alerts']) refresh(kind).catch(error => message(by('out-' + (kind === 'grids' ? 'grid' : kind)),error.message,true));
+
+async function render(path, data, body, box) {
+  switch (path) {
+    case 'accounts': {
+      const list = by('paper');
+      if (list.querySelector('.muted')) list.replaceChildren();
+      const item = element('li');
+      const link = element('a',body.name); link.href = '/paper?book=' + encodeURIComponent(data.account_id);
+      item.append(link, ` · ${data.rule_ids.length} 条规则`); list.prepend(item);
+      document.querySelectorAll('[data-paper]').forEach(select => select.add(new Option(body.name,data.account_id)));
+      message(box,'模拟账户已创建。'); break;
+    }
+    case 'manual':
+      message(box, `${data.trading_date ?? ''} ${data.reason}`);
+      if (data.status === 'FILLED') box.append(table(['成交价','股数/份额','费用（元）','试算后现金（元）'],[[num(data.price),num(data.qty),num(data.fees),num(data.cash_after)]]));
+      break;
+    case 'conditions': await refresh('conditions', data.id); message(box,'预埋条件单已登记。'); break;
+    case 'conditions/scan': {
+      if (!data.orders.length) { message(box,'暂无条件单。'); break; }
+      box.replaceChildren(table(['证券','方向','状态','触发日','收盘价','模拟成交日','模拟成交价','判断','日线覆盖'], data.orders.map(row =>
+        [stock(row),direction(row.side),row.status,row.trigger_day,num(row.trigger_close),row.fill_day,num(row.simulated_price),row.fill_status,coverage(row.coverage)])));
+      break;
+    }
+    case 'trail':
+      message(box,coverage(data.coverage));
+      box.append(table(['判断','触发日','退出日','退出开盘价','策略收益率','持有收益率'],[[data.reason,data.trigger_day,data.exit_day,num(data.exit_price),pct(data.exit_return),pct(data.hold_return)]]));
+      chart(path,data.curve,[['close','连续收盘价'],['hard','硬止损线'],['trailing','移动止损线']]); break;
+    case 'grid':
+      message(box,`${coverage(data.coverage)} · ${data.risk}`);
+      box.append(table(['成交次数','配对毛收益','资金峰值','锁定股数','底仓市值变化','上下沿出网日数'],
+        [[data.trade_count,num(data.paired_profit),num(data.peak_capital),data.locked_qty,num(data.base_change),data.below_days == null ? '—' : `${data.above_days} / ${data.below_days}`]]));
+      if (data.fills.length) box.append(table(['交易日','方向','价格','股数','配对毛收益'],data.fills.map(r=>[r.day,direction(r.side),num(r.price),r.qty,num(r.paired_profit)])));
+      if (data.plan_id) await refresh('grids'); break;
+    case 'dca':
+      message(box,`${data.signal_source} · ${coverage(data.coverage)} · ${data.missing_signal_periods} 期缺少信号 · ${data.missing_purchase_days.length} 期缺少执行日线`);
+      box.append(table(['方案','累计投入','期末市值','总收益率','年化 XIRR'],[['智能变额',data.smart],['定期定额',data.fixed]].map(([label,r]) => [label,num(r.contributed),num(r.value),pct(r.return),pct(r.xirr)])));
+      chart(path,data.curve,[['smart_value','智能市值'],['fixed_value','定额市值'],['smart_paid','智能投入'],['fixed_paid','定额投入']]);
+      if (data.plan_id) await refresh('dca'); break;
+    case 'repo':
+      message(box,data.status);
+      if (data.interest_days != null) box.append(table(['本金','资金可用日','计息起日','计息末日（不含）','计息天数','毛收益','费用','净收益'],
+        [[num(data.principal),data.cash_available_day,data.interest_start,data.interest_end_exclusive,data.interest_days,num(data.gross_interest),num(data.fee),num(data.net_interest)]]));
+      break;
+    case 'ipo': formFor(path).reset(); await refresh('ipo'); message(box,'已保存打新提醒。'); break;
+    case 'split':
+      message(box,data.note);
+      if (data.targets.length) box.append(table(['证券','目标整手股数','余数','参考价','换算日线日期','说明'],data.targets.map(r=>[stock(r),num(r.rounded_qty),num(r.remainder),num(r.price),r.price_day,r.note])),
+        table(['证券','算法','时间','方向','股数','权重'],data.rows.map(r=>[stock(r),r.method,r.time,direction(r.side),r.qty,pct(r.weight)])));
+      break;
+    case 'alerts': await refresh('alerts',data.id); message(box,'组合预警已保存。'); break;
+    case 'alerts/scan': {
+      const verdict = value => value == null ? '缺数据' : value ? '触发' : '未触发';
+      const metrics = {close_ma:'收盘/均线',rsi:'RSI',volume_ma:'成交量/均量',close_price:'收盘/固定价'};
+      message(box,`扫描 ${data.results.length} 只证券，触发 ${data.results.filter(row=>row.triggered).length} 只。累计记录 ${data.history.length} 条。`);
+      if (data.results.length) box.append(table(['证券','信号日期','组合结果','说明','逐项比较'],data.results.map(r=>[stock(r),r.day,verdict(r.triggered),r.reason,r.conditions.map(c => `${c.period === 'D' ? '日' : '周'}线 ${metrics[c.kind]} ${num(c.left)} ${c.operator} ${num(c.right)}（${c.day ?? '—'} ${verdict(c.passed)}）`).join('；')])));
+      if (data.history.length) box.append(table(['历史触发证券','交易日'],data.history.map(r => [stock(r),r.day])));
+      break;
+    }
+  }
+}
+for (const form of document.querySelectorAll('form[data-api]')) {
+  form.addEventListener('submit', async event => {
+    event.preventDefault();
+    const path = form.dataset.api;
+    const box = by('out-' + path);
+    const body = bodyFor(path,form);
+    const submit = event.submitter;
+    if (submit) submit.disabled = true;
+    message(box,'正在处理…');
+    try { await render(path,await (await request(path,body)).json(),body,box); }
+    catch (error) { message(box,error.message,true); }
+    finally { if (submit) submit.disabled = false; }
+  });
+}
+by('csv').onclick = async () => {
+  const form = formFor('split');
+  if (!form.reportValidity()) return;
+  const box = by('out-split');
+  try {
+    const response = await request('split.csv',bodyFor('split',form));
+    const link = element('a'); link.href = URL.createObjectURL(await response.blob()); link.download = '算法拆单.csv';
+    link.click(); setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+  } catch (error) { message(box,error.message,true); }
+};
+})();
+</script>
+{% endblock %}

@@ -9,8 +9,10 @@
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 import threading
+from time import monotonic
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
 from pathlib import Path
@@ -18,10 +20,12 @@ from urllib.parse import urlencode
 
 import pandas as pd
 from fastapi import FastAPI, File, Form, Request, UploadFile
-from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse
+from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
+from invest.app import kit
+from invest.platform.calendar.trading_calendar import CalendarCoverageError, is_trading_day
 from invest.modules.data import get_security, ingest_daily, resolve
 from invest.modules.data.corporate_actions import load_corporate_actions
 from invest.modules.imports import (
@@ -35,7 +39,7 @@ from invest.modules.ledger import (
 )
 from invest.modules.portfolio import checkup, render_checkup_html
 from invest.modules.portfolio.report_html import BOARD_LABELS, INSTRUMENT_LABELS
-from invest.modules.valuation import load_latest_valuation, valuation_summary, value_many
+from invest.modules.valuation import load_latest_valuation, valuation_summary
 from invest.modules.research.daily_view import daily_view
 from invest.modules.research.store import load_daily_views
 from invest.modules.research.candidate_review import load_candidate_reviews
@@ -193,6 +197,10 @@ def _accounts():
             for a, t, c, d in rows if "虚构" not in a and not a.startswith("SIM:")]
 
 
+def _default_account(account):
+    return account or next((a["account_id"] for a in _accounts()), "")
+
+
 def _state(account_id):
     conn = _conn()
     state = load_state(conn, account_id, load_seed(SEED_ROOT / "A股交易规则种子.csv"))
@@ -218,6 +226,19 @@ RULE_LABELS = {
 }
 
 
+RATING_ORDER = {"值得买": 0, "观望": 1, "剔除": 2, "未评": 4}
+JOB_STATUS_LABELS = {"ok": "成功", "success": "成功", "failed": "部分失败", "running": "运行中"}
+templates.env.globals["JOB_STATUS_LABELS"] = JOB_STATUS_LABELS
+
+
+@app.get("/favicon.ico", include_in_schema=False)
+def favicon():
+    return Response('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">'
+                    '<rect width="32" height="32" rx="7" fill="#b55432"/>'
+                    '<path d="m6 22 6-6 5 3 9-10" fill="none" stroke="#fffdf8" stroke-width="2.5"/>'
+                    '</svg>', media_type="image/svg+xml")
+
+
 def _market():
     """总览用的大盘与利率：沪深 300、10 年国债、Damodaran 中国 ERP、股债利差。"""
     now = datetime.now(BJ)
@@ -232,19 +253,27 @@ def _market():
 
 
 def _scan_runs(conn, day):
-    """每条规则取 day 当天最近一次成功扫描。"""
+    """每条规则取 day 当天最近一次完整扫描，零命中也是有效结果。"""
     chosen = {}
     for run_id, rule_ids in conn.execute(
-            "SELECT run_id, rule_ids FROM scan_run WHERE trading_date=? AND status='成功' ORDER BY finished_at DESC", (str(day),)):
+            "SELECT run_id, rule_ids FROM scan_run WHERE trading_date=? AND status IN ('成功', '零命中') "
+            "ORDER BY finished_at DESC", (str(day),)):
         for rule in json.loads(rule_ids):
             chosen.setdefault(rule, run_id)
     return chosen
 
 
-def _scan_candidates(day=None):
+def _scan_candidates(day=None, sort="rating", rating=""):
     conn = sqlite3.connect(BUSINESS_DB)
-    day = day or conn.execute("SELECT MAX(trading_date) FROM scan_run WHERE status='成功'").fetchone()[0]
+    latest, latest_hits = conn.execute(
+        "SELECT MAX(trading_date), MAX(CASE WHEN hit_count > 0 THEN trading_date END) "
+        "FROM scan_run WHERE status IN ('成功', '零命中')").fetchone()
+    day = day or latest
+    recovery_day = latest_hits or latest
     runs = _scan_runs(conn, day)
+    if not runs:
+        conn.close()
+        return day, [], recovery_day
     reviews = {r["candidate_id"]: r for r in load_candidate_reviews(str(day))}
     names = universe(date.fromisoformat(str(day)), ("STOCK",)).set_index("security_id")[["code", "name"]].to_dict("index")
     groups = []
@@ -258,19 +287,25 @@ def _scan_candidates(day=None):
                          "amount": f.get("amount", {}).get("value"),
                          "hits": [f"{h['condition']} {h['actual']}" for h in json.loads(hit)],
                          "review": reviews.get(f"{run_id}-{sid}-{rule}")})
-        # 有模型评级的排前面（值得买 → 观望 → 剔除），其余按成交额
-        order = {"值得买": 0, "观望": 1, "剔除": 2}
-        rows.sort(key=lambda r: (order.get(r["review"]["output"].get("rating"), 3) if r["review"] else 4, -(r["amount"] or 0)))
-        groups.append({"rule": rule, "label": RULE_LABELS.get(rule, rule), "run_id": run_id, "rows": rows})
+        for row in rows:
+            row["rating"] = (row["review"]["output"].get("rating") or "未评") if row["review"] else "未评"
+        hit_count = len(rows)
+        if rating:
+            rows = [row for row in rows if row["rating"] == rating]
+        rows.sort(key=lambda row: -(row["amount"] or 0))
+        if sort == "rating":
+            rows.sort(key=lambda row: RATING_ORDER.get(row["rating"], 3))
+        groups.append({"rule": rule, "label": RULE_LABELS.get(rule, rule), "run_id": run_id,
+                       "rows": rows, "hit_count": hit_count})
     conn.close()
-    return day, groups
+    return day, groups, recovery_day
 
 
 @app.get("/", response_class=HTMLResponse)
 def home(request: Request, account: str | None = None):
     accounts = _accounts()
     account = account or (accounts[0]["account_id"] if accounts else None)
-    day, groups = _scan_candidates()
+    day, groups, _ = _scan_candidates()
     views = load_daily_views(account, _today()) if account else []
     return _page(request, "home.html", account, market=_market(), scan_day=day,
                  scan_counts=[(g["label"], len(g["rows"])) for g in groups],
@@ -279,9 +314,25 @@ def home(request: Request, account: str | None = None):
 
 
 @app.get("/candidates", response_class=HTMLResponse)
-def candidates_page(request: Request, account: str = "", day: str = ""):
-    day, groups = _scan_candidates(day or None)
-    return _page(request, "candidates.html", account or None, day=day, groups=groups,
+def candidates_page(request: Request, account: str = "", day: str = "", sort: str = "rating", rating: str = ""):
+    sort = "amount" if sort == "amount" else "rating"
+    day, groups, latest = _scan_candidates(day or None, sort, rating)
+    message = ""
+    if not groups and day:
+        try:
+            trading = is_trading_day("SSE", date.fromisoformat(day))
+        except ValueError:
+            message = "请选择有效日期。"
+        except CalendarCoverageError:
+            message = "当日尚未扫描，交易日历尚未覆盖所选日期。"
+        else:
+            message = "当日尚未扫描。" if trading else "所选日期为非交易日。"
+    elif not day:
+        message = "尚无成功的扫描记录。"
+    elif not any(g["hit_count"] for g in groups):
+        message = "当日扫描已完成，零命中。"
+    return _page(request, "candidates.html", account or None, day=day or "", groups=groups, latest=latest,
+                 message=message, sort=sort, rating=rating, ratings=RATING_ORDER,
                  RATING_KIND={"值得买": "cheap", "观望": "fair", "剔除": "dear"})
 
 
@@ -295,25 +346,44 @@ def research_page(request: Request, account: str = "", code: str = ""):
             row = hit.iloc[0]
             found = {"security_id": row.security_id, "code": row.code, "name": row["name"],
                      "summary": valuation_summary(row.security_id) if load_latest_valuation(row.security_id) else None,
-                     "job": VALUE_JOBS.get(row.security_id)}
+                     "eta": _valuation_eta(row.instrument_type),
+                     "job": _valuation_progress(VALUE_JOBS.get(row.security_id))}
     return _page(request, "research.html", account or None, code=code.strip(), found=found)
+
+
+def _valuation_eta(instrument_type):
+    return "ETF 约 5 秒" if instrument_type == "ETF" else "普通股或银行股约 30–90 秒"
+
+
+def _valuation_start(total):
+    return {"state": "running", "started": datetime.now(BJ).strftime("%H:%M:%S"),
+            "start_tick": monotonic(), "total": total, "count": 0}
+
+
+def _valuation_progress(status):
+    if status is None:
+        return None
+    status = status.copy()
+    status["elapsed"] = int(status.get("end_tick", monotonic()) - status["start_tick"])
+    return status
 
 
 def _value_job(security):
     status = VALUE_JOBS[security]
     try:
         value_company(security, _today())
-        status["state"] = "done"
     except Exception as error:   # 后台线程的错误要显示在页面上
-        status.update(state="error", message=f"{type(error).__name__}: {error}")
-    status["finished"] = datetime.now(BJ).strftime("%H:%M:%S")
+        status.update(state="error", message=f"{type(error).__name__}: {error}",
+                      finished=datetime.now(BJ).strftime("%H:%M:%S"), end_tick=monotonic())
+    else:
+        status.update(state="done", count=1, finished=datetime.now(BJ).strftime("%H:%M:%S"), end_tick=monotonic())
 
 
 @app.post("/research/value")
 def research_value(account: str = Form(""), security: str = Form(...), back: str = Form("")):
-    """估一只约 15–30 秒：后台算，页面显示进度并自动刷新。"""
+    """在后台估值，页面显示进度并自动刷新。"""
     if VALUE_JOBS.get(security, {}).get("state") != "running":
-        VALUE_JOBS[security] = {"state": "running", "started": datetime.now(BJ).strftime("%H:%M:%S")}
+        VALUE_JOBS[security] = _valuation_start(1)
         threading.Thread(target=_value_job, args=(security,), daemon=True).start()
     return RedirectResponse(back or _url("/valuation", account=account, security=security), status_code=303)
 
@@ -414,10 +484,13 @@ def backtest_page(request: Request, account: str = ""):
 
 @app.get("/paper", response_class=HTMLResponse)
 def paper_page(request: Request, account: str = "", book: str = ""):
-    names = universe(_today(), ("STOCK", "ETF")).set_index("security_id")[["code", "name"]].to_dict("index")
+    names = kit.cached(("paper_names", _today()), 60,
+                       lambda: kit.securities().set_index("security_id")[["code", "name"]].to_dict("index"))
     books = []
     for acct in paper_accounts():
-        o = paper_overview(acct["account_id"])
+        account_id = acct["account_id"]
+        o = kit.cached(("paper_overview", account_id, acct["run_id"], acct["current_day"]), 60,
+                       lambda: paper_overview(account_id))
         series = [{"date": p["trading_date"], "normalized_nav": float(p["unit_nav"]),
                    "benchmark_normalized": None if p["benchmark_nav"] is None else float(p["benchmark_nav"])}
                   for p in o["nav_series"]]
@@ -470,7 +543,10 @@ def refresh(account: str = Form(...), on: str = Form("")):
 
 
 @app.get("/checkup", response_class=HTMLResponse)
-def checkup_page(request: Request, account: str, on: str = ""):
+def checkup_page(request: Request, account: str = "", on: str = ""):
+    account = _default_account(account)
+    if not account:
+        return _back("/accounts", need="持仓体检")
     on_date = date.fromisoformat(on) if on else _today()
     result = checkup(account, on_date)
     totals = result["totals"]
@@ -483,7 +559,7 @@ def checkup_page(request: Request, account: str, on: str = ""):
     segments = []
     if total_assets:
         for index, h in enumerate(holdings[:7]):
-            segments.append({"label": h.name, "share": h.market_value / total_assets, "color": SEGMENT_COLORS[index]})
+            segments.append({"label": h.name, "code": h.code, "share": h.market_value / total_assets, "color": SEGMENT_COLORS[index]})
         rest = sum((h.market_value for h in holdings[7:]), Decimal("0"))
         if rest:
             segments.append({"label": f"其余 {len(holdings) - 7} 只", "share": rest / total_assets, "color": "#ead7cb"})
@@ -498,7 +574,8 @@ def checkup_page(request: Request, account: str, on: str = ""):
                  total_assets=total_assets, pnl_total=pnl_total, pnl_ratio=pnl_ratio, segments=segments,
                  views=views, portfolio_view=views.get("组合"), view_refresh=VIEW_REFRESH.get(account),
                  VERDICT_KIND=VERDICT_KIND,
-                 pnl_count=len(pnl_known), valuations=valuations, basis=basis, val_refresh=VAL_REFRESH.get(account),
+                 pnl_count=len(pnl_known), valuations=valuations, basis=basis,
+                 val_refresh=_valuation_progress(VAL_REFRESH.get(account)),
                  refresh=REFRESH.get(account), cash_weight=None if total_assets in (None, 0) else totals["cash"] / total_assets)
 
 
@@ -560,11 +637,17 @@ def _valuation_job(account_id, on_date):
     try:
         ids = _held(account_id)
         status["total"] = len(ids)
-        runs = value_many(ids, on_date)
-        status.update(state="done", count=len(runs))
+        for index, security in enumerate(ids, 1):
+            sec = get_security(security, on_date)
+            status.update(current=sec["name"] if sec else security,
+                          eta=_valuation_eta(sec["instrument_type"] if sec else None))
+            value_company(security, on_date)
+            status["count"] = index
     except Exception as error:   # 后台线程的错误要显示在页面上
-        status.update(state="error", message=f"{type(error).__name__}: {error}")
-    status["finished"] = datetime.now(BJ).strftime("%H:%M:%S")
+        status.update(state="error", message=f"{type(error).__name__}: {error}",
+                      finished=datetime.now(BJ).strftime("%H:%M:%S"), end_tick=monotonic())
+    else:
+        status.update(state="done", finished=datetime.now(BJ).strftime("%H:%M:%S"), end_tick=monotonic())
 
 
 def _view_job(account_id, on_date):
@@ -590,7 +673,7 @@ def views_refresh(account: str = Form(...), on: str = Form("")):
 @app.post("/valuation/refresh")
 def valuation_refresh(account: str = Form(...), on: str = Form("")):
     if VAL_REFRESH.get(account, {}).get("state") != "running":
-        VAL_REFRESH[account] = {"state": "running", "started": datetime.now(BJ).strftime("%H:%M:%S")}
+        VAL_REFRESH[account] = _valuation_start(None)
         threading.Thread(target=_valuation_job, args=(account, _today()), daemon=True).start()
     return _back("/checkup", account=account, on=on)
 
@@ -599,14 +682,15 @@ def valuation_refresh(account: str = Form(...), on: str = Form("")):
 def valuation_page(request: Request, security: str, account: str = ""):
     run = load_latest_valuation(security)
     security_row = get_security(security, _today())
-    job = VALUE_JOBS.get(security)
+    job = _valuation_progress(VALUE_JOBS.get(security))
+    eta = _valuation_eta(security_row["instrument_type"] if security_row else None)
     if run is None:
-        return _page(request, "valuation.html", account or None, run=None, security=security_row, job=job)
+        return _page(request, "valuation.html", account or None, run=None, security=security_row, job=job, eta=eta)
     summary = valuation_summary(security)
     rows = sorted(run["results"], key=lambda r: (ROLE_ORDER.get(r["role"], 9), r["method"]))
     inputs = [(key, item) for key, item in run["inputs"].items()
               if isinstance(item, dict) and "@" not in key and key not in ("discount", "price", "shares")]
-    return _page(request, "valuation.html", account or None, run=run, security=security_row, summary=summary, job=job,
+    return _page(request, "valuation.html", account or None, run=run, security=security_row, summary=summary, job=job, eta=eta,
                  verdict=_verdict(summary), implied=_implied(run, summary), basis=_discount_basis(run),
                  label=CLASS_LABELS.get(run["asset_class"], run["asset_class"]),
                  rows=rows, inputs=inputs, METHOD_LABELS=METHOD_LABELS, INPUT_LABELS=INPUT_LABELS,
@@ -633,7 +717,10 @@ def _save_upload(upload: UploadFile) -> Path:
 
 
 @app.get("/import", response_class=HTMLResponse)
-def import_page(request: Request, account: str, error: str = ""):
+def import_page(request: Request, account: str = "", error: str = ""):
+    account = _default_account(account)
+    if not account:
+        return _back("/accounts", need="导入持仓")
     return _page(request, "import.html", account, batches=list_batches(account, 12), today=_today().isoformat(),
                  error=error, manual_rows=range(8))
 
@@ -672,7 +759,10 @@ async def import_manual(request: Request):
 
 
 @app.get("/batches", response_class=HTMLResponse)
-def batches_page(request: Request, account: str):
+def batches_page(request: Request, account: str = ""):
+    account = _default_account(account)
+    if not account:
+        return _back("/accounts", need="导入记录")
     return _page(request, "batches.html", account, batches=list_batches(account, 200))
 
 
@@ -725,7 +815,9 @@ def batch_page(request: Request, batch_id: str, account: str, done: str = "", er
         diff = diff_against_ledger(account, batch_id).to_dict("records")
         fills = {fill.security_id for fill in _state(account).fills}
         for item in diff:
-            item["name"] = get_security(item["security_id"], _today())["name"] if item["security_id"] else None
+            if item["security_id"]:
+                security = get_security(item["security_id"], _today())
+                item.update(name=security["name"], code=security["code"])
             item["droppable"] = item["broker_qty"] is None and item["security_id"] not in fills
     counts = {}
     for row in rows:
@@ -772,8 +864,9 @@ def drop_position(account: str = Form(...), security_id: str = Form(...), back: 
 # ---------- 账户 ----------
 
 @app.get("/accounts", response_class=HTMLResponse)
-def accounts_page(request: Request, account: str = "", error: str = "", need: str = ""):
-    return _page(request, "accounts.html", account, today=_today().isoformat(), error=error, need=need)
+def accounts_page(request: Request, account: str = "", error: str = "", need: str = "", cash_error: str = ""):
+    return _page(request, "accounts.html", account, today=_today().isoformat(), error=error, need=need,
+                 cash_error=cash_error)
 
 
 @app.post("/accounts/new")
@@ -791,10 +884,15 @@ def account_new(account_id: str = Form(...), account_type: str = Form("REAL"),
 
 
 @app.post("/accounts/cash")
-def account_cash(account: str = Form(...), cash: str = Form(...)):
+def account_cash(account: str = Form(...), cash: str = Form("")):
     """按券商当前资金校准：差额记一笔现金调整，不改历史。"""
-    state = _state(account)
+    cash = cash.strip()
+    if not cash:
+        return _back("/accounts", account=account, cash_error="请输入要校准的现金金额。")
+    if not re.fullmatch(r"[+-]?(?:(?:[0-9]+|[0-9]{1,3}(?:,[0-9]{3})+)(?:\.[0-9]*)?|\.[0-9]+)", cash):
+        return _back("/accounts", account=account, cash_error="现金金额格式无效，请输入十进制金额，例如 125,000.50。")
     target = Decimal(cash.replace(",", ""))
+    state = _state(account)
     difference = target - state.cash
     if difference:
         today = _today()

@@ -1,0 +1,345 @@
+{% extends "base.html" %}
+{% block title %}复盘与日记 · 投资工作台{% endblock %}
+{% block headextra %}
+<script src="/static/vendor/echarts.min.js" defer></script>
+{% endblock %}
+{% block main %}
+{% macro num(value, digits=2, suffix='') %}{% if value is none %}—{% else %}{{ ('%.' ~ digits ~ 'f')|format(value|float) }}{{ suffix }}{% endif %}{% endmacro %}
+<style>
+.formrow { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: flex-end; }
+.formrow label.f { min-width: 92px; }
+.formrow input[type=text], .formrow input[type=date], .formrow input[type=number] { width: 128px; }
+.formrow input.wide { width: 240px; }
+.formrow textarea { font: inherit; font-size: 13.5px; border: 1px solid var(--line); border-radius: 6px;
+  padding: 6px 9px; background: var(--paper); width: 100%; min-height: 62px; resize: vertical; }
+td.wrap { white-space: normal; min-width: 160px; max-width: 360px; }
+.tagform { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; padding: 4px 0 8px; }
+.tagform input[type=text] { width: 220px; }
+td form { margin: 0; }
+.subline { font-size: 12px; color: var(--ink-3); display: block; }
+#mfe-chart { height: 330px; width: 100%; }
+.cardform { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 12px; }
+.cardform label.f { display: flex; flex-direction: column; gap: 4px; }
+.cardform .full { grid-column: 1 / -1; }
+.chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.nosed { margin: 0; font-size: 12.5px; color: var(--ink-2); }
+</style>
+
+<div class="head">
+  <div>
+    <h1>复盘与日记</h1>
+    <p class="sub">账户 {{ account or '（账本里没有账户）' }}{% if account and account.startswith('SIM:') %}（模拟）{% endif %}
+      · 成交 {{ fills|length }} 笔 · 已配成回合 {{ trips.trips|length }} 个{% if trips.unmatched %} · 配不上买入的卖出 {{ trips.unmatched|length }} 笔{% endif %}</p>
+  </div>
+  <div class="actions">
+    {% for item in accounts[:4] %}
+    <a class="chip" href="{{ url('/journal', account=item.account_id) }}">{{ item.account_id[-6:] }}{{ '（模拟）' if item.account_type == 'PAPER' }}</a>
+    {% endfor %}
+  </div>
+</div>
+{% if error %}<p class="note err">{{ error }}</p>{% endif %}
+{% if done %}<p class="note ok">{{ done }}</p>{% endif %}
+
+<div class="kpis">
+  <div class="kpi"><div class="k">成交笔数</div><div class="v">{{ fills|length }}</div>
+    <div class="n">账本全部成交（真实与模拟同表）</div></div>
+  <div class="kpi"><div class="k">已平仓回合</div><div class="v">{{ trips.trips|selectattr('state', 'equalto', 'CLOSED')|list|length }}</div>
+    <div class="n">先进先出配对，未平仓 {{ trips.trips|selectattr('state', 'equalto', 'OPEN')|list|length }} 个</div></div>
+  <div class="kpi"><div class="k">打上模式的回合</div><div class="v">{{ stats|rejectattr('tag', 'equalto', '未打标签')|list|length }} 种</div>
+    <div class="n">按模式看胜率与盈亏比</div></div>
+  <div class="kpi"><div class="k">备忘录版本</div><div class="v">{{ memo_feed|length }}</div>
+    <div class="n">按标的追加，旧版不覆盖</div></div>
+</div>
+
+<h2>交割单与成交图形复盘 <span class="hint">11-01 · 每笔成交直达 K 线买卖点，可就地打模式标签</span></h2>
+{% if fills %}
+<div class="tablewrap">
+  <table>
+    <thead><tr><th class="l">成交日</th><th class="l">证券</th><th class="l">方向</th><th>数量</th><th>价格</th>
+      <th>成交金额</th><th>费用</th><th class="l">模式标签</th><th class="l">操作</th></tr></thead>
+    <tbody>
+    {% for fill in fills %}
+    <tr>
+      <td class="l">{{ fill.trading_date }}<span class="subline">{{ fill.executed_at.strftime('%H:%M:%S') }} · {{ fill.source }}</span></td>
+      <td class="l">{{ names.get(fill.security_id, {}).get('code', fill.security_id)|stock(names.get(fill.security_id, {}).get('name')) }}</td>
+      <td class="l">{{ '买入' if fill.side == 'BUY' else '卖出' }}</td>
+      <td>{{ fill.qty|qty }}</td>
+      <td>{{ fill.price|price }}</td>
+      <td>{{ fill.amount|money }}</td>
+      <td>{{ fill.fee|money }}</td>
+      <td class="l">{% if fill.label %}<span class="chip CONFIRMED">{{ fill.label.tag }}</span>
+        {% if fill.label.reason %}<span class="subline">{{ fill.label.reason }}</span>{% endif %}
+        {% else %}<span class="muted">未打标签</span>{% endif %}</td>
+      <td class="l">
+        <a class="btn small" href="{{ url('/stock/' ~ names.get(fill.security_id, {}).get('code', fill.security_id), account=account) }}">看 K 线买卖点</a>
+        <details>
+          <summary>打标签</summary>
+          <form class="tagform" method="post" action="/journal/tag">
+            <input type="hidden" name="account" value="{{ account or '' }}">
+            <input type="hidden" name="fill_id" value="{{ fill.fill_id }}">
+            <select name="setup_tag">{% for tag in SETUP_TAGS %}<option {% if fill.label.tag == tag %}selected{% endif %}>{{ tag }}</option>{% endfor %}</select>
+            <input type="text" name="reason" placeholder="当时的理由 / 环境" value="{{ fill.label.reason or '' }}">
+            <button class="small primary">保存</button>
+          </form>
+        </details>
+      </td>
+    </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% else %}<p class="note">这个账户账本里还没有成交记录。先到「导入持仓」导入券商成交明细。</p>{% endif %}
+
+<h2>交易模式标签胜率与盈亏比 <span class="hint">11-02 · 先进先出配对算回合，标签打在买入批次上</span></h2>
+{% if stats %}
+<div class="tablewrap">
+  <table>
+    <thead><tr><th class="l">模式标签</th><th>回合数</th><th>已平仓</th><th>盈利笔数</th><th>胜率</th>
+      <th>平均收益率</th><th>合计盈亏</th><th>平均盈利</th><th>平均亏损</th><th>盈亏比</th><th>平均持有天数</th></tr></thead>
+    <tbody>
+    {% for row in stats %}
+    <tr>
+      <td class="l">{{ row.tag }}</td>
+      <td>{{ row.count }}</td>
+      <td>{{ row.closed }}</td>
+      <td>{{ row.wins }}</td>
+      <td>{{ num(row.win_rate * 100 if row.win_rate is not none else none, 1, '%') }}</td>
+      <td class="{{ (row.avg_ret or 0)|signed }}">{{ num(row.avg_ret * 100 if row.avg_ret is not none else none, 2, '%') }}</td>
+      <td class="{{ (row.total_pnl or 0)|signed }}">{{ row.total_pnl|money }}</td>
+      <td>{{ row.avg_win|money }}</td>
+      <td>{{ row.avg_loss|money }}</td>
+      <td>{{ num(row.payoff, 2) }}</td>
+      <td>{{ num(row.avg_days, 1) }}</td>
+    </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+</div>
+<p class="muted">胜率与盈亏比只用已平仓回合；还没平仓的批次只计回合数，不算胜率（拿浮盈当胜率是自欺）。盈亏 = 卖出净额（扣卖出费用）− 买入成本（含买入费用）。</p>
+{% if not stats|selectattr('closed')|list %}<p class="note">账本里还没有平仓回合，胜率、盈亏比暂时无样本——先打标签，卖出之后再回来对账。</p>{% endif %}
+{% else %}<p class="muted">还没有成交可以统计。</p>{% endif %}
+
+<h2>持仓期间最大浮盈与最大浮亏诊断 <span class="hint">11-03 · MFE / MAE，散点看拿不住利润还是止损太晚</span></h2>
+{% if excursions %}
+<div class="panel">
+  <div id="mfe-chart"></div>
+  <p class="muted" style="margin:6px 0 0">横轴 MAE（持仓期间最大不利波动 %），纵轴 MFE（最大有利波动 %）。
+    点越靠右说明拿着的过程中被套得越深，越靠上说明曾经浮盈更多；悬停看具体证券与卖出后回吐幅度。</p>
+</div>
+<div class="tablewrap" style="margin-top:12px">
+  <table>
+    <thead><tr><th class="l">证券</th><th class="l">买入日</th><th class="l">窗口末</th><th>数量</th><th>每股成本</th>
+      <th>期间最高</th><th>期间最低</th><th>最新收盘</th><th>MFE</th><th>MAE</th><th>回撤自高点</th><th class="l">状态</th></tr></thead>
+    <tbody>
+    {% for row in excursions %}
+    <tr>
+      <td class="l">{{ row.code|stock(row.name) }}</td>
+      <td class="l">{{ row.acquired or '—' }}</td>
+      <td class="l">{{ row.end or '—' }}</td>
+      <td>{{ row.qty|qty }}</td>
+      <td>{{ row.cost_per_share|price }}</td>
+      <td>{{ row.high|price }}</td>
+      <td>{{ row.low|price }}</td>
+      <td>{{ row.last|price }}</td>
+      <td class="{{ (row.mfe or 0)|signed }}">{{ num(row.mfe * 100 if row.mfe is not none else none, 2, '%') }}</td>
+      <td class="{{ (row.mae or 0)|signed }}">{{ num(row.mae * 100 if row.mae is not none else none, 2, '%') }}</td>
+      <td class="{{ (row.drawdown or 0)|signed }}">{{ num(row.drawdown * 100 if row.drawdown is not none else none, 2, '%') }}</td>
+      <td class="l">{{ row.status }}</td>
+    </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+</div>
+<p class="muted">口径：窗口为买入日到最新交易日（已平仓取到该证券最后一笔卖出日）；价格用后复权，成本按买入当日因子折算到同一口径，
+  所以除权除息不会被误算成波动，收益率含分红送转的复权效应。</p>
+{% else %}<p class="muted">这个账户没有可诊断的持仓批次。</p>{% endif %}
+
+<h2>换仓机会成本追踪 <span class="hint">11-04 · "如果当初没卖"对照</span></h2>
+<div class="panel">
+  <form class="formrow" method="post" action="/journal/rebalance">
+    <input type="hidden" name="account" value="{{ account or '' }}">
+    <label class="f">卖出标的<input type="text" name="sell_code" placeholder="600000" required></label>
+    <label class="f">卖出日<input type="date" name="sell_date" required></label>
+    <label class="f">卖出金额<input type="number" name="sell_amount" step="0.01"></label>
+    <label class="f">买入标的<input type="text" name="buy_code" placeholder="601398" required></label>
+    <label class="f">买入日<input type="date" name="buy_date" required></label>
+    <label class="f">买入金额<input type="number" name="buy_amount" step="0.01"></label>
+    <label class="f">当时理由<input class="wide" type="text" name="reason" placeholder="为什么换"></label>
+    <button class="primary">记录换仓</button>
+  </form>
+</div>
+{% if pairs %}
+<div class="tablewrap" style="margin-top:12px">
+  <table>
+    <thead><tr><th class="l">卖出</th><th class="l">卖出日</th><th>卖出后收益</th><th class="l">买入</th><th class="l">买入日</th>
+      <th>买入后收益</th><th>换仓净胜</th><th class="l">当时理由</th><th></th></tr></thead>
+    <tbody>
+    {% for pair in pairs %}
+    <tr>
+      <td class="l">{{ pair.sell_code|stock(pair.sell_name) }}</td>
+      <td class="l">{{ pair.sell_date }}</td>
+      <td class="{{ (pair.sell_ret or 0)|signed }}">{{ num(pair.sell_ret * 100 if pair.sell_ret is not none else none, 2, '%') }}
+        {% if pair.sell_reason %}<span class="subline">{{ pair.sell_reason }}</span>{% endif %}</td>
+      <td class="l">{{ pair.buy_code|stock(pair.buy_name) }}</td>
+      <td class="l">{{ pair.buy_date }}</td>
+      <td class="{{ (pair.buy_ret or 0)|signed }}">{{ num(pair.buy_ret * 100 if pair.buy_ret is not none else none, 2, '%') }}
+        {% if pair.buy_reason %}<span class="subline">{{ pair.buy_reason }}</span>{% endif %}</td>
+      <td class="{{ (pair.net or 0)|signed }}"><b>{{ num(pair.net * 100 if pair.net is not none else none, 2, '%') }}</b></td>
+      <td class="l wrap">{{ pair.reason or '—' }}</td>
+      <td><form method="post" action="/journal/rebalance/delete">
+        <input type="hidden" name="account" value="{{ account or '' }}">
+        <input type="hidden" name="pair_id" value="{{ pair.id }}">
+        <button class="small">删除</button></form></td>
+    </tr>
+    {% endfor %}
+    </tbody>
+  </table>
+</div>
+<p class="muted">收益用前复权日线从换仓日后的第一根算到最新；净胜 = 买入标的收益 − 卖出标的收益，正数表示这次换仓换对了。</p>
+{% else %}<p class="muted">还没有换仓记录。换完仓记一笔，半年后才知道当时的判断值不值。</p>{% endif %}
+
+<h2>版本化投研备忘录 <span class="hint">11-05 · 按标的追加版本，写下的逻辑不覆盖</span></h2>
+<div class="grid2">
+  <div class="panel">
+    <h3>新增一版</h3>
+    <form class="formrow" method="post" action="/journal/memo">
+      <input type="hidden" name="account" value="{{ account or '' }}">
+      <label class="f">证券代码<input type="text" name="code" placeholder="600036" required></label>
+      <label class="f">目标价<input type="number" name="target_price" step="0.01"></label>
+      <label class="f" style="flex:1 1 100%">核心逻辑
+        <textarea name="core_logic" required placeholder="为什么买、赚什么钱、靠什么守住"></textarea></label>
+      <label class="f" style="flex:1 1 100%">风险点
+        <textarea name="risks" placeholder="哪里会错、错了怎么发现"></textarea></label>
+      <button class="primary">追加这一版</button>
+    </form>
+    <p class="muted">保存时会自动记下当时的最新收盘价与时间戳，事后看得到"写的时候是什么价"。</p>
+  </div>
+  <div class="panel">
+    <h3>按标的回看版本历史</h3>
+    <form class="formrow" method="get" action="/journal">
+      <input type="hidden" name="account" value="{{ account or '' }}">
+      <label class="f">证券代码<input type="text" name="memo_code" value="{{ memo_code }}" placeholder="600036"></label>
+      <button>查看历史版本</button>
+    </form>
+    {% if history %}
+    <div class="tablewrap" style="margin-top:10px;max-height:360px;overflow:auto">
+      <table><thead><tr><th class="l">版本</th><th class="l">写于</th><th>当时现价</th><th>目标价</th><th class="l">核心逻辑</th><th class="l">风险点</th></tr></thead>
+      <tbody>{% for item in history %}
+        <tr><td class="l">v{{ item.version }}</td><td class="l">{{ item.created_at }}</td>
+          <td>{{ item.price_at|price }}</td><td>{{ item.target_price|price }}</td>
+          <td class="l wrap">{{ item.core_logic }}</td><td class="l wrap">{{ item.risks or '—' }}</td></tr>
+      {% endfor %}</tbody></table>
+    </div>
+    {% else %}<p class="muted">输入代码查看这只股票历次备忘录。</p>{% endif %}
+  </div>
+</div>
+{% if memo_feed %}
+<div class="tablewrap" style="margin-top:12px">
+  <table><thead><tr><th class="l">证券</th><th class="l">版本</th><th class="l">写于</th><th>当时现价</th><th>目标价</th>
+    <th class="l">核心逻辑</th><th class="l">风险点</th></tr></thead>
+  <tbody>{% for item in memo_feed %}
+    <tr><td class="l">{{ item.code|stock(item.name) }}</td><td class="l">v{{ item.version }}</td>
+      <td class="l">{{ item.created_at }}</td><td>{{ item.price_at|price }}</td><td>{{ item.target_price|price }}</td>
+      <td class="l wrap">{{ item.core_logic }}</td><td class="l wrap">{{ item.risks or '—' }}</td></tr>
+  {% endfor %}</tbody></table>
+</div>
+{% endif %}
+
+<h2>每日收盘复盘卡与次日作战计划 <span class="hint">11-06 · 自动带入当日大盘与候选命中数</span></h2>
+<div class="panel">
+  <form class="formrow" method="get" action="/journal" style="margin-bottom:12px">
+    <input type="hidden" name="account" value="{{ account or '' }}">
+    <label class="f">翻阅日期<input type="date" name="card_day" value="{{ chosen_day }}"></label>
+    <button>打开这一天</button>
+  </form>
+  <div class="kpis">
+    <div class="kpi"><div class="k">沪深 300</div><div class="v">{{ market.close|price }}</div>
+      <div class="n">{{ market.day or '无数据' }}{% if market.chg is not none %} · 当日 {{ num(market.chg * 100, 2, '%') }}{% endif %}</div></div>
+    <div class="kpi"><div class="k">当日候选命中</div><div class="v">{{ scan.total }}</div>
+      <div class="n">{% for row in scan.rows %}{{ row.label }} {{ row.count }}{{ ' · ' if not loop.last }}{% endfor %}
+        {% if not scan.rows %}当日没有扫描结果{% endif %}</div></div>
+    <div class="kpi"><div class="k">这一天的复盘卡</div><div class="v">{{ '已保存' if card else '未写' }}</div>
+      <div class="n">{% if card %}更新于 {{ card.updated_at }}{% endif %}</div></div>
+  </div>
+  {% if market.note %}<p class="muted">{{ market.note }}</p>{% endif %}
+  <form method="post" action="/journal/card">
+    <input type="hidden" name="account" value="{{ account or '' }}">
+    <input type="hidden" name="day_value" value="{{ chosen_day }}">
+    <div class="cardform">
+      <label class="f">今日大盘定性
+        <textarea name="market_note">{{ card.market_note if card else '' }}</textarea></label>
+      <label class="f">持仓操作得失
+        <textarea name="trade_review">{{ card.trade_review if card else '' }}</textarea></label>
+      <label class="f">情绪与纪律打分（1–5）
+        <select name="discipline">
+          <option value="" {% if not card or card.discipline is none %}selected{% endif %}>未打分</option>
+          {% for score in [1, 2, 3, 4, 5] %}<option value="{{ score }}" {% if card and card.discipline == score %}selected{% endif %}>{{ score }} 分</option>{% endfor %}
+        </select></label>
+      <label class="f">关注代码（逗号分隔）
+        <input type="text" name="watch_codes" value="{{ card.watch_codes if card else '' }}" placeholder="600036, 601398"></label>
+      <label class="f full">次日作战计划
+        <textarea name="plan">{{ card.plan if card else '' }}</textarea></label>
+    </div>
+    <div class="actions" style="margin-top:10px"><button class="primary">保存这一天的复盘卡</button></div>
+  </form>
+</div>
+{% if cards %}
+<div class="tablewrap" style="margin-top:12px">
+  <table><thead><tr><th class="l">交易日</th><th>纪律分</th><th class="l">今日大盘定性</th><th class="l">持仓操作得失</th>
+    <th class="l">次日计划</th><th class="l">关注代码</th></tr></thead>
+  <tbody>{% for item in cards %}
+    <tr><td class="l"><a href="{{ url('/journal', account=account, card_day=item.day) }}">{{ item.day }}</a></td>
+      <td>{{ item.discipline if item.discipline is not none else '—' }}</td>
+      <td class="l wrap">{{ item.market_note or '—' }}</td><td class="l wrap">{{ item.trade_review or '—' }}</td>
+      <td class="l wrap">{{ item.plan or '—' }}</td><td class="l">{{ item.watch_codes or '—' }}</td></tr>
+  {% endfor %}</tbody></table>
+</div>
+{% endif %}
+
+<h2>口径与缺口</h2>
+<div class="note">
+  <div>回合用先进先出配对账本成交（ledger_fill + ledger_fee_item），不改核心表结构；标签存在 trade_setup_tag，按买入批次引用成交编号。</div>
+  <div>MFE/MAE 用后复权日线，成本按买入当日因子折算；已平仓批次取到该证券最后一笔卖出日为止。</div>
+  <div>换仓收益用前复权日线；两只都要求换仓日之后至少有一根日线，缺行情时明确标出原因，不填 0。</div>
+  <div>复盘卡的市场概览用沪深 300 日线，当日线未入库时取最近交易日并注明；候选命中数取当日 scan_candidate，没有扫描就没有数字。</div>
+</div>
+
+<script id="mfe-data" type="application/json">{{ scatter|tojson }}</script>
+<script>
+(function () {
+  var holder = document.getElementById('mfe-data');
+  var el = document.getElementById('mfe-chart');
+  if (!holder || !el) return;
+  var rows = JSON.parse(holder.textContent || '[]');
+  if (!rows.length) { el.innerHTML = '<p class="muted">没有可画的批次</p>'; return; }
+  function draw() {
+    if (!window.echarts) { setTimeout(draw, 120); return; }
+    var chart = window.echarts.init(el);
+    chart.setOption({
+      grid: {left: 56, right: 24, top: 24, bottom: 44},
+      tooltip: {
+        trigger: 'item',
+        formatter: function (item) {
+          var row = rows[item.dataIndex];
+          return row.name + '（' + row.code + '）<br>MFE ' + row.mfe.toFixed(2) + '%　MAE ' +
+            (row.mae === null ? '—' : row.mae.toFixed(2) + '%') + '<br>回撤自高点 ' +
+            (row.drawdown === null ? '—' : row.drawdown.toFixed(2) + '%');
+        }
+      },
+      xAxis: {type: 'value', name: 'MAE %', nameLocation: 'middle', nameGap: 26,
+        axisLine: {lineStyle: {color: '#dcd5c5'}}, splitLine: {lineStyle: {color: '#ece6d8'}}},
+      yAxis: {type: 'value', name: 'MFE %', axisLine: {lineStyle: {color: '#dcd5c5'}},
+        splitLine: {lineStyle: {color: '#ece6d8'}}},
+      series: [{
+        type: 'scatter',
+        symbolSize: 11,
+        itemStyle: {color: '#b55432', opacity: 0.75},
+        data: rows.map(function (row) { return [row.mae, row.mfe]; })
+      }]
+    });
+    window.addEventListener('resize', function () { chart.resize(); });
+  }
+  draw();
+})();
+</script>
+{% endblock %}

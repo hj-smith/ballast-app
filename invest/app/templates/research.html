@@ -15,15 +15,15 @@
 {% if code and not found %}<div class="note err">没找到代码 {{ code }}（只认在市的 A 股与 ETF）。</div>{% endif %}
 {% if found %}
 <div class="panel" style="margin-top: 14px">
-  <h3>{{ found.name }} <span class="hint">{{ found.code }}</span></h3>
+  <h3>{{ found.code|stock(found.name) }}</h3>
   {% if found.summary %}{% set s = found.summary %}
     <p>现价 {{ s.price|price }}（{{ s.price_date }}）{% if s.value_low is not none %} · 模型价值 {{ s.value_low|money }}{% if s.value_high != s.value_low %} — {{ s.value_high|money }}{% endif %}{% endif %}
     {% if s.implied_roe is not none %} · 现价隐含长期 ROE {{ s.implied_roe|pct }}{% elif s.implied_growth is not none %} · 现价隐含未来 5 年增长 {{ s.implied_growth|pct }} / 年{% endif %}</p>
     <a class="btn primary" href="{{ url('/valuation', account=account, security=found.security_id) }}">看结论与方法表</a>
   {% else %}
-    <p>还没估过值。点下面的按钮现算（约 15–30 秒，后台算、页面自动刷新；财报还没入库的公司会显示缺什么）。</p>
+    <p>还没估过值。点下面的按钮现算（{{ found.eta }}，页面自动刷新；财报还没入库的公司会显示缺什么）。</p>
   {% endif %}
-  {% set job = found.job %}{% set running_text = "正在估值，约 15–30 秒" %}{% set done_text = "估值已更新" %}{% include "_job.html" %}
+  {% set job = found.job %}{% set running_text = '正在估值 · ' ~ found.eta %}{% set done_text = "估值已更新" %}{% include "_job.html" %}
   <form method="post" action="/research/value" style="margin-top: 10px">
     <input type="hidden" name="account" value="{{ account or '' }}"><input type="hidden" name="security" value="{{ found.security_id }}">
     <input type="hidden" name="back" value="{{ url('/research', account=account, code=found.code) }}">

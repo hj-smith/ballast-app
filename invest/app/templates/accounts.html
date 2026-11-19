@@ -23,9 +23,10 @@
     <td class="l">
       <form method="post" action="/accounts/cash" class="actions">
         <input type="hidden" name="account" value="{{ a.account_id }}">
-        <input name="cash" inputmode="decimal" placeholder="券商显示的可用+冻结资金" style="width: 200px">
+        <input name="cash" inputmode="decimal" aria-label="校准现金金额" {% if cash_error and a.account_id == account %}aria-invalid="true" aria-describedby="cash-error" autofocus{% endif %} placeholder="券商显示的可用+冻结资金" style="width: 200px">
         <button class="small">校准</button>
       </form>
+      {% if cash_error and a.account_id == account %}<div class="note err" id="cash-error" role="alert">{{ cash_error }}</div>{% endif %}
     </td>
   </tr>
   {% endfor %}

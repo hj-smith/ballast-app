@@ -1,0 +1,110 @@
+{% extends "base.html" %}
+{% block title %}导出中心 · 投资工作台{% endblock %}
+{% block main %}
+<style>
+.exp-table td.l { min-width: 240px; }
+.exp-table td.wrap { white-space: normal; }
+.btnrow { display: flex; flex-wrap: wrap; gap: 8px; }
+.picks { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; }
+.formrow { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: flex-end; }
+.formrow input[type=text] { width: 180px; }
+code { background: var(--head); padding: 1px 5px; border-radius: 4px; font-size: 12.5px; }
+</style>
+
+<div class="head">
+  <div>
+    <h1>导出中心</h1>
+    <p class="sub">账户 {{ account or '（账本里没有账户）' }}{% if account and account.startswith('SIM:') %}（模拟）{% endif %}
+      · 估值日 {{ day }} · CSV 带 UTF-8 BOM，Excel 双击不乱码</p>
+  </div>
+  <div class="actions">
+    <a class="btn" href="{{ url('/export/holdings.xlsx', account=account) }}">一键打包 Excel</a>
+  </div>
+</div>
+
+<div class="kpis">
+  <div class="kpi"><div class="k">持仓与估值</div><div class="v">{{ snapshot.holdings|length }} 只</div>
+    <div class="n">市值 {{ snapshot.market_value|money }} · 现金 {{ snapshot.cash|money }}</div></div>
+  <div class="kpi"><div class="k">最新候选</div><div class="v">{{ scan_total }}</div>
+    <div class="n">扫描日 {{ scan_day }}</div></div>
+  <div class="kpi"><div class="k">复盘卡 / 标签</div><div class="v">{{ card_count }} / {{ tag_count }}</div>
+    <div class="n">{% if last_card %}最近一张 {{ last_card.day }}{% else %}还没有复盘卡{% endif %}</div></div>
+  <div class="kpi"><div class="k">备忘录</div><div class="v">{{ memo_count }}</div>
+    <div class="n">按标的版本化保存</div></div>
+</div>
+
+<h2>一键导出 <span class="hint">13-01 · 干净 CSV / Excel</span></h2>
+<div class="tablewrap">
+  <table class="exp-table">
+    <thead><tr><th class="l">导出内容</th><th class="l">含哪些列 / 表</th><th class="l">格式</th><th class="l">操作</th></tr></thead>
+    <tbody>
+      <tr>
+        <td class="l">当前账户持仓与估值表</td>
+        <td class="l wrap">代码、名称、数量、可卖、成本价、最新收盘、市值、浮动盈亏、盈亏比例、仓位、模型价值下沿/上沿、现价位置、估值状态、价格日期</td>
+        <td class="l">CSV（UTF-8 BOM）</td>
+        <td class="l"><a class="btn small primary" href="{{ url('/export/holdings.csv', account=account) }}" download>下载 CSV</a></td>
+      </tr>
+      <tr>
+        <td class="l">全部 8 条规则最新候选清单</td>
+        <td class="l wrap">规则、交易日、代码、名称、收盘、当日涨幅、成交额、命中条件、模型评级</td>
+        <td class="l">CSV</td>
+        <td class="l"><a class="btn small primary" href="/export/candidates.csv" download>下载 CSV</a></td>
+      </tr>
+      <tr>
+        <td class="l">复盘日记</td>
+        <td class="l wrap">交易日、账户、今日大盘定性、持仓操作得失、纪律分、次日作战计划、关注代码、更新时间</td>
+        <td class="l">CSV</td>
+        <td class="l"><a class="btn small primary" href="/export/journal.csv" download>下载 CSV</a></td>
+      </tr>
+      <tr>
+        <td class="l">交易标签与成交回合台账</td>
+        <td class="l wrap">模式标签胜率表；每个买入批次的卖出日、已实现盈亏、收益率、状态与标签</td>
+        <td class="l">CSV ×2</td>
+        <td class="l"><div class="btnrow">
+          <a class="btn small" href="{{ url('/export/tags.csv', account=account) }}" download>标签台账 CSV</a>
+          <a class="btn small" href="{{ url('/export/trades.csv', account=account) }}" download>成交回合 CSV</a>
+        </div></td>
+      </tr>
+      <tr>
+        <td class="l">整套投资台账</td>
+        <td class="l wrap">工作表：账户汇总、持仓与估值、八条规则候选、复盘日记、交易标签</td>
+        <td class="l">Excel .xlsx（多工作表）</td>
+        <td class="l"><a class="btn small primary" href="{{ url('/export/holdings.xlsx', account=account) }}" download>下载 Excel</a></td>
+      </tr>
+      <tr>
+        <td class="l">账户正式研报</td>
+        <td class="l wrap">账户概览、持仓与估值、八条规则候选、交易标签、最近复盘卡、口径与免责</td>
+        <td class="l">单文件 HTML（离线可开）</td>
+        <td class="l"><a class="btn small" href="{{ url('/export/report.html', account=account) }}" download>下载研报</a></td>
+      </tr>
+    </tbody>
+  </table>
+</div>
+
+<h2>个股正式投研简报 <span class="hint">含行情、估值、信号、备忘录、口径声明与免责注记</span></h2>
+<div class="panel">
+  <form class="formrow" method="get" action="/export"
+        onsubmit="location.href = '/export/stock/' + encodeURIComponent(this.code.value.trim()) + '.html?account=' + encodeURIComponent('{{ account or '' }}'); return false;">
+    <label class="f">证券代码<input type="text" name="code" placeholder="600036" required></label>
+    <button class="primary">生成并下载简报</button>
+  </form>
+  {% if picks %}
+  <div class="picks">
+    <span class="muted">持仓与关注池：</span>
+    {% for item in picks %}
+    <a class="chip" href="{{ url('/export/stock/' ~ item.code ~ '.html', account=account) if item.code else '#' }}" download>{{ item.name }}（{{ item.code }}）</a>
+    {% endfor %}
+  </div>
+  {% endif %}
+  <p class="muted">简报是单文件 HTML：样式与走势图都内联，发到别的电脑上双击就能打开；里面的数字全部来自本机已入库数据。</p>
+</div>
+
+<h2>口径与说明</h2>
+<div class="note">
+  <div>CSV 一律 UTF-8 带 BOM；以 <code>=</code> 开头的文本会加一个前导单引号，避免被 Excel 当公式执行。金额与比例保留原始精度，小数位在 Excel 里自己调。</div>
+  <div>Excel 由 <code>openpyxl</code> 生成（.venv 已装）；缺失数据写“—”，不填 0。</div>
+  <div>持仓数量、成本与"停更超过 10 个交易日即不可用"的判定复用持仓体检的同一套函数；模型价值区间只对已完成估值运行的证券给出。</div>
+  <div>候选清单是最近一次成功扫描的命中记录；命中条件是规则当时的条件，不代表现在仍然成立。</div>
+  <div>研报中的行情是最近收盘价（未复权），估值是研究口径的假设推演，不构成投资建议。</div>
+</div>
+{% endblock %}

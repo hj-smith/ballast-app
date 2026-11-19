@@ -62,7 +62,7 @@
     <h3>数据 <span class="hint">更新到哪天</span></h3>
     <p>日线到 <b>{{ status.bars_last }}</b> · 扫描到 <b>{{ status.scan_last }}</b></p>
     <p>财报入库 {{ status.fin_count }} 只 · 分红送转 {{ status.actions_count }} 只</p>
-    <p class="muted">{% if status.job %}今日采集：{{ status.job.status }}（{{ status.job_file }}）{% endif %}</p>
+    <p class="muted">{% if status.job %}今日采集：{{ JOB_STATUS_LABELS.get(status.job.status, status.job.status) }}（{{ status.job_file }}）{% endif %}</p>
     <a class="btn" href="{{ url('/data', account=account) }}">数据状态</a>
   </div>
 </div>

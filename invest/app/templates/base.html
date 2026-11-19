@@ -5,6 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{% block title %}投资工作台{% endblock %}</title>
 <link rel="stylesheet" href="/static/app.css">
+<link rel="icon" type="image/svg+xml" href="/favicon.ico">
 {% block headextra %}{% endblock %}
 </head>
 <body>
@@ -24,8 +25,10 @@
   </form>
   {% endif %}
   <form class="gsearch" method="get" action="/stock" autocomplete="off">
+    {% if account %}<input type="hidden" name="account" value="{{ account }}">{% endif %}
     <input name="q" placeholder="代码 / 名称，回车看个股" list="gsearch-list" oninput="gsearchHint(this)">
     <datalist id="gsearch-list"></datalist>
+    <small id="gsearch-status" role="status" style="color:#f0bd9f" hidden></small>
   </form>
   <ul class="nav">
     <li><a class="{{ 'on' if section == 'home' }}" href="{{ url('/', account=account) }}">
@@ -83,6 +86,11 @@
     var f = e.target, b = e.submitter || f.querySelector('button');
     if (f.dataset.noBusy !== undefined) return;
     busy();
+    if (f.dataset.progress) {
+      var message = f.querySelector('[role="status"]');
+      message.textContent = f.dataset.progress;
+      message.hidden = false;
+    }
     if (b) { setTimeout(function () { b.disabled = true; b.dataset.label = b.textContent; b.textContent = '处理中…'; }, 0); }
   });
   document.addEventListener('click', function (e) {
@@ -92,16 +100,25 @@
   window.addEventListener('pageshow', function () {
     bar.className = '';
     document.querySelectorAll('button[data-label]').forEach(function (b) { b.disabled = false; b.textContent = b.dataset.label; });
+    document.querySelectorAll('form[data-progress] [role="status"]').forEach(function (message) { message.hidden = true; });
   });
   if (document.querySelector('[data-running]')) setTimeout(function () { location.reload(); }, 3000);
 })();
 </script>
 <script>
 function gsearchHint(input) {
-  var q = input.value.trim(); if (q.length < 1) return;
+  var q = input.value.trim(), list = document.getElementById('gsearch-list');
+  var status = document.getElementById('gsearch-status');
+  status.hidden = true;
+  list.innerHTML = '';
+  if (!q) return;
   fetch('/api/search?q=' + encodeURIComponent(q)).then(function (r) { return r.json(); }).then(function (rows) {
-    var list = document.getElementById('gsearch-list'); list.innerHTML = '';
+    if (q !== input.value.trim()) return;
     rows.forEach(function (row) { var o = document.createElement('option'); o.value = row.code; o.label = row.name; list.appendChild(o); });
+    if (!rows.length && input.form.classList.contains('gsearch')) {
+      status.textContent = '未找到匹配的证券，请检查代码或名称';
+      status.hidden = false;
+    }
   });
 }
 </script>

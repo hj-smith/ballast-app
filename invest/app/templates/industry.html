@@ -1,0 +1,607 @@
+{% extends "base.html" %}
+{% block title %}行业与宏观{% endblock %}
+{% block headextra %}
+<style>
+  .sect { scroll-margin-top: 12px; }
+  .sect h2 { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
+  .sect h2 .tag { font-size: 12px; color: var(--ink-2); font-weight: 400; }
+  .chartbox { background: var(--paper); border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; }
+  .chartbox .t { font-size: 12.5px; color: var(--ink-2); margin: 0 0 6px; }
+  .tiny { font-size: 12px; color: var(--ink-2); }
+  .rowforms { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 12px; }
+  .rowforms form { background: var(--paper); border: 1px solid var(--line); border-radius: 8px; padding: 10px 12px; }
+  .rowforms form h3 { margin: 0 0 8px; font-size: 13.5px; }
+  .rowforms label { display: block; font-size: 12px; color: var(--ink-2); margin: 6px 0 2px; }
+  .rowforms input, .rowforms select { width: 100%; box-sizing: border-box; }
+  .rowforms .inline { display: flex; gap: 8px; }
+  .rowforms .inline > * { flex: 1; }
+  .stage { font-weight: 600; }
+  .stage.s1 { color: #b03a2e; } .stage.s2 { color: #a0522d; } .stage.s3 { color: #6b6b6b; } .stage.s4 { color: #26784e; }
+  .qbar { width: 100%; height: 8px; background: var(--head); border-radius: 4px; overflow: hidden; }
+  .qbar b { display: block; height: 100%; background: var(--clay); }
+  .quadnote { display: grid; grid-template-columns: 1fr 1fr; gap: 6px 14px; font-size: 12.5px; color: var(--ink-2); margin-top: 8px; }
+</style>
+{% endblock %}
+{% block main %}
+<div class="head">
+  <div>
+    <h1>行业与宏观 <span class="hint">ERP · 热力图 · 题材 · 产业链 · 情绪</span></h1>
+    <div class="sub">全部数字来自本机行情、财报与国债；缺数据的环节记缺口，不填 0。数据日 {{ heatmap.date or '—' }}（最新交易日）</div>
+  </div>
+  <div class="actions">
+    <a class="btn" href="#erp">股权风险溢价</a>
+    <a class="btn" href="#sentiment">情绪温度计</a>
+    <a class="btn" href="#heatmap">市场热力图</a>
+    <a class="btn" href="#themes">题材轮动</a>
+    <a class="btn" href="#chain">产业链</a>
+    <a class="btn" href="#splc">供应链透视</a>
+    <a class="btn" href="#prosperity">景气指标</a>
+  </div>
+</div>
+{% if msg %}<div class="note ok">{{ msg }}</div>{% endif %}
+{% if error %}<div class="note err">{{ error }}</div>{% endif %}
+
+<!-- 06-01 -->
+<div class="sect" id="erp">
+<h2>06-01 股权风险溢价（ERP / 股债性价比）<span class="tag">沪深300 盈利收益率 − 10 年国债收益率；分位越高越便宜</span></h2>
+{% if erp.latest %}
+{% set e = erp.latest %}
+<div class="kpis">
+  <div class="kpi lead">
+    <div class="k">股债利差 ERP</div>
+    <div class="v">{{ e.spread|pct }}</div>
+    <div class="n">{{ e.date }}；历史 {{ e.years }} 年分位 {{ e.rank_all|pct }}，近 3 年分位 {{ e.rank_3y|pct }}</div>
+  </div>
+  <div class="kpi"><div class="k">沪深300 盈利收益率</div><div class="v">{{ e.ey|pct }}</div>
+    <div class="n">1 ÷ PE {{ '%.2f'|format(e.pe) }}（中证指数 pe_ttm）</div></div>
+  <div class="kpi"><div class="k">10 年国债收益率</div><div class="v">{{ e.rf|pct }}</div>
+    <div class="n">中债 {{ e.rf_date }}（{{ e.rf_date }} 当日可见）</div></div>
+  <div class="kpi"><div class="k">Damodaran 中国 ERP</div>
+    <div class="v">{{ erp.damodaran.value|pct if erp.damodaran.value is not none else '—' }}</div>
+    <div class="n">美元口径 {{ erp.damodaran.data_date or '—' }}，单列对照，不相加解释</div></div>
+</div>
+<div class="chartbox" style="margin-top:12px"><p class="t">盈利收益率、10 年国债与股债利差（月度抽样，{{ erp.latest.date }} 止）</p>
+  <div id="erpChart" style="height:320px"></div></div>
+<p class="tiny">口径：ERP = 1/PE − 10Y 国债收益率（人民币口径）；PE 取中证指数 pe_ttm，国债取中债国债收益率曲线 10 年。Damodaran 的总 ERP 已含国家溢价，按掌门假设单列，不与人民币利率相加（见 invest/modules/data/erp.py 注释）。</p>
+{% else %}
+<div class="panel empty">{{ erp.gaps|join('；') if erp.gaps else '没有 ERP 数据' }}</div>
+{% endif %}
+</div>
+
+<!-- 06-06 -->
+<div class="sect" id="sentiment">
+<h2>06-06 市场情绪温度计<span class="tag">最近 {{ sentiment.trading_days }} 个交易日：涨跌家数、涨跌停、连板高度、成交额 → 0–100</span></h2>
+{% if sentiment.latest %}
+{% set s = sentiment.latest %}
+<div class="kpis">
+  <div class="kpi lead"><div class="k">情绪温度 {{ s.label }}</div><div class="v">{{ '%.0f'|format(s.score) }}</div>
+    <div class="n">{{ s.date }}；0 冰点、100 过热</div></div>
+  <div class="kpi"><div class="k">上涨 / 下跌</div><div class="v"><span class="up">{{ s.up }}</span> / <span class="down">{{ s.down }}</span></div>
+    <div class="n">平盘 {{ s.flat }} 家；上涨占比 {{ s.breadth|pct if s.breadth is not none else '—' }}</div></div>
+  <div class="kpi"><div class="k">涨停 / 跌停</div><div class="v"><span class="up">{{ s.limit_up }}</span> / <span class="down">{{ s.limit_down }}</span></div>
+    <div class="n">主板 10%、创业/科创 20%、北交 30%；按前收四舍五入到 0.01 元判</div></div>
+  <div class="kpi"><div class="k">最高连板高度</div><div class="v">{{ s.height }} 板</div>
+    <div class="n">连续涨停天数，窗口前已连板的接着数</div></div>
+  <div class="kpi"><div class="k">全市场成交额</div><div class="v">{{ '%.0f'|format(s.amount) }} 亿</div>
+    <div class="n">当日 {{ s.count }} 只股票合计</div></div>
+</div>
+<div class="grid2" style="margin-top:12px">
+  <div class="chartbox"><p class="t">温度计</p><div id="sentGauge" style="height:260px"></div></div>
+  <div class="chartbox"><p class="t">涨跌家数与涨跌停家数（近 {{ sentiment.trading_days }} 日）</p><div id="sentChart" style="height:260px"></div></div>
+</div>
+<div class="tablewrap" style="margin-top:12px">
+<table>
+  <thead><tr><th class="l">交易日</th><th>上涨</th><th>下跌</th><th>涨停</th><th>跌停</th><th>连板高度</th><th>成交额（亿）</th><th>上涨占比</th><th>温度</th></tr></thead>
+  <tbody>
+  {% for row in sentiment.series[-10:]|reverse %}
+  <tr><td class="l">{{ row.date }}</td><td class="num up">{{ row.up }}</td><td class="num down">{{ row.down }}</td>
+    <td class="num up">{{ row.limit_up }}</td><td class="num down">{{ row.limit_down }}</td>
+    <td class="num">{{ row.height }}</td><td class="num">{{ '%.0f'|format(row.amount) }}</td>
+    <td class="num">{{ row.breadth|pct if row.breadth is not none else '—' }}</td>
+    <td class="num">{{ '%.0f'|format(row.score) if row.score is not none else '—' }}</td></tr>
+  {% endfor %}
+  </tbody>
+</table>
+</div>
+<p class="tiny">温度 = 100 ×（0.30 上涨占比分位 + 0.25 涨跌停净额分位 + 0.20 连板高度/10 + 0.25 成交额分位），分位在最近 {{ sentiment.trading_days }} 个交易日内取；权重是经验值，未校准。</p>
+{% else %}<div class="panel empty">没有市场情绪数据</div>{% endif %}
+</div>
+
+<!-- 06-02 -->
+<div class="sect" id="heatmap">
+<h2>06-02 全市场板块热力图（大盘云图）<span class="tag">面积=成交额，颜色=涨跌幅（涨红跌绿），点击个股进详情页</span></h2>
+{% if heatmap.groups %}
+<div class="chartbox"><div id="heatChart" style="height:560px"></div></div>
+<p class="tiny">{{ heatmap.date }} 收盘：{{ heatmap.count }} 只股票，涨 {{ heatmap.up }} / 跌 {{ heatmap.down }}，全市场成交额 {{ '%.0f'|format(heatmap.amount) }} 亿。
+图中按成交额每个板块取前 {{ heatmap.per_board }} 只，覆盖全市场成交额 {{ heatmap.coverage|pct }}；其余未画（避免一次渲染数千个节点）。</p>
+{% else %}<div class="panel empty">没有日线数据</div>{% endif %}
+</div>
+
+<!-- 06-03 -->
+<div class="sect" id="themes">
+<h2>06-03 题材轮动生命周期<span class="tag">近 1 / 5 / 20 日等权涨幅、涨停家数、成交额占比 → 启动 / 主升 / 分歧 / 退潮</span></h2>
+{% if themes.themes %}
+<div class="tablewrap">
+<table>
+  <thead><tr><th class="l">题材</th><th class="l">阶段</th><th>1 日</th><th>5 日</th><th>20 日</th><th>当日涨停</th><th>5 日涨停</th><th>成交额占比</th><th>成分</th></tr></thead>
+  <tbody>
+  {% for t in themes.themes %}
+  <tr>
+    <td class="l">{{ t.name }}{% if t.note %}<div class="tiny">{{ t.note }}</div>{% endif %}</td>
+    <td class="l"><span class="stage {{ {'主升':'s1','分歧':'s2','中性':'s3','退潮':'s4'}.get(t.stage, '') }}">{{ t.stage }}</span></td>
+    <td class="num {{ t.r1|signed }}">{{ t.r1|pct if t.r1 is not none else '—' }}</td>
+    <td class="num {{ t.r5|signed }}">{{ t.r5|pct if t.r5 is not none else '—' }}</td>
+    <td class="num {{ t.r20|signed }}">{{ t.r20|pct if t.r20 is not none else '—' }}</td>
+    <td class="num up">{{ t.limit_up }}</td>
+    <td class="num">{{ t.limit_up_5 }}</td>
+    <td class="num">{{ t.amount_share|pct if t.amount_share is not none else '—' }}</td>
+    <td class="num">{{ t.members }}</td>
+  </tr>
+  {% endfor %}
+  </tbody>
+</table>
+</div>
+<p class="tiny">{{ themes.rules }}。等权收益按成分股不复权收盘算，未剔除停牌与新股。</p>
+{% else %}<div class="panel empty">题材池是空的</div>{% endif %}
+
+<div class="rowforms" style="margin-top:12px">
+  <form method="post" action="/industry/theme">
+    <h3>新建题材</h3>
+    <label>题材名</label><input name="name" required placeholder="如：先进封装">
+    <label>说明</label><input name="note" placeholder="选填">
+    <div style="margin-top:10px"><button class="primary">新建</button></div>
+  </form>
+  <form method="post" action="/industry/theme/member">
+    <h3>加成分股</h3>
+    <label>题材</label>
+    <select name="theme_id">{% for t in theme_pool %}<option value="{{ t.theme_id }}">{{ t.name }}（{{ t.members|length }}）</option>{% endfor %}</select>
+    <label>代码</label><input name="code" required placeholder="600519">
+    <div style="margin-top:10px"><button>加入</button></div>
+  </form>
+  <form method="post" action="/industry/theme/remove">
+    <h3>移除成分股</h3>
+    <label>题材</label>
+    <select name="theme_id">{% for t in theme_pool %}<option value="{{ t.theme_id }}">{{ t.name }}</option>{% endfor %}</select>
+    <label>代码</label><input name="code" required placeholder="600519">
+    <div style="margin-top:10px"><button>移除</button></div>
+  </form>
+</div>
+<div class="tablewrap" style="margin-top:12px">
+<table>
+  <thead><tr><th class="l">题材池</th><th class="l">成分股（代码，可点进详情）</th></tr></thead>
+  <tbody>
+  {% for t in theme_pool %}
+  <tr><td class="l">{{ t.name }}</td><td class="l wrap">{% for c in t.members %}{{ c|stock }}{% if not loop.last %} · {% endif %}{% endfor %}</td></tr>
+  {% endfor %}
+  </tbody>
+</table>
+</div>
+</div>
+
+<!-- 06-04 -->
+<div class="sect" id="chain">
+<h2>06-04 产业链上下游图谱与 2×2 矩阵<span class="tag">价值量与利润池分两套数据算；卡脖子六维单列、权重未校准；成本占比未取的环节记价值量缺口，不填 0</span></h2>
+<div class="actions" style="margin-bottom:10px">
+  {% for item in industries %}
+  <a class="btn {{ 'primary' if item.industry_id == selected_industry }}" href="{{ url('/industry', account=account, industry_id=item.industry_id) }}#chain">{{ item.name }}</a>
+  {% endfor %}
+</div>
+{% if chain.nodes %}
+<div class="kpis">
+  <div class="kpi"><div class="k">环节数</div><div class="v">{{ chain.nodes|length }}</div>
+    <div class="n">{% for d in [0,1,2,3] %}{% set n = chain.nodes|selectattr('depth','equalto',d)|list|length %}{% if n %}{{ d }} 层 {{ n }} 个{% if not loop.last %} · {% endif %}{% endif %}{% endfor %}</div></div>
+  <div class="kpi"><div class="k">利润池报告期</div><div class="v">{{ chain.period or '—' }}</div>
+    <div class="n">利润表累计口径；不同报告期的公司不混算</div></div>
+  <div class="kpi"><div class="k">价值量递推</div><div class="v">{{ '已启用' if chain.value_available else '缺口' }}</div>
+    <div class="n">{{ '成本占比已录入' if chain.value_available else '成本占比（ind_edge.cost_share）未取得，按调研 D §1.2 记缺口，不填 0' }}</div></div>
+  <div class="kpi"><div class="k">六维权重</div>
+    <div class="v" style="font-size:15px">{% for dim, w in weights.items() %}{{ dim }} {{ w }}{% if not loop.last %} · {% endif %}{% endfor %}</div>
+    <div class="n">C = 100 × Σ wᵢ·维度ᵢ；权重是拍的、未校准</div></div>
+</div>
+
+<div class="grid2" style="margin-top:12px">
+  <div class="chartbox"><p class="t">上下游图谱（左上游 → 右终端；线标签是成本占比，未录显示「缺」）</p>
+    <div id="chainChart" style="height:420px"></div></div>
+  <div class="chartbox"><p class="t">2×2：卡脖子分 × 环节毛利率（气泡=环节营业收入亿元；价值量占比见下表，未录成本占比时记缺口）</p>
+    <div id="matrixChart" style="height:420px"></div>
+    <div class="quadnote">
+      <span>① 高卡脖子高毛利：真壁垒</span><span>② 高卡脖子低毛利：卡了不赚钱</span>
+      <span>③ 低卡脖子高毛利：靠品牌/渠道</span><span>④ 低卡脖子低毛利：苦力环节</span>
+    </div>
+  </div>
+</div>
+{% if not matrix.value_available %}
+<p class="tiny">价值量轴缺口：{{ matrix.edge_gaps|length }} 条供需边没有成本占比（招股书/年报「营业成本构成」待录）。在下方「录入成本占比」填一条，价值量占比与图谱线标签立刻可用；没有成本占比的环节永远标缺口，不用收入规模顶替。</p>
+{% endif %}
+
+<div class="tablewrap" style="margin-top:12px">
+<table>
+  <thead><tr><th class="l">环节</th><th>层</th><th class="l">状态</th><th>卡脖子分 C</th><th>价值量占比</th>
+    <th>营业收入（亿）</th><th>毛利率</th><th>营业利润率</th><th>利润占比</th><th class="l">A 股卡位公司</th></tr></thead>
+  <tbody>
+  {% for n in chain.nodes %}
+  <tr>
+    <td class="l">{{ n.name }}{% if n.note %}<div class="tiny">{{ n.note }}</div>{% endif %}</td>
+    <td class="num">{{ n.depth }}</td>
+    <td class="l"><span class="chip {{ 'CONFIRMED' if n.status == '真替代' else 'PENDING' if n.status == '能用不能打' else '' }}">{{ n.status or '—' }}</span></td>
+    <td class="num">{% if n.choke is not none %}{{ '%.0f'|format(n.choke) }}{% if n.choke_missing %}<div class="tiny">缺 {{ n.choke_missing|join('、') }}</div>{% endif %}{% else %}<span class="pend">缺口</span>{% endif %}</td>
+    <td class="num">{% if n.value_share is not none %}{{ '%.2f'|format(n.value_share) }} 元{% if n.depth == 0 %}<div class="tiny">终端基准</div>{% endif %}{% else %}<span class="pend">缺口</span>{% endif %}</td>
+    <td class="num">{{ '%.1f'|format(n.revenue/1e8) if n.revenue else '—' }}</td>
+    <td class="num">{{ n.gross_margin|pct if n.gross_margin is not none else '—' }}</td>
+    <td class="num">{{ n.operating_margin|pct if n.operating_margin is not none else '—' }}</td>
+    <td class="num">{{ n.profit_share|pct if n.profit_share is not none else '—' }}</td>
+    <td class="l wrap">{% for c in n.companies %}{{ c.code|stock }}{% if c.revenue_share is not none %}（{{ c.revenue_share|pct }}）{% endif %}{% if not loop.last %} · {% endif %}{% else %}<span class="pend">无 A 股映射</span>{% endfor %}</td>
+  </tr>
+  {% endfor %}
+  </tbody>
+</table>
+</div>
+
+<details style="margin-top:12px"><summary class="tiny" style="cursor:pointer">六维分量明细（S 供给集中度 / G 国产化缺口 / D 替代难度 / R 需求刚性 / X 地缘暴露）</summary>
+<div class="tablewrap" style="margin-top:8px">
+<table>
+  <thead><tr><th class="l">环节</th>{% for dim in dim_names %}<th>{{ dim }}（{{ weights[dim] }}）</th>{% endfor %}<th>C</th></tr></thead>
+  <tbody>
+  {% for n in chain.nodes if n.choke_parts %}
+  <tr><td class="l">{{ n.name }}</td>
+    {% for dim in dim_names %}{% set p = n.choke_parts.get(dim) %}
+    <td class="num">{{ '%.2f'|format(p.value) if p and p.value is not none else '缺' }}</td>{% endfor %}
+    <td class="num">{{ '%.0f'|format(n.choke) if n.choke is not none else '缺口' }}</td></tr>
+  {% endfor %}
+  </tbody>
+</table>
+</div>
+<p class="tiny">打分来源：{{ chain.nodes[0].choke_parts.get('S', {}).get('source') or '—' }}。二手线索只作检索线索，一手来源与权重校准见交回单的遗留项。</p>
+</details>
+
+<div class="rowforms" style="margin-top:12px">
+  <form method="post" action="/industry/industry">
+    <h3>新增行业</h3>
+    <label>行业名</label><input name="name" required placeholder="如：电子特气">
+    <label>说明</label><input name="note">
+    <div style="margin-top:10px"><button class="primary">新建行业</button></div>
+  </form>
+  <form method="post" action="/industry/node">
+    <h3>新增环节</h3>
+    <input type="hidden" name="industry_id" value="{{ selected_industry }}">
+    <label>环节名</label><input name="name" required placeholder="如：CMP 抛光垫">
+    <div class="inline"><div><label>层级</label><select name="tier"><option value="upstream">上游</option><option value="midstream" selected>中游</option><option value="downstream">下游</option></select></div>
+      <div><label>深度（终端=0）</label><input name="depth" type="number" value="1" min="0" max="5"></div></div>
+    <label>状态</label><select name="status"><option value="">未判定</option><option>卡死</option><option>能用不能打</option><option>真替代</option></select>
+    <label>备注</label><input name="note">
+    <div style="margin-top:10px"><button>新增环节</button></div>
+  </form>
+  <form method="post" action="/industry/company">
+    <h3>挂卡位公司</h3>
+    <label>环节</label>
+    <select name="node_id">{% for n in chain.nodes %}<option value="{{ n.node_id }}">{{ n.name }}</option>{% endfor %}</select>
+    <label>代码</label><input name="code" required placeholder="300346">
+    <label>主营占比（%，可空；空=整家公司只挂主环节）</label><input name="revenue_share" placeholder="如 0.35">
+    <label>口径</label><input name="basis" placeholder="主营构成 / 估算 / 未取得">
+    <div style="margin-top:10px"><button>挂上</button></div>
+  </form>
+  <form method="post" action="/industry/edge">
+    <h3>录入成本占比</h3>
+    <label>上游环节</label>
+    <select name="src">{% for n in chain.nodes %}<option value="{{ n.node_id }}">{{ n.name }}</option>{% endfor %}</select>
+    <label>下游环节</label>
+    <select name="dst">{% for n in chain.nodes %}<option value="{{ n.node_id }}">{{ n.name }}</option>{% endfor %}</select>
+    <label>成本占比（0–1，留空=清空记缺口）</label><input name="cost_share" placeholder="如 0.12">
+    <label>口径来源</label><input name="share_basis" value="招股书/年报营业成本构成">
+    <label>来源说明</label><input name="source" placeholder="哪份年报第几页">
+    <div style="margin-top:10px"><button>保存</button></div>
+  </form>
+</div>
+
+{% if chain.edge_gaps %}<p class="tiny">成本占比缺口 {{ chain.edge_gaps|length }} 条边：{{ chain.edge_gaps|join('、') }}</p>{% endif %}
+{% else %}<div class="panel empty">这个行业还没有环节，用下面的表单新建。</div>{% endif %}
+</div>
+
+<!-- 03-06 -->
+<div class="sect" id="splc">
+<h2>03-06 供应链上下游客户与供应商透视<span class="tag">按个股查所在环节的上游供应商环节、下游客户环节与关联公司</span></h2>
+<form class="editform" method="get" action="/industry">
+  <input type="hidden" name="industry_id" value="{{ selected_industry }}">
+  <label class="tiny">股票代码<input name="code" value="{{ splc_code }}" placeholder="300346"></label>
+  <button class="primary">查上下游</button>
+  <span class="tiny">例：300346 南大光电、300655 晶瑞电材、688981 中芯国际</span>
+</form>
+{% if splc %}
+<div class="kpis">
+  <div class="kpi"><div class="k">证券</div><div class="v" style="font-size:16px">{{ splc.security.name }}</div>
+    <div class="n">{{ splc.security.code }} · {{ splc.security.board }}</div></div>
+  <div class="kpi"><div class="k">所在环节</div><div class="v" style="font-size:15px">
+    {% for item in splc.nodes %}{{ item.node.name }}{% if not loop.last %} · {% endif %}{% else %}未挂链{% endfor %}</div>
+    <div class="n">按 ind_company 的公司—环节映射</div></div>
+  <div class="kpi"><div class="k">上游供应商环节</div><div class="v">{{ splc.upstream|length }}</div><div class="n">供需边指向本公司所在环节</div></div>
+  <div class="kpi"><div class="k">下游客户环节</div><div class="v">{{ splc.downstream|length }}</div><div class="n">本公司所在环节供往下游</div></div>
+</div>
+{% if splc.gaps %}<div class="note">{{ splc.gaps|join('；') }}</div>{% endif %}
+<div class="grid2" style="margin-top:12px">
+  <div class="tablewrap"><table>
+    <thead><tr><th class="l">上游环节</th><th class="l">该环节 A 股公司</th></tr></thead>
+    <tbody>{% for item in splc.upstream %}<tr><td class="l">{{ item.node.name }}</td>
+      <td class="l wrap">{% for c in item.companies %}{{ c.code|stock }}{% if not loop.last %} · {% endif %}{% else %}<span class="pend">无映射</span>{% endfor %}</td></tr>
+    {% else %}<tr><td class="l" colspan="2">没有上游边</td></tr>{% endfor %}</tbody>
+  </table></div>
+  <div class="tablewrap"><table>
+    <thead><tr><th class="l">下游客户环节</th><th class="l">该环节 A 股公司</th></tr></thead>
+    <tbody>{% for item in splc.downstream %}<tr><td class="l">{{ item.node.name }}</td>
+      <td class="l wrap">{% for c in item.companies %}{{ c.code|stock }}{% if not loop.last %} · {% endif %}{% else %}<span class="pend">无映射</span>{% endfor %}</td></tr>
+    {% else %}<tr><td class="l" colspan="2">没有下游边</td></tr>{% endfor %}</tbody>
+  </table></div>
+</div>
+
+<h3 style="font-size:14px;margin:16px 0 6px">前五大客户 / 供应商占比记录</h3>
+<div class="tablewrap"><table>
+  <thead><tr><th class="l">关系</th><th class="l">对手方</th><th>占比</th><th class="l">报告期</th><th class="l">来源</th></tr></thead>
+  <tbody>{% for row in splc.links %}<tr>
+    <td class="l">{{ '客户' if row.relation == 'customer' else '供应商' if row.relation == 'supplier' else row.relation }}</td>
+    <td class="l">{{ row.counterparty_name }}{% if row.counterparty_code %} {{ row.counterparty_code|stock }}{% endif %}</td>
+    <td class="num">{{ row.ratio|pct if row.ratio is not none else '—' }}</td>
+    <td class="l">{{ row.period }}</td><td class="l wrap">{{ row.source }}</td></tr>
+    {% else %}<tr><td class="l" colspan="5">还没有录入；前五大客户/供应商只在年报正文里，需要用下面的表单或 CSV 导入</td></tr>{% endfor %}</tbody>
+</table></div>
+{% if splc.reverse %}
+<p class="tiny" style="margin-top:8px">反向记录：以下公司把 {{ splc.security.name }} 列为客户或供应商——{% for row in splc.reverse %}{{ row.code|stock }}（{{ '客户' if row.relation == 'customer' else '供应商' }} {{ row.ratio|pct if row.ratio is not none else '—' }}）{% if not loop.last %}、{% endif %}{% endfor %}</p>
+{% endif %}
+{% endif %}
+
+<div class="rowforms" style="margin-top:12px">
+  <form method="post" action="/industry/link">
+    <h3>录入客户 / 供应商</h3>
+    <label>本公司代码</label><input name="code" required value="{{ splc_code }}">
+    <div class="inline"><div><label>关系</label><select name="relation"><option value="customer">客户</option><option value="supplier">供应商</option></select></div>
+      <div><label>占比（0–1）</label><input name="ratio" placeholder="0.23"></div></div>
+    <label>对手方名称</label><input name="counterparty_name" required>
+    <label>对手方代码（可空）</label><input name="counterparty_code">
+    <label>报告期</label><input name="period" required placeholder="2025-12-31">
+    <label>来源</label><input name="source" placeholder="2025 年报 第 X 页">
+    <div style="margin-top:10px"><button>保存</button></div>
+  </form>
+  <form method="post" action="/industry/link/import" enctype="multipart/form-data">
+    <h3>CSV 导入客户 / 供应商</h3>
+    <p class="tiny">表头：code, counterparty_code, counterparty_name, relation(customer/supplier), ratio, period, source</p>
+    <input type="file" name="file" accept=".csv" required>
+    <div style="margin-top:10px"><button>导入</button></div>
+  </form>
+</div>
+</div>
+
+<!-- 06-05 -->
+<div class="sect" id="prosperity">
+<h2>06-05 行业中观高频景气度指标<span class="tag">价格 / 开工率 / 库存多口径并列录入；预置 3 条可从本地财报复算的示范指标</span></h2>
+{% if prosperity %}
+<div class="chartbox"><div id="prosperityChart" style="height:300px"></div></div>
+<div class="tablewrap" style="margin-top:12px">
+<table>
+  <thead><tr><th class="l">指标</th><th class="l">行业</th><th class="l">口径</th><th>单位</th><th class="l">时点</th><th>数值</th><th class="l">来源</th><th class="l">备注</th></tr></thead>
+  <tbody>
+  {% for row in prosperity %}
+  <tr><td class="l">{{ row.metric_name }}</td><td class="l">{{ row.industry }}</td><td class="l">{{ row.basis }}</td>
+    <td class="num">{{ row.unit }}</td><td class="l">{{ row.as_of }}</td>
+    <td class="num">{{ '%.2f'|format(row.value) if row.value is not none else '缺口' }}</td>
+    <td class="l wrap">{{ row.source }}</td><td class="l wrap">{{ row.note or '' }}</td></tr>
+  {% endfor %}
+  </tbody>
+</table>
+</div>
+{% else %}<div class="panel empty">还没有景气指标</div>{% endif %}
+<div class="rowforms" style="margin-top:12px">
+  <form method="post" action="/industry/metric">
+    <h3>录入指标（多口径）</h3>
+    <label>指标名</label><input name="metric_name" required placeholder="如：环氧树脂现货价">
+    <label>行业</label><input name="industry" required value="光刻胶">
+    <div class="inline"><div><label>口径</label><input name="basis" required placeholder="金额 / 数量 / 招标"></div>
+      <div><label>单位</label><input name="unit" placeholder="元/吨"></div></div>
+    <div class="inline"><div><label>时点</label><input name="as_of" required placeholder="2026-11-30"></div>
+      <div><label>数值</label><input name="value" placeholder="留空=缺口"></div></div>
+    <label>来源</label><input name="source" placeholder="生意社 / 协会 / 公告">
+    <label>备注</label><input name="note">
+    <div style="margin-top:10px"><button>保存</button></div>
+  </form>
+  <form method="post" action="/industry/metric/import" enctype="multipart/form-data">
+    <h3>CSV 导入指标</h3>
+    <p class="tiny">表头：metric_name, industry, basis, unit, as_of, value, source, note。同一指标不同口径各一行，不会互相覆盖。</p>
+    <input type="file" name="file" accept=".csv" required>
+    <div style="margin-top:10px"><button>导入</button></div>
+  </form>
+</div>
+</div>
+
+<script src="/static/vendor/echarts.min.js"></script>
+<script>
+(function () {
+  const ERPSERIES = {{ erp_json|safe }};
+  const SENTSERIES = {{ sentiment_json|safe }};
+  const HEAT = {{ heatmap_json|safe }};
+  const CHAIN = {{ chain_json|safe }};
+  const EDGES = {{ edge_json|safe }};
+  const MATRIX = {{ matrix_json|safe }};
+  const PROSPERITY = {{ prosperity_json|safe }};
+  const SENT = {{ sent_json|safe }};
+  const PALETTE = { upstream: '#7f9c6b', midstream: '#bf6b4a', downstream: '#6b7f9c', terminal: '#4a4a4a' };
+  const TIER = { upstream: '上游', midstream: '中游', downstream: '下游' };
+
+  function el(id) { return document.getElementById(id); }
+  function init(id) { const dom = el(id); return dom ? echarts.init(dom) : null; }
+
+  const erp = init('erpChart');
+  if (erp && ERPSERIES.length) {
+    erp.setOption({
+      grid: { left: 52, right: 24, top: 30, bottom: 40 },
+      tooltip: { trigger: 'axis' },
+      legend: { data: ['盈利收益率', '10 年国债', '股债利差'], top: 0 },
+      xAxis: { type: 'category', data: ERPSERIES.map(r => r.date) },
+      yAxis: { type: 'value', axisLabel: { formatter: v => (v * 100).toFixed(1) + '%' } },
+      dataZoom: [{ type: 'inside' }, { type: 'slider', height: 14, bottom: 8 }],
+      series: [
+        { name: '盈利收益率', type: 'line', showSymbol: false, data: ERPSERIES.map(r => r.ey) },
+        { name: '10 年国债', type: 'line', showSymbol: false, data: ERPSERIES.map(r => r.rf) },
+        { name: '股债利差', type: 'line', showSymbol: false, areaStyle: { opacity: 0.12 }, data: ERPSERIES.map(r => r.spread) }
+      ]
+    });
+  }
+
+  const gauge = init('sentGauge');
+  if (gauge && SENT && SENT.score !== null && SENT.score !== undefined) {
+    gauge.setOption({
+      series: [{
+        type: 'gauge', min: 0, max: 100, radius: '92%', startAngle: 210, endAngle: -30,
+        axisLine: { lineStyle: { width: 16, color: [[0.2, '#26784e'], [0.4, '#7fae8a'], [0.6, '#cbbf9f'], [0.8, '#d98b6a'], [1, '#b03a2e']] } },
+        pointer: { width: 5 }, axisTick: { show: false }, splitLine: { show: false },
+        axisLabel: { distance: 20, fontSize: 10 },
+        detail: { formatter: v => v.toFixed(0), fontSize: 30, offsetCenter: [0, '38%'] },
+        title: { offsetCenter: [0, '70%'], fontSize: 13 },
+        data: [{ value: Number(SENT.score), name: SENT.label }]
+      }]
+    });
+  }
+
+  const sent = init('sentChart');
+  if (sent && SENTSERIES.length) {
+    sent.setOption({
+      grid: { left: 48, right: 44, top: 28, bottom: 30 },
+      tooltip: { trigger: 'axis' },
+      legend: { data: ['上涨家数', '下跌家数', '涨停', '跌停', '温度'], top: 0 },
+      xAxis: { type: 'category', data: SENTSERIES.map(r => r.date.slice(5)) },
+      yAxis: [{ type: 'value', name: '家数' }, { type: 'value', name: '温度', min: 0, max: 100 }],
+      series: [
+        { name: '上涨家数', type: 'bar', stack: 'all', itemStyle: { color: '#c0604a' }, data: SENTSERIES.map(r => r.up) },
+        { name: '下跌家数', type: 'bar', stack: 'all', itemStyle: { color: '#4f8a63' }, data: SENTSERIES.map(r => -r.down) },
+        { name: '涨停', type: 'line', symbolSize: 4, itemStyle: { color: '#8c2f1f' }, data: SENTSERIES.map(r => r.limit_up) },
+        { name: '跌停', type: 'line', symbolSize: 4, itemStyle: { color: '#1f6b43' }, data: SENTSERIES.map(r => -r.limit_down) },
+        { name: '温度', type: 'line', yAxisIndex: 1, smooth: true, itemStyle: { color: '#bf6b4a' }, data: SENTSERIES.map(r => r.score) }
+      ]
+    });
+  }
+
+  const heat = init('heatChart');
+  if (heat && HEAT.length) {
+    heat.setOption({
+      tooltip: {
+        formatter: p => {
+          const d = p.data || {};
+          if (!d.code) return p.name + '：' + (d.value || 0).toFixed(1) + ' 亿';
+          return d.name + '（' + d.code + '）<br>成交额 ' + d.value.toFixed(2) + ' 亿<br>涨跌幅 ' +
+            (d.chg === null ? '—' : (d.chg * 100).toFixed(2) + '%') + '<br>点击进个股详情';
+        }
+      },
+      series: [{
+        type: 'treemap', roam: false, nodeClick: false, breadcrumb: { show: true, height: 20 },
+        width: '100%', height: '100%', top: 0, left: 0, right: 0, bottom: 0,
+        levels: [
+          { itemStyle: { borderWidth: 4, borderColor: '#f7f4ee', gapWidth: 4 } },
+          { itemStyle: { borderWidth: 1, borderColor: '#ffffff', gapWidth: 1 } }
+        ],
+        label: { fontSize: 10, color: '#fff', formatter: p => p.data.code ? p.name : p.name },
+        upperLabel: { show: true, height: 18, fontSize: 11, color: '#4a453d' },
+        data: HEAT
+      }]
+    });
+    heat.on('click', p => { if (p.data && p.data.code) location.href = '/stock/' + p.data.code; });
+  }
+
+  const chainChart = init('chainChart');
+  if (chainChart && CHAIN.length) {
+    const byDepth = {};
+    CHAIN.forEach(n => { (byDepth[n.depth] = byDepth[n.depth] || []).push(n); });
+    const depths = Object.keys(byDepth).map(Number).sort((a, b) => b - a);
+    const nodes = [];
+    depths.forEach((depth, di) => {
+      const list = byDepth[depth];
+      list.forEach((n, i) => {
+        nodes.push({
+          name: n.name, nodeId: n.node_id, depth: n.depth,
+          x: di * 190, y: (i - (list.length - 1) / 2) * 78,
+          symbolSize: n.choke === null ? 26 : 22 + Math.min(26, n.choke / 3),
+          itemStyle: { color: n.choke === null ? '#b9b2a5' : (n.choke >= 70 ? '#b03a2e' : n.choke >= 50 ? '#c9803f' : '#6b8f6b') },
+          label: { show: true, formatter: n.name, fontSize: 11, position: 'bottom', color: '#3a352d' },
+          value: n.choke === null ? '缺口' : n.choke.toFixed(0)
+        });
+      });
+    });
+    const nameOf = {};
+    CHAIN.forEach(n => { nameOf[n.node_id] = n.name; });
+    const links = EDGES.map(e => ({
+      source: nameOf[e.src], target: nameOf[e.dst],
+      lineStyle: { color: e.cost_share === null ? '#cfc7b8' : '#9a8f7d', width: e.cost_share === null ? 1 : 1 + e.cost_share * 6, type: e.cost_share === null ? 'dashed' : 'solid' },
+      label: { show: true, fontSize: 9, color: '#8a8173', formatter: e.cost_share === null ? '缺' : (e.cost_share * 100).toFixed(1) + '%' }
+    }));
+    chainChart.setOption({
+      tooltip: {
+        formatter: p => p.dataType === 'node'
+          ? p.name + '<br>卡脖子分 ' + (p.value === '缺口' ? '缺口（六维不全）' : p.value)
+          : p.data.source + ' → ' + p.data.target
+      },
+      series: [{
+        type: 'graph', layout: 'none', roam: true, zoom: 0.9,
+        data: nodes, links: links,
+        edgeSymbol: ['none', 'arrow'], edgeSymbolSize: 6,
+        emphasis: { focus: 'adjacency' }
+      }]
+    });
+  }
+
+  const matrix = init('matrixChart');
+  if (matrix && MATRIX.points.length) {
+    const maxRev = Math.max.apply(null, MATRIX.points.map(p => p.revenue));
+    matrix.setOption({
+      grid: { left: 60, right: 24, top: 30, bottom: 46 },
+      tooltip: {
+        formatter: p => {
+          const d = p.data;
+          return d[3] + '<br>卡脖子分 ' + d[0] + '<br>毛利率 ' + d[1].toFixed(1) + '%<br>营业收入 ' + d[2].toFixed(1) +
+            ' 亿<br>价值量占比 ' + (d[4] === null ? '缺口（成本占比未录）' : d[4].toFixed(2) + ' 元/百元终端');
+        }
+      },
+      xAxis: { type: 'value', name: '卡脖子分 C', min: 0, max: 100, nameLocation: 'middle', nameGap: 28 },
+      yAxis: { type: 'value', name: '环节毛利率 %', axisLabel: { formatter: v => v.toFixed(0) + '%' } },
+      series: [{
+        type: 'scatter',
+        data: MATRIX.points.map(p => [p.x, p.y, p.revenue, p.name, p.value_share]),
+        symbolSize: d => 12 + 30 * Math.sqrt(Math.max(d[2], 0) / Math.max(maxRev, 1)),
+        itemStyle: { color: '#bf6b4a', opacity: 0.75 },
+        label: { show: true, formatter: p => p.data[3], position: 'top', fontSize: 10, color: '#4a453d' },
+        markLine: {
+          silent: true, symbol: 'none', lineStyle: { type: 'dashed', color: '#c3b9a8' },
+          label: { fontSize: 9, color: '#8a8173' },
+          data: (() => {
+            const rows = [{ xAxis: 60, label: { formatter: 'C=60' } }];
+            if (MATRIX.margin_line !== null) {
+              rows.push({ yAxis: MATRIX.margin_line, label: { formatter: '毛利率中位 ' + MATRIX.margin_line.toFixed(1) + '%' } });
+            }
+            return rows;
+          })()
+        }
+      }]
+    });
+  }
+
+  const pros = init('prosperityChart');
+  if (pros) {
+    const names = Object.keys(PROSPERITY);
+    const first = names[0];
+    if (first) {
+      const metric = PROSPERITY[first];
+      const dates = Array.from(new Set(metric.lines.flatMap(l => l.points.map(p => p[0])))).sort();
+      pros.setOption({
+        grid: { left: 56, right: 24, top: 30, bottom: 34 },
+        tooltip: { trigger: 'axis' },
+        legend: { data: metric.lines.map(l => l.basis), top: 0 },
+        xAxis: { type: 'category', data: dates },
+        yAxis: { type: 'value', name: metric.unit || '' },
+        series: metric.lines.map(l => ({
+          name: l.basis, type: 'line', connectNulls: false,
+          data: dates.map(d => { const hit = l.points.find(p => p[0] === d); return hit ? hit[1] : null; })
+        }))
+      });
+    }
+  }
+
+  window.addEventListener('resize', () => {
+    [erp, gauge, sent, heat, chainChart, matrix, pros].forEach(c => c && c.resize());
+  });
+})();
+</script>
+{% endblock %}

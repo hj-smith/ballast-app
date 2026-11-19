@@ -1,0 +1,123 @@
+{% extends 'base.html' %}
+{% block title %}看盘与资金 · 投资工作台{% endblock %}
+{% block headextra %}
+{% if tab=='charts' %}<script src="/static/vendor/lightweight-charts.js"></script>{% endif %}
+{% if tab=='flow' %}<script src="/static/vendor/echarts.min.js"></script>{% endif %}
+<style>
+.mp-tabs{display:flex;flex-wrap:wrap;gap:5px;margin:8px 0 16px}.mp-tabs a{text-decoration:none}.mp-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,285px),1fr));gap:12px}.mp-four{grid-template-columns:repeat(2,minmax(0,1fr))}.mp-chart{height:315px}.mp-form{display:flex;flex-wrap:wrap;gap:10px;align-items:end;margin:8px 0 16px}.mp-form label{display:grid;gap:4px}.mp-form textarea{min-height:75px;width:100%;font-family:monospace}.mp-wide{width:100%}.mp-scroll{overflow:auto;max-height:450px}.mp-note{margin-top:12px}.mp-level{position:relative;background:linear-gradient(to right,var(--depth) var(--width),transparent var(--width))}.mp-flow{height:480px}.mp-section{margin-top:16px}.mp-log{white-space:pre-wrap;overflow-wrap:anywhere;max-height:350px;overflow:auto}.mp-grid>*{min-width:0}@media(max-width:750px){.mp-four{grid-template-columns:1fr}}
+</style>{% endblock %}
+{% macro num(x, p=2) %}{{ ('%.*f'|format(p,x)) if x is not none else '—' }}{% endmacro %}
+{% macro hidden() %}<input type="hidden" name="tab" value="{{ tab }}">{% if account %}<input type="hidden" name="account" value="{{ account }}">{% endif %}{% endmacro %}
+{% macro date_input() %}<label>日期<input type="date" name="date" value="{{ day }}" required></label>{% endmacro %}
+{% macro rows_compare(rows,sources) %}<div class="mp-scroll"><table><thead><tr><th>日期</th><th>代码</th><th>字段</th>{% for s in sources %}<th>{{ {'sina':'新浪','tencent':'腾讯','tdx':'通达信','official':'发布机构'}[s] }}</th>{% endfor %}<th>最大差额</th><th>缺失源</th></tr></thead><tbody>{% for row in rows %}<tr><td>{{ row.trading_date }}</td><td>{{ row.code or row.get('security_id') }}</td><td>{{ {'open':'开盘','high':'最高','low':'最低','close':'收盘','amount':'成交额','volume':'成交量'}.get(row.field,row.field) }}</td>{% for s in sources %}<td>{{ num(row[s], 4) }}</td>{% endfor %}<td>{{ num(row.delta, 4) if not row.gap else '—' }}</td><td>{{ row.gap or '—' }}</td></tr>{% else %}<tr><td colspan="8">当前筛选下无记录</td></tr>{% endfor %}</tbody></table></div>{% endmacro %}
+{% block main %}
+<h1>看盘与资金</h1>
+<nav class="tabs mp-tabs" aria-label="看盘与资金"><a class="tab {{ 'on' if tab=='charts' }}" href="{{ url('/market',account=account) }}">多周期看盘</a>{% for key,title in [('auction','集合竞价'),('book','五档盘口'),('lhb','龙虎榜'),('flow','资金流向'),('audit','数据对账')] %}<a class="tab {{ 'on' if tab==key }}" href="{{ url('/market',account=account,tab=key) }}">{{ title }}</a>{% endfor %}</nav>
+{% if note %}<p class="card mp-note" role="status">{{ note }}</p>{% endif %}
+{% if tab=='charts' %}
+<section class="card"><h2>看盘版面</h2><form method="post" class="mp-form" id="market-layout">{{ hidden() }}<label>四只证券（逗号分隔，首只用于单股版面）<input name="codes" value="{{ codes }}" size="32" required></label><label>模式<select name="mode"><option value="single" {{ 'selected' if mode=='single' }}>单股三周期同屏</option><option value="grid" {{ 'selected' if mode=='grid' }}>四股网格</option></select></label><button class="btn" type="button" id="market-preview">预览</button><button class="btn" name="action" value="save">保存版面</button></form><p id="market-chart-status" class="muted" role="status"></p><div id="market-charts" class="mp-grid"></div></section>
+<script>
+(() => {
+  const form = document.getElementById('market-layout');
+  const status = document.getElementById('market-chart-status');
+  const grid = document.getElementById('market-charts');
+  let views = [], generation = 0, syncing = false;
+  const closest = (bars,date) => {
+    let lo=0, hi=bars.length-1;
+    while(lo<hi){ const mid=(lo+hi)>>1; if(bars[mid].time<date) lo=mid+1; else hi=mid; }
+    return bars[lo];
+  };
+  const plot = async () => {
+    const serial = ++generation;
+    const {codes,mode} = form.elements;
+    status.textContent='正在读取本地日线';
+    const res=await fetch('/market/candles?'+new URLSearchParams({codes:codes.value,mode:mode.value}));
+    if (serial!==generation) return;
+    if (!res.ok) { status.textContent='日线读取失败（HTTP '+res.status+'）'; return; }
+    const payload=await res.json();
+    if (serial!==generation) return;
+    views.forEach(({chart,observer})=>{observer.disconnect(); chart.remove();});
+    views=[]; grid.textContent=''; grid.classList.toggle('mp-four',mode.value==='grid');
+    payload.forEach(item=>{
+      const labels={D:'日 K',W:'周 K',M:'月 K'};
+      const pairs=Object.entries(item.charts);
+      for (const [period,bars] of pairs.length ? pairs : [['D',[]]]) {
+        const card=document.createElement('section'), heading=document.createElement('h3'), area=document.createElement('div');
+        const link=document.createElement('a');
+        link.className='stock-link'; link.href='/stock/'+encodeURIComponent(item.code);
+        link.textContent=item.name ? `${item.name}（${item.code}）` : item.code;
+        heading.append(link,' · '+labels[period]);
+        card.append(heading,area); grid.append(card);
+        if (!bars.length) {area.textContent='该证券暂无可用日线';continue;}
+        area.className='mp-chart';
+        const chart=LightweightCharts.createChart(area,{width:area.clientWidth,height:315,layout:{background:{color:'transparent'},textColor:'#53504b'},crosshair:{mode:LightweightCharts.CrosshairMode.Normal}});
+        const series=chart.addCandlestickSeries({upColor:'#b45145',downColor:'#3f796c',borderVisible:false,wickUpColor:'#b45145',wickDownColor:'#3f796c'});
+        series.setData(bars); chart.timeScale().fitContent();
+        const observer=new ResizeObserver(()=>chart.resize(area.clientWidth,315));observer.observe(area);
+        views.push({chart,series,bars,observer});
+        if (mode.value==='single') {
+          chart.subscribeCrosshairMove(p=>{
+            if(syncing) return;
+            syncing=true;
+            views.filter(v=>v.chart!==chart).forEach(v=>{
+              if(!p.time) v.chart.clearCrosshairPosition();
+              else {const bar=closest(v.bars,p.time);v.chart.setCrosshairPosition(bar.close,bar.time,v.series);}
+            }); syncing=false;
+          });
+          chart.timeScale().subscribeVisibleTimeRangeChange(range=>{
+            if(syncing || !range) return;
+            syncing=true;
+            views.filter(v=>v.chart!==chart).forEach(v=>{
+              const first=closest(v.bars,range.from).time,last=closest(v.bars,range.to).time;
+              if(first<last) v.chart.timeScale().setVisibleRange({from:first,to:last});
+            }); syncing=false;
+          });
+        }
+      }
+    });
+    status.textContent=payload.length ? '前复权 · '+(mode.value==='single'?'按交易日期联动光标和缩放':'各卡片独立缩放') : '请填写证券代码';
+  };
+  document.getElementById('market-preview').addEventListener('click',plot); form.elements.mode.addEventListener('change',plot); plot();
+})();
+</script>
+{% elif tab=='auction' %}
+<section class="card"><h2>早盘集合竞价</h2><form class="mp-form" method="post">{{ hidden() }}{{ date_input() }}<label>证券代码<input name="codes" value="{{ codes }}" size="32" required></label><button class="btn" name="action" value="auction_view">查询</button><button class="btn" name="action" value="auction_refresh">刷新当日快照</button></form>
+<div class="mp-scroll"><table><thead><tr><th>证券</th><th>时间（北京）</th><th>来源</th><th>高开 / 低开 %</th><th>竞价金额（元）</th><th>竞价量比</th></tr></thead><tbody>{% for row in result %}<tr><td>{{ row.code|stock(row.name) }}</td><td>{{ row.stamp }}</td><td>{{ row.source }}</td><td>{{ num(row.gap_pct) }}</td><td>{{ num(row.amount) }}</td><td>{{ num(row.volume_ratio) }}</td></tr>{% endfor %}</tbody></table></div>
+<details><summary>导入竞价 CSV</summary><form class="mp-form" method="post" enctype="multipart/form-data">{{ hidden() }}<input type="hidden" name="codes" value="{{ codes }}"><input type="hidden" name="date" value="{{ day }}"><label class="mp-wide">CSV 字段<br><code>code,stamp,gap_pct,amount,volume_ratio</code><textarea name="payload" placeholder="600036,2026-11-19 09:25:00,1.1,500000,1.2"></textarea></label><input type="file" name="file" accept=".csv"><button class="btn" name="action" value="auction_import">导入</button></form></details></section>
+{% elif tab=='book' %}
+<section class="card"><h2>五档盘口与大单</h2><form method="post" class="mp-form">{{ hidden() }}<label>证券代码<input name="code" value="{{ code }}" required></label><button class="btn" name="action" value="book_view">最近快照</button><button class="btn" name="action" value="book_refresh">刷新盘口</button><button class="btn" name="action" value="book_simulate">查看模拟</button></form>
+{% if result %}<p>{{ result.code|stock(result.name) }} · {{ result.source }} · {{ result.stamp }} · 委比 {{ num(result.ratio) }}% · 委差 {{ num(result.difference,0) }}</p>
+<div class="mp-grid">{% for levels, label, color in [(result.bids,'买','#eed4ce'),(result.asks,'卖','#d0e4dc')] %}<div><table><thead><tr><th>档位</th><th>价格（元）</th><th>挂量（{{ result.unit }}）</th></tr></thead><tbody>{% for price,vol in levels %}<tr><td>{{ label }} {{ loop.index }}</td><td>{{ num(price,3) if price else '—' }}</td><td class="mp-level" style="--width:{{ 100 * (vol or 0) / result.max_volume }}%;--depth:{{ color }}">{{ num(vol,0) }}</td></tr>{% endfor %}</tbody></table></div>{% endfor %}</div>
+<h3>大单逐笔（单笔 ≥ 20 万元）</h3>{% if result.trades %}<div class="mp-scroll"><table><thead><tr><th>时间</th><th>方向</th><th>价格</th><th>数量</th><th>金额（元）</th></tr></thead><tbody>{% for t in result.trades %}<tr><td>{{ t.time }}</td><td>{{ t.side|default('—') }}</td><td>{{ num(t.price|default(none),3) }}</td><td>{{ num(t.volume|default(none),0) }}</td><td>{{ num(t.amount,0) }}</td></tr>{% endfor %}</tbody></table></div>{% else %}<p class="muted">该快照未附逐笔数据，或未达到大单门槛。</p>{% endif %}
+{% else %}<p class="muted">该证券暂无本地盘口快照。</p>{% endif %}
+<details><summary>导入盘口 JSON</summary><form method="post" enctype="multipart/form-data" class="mp-form">{{ hidden() }}<label>证券代码<input name="code" value="{{ code }}" required></label><label class="mp-wide">bids / asks 按档位写入 [价格, 股数]，trades 可选<textarea name="payload" placeholder='{"stamp":"2026-11-19 14:58:00","bids":[[10.00,1200]],"asks":[[10.01,1500]],"trades":[]}'></textarea></label><input type="file" name="file" accept=".json"><button class="btn" name="action" value="book_import">导入</button></form></details></section>
+{% elif tab=='lhb' %}
+<section class="card"><h2>龙虎榜与席位</h2><form method="post" class="mp-form">{{ hidden() }}{{ date_input() }}<label>股票代码<input name="filter_code" value="{{ filter_code }}" placeholder="全部"></label><label>席位类型<select name="seat_type"><option value="">所有席位</option>{% for item in seats %}<option {{ 'selected' if seat==item }}>{{ item }}</option>{% endfor %}</select></label><button class="btn" name="action" value="lhb_view">查询</button></form>
+<h3>官方已导入榜单（{{ result.official|length }} 条）</h3><div class="mp-scroll"><table><thead><tr><th>证券</th><th>席位</th><th>类型</th><th>上榜原因</th><th>买入（元）</th><th>卖出（元）</th><th>净额（元）</th></tr></thead><tbody>{% for row in result.official %}<tr><td>{{ row.code|stock(row.name) }}</td><td>{{ row.seat }}</td><td>{{ row.seat_type }}</td><td>{{ row.reason or '—' }}</td><td>{{ num(row.buy) }}</td><td>{{ num(row.sell) }}</td><td>{{ num(row.net) }}</td></tr>{% else %}<tr><td colspan="7">所选日期及席位暂无导入记录</td></tr>{% endfor %}</tbody></table></div>
+<details><summary>导入龙虎榜 CSV</summary><form class="mp-form" method="post" enctype="multipart/form-data">{{ hidden() }}<input type="hidden" name="date" value="{{ day }}"><label class="mp-wide">CSV 字段<br><code>date,code,seat,seat_type,reason,buy,sell</code><textarea name="payload"></textarea></label><input type="file" name="file" accept=".csv"><button class="btn" name="action" value="lhb_import">导入</button></form></details>
+<h3>日线异动候选（{{ result.candidate_rows|length }} 只）</h3><p class="muted">{{ result.candidates.date }} · 日线 {{ result.candidates.sample }} 只，偏离度覆盖 {{ result.candidates.benchmark }} 只（其中 {{ result.candidates.proxy }} 只使用同类股票留一等权基准），换手率覆盖 {{ result.candidates.turnover }} 只。指数基准使用沪深 300，创业板使用创业板指。筛选条件为单日绝对偏离 ≥ 7 个百分点、三日累计绝对偏离 ≥ 20 个百分点或换手率 ≥ 20%。</p>
+<div class="mp-scroll"><table><thead><tr><th>证券</th><th>当日偏离（百分点）</th><th>三日偏离（百分点）</th><th>换手率 %</th><th>触发条件</th></tr></thead><tbody>{% for row in result.candidate_rows %}<tr><td>{{ row.code|stock(row.name) }}</td><td>{{ num(row.deviation) }}</td><td>{{ num(row.three) }}</td><td>{{ num(row.turnover) }}</td><td>{{ row.reasons.rstrip('；') }}</td></tr>{% else %}<tr><td colspan="5">当前筛选无候选</td></tr>{% endfor %}</tbody></table></div></section>
+{% elif tab=='flow' %}
+<section class="card"><h2>资金净流入 / 净流出排行</h2><form method="post" class="mp-form">{{ hidden() }}{{ date_input() }}<label>窗口<select name="window">{% for n in [1,5,10,20] %}<option value="{{ n }}" {{ 'selected' if window==n }}>近 {{ n }} 个交易日</option>{% endfor %}</select></label><button class="btn" name="action" value="flow_view">计算排行</button></form>
+<p>{{ result.source }} · {{ result.first or '—' }} 至 {{ result.last or '—' }} · {{ result.size }} 只有完整窗口{% if result.coverage %} · 各日原始快照覆盖 {{ result.coverage|join(' / ') }} 只{% endif %}</p>
+{% if result.source.startswith('量价') %}<p class="muted">估算净额＝成交额 ×（2×收盘价−最高价−最低价）÷（最高价−最低价）。无日内振幅时取中性信号。</p>{% endif %}
+<div class="mp-grid">{% for title,rows,id in [('净流入 TOP30',result.in_rows,'flow-in'),('净流出 TOP30',result.out_rows,'flow-out')] %}<div><h3>{{ title }}</h3>{% if rows %}<div class="mp-flow" id="{{ id }}"></div>{% endif %}<div class="mp-scroll"><table><thead><tr><th>名次</th><th>证券</th><th>净额（元）</th></tr></thead><tbody>{% for row in rows %}<tr><td>{{ loop.index }}</td><td>{{ row.code|stock(row.name) }}</td><td>{{ num(row.net) }}</td></tr>{% else %}<tr><td colspan="3">暂无排名数据</td></tr>{% endfor %}</tbody></table></div></div>{% endfor %}</div></section>
+<script id="market-flow-data" type="application/json">{{ result|tojson }}</script><script>
+(() => {
+  const data=JSON.parse(document.getElementById('market-flow-data').textContent);
+  for(const [id,rows,color] of [['flow-in',data.in_rows,'#b45145'],['flow-out',data.out_rows,'#3f796c']]) {
+    if(!rows.length) continue;
+    const chart=echarts.init(document.getElementById(id));
+    chart.setOption({tooltip:{trigger:'axis',valueFormatter:x=>x.toFixed(2)+' 万元'},grid:{left:112,right:35,top:12,bottom:28},xAxis:{type:'value',name:'万元'},yAxis:{type:'category',inverse:true,data:rows.map(r=>r.name)},series:[{type:'bar',data:rows.map(r=>r.net/10000),itemStyle:{color}}]});
+    new ResizeObserver(()=>chart.resize()).observe(chart.getDom());
+  }
+})();
+</script>
+{% elif tab=='audit' %}
+<section class="card"><h2>主备源交叉对账</h2><form class="mp-form" method="post">{{ hidden() }}{{ date_input() }}<label>证券 / 指数代码<input name="filter_code" value="{{ filter_code }}" placeholder="全部"></label><button class="btn" name="action" value="audit_view">查询近 31 日</button></form>
+{% for a in result.comparison %}<div class="mp-section"><h3>{{ a.title }}</h3><p>字段记录 {{ a.rows }} · 零差异 {{ a.exact }} · 容差内一致 {{ a.agree }} · 来源不齐 {{ a.missing }}</p><p class="muted">缺口按来源归集：{% for source,n in a.missing_source.items() %}{{ source }} {{ n }}{% if not loop.last %} / {% endif %}{% endfor %}</p>
+<details open><summary>单源缺口清单（最多 100 条）</summary>{{ rows_compare(a.gaps,a.sources) }}</details><details><summary>有差异详情（最多 100 条）</summary>{{ rows_compare(a.differences,a.sources) }}</details><details><summary>全部对账详情（最近 100 条）</summary>{{ rows_compare(a.page,a.sources) }}</details></div>{% endfor %}
+<p class="muted">指数只比较开、高、低、收。两个来源的量额单位未对齐。</p></section>
+<section class="card mp-section"><h2>标准表新鲜度</h2><div class="mp-scroll"><table><thead><tr><th>数据表</th><th>业务日期</th><th>日期字段</th><th>行数</th><th>分区数</th><th>最新分区</th><th>最近写入（北京）</th></tr></thead><tbody>{% for row in result.freshness %}<tr><td>{{ row.table }}</td><td>{{ row.date or '—' }}</td><td>{{ row.field or '—' }}</td><td>{{ row.rows }}</td><td>{{ row.parts }}</td><td>{{ row.last_part or '—' }}</td><td>{{ row.written or '—' }}</td></tr>{% endfor %}</tbody></table></div><h3>最近采集与研究运行记录</h3>{% for log in result.logs %}<details><summary>{{ log.file }} · {{ log.stamp }}</summary><pre class="mp-log">{{ log.summary }}</pre></details>{% endfor %}</section>
+{% endif %}
+{% endblock %}

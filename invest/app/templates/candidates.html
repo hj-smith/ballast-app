@@ -4,15 +4,42 @@
 <div class="head">
   <div>
     <h1>今日候选</h1>
-    <div class="sub">{{ day }} 收盘后扫描；每条规则按当日成交额从大到小。规则含义见 设计\线2规则_v1.md</div>
+    <div class="sub">{{ day }} · {{ '已 AI 评级优先，再按成交额降序（值得买 → 观望 → 剔除 → 未评）' if sort == 'rating' else '纯按成交额降序' }}</div>
   </div>
   <div class="actions">
-    <form method="get" action="/candidates">
+    <form method="get" action="/candidates" class="actions">
       <input type="hidden" name="account" value="{{ account or '' }}">
       <label class="f">交易日<input type="date" name="day" value="{{ day }}" onchange="this.form.submit()"></label>
+      <label class="f">排序<select name="sort" onchange="this.form.submit()">
+        <option value="rating" {{ 'selected' if sort == 'rating' }}>按评分优先</option>
+        <option value="amount" {{ 'selected' if sort == 'amount' }}>纯按成交额降序</option>
+      </select></label>
+      <label class="f">评级<select name="rating" onchange="this.form.submit()">
+        <option value="" {{ 'selected' if not rating }}>全部</option>
+        {% for label in ratings %}<option value="{{ label }}" {{ 'selected' if rating == label }}>{{ label }}</option>{% endfor %}
+      </select></label>
+      <noscript><button>查看</button></noscript>
     </form>
   </div>
 </div>
+{% if message %}<div class="note" role="status">{{ message }}
+  {% if latest and latest != day %}<a href="{{ url('/candidates', account=account, day=latest, sort=sort, rating=rating) }}">最近有效扫描交易日（{{ latest }}）</a>{% endif %}
+</div>{% endif %}
+<details class="panel" style="margin-bottom:14px">
+  <summary>查看 8 条日线规则的条件摘要</summary>
+  <p>以下为默认条件摘要，各规则还会筛选交易状态、流动性和波动率。</p>
+  <ul>
+    <li><b>趋势突破</b>：收盘在 20 日均线上，20 日涨幅 3%–30%，近 5 日温和上涨，成交量为基准均量的 1.2–1.8 倍，且当天未封涨停。</li>
+    <li><b>缩量回踩</b>：收盘靠近 20 日或 60 日均线，成交量不高于基准均量的 0.58 倍，收盘靠近当日高位。</li>
+    <li><b>海龟通道</b>：收盘严格高于此前 20 日最高价。持仓后收盘跌破此前 10 日最低价时触发退出。</li>
+    <li><b>主升浪</b>：收盘及 5、10、20、60 日均线依次由高到低，近 20 日涨幅至少 26%，排除放量滞涨。</li>
+    <li><b>底部首板</b>：当日涨停收盘，前 10 日未涨停收盘，前一日收盘位于过去 120 日收盘区间下 30%，且短期未过热。</li>
+    <li><b>龙回头</b>：此前 10 日至少两次涨停收盘，当日下跌至少 5%，回到 5 日或 10 日均线附近，收盘靠近当日高位。</li>
+    <li><b>超跌反转</b>：短期跌幅达到阈值，近 3 日 RSI14 触及 30 以下或等于 30，同时有 MACD 底背离和放量承接。</li>
+    <li><b>价值低吸</b>：市盈率（银行、保险用市净率）处于自身历史低位，股价接近 60 日低点，出现放量或换手和反转迹象。</li>
+  </ul>
+  <a href="{{ url('/rules', account=account) }}">打开规则中心查看完整条件与参数</a>
+</details>
 <div class="legend" style="margin-bottom: 14px">
   {% for g in groups %}<span><a href="#{{ g.rule }}">{{ g.label }}</a> {{ g.rows|length }} 只</span>{% endfor %}
 </div>
@@ -25,7 +52,7 @@
   <tbody>
   {% for r in g.rows[:50] %}
   <tr>
-    <td class="l"><span class="name">{{ r.name }}</span><span class="s">{{ r.code }}</span></td>
+    <td class="l">{{ r.code|stock(r.name) }}</td>
     <td class="l wrap">{% if r.review %}{% set o = r.review.output %}<span class="verdict {{ RATING_KIND.get(o.rating, 'none') }}">{{ o.rating }}</span><span class="s">信心 {{ o.confidence }}{% if o.holding_days %} · 观察 {{ o.holding_days }} 天{% endif %}</span>
       <details><summary class="s">理由与风险</summary><div class="cand-hits">{% for x in o.reasons %}{{ x }}<br>{% endfor %}<b>风险：</b>{{ o.risk }}<br><b>止损：</b>{{ o.stop }}</div></details>{% else %}<span class="s">未评</span>{% endif %}</td>
     <td class="num">{{ r.close|price }}</td>
@@ -38,8 +65,8 @@
   </tbody>
 </table>
 </div>
-{% if g.rows|length > 50 %}<p class="muted">只列成交额前 50 只，共 {{ g.rows|length }} 只。</p>{% endif %}
-{% else %}<p class="muted">这一天没有命中。</p>{% endif %}
+{% if g.rows|length > 50 %}<p class="muted">按当前排序显示前 50 只，共 {{ g.rows|length }} 只。</p>{% endif %}
+{% else %}<p class="muted">{{ '没有符合所选评级的候选。' if g.hit_count else '这条规则当日零命中。' }}</p>{% endif %}
 {% endfor %}
 <p class="muted">候选是规则在当天收盘后的命中；模型评级（值得买 / 观望 / 剔除）由大模型根据命中条件、行情位置、估值和这条规则过去一年的胜率给出，每条规则评成交额前若干只。规则过去一年的胜率、收益分布和账户回测净值见左侧"规则回测"。</p>
 {% endblock %}

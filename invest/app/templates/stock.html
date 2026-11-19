@@ -7,7 +7,7 @@
 <div class="head" style="display:flex;justify-content:space-between;align-items:flex-end;flex-wrap:wrap;gap:12px">
   <div>
     <h1>{{ sec.name }} <span class="mono" style="font-size:16px;color:var(--ink-2)">{{ sec.code }}</span>
-      <span class="verdict fair" style="font-size:12px;margin-left:6px">{{ INSTRUMENT }} · {{ sec.board }}</span>
+      <span class="verdict fair" style="font-size:12px;margin-left:6px">{{ INSTRUMENT }} · {{ board_label }}</span>
       {% if sec.risk_status and sec.risk_status != 'NORMAL' %}<span class="verdict dear">{{ sec.risk_status }}</span>{% endif %}
     </h1>
     {% if head %}
@@ -72,7 +72,8 @@
 <script>
 (function() {
   const CODE = {{ sec.code|tojson }};
-  let state = { period: 'D', adjust: 'qfq', data: null, cmpData: null, replayIdx: null, timer: null };
+  const state = { period: 'D', adjust: 'qfq', data: null, cmpCode: '', cmpData: null, replayIdx: null, timer: null };
+  let barsRequest = 0;
   const mainEl = document.getElementById('chart-main');
   const macdEl = document.getElementById('chart-macd');
   const statusEl = document.getElementById('k-status');
@@ -161,17 +162,34 @@
     const last = bars[bars.length - 1];
     statusEl.textContent = `${d.name}(${d.code}) · ${bars.length} 根 · 截至 ${last.time} 收 ${last.close.toFixed(2)}`
       + (state.replayIdx !== null ? ` [重放 ${end}/${d.bars.length}]` : '')
-      + (state.cmpData ? ` · 叠加 ${state.cmpData.name}(${state.cmpData.code})` : '');
+      + (cmpSeries ? ` · 叠加 ${state.cmpData.name}(${state.cmpData.code})` : '');
   }
 
-  async function loadBars() {
+  async function loadBars(resetRange = true) {
+    const requestId = ++barsRequest;
+    const { period, adjust, cmpCode } = state;
+    const query = `period=${period}&adjust=${adjust}`;
+    const getBars = async code => {
+      const r = await fetch(`/api/bars/${encodeURIComponent(code)}?${query}`);
+      return r.ok ? r.json() : null;
+    };
     statusEl.textContent = '加载 K 线中…';
-    const r = await fetch(`/api/bars/${encodeURIComponent(CODE)}?period=${state.period}&adjust=${state.adjust}`);
-    state.data = await r.json();
-    state.replayIdx = null;
-    stopReplayUI();
+    const [data, cmpData] = await Promise.all([getBars(CODE), cmpCode ? getBars(cmpCode) : null]);
+    if (requestId !== barsRequest) return;
+    state.data = data;
+    state.cmpData = cmpData;
+    if (resetRange) {
+      state.replayIdx = null;
+      stopReplayUI();
+    }
     render();
-    chart.timeScale().fitContent();
+    if (resetRange && data?.bars.length) {
+      const bars = data.bars;
+      chart.timeScale().setVisibleLogicalRange({ from: Math.max(0, bars.length - 120), to: bars.length });
+    }
+    if (cmpCode && !cmpSeries) {
+      statusEl.textContent += cmpData ? ' · 叠加标的没有同期行情' : ' · 未找到叠加标的：' + cmpCode;
+    }
   }
 
   function stopReplayUI() {
@@ -190,12 +208,9 @@
   });
   ['chk-ma', 'chk-td', 'chk-mk'].forEach(id => document.getElementById(id).addEventListener('change', render));
 
-  document.getElementById('btn-cmp').addEventListener('click', async () => {
-    const c = document.getElementById('cmp-code').value.trim();
-    if (!c) { state.cmpData = null; render(); return; }
-    const r = await fetch(`/api/bars/${encodeURIComponent(c)}?period=${state.period}&adjust=${state.adjust}`);
-    if (r.ok) { state.cmpData = await r.json(); render(); }
-    else { statusEl.textContent = '未找到叠加标的：' + c; }
+  document.getElementById('btn-cmp').addEventListener('click', () => {
+    state.cmpCode = document.getElementById('cmp-code').value.trim();
+    loadBars(!state.data || state.data.period !== state.period || state.data.adjust !== state.adjust);
   });
 
   document.getElementById('btn-replay').addEventListener('click', () => {

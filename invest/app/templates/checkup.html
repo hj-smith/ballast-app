@@ -6,7 +6,7 @@
 <div class="head">
   <div>
     <h1>持仓体检</h1>
-    <div class="sub">{{ account }} · 价格取估值日当日或之前最近交易日的收盘价</div>
+    <div class="sub">{{ account }} · 行情估值日 {{ on }} · 当前持仓与现金快照</div>
   </div>
   <div class="actions">
     <form method="get" action="/checkup">
@@ -21,6 +21,8 @@
     <a class="btn" href="{{ url('/checkup/report', account=account, on=on) }}">下载单文件报告</a>
   </div>
 </div>
+
+<div class="note"><b>时间口径</b>：价格与股息按所选日期回溯，持仓股数与现金反映当前账本快照。价格取估值日当日或之前最近交易日的收盘价。</div>
 
 {% if refresh %}
   {% if refresh.state == 'running' %}<div class="note running" data-running>正在从新浪、腾讯、通达信补近 20 天日线（{{ refresh.started }} 开始，{{ refresh.total or '…' }} 只），<span class="spin"></span> 页面会自动刷新。</div>
@@ -44,10 +46,10 @@
   <div class="kpi">
     <div class="k">证券市值</div>
     <div class="v">{{ (t.market_value if t.market_value is not none else t.valued_market_value)|money }}</div>
-    <div class="n">{{ t.position_count }} 只{% if t.unpriced_count %}，其中 {{ t.unpriced_count }} 只未估值（{{ t.unpriced_codes|join('、') }}）{% endif %}</div>
+    <div class="n">{{ t.position_count }} 只{% if t.unpriced_count %}，其中 {{ t.unpriced_count }} 只未估值（{% for code in t.unpriced_codes %}{{ code|stock }}{{ '、' if not loop.last }}{% endfor %}）{% endif %}</div>
   </div>
   <div class="kpi">
-    <div class="k">现金</div>
+    <div class="k">现金（当前账本）</div>
     <div class="v">{{ t.cash|money }}</div>
     <div class="n">{% if cash_weight is not none %}占总资产 {{ cash_weight|pct }}{% else %}按账本{% endif %} · <a href="{{ url('/accounts', account=account) }}">校准</a></div>
   </div>
@@ -93,7 +95,7 @@
   <tbody>
   {% for h in holdings %}{% set v = views.get(h.security_id) %}
   <tr>
-    <td class="l"><span class="name">{{ h.name }}</span><span class="s">{{ h.code }}</span></td>
+    <td class="l">{{ h.code|stock(h.name) }}</td>
     {% if v %}{% set o = v.output %}
     <td class="l"><span class="verdict {{ VERDICT_KIND.get(o.verdict, 'none') }}">{{ o.verdict }}</span><span class="s">信心 {{ o.confidence }}</span></td>
     <td class="l wrap">{% set fired = (v.trigger_checks or [])|selectattr('triggered')|list %}{% if fired %}<div class="note err" style="margin: 0 0 6px">已触发上次写下的条件：{% for c in fired %}{{ c.trigger.text }}（{{ c.old_value|auto }} → {{ c.new_value|auto }}）{% if not loop.last %}；{% endif %}{% endfor %}{% if o.trigger_response %}<br>处理：{{ o.trigger_response }}{% endif %}</div>{% endif %}{% for r in o.reasons %}<div>{{ r }}</div>{% endfor %}</td>
@@ -115,21 +117,21 @@
   {% for s in segments %}<span style="width: {{ s.width }}%; background: {{ s.color }}" title="{{ s.label }} {{ s.share|pct }}"></span>{% endfor %}
 </div>
 <div class="legend">
-  {% for s in segments %}<span><i style="background: {{ s.color }}"></i>{{ s.label }} {{ s.share|pct }}</span>{% endfor %}
+  {% for s in segments %}<span><i style="background: {{ s.color }}"></i>{{ s.code|stock(s.label) if s.code else s.label }} {{ s.share|pct }}</span>{% endfor %}
 </div>
 {% endif %}
 
-<h2>持仓明细 <span class="hint">按市值从大到小</span></h2>
+<h2>持仓明细 <span class="hint">当前持仓股数 · {{ on }} 行情估值 · 按市值从大到小</span></h2>
 <div class="tablewrap">
 <table>
   <thead><tr>
-    <th class="l">名称</th><th class="l">板块 · 品种</th><th>数量</th><th>可卖</th><th>成本</th>
-    <th>收盘价</th><th>市值</th><th>浮动盈亏</th><th class="wcell">权重</th>
+    <th class="l">名称</th><th class="l">板块 · 品种</th><th>数量（当前）</th><th>可卖（当前）</th><th>成本</th>
+    <th>收盘价（估值日口径）</th><th>市值</th><th>浮动盈亏</th><th class="wcell">权重</th>
   </tr></thead>
   <tbody>
   {% for h in holdings %}
   <tr>
-    <td class="l"><span class="name">{{ h.name }}</span><span class="s">{{ h.code }}</span></td>
+    <td class="l">{{ h.code|stock(h.name) }}</td>
     <td class="l">{{ BOARD_LABELS.get(h.board, h.board) }}<span class="s">{{ INSTRUMENT_LABELS.get(h.instrument_type, h.instrument_type) }}</span></td>
     <td class="num">{{ h.qty|qty }}</td>
     <td class="num">{% if h.sellable_qty is not none %}{{ h.sellable_qty|qty }}{% else %}<span class="pend">待确认</span><span class="s">快照没给可用数</span>{% endif %}</td>
@@ -151,11 +153,10 @@
     <button {% if val_refresh and val_refresh.state == 'running' %}disabled{% endif %}>重新估值</button>
   </form>
 </div>
-{% if val_refresh %}
-  {% if val_refresh.state == 'running' %}<div class="note running" data-running>正在给 {{ val_refresh.total or '…' }} 只持仓估值（{{ val_refresh.started }} 开始）<span class="spin"></span> 页面会自动刷新。</div>
-  {% elif val_refresh.state == 'done' %}<div class="note ok">估值已更新（{{ val_refresh.finished }}，{{ val_refresh.count }} 只）。</div>
-  {% else %}<div class="note err">估值出错（{{ val_refresh.finished }}）：{{ val_refresh.message }}</div>{% endif %}
-{% endif %}
+{% set job = val_refresh %}
+{% set running_text = '正在按当前持仓逐只估值' %}{% set done_text = '估值已更新' %}
+{% include "_job.html" %}
+<p class="muted">单只预计耗时：ETF 约 5 秒，普通股或银行股约 30–90 秒。</p>
 <div class="tablewrap">
 <table class="valtab">
   <thead><tr>
@@ -164,7 +165,7 @@
   <tbody>
   {% for v in valuations %}{% set h = v.holding %}
   <tr>
-    <td class="l"><span class="name">{{ h.name }}</span><span class="s">{{ h.code }}</span></td>
+    <td class="l">{{ h.code|stock(h.name) }}</td>
     {% if not v.run %}
     <td class="l" colspan="5"><span class="muted">还没估值</span></td><td></td>
     {% else %}{% set s = v.summary %}
@@ -186,7 +187,7 @@
 <h2>股息 <span class="hint">税前 · 近 12 个月（{{ dv.window[0] }} 之后至 {{ dv.window[1] }}）</span></h2>
 <div class="kpis">
   <div class="kpi"><div class="k">按现持股估算年度股息</div><div class="v">{{ dv.totals.annual_dividend|money }}</div>
-    <div class="n">{% if not dv.totals.annual_dividend_complete %}未计入：{{ dv.totals.missing_ttm_codes|join('、') }}{% else %}近 12 个月每股分红 × 现持股{% endif %}</div></div>
+    <div class="n">{% if not dv.totals.annual_dividend_complete %}未计入：{% for code in dv.totals.missing_ttm_codes %}{{ code|stock }}{{ '、' if not loop.last }}{% endfor %}{% else %}近 12 个月每股分红 × 现持股{% endif %}</div></div>
   <div class="kpi"><div class="k">组合股息率</div><div class="v">{{ dv.totals.dividend_yield|pct }}</div>
     <div class="n">{{ dv.totals.yield_reason or '估算年度股息 ÷ 证券市值' }}</div></div>
   <div class="kpi"><div class="k">已到账股息</div><div class="v">{{ dv.totals.received_cash|money }}</div>
@@ -200,7 +201,7 @@
   <tbody>
   {% for d in dv.holdings %}
   <tr>
-    <td class="l"><span class="name">{{ d.name }}</span><span class="s">{{ d.code }}</span></td>
+    <td class="l">{{ d.code|stock(d.name) }}</td>
     <td class="num">{% if d.ttm_cash_per_share is not none %}{{ '%.4f'|format(d.ttm_cash_per_share) }}{% else %}—<span class="s">{{ d.ttm_reason }}</span>{% endif %}</td>
     <td class="num">{{ d.dividend_yield|pct }}</td>
     <td class="num">{{ d.annual_dividend|money }}</td>
