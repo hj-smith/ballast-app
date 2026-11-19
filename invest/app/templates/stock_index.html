@@ -1,0 +1,27 @@
+{% extends "base.html" %}
+{% block title %}个股详情 · 投资工作台{% endblock %}
+{% block main %}
+<div class="head">
+  <h1>个股详情</h1>
+  <p class="sub">输入代码或简称进入 K 线与全维度研究枢纽</p>
+</div>
+{% if error %}<div class="msg err">{{ error }}</div>{% endif %}
+<section class="card">
+  <form method="get" action="/stock" style="display:flex;gap:8px;align-items:center;flex-wrap:wrap">
+    {% if account %}<input type="hidden" name="account" value="{{ account }}">{% endif %}
+    <input name="q" value="{{ q }}" placeholder="例如 600036、招商银行、510300" list="gsearch-list" oninput="gsearchHint(this)" style="min-width:260px" autofocus>
+    <button type="submit">进入个股</button>
+  </form>
+</section>
+<section class="card">
+  <h2>快捷入口（最近信号与常用标的）</h2>
+  <div class="chips" style="display:flex;flex-wrap:wrap;gap:8px;margin-top:8px">
+    <a class="chip" href="{{ url('/stock/600036', account=account) }}">600036 招商银行</a>
+    <a class="chip" href="{{ url('/stock/600941', account=account) }}">600941 中国移动</a>
+    <a class="chip" href="{{ url('/stock/510300', account=account) }}">510300 沪深300ETF</a>
+    {% for r in recent %}
+    <a class="chip" href="{{ url('/stock/' + r.code, account=account) }}">{{ r.code }} {{ r.name }}</a>
+    {% endfor %}
+  </div>
+</section>
+{% endblock %}

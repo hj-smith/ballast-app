@@ -1,0 +1,250 @@
+{% extends "base.html" %}
+{% block title %}{{ sec.name }}（{{ sec.code }}）· 投资工作台{% endblock %}
+{% block headextra %}
+<script src="/static/vendor/lightweight-charts.js"></script>
+{% endblock %}
+{% block main %}
+<div class="head" style="display:flex;justify-content:space-between;align-items:flex-end;flex-wrap:wrap;gap:12px">
+  <div>
+    <h1>{{ sec.name }} <span class="mono" style="font-size:16px;color:var(--ink-2)">{{ sec.code }}</span>
+      <span class="verdict fair" style="font-size:12px;margin-left:6px">{{ INSTRUMENT }} · {{ sec.board }}</span>
+      {% if sec.risk_status and sec.risk_status != 'NORMAL' %}<span class="verdict dear">{{ sec.risk_status }}</span>{% endif %}
+    </h1>
+    {% if head %}
+    <p class="sub">
+      最新 {{ head.date }}：收 <strong class="mono {{ 'up' if (head.chg or 0) > 0 else ('down' if (head.chg or 0) < 0 else '') }}">{{ '%.2f'|format(head.close) }}</strong>
+      {% if head.chg is not none %}（<span class="{{ 'up' if head.chg > 0 else ('down' if head.chg < 0 else '') }}">{{ '%+.2f%%'|format(head.chg * 100) }}</span>）{% endif %}
+      · 开 {{ '%.2f'|format(head.open) }} 高 {{ '%.2f'|format(head.high) }} 低 {{ '%.2f'|format(head.low) }}
+      · 52周 {{ '%.2f'|format(head.low52) }} ~ {{ '%.2f'|format(head.high52) }}
+      · 额 {{ '%.2f'|format(head.amount / 1e8) }} 亿
+    </p>
+    {% else %}
+    <p class="sub">暂无日线行情数据</p>
+    {% endif %}
+  </div>
+  <form method="get" action="/stock" style="display:flex;gap:6px">
+    {% if account %}<input type="hidden" name="account" value="{{ account }}">{% endif %}
+    <input name="q" placeholder="切换代码/名称" list="gsearch-list" oninput="gsearchHint(this)" style="width:180px">
+    <button class="small" type="submit">切换</button>
+  </form>
+</div>
+
+<section class="card" style="padding:12px 14px">
+  <div class="kbar">
+    <div class="kgroup" data-kind="period">
+      <button type="button" class="small on" data-v="D">日K</button>
+      <button type="button" class="small" data-v="W">周K</button>
+      <button type="button" class="small" data-v="M">月K</button>
+    </div>
+    <div class="kgroup" data-kind="adjust">
+      <button type="button" class="small on" data-v="qfq">前复权</button>
+      <button type="button" class="small" data-v="hfq">后复权</button>
+      <button type="button" class="small" data-v="none">不复权</button>
+    </div>
+    <label class="kchk"><input type="checkbox" id="chk-ma" checked> 均线</label>
+    <label class="kchk"><input type="checkbox" id="chk-td"> 神奇九转</label>
+    <label class="kchk"><input type="checkbox" id="chk-mk" checked> 信号/除权/买卖点</label>
+    <div style="display:inline-flex;gap:4px;align-items:center;margin-left:auto">
+      <input id="cmp-code" placeholder="叠加对比代码(如 600941)" style="width:165px;font-size:12px;padding:4px 7px">
+      <button type="button" class="small" id="btn-cmp">叠加</button>
+      <button type="button" class="small" id="btn-replay">K线重放</button>
+      <button type="button" class="small" id="btn-step" style="display:none">下一根</button>
+      <button type="button" class="small" id="btn-play" style="display:none">播放/停</button>
+      <button type="button" class="small" id="btn-exit-replay" style="display:none">退出重放</button>
+    </div>
+  </div>
+  <div id="k-status" style="font-size:12px;color:var(--ink-3);margin:4px 0 6px">加载 K 线中…</div>
+  <div id="chart-main" style="height:380px;width:100%"></div>
+  <div id="chart-macd" style="height:120px;width:100%;margin-top:4px;border-top:1px solid var(--line)"></div>
+</section>
+
+<section class="card" style="padding-top:10px">
+  <div class="tabs" id="stock-tabs">
+    {% for p in panels %}
+    <button type="button" class="tab{% if loop.first %} on{% endif %}" data-key="{{ p.key }}">{{ p.title }}</button>
+    {% endfor %}
+  </div>
+  <div id="panel-body" style="min-height:140px;padding-top:12px">
+    <p class="sub">正在加载页签…</p>
+  </div>
+</section>
+
+<script>
+(function() {
+  const CODE = {{ sec.code|tojson }};
+  let state = { period: 'D', adjust: 'qfq', data: null, cmpData: null, replayIdx: null, timer: null };
+  const mainEl = document.getElementById('chart-main');
+  const macdEl = document.getElementById('chart-macd');
+  const statusEl = document.getElementById('k-status');
+
+  const chart = LightweightCharts.createChart(mainEl, {
+    layout: { background: { color: '#fcfaf6' }, textColor: '#3a352f' },
+    grid: { vertLines: { color: '#eee8de' }, horzLines: { color: '#eee8de' } },
+    rightPriceScale: { borderColor: '#e2d9cb' },
+    timeScale: { borderColor: '#e2d9cb', timeVisible: false },
+    crosshair: { mode: LightweightCharts.CrosshairMode.Normal },
+  });
+  const macdChart = LightweightCharts.createChart(macdEl, {
+    layout: { background: { color: '#fcfaf6' }, textColor: '#3a352f' },
+    grid: { vertLines: { color: '#eee8de' }, horzLines: { color: '#eee8de' } },
+    rightPriceScale: { borderColor: '#e2d9cb' },
+    timeScale: { borderColor: '#e2d9cb', timeVisible: false },
+  });
+  chart.timeScale().subscribeVisibleLogicalRangeChange(r => { if (r) macdChart.timeScale().setVisibleLogicalRange(r); });
+
+  const candle = chart.addCandlestickSeries({
+    upColor: '#c94a38', downColor: '#2d7a53', borderUpColor: '#c94a38', borderDownColor: '#2d7a53',
+    wickUpColor: '#c94a38', wickDownColor: '#2d7a53',
+  });
+  const volSeries = chart.addHistogramSeries({ priceFormat: { type: 'volume' }, priceScaleId: 'vol' });
+  chart.priceScale('vol').applyOptions({ scaleMargins: { top: 0.80, bottom: 0 } });
+  const maColors = { '5': '#d97706', '20': '#2563eb', '60': '#7c3aed', '250': '#475569' };
+  const maSeries = {};
+  Object.keys(maColors).forEach(w => { maSeries[w] = chart.addLineSeries({ color: maColors[w], lineWidth: 1, priceLineVisible: false, lastValueVisible: false }); });
+  let cmpSeries = null;
+
+  const macdHist = macdChart.addHistogramSeries({ priceLineVisible: false });
+  const macdDif = macdChart.addLineSeries({ color: '#d97706', lineWidth: 1, priceLineVisible: false });
+  const macdDea = macdChart.addLineSeries({ color: '#2563eb', lineWidth: 1, priceLineVisible: false });
+
+  function render() {
+    const d = state.data;
+    if (!d || !d.bars || !d.bars.length) { statusEl.textContent = '无 K 线数据'; return; }
+    const end = state.replayIdx !== null ? Math.min(state.replayIdx, d.bars.length) : d.bars.length;
+    const bars = d.bars.slice(0, end);
+    candle.setData(bars);
+    volSeries.setData(bars.map(b => ({ time: b.time, value: b.volume, color: b.close >= b.open ? 'rgba(201,74,56,0.35)' : 'rgba(45,122,83,0.35)' })));
+
+    const showMa = document.getElementById('chk-ma').checked;
+    Object.keys(maSeries).forEach(w => {
+      if (!showMa || !d.ma[w]) { maSeries[w].setData([]); return; }
+      const pts = [];
+      for (let i = 0; i < end; i++) { if (d.ma[w][i] !== null) pts.push({ time: d.bars[i].time, value: d.ma[w][i] }); }
+      maSeries[w].setData(pts);
+    });
+
+    const markers = [];
+    if (document.getElementById('chk-mk').checked) {
+      const lastTime = bars[bars.length - 1].time;
+      (d.markers || []).forEach(m => {
+        if (m.time > lastTime) return;
+        if (m.kind === 'buy') markers.push({ time: m.time, position: 'belowBar', color: '#c94a38', shape: 'arrowUp', text: m.text });
+        else if (m.kind === 'sell') markers.push({ time: m.time, position: 'aboveBar', color: '#2d7a53', shape: 'arrowDown', text: m.text });
+        else if (m.kind === 'exdate') markers.push({ time: m.time, position: 'belowBar', color: '#2563eb', shape: 'circle', text: m.text });
+        else markers.push({ time: m.time, position: 'belowBar', color: '#b45309', shape: 'square', text: m.text });
+      });
+    }
+    if (document.getElementById('chk-td').checked && d.td) {
+      for (let i = 0; i < end; i++) {
+        if (d.td.up[i] === 9) markers.push({ time: d.bars[i].time, position: 'aboveBar', color: '#c94a38', shape: 'text', text: '高9' });
+        if (d.td.down[i] === 9) markers.push({ time: d.bars[i].time, position: 'belowBar', color: '#2d7a53', shape: 'text', text: '低9' });
+      }
+    }
+    markers.sort((a, b) => a.time.localeCompare(b.time));
+    candle.setMarkers(markers);
+
+    macdHist.setData(bars.map((b, i) => ({ time: b.time, value: d.macd.hist[i], color: d.macd.hist[i] >= 0 ? '#c94a38' : '#2d7a53' })));
+    macdDif.setData(bars.map((b, i) => ({ time: b.time, value: d.macd.dif[i] })));
+    macdDea.setData(bars.map((b, i) => ({ time: b.time, value: d.macd.dea[i] })));
+
+    if (cmpSeries) { chart.removeSeries(cmpSeries); cmpSeries = null; }
+    if (state.cmpData && state.cmpData.bars && state.cmpData.bars.length) {
+      const baseMap = new Map(bars.map(b => [b.time, b.close]));
+      const aligned = state.cmpData.bars.filter(b => baseMap.has(b.time));
+      if (aligned.length) {
+        const scale = baseMap.get(aligned[0].time) / aligned[0].close;
+        cmpSeries = chart.addLineSeries({ color: '#0f766e', lineWidth: 2, title: state.cmpData.name + '(归一化)' });
+        cmpSeries.setData(aligned.map(b => ({ time: b.time, value: +(b.close * scale).toFixed(4) })));
+      }
+    }
+
+    const last = bars[bars.length - 1];
+    statusEl.textContent = `${d.name}(${d.code}) · ${bars.length} 根 · 截至 ${last.time} 收 ${last.close.toFixed(2)}`
+      + (state.replayIdx !== null ? ` [重放 ${end}/${d.bars.length}]` : '')
+      + (state.cmpData ? ` · 叠加 ${state.cmpData.name}(${state.cmpData.code})` : '');
+  }
+
+  async function loadBars() {
+    statusEl.textContent = '加载 K 线中…';
+    const r = await fetch(`/api/bars/${encodeURIComponent(CODE)}?period=${state.period}&adjust=${state.adjust}`);
+    state.data = await r.json();
+    state.replayIdx = null;
+    stopReplayUI();
+    render();
+    chart.timeScale().fitContent();
+  }
+
+  function stopReplayUI() {
+    if (state.timer) { clearInterval(state.timer); state.timer = null; }
+    ['btn-step', 'btn-play', 'btn-exit-replay'].forEach(id => document.getElementById(id).style.display = 'none');
+  }
+
+  document.querySelectorAll('.kgroup').forEach(g => {
+    g.addEventListener('click', e => {
+      const b = e.target.closest('button'); if (!b) return;
+      g.querySelectorAll('button').forEach(x => x.classList.remove('on'));
+      b.classList.add('on');
+      state[g.dataset.kind] = b.dataset.v;
+      loadBars();
+    });
+  });
+  ['chk-ma', 'chk-td', 'chk-mk'].forEach(id => document.getElementById(id).addEventListener('change', render));
+
+  document.getElementById('btn-cmp').addEventListener('click', async () => {
+    const c = document.getElementById('cmp-code').value.trim();
+    if (!c) { state.cmpData = null; render(); return; }
+    const r = await fetch(`/api/bars/${encodeURIComponent(c)}?period=${state.period}&adjust=${state.adjust}`);
+    if (r.ok) { state.cmpData = await r.json(); render(); }
+    else { statusEl.textContent = '未找到叠加标的：' + c; }
+  });
+
+  document.getElementById('btn-replay').addEventListener('click', () => {
+    if (!state.data || !state.data.bars.length) return;
+    state.replayIdx = Math.max(30, state.data.bars.length - 60);
+    ['btn-step', 'btn-play', 'btn-exit-replay'].forEach(id => document.getElementById(id).style.display = '');
+    render();
+  });
+  document.getElementById('btn-step').addEventListener('click', () => {
+    if (state.replayIdx !== null && state.replayIdx < state.data.bars.length) { state.replayIdx++; render(); }
+  });
+  document.getElementById('btn-play').addEventListener('click', () => {
+    if (state.timer) { clearInterval(state.timer); state.timer = null; return; }
+    state.timer = setInterval(() => {
+      if (state.replayIdx === null || state.replayIdx >= state.data.bars.length) { clearInterval(state.timer); state.timer = null; return; }
+      state.replayIdx++; render();
+    }, 350);
+  });
+  document.getElementById('btn-exit-replay').addEventListener('click', () => { state.replayIdx = null; stopReplayUI(); render(); });
+
+  // 页签懒加载（插件式）
+  const panelBody = document.getElementById('panel-body');
+  const panelCache = {};
+  async function loadPanel(key) {
+    if (panelCache[key]) { panelBody.innerHTML = panelCache[key]; return; }
+    panelBody.innerHTML = '<p class="sub"><span class="spin"></span>加载中…</p>';
+    const r = await fetch(`/stock/${encodeURIComponent(CODE)}/panel/${encodeURIComponent(key)}`);
+    const html = await r.text();
+    panelCache[key] = html;
+    panelBody.innerHTML = html;
+    panelBody.querySelectorAll('script').forEach(old => {
+      const s = document.createElement('script'); s.textContent = old.textContent; old.replaceWith(s);
+    });
+  }
+  const tabBar = document.getElementById('stock-tabs');
+  tabBar.addEventListener('click', e => {
+    const b = e.target.closest('.tab'); if (!b) return;
+    tabBar.querySelectorAll('.tab').forEach(x => x.classList.remove('on'));
+    b.classList.add('on');
+    loadPanel(b.dataset.key);
+  });
+  const firstTab = tabBar.querySelector('.tab');
+  if (firstTab) loadPanel(firstTab.dataset.key);
+
+  loadBars();
+  window.addEventListener('resize', () => {
+    chart.applyOptions({ width: mainEl.clientWidth });
+    macdChart.applyOptions({ width: macdEl.clientWidth });
+  });
+})();
+</script>
+{% endblock %}

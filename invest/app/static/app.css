@@ -218,3 +218,20 @@ button:disabled { opacity: .6; cursor: progress; }
 .modeltab input[type=number] { width: 110px; }
 .modeltab .testout { margin-top: 0; max-width: 340px; }
 .nowrap { white-space: nowrap; }
+
+/* 全局搜索框、股票链接、K线工具栏、页签插件 */
+.gsearch { padding: 0 12px 8px; }
+.gsearch input { width: 100%; box-sizing: border-box; font-size: 12.5px; padding: 6px 8px; border-radius: 5px; border: 1px solid rgba(255,255,255,.15); background: rgba(255,255,255,.08); color: #f6f3ee; }
+.gsearch input::placeholder { color: var(--rail-muted); }
+.stock-link { color: inherit; text-decoration: none; border-bottom: 1px dashed var(--line-2, #cbbda8); }
+.stock-link:hover { color: var(--clay-deep); border-bottom-color: var(--clay); }
+.kbar { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; margin-bottom: 6px; }
+.kgroup { display: inline-flex; gap: 2px; }
+.kgroup button.on { background: var(--clay); color: #fff; border-color: var(--clay); }
+.kchk { font-size: 12.5px; color: var(--ink-2); display: inline-flex; align-items: center; gap: 4px; cursor: pointer; }
+.tabs { display: flex; flex-wrap: wrap; gap: 4px; border-bottom: 1px solid var(--line); padding-bottom: 6px; }
+.tab { background: transparent; border: 1px solid transparent; color: var(--ink-2); padding: 6px 12px; border-radius: 6px; cursor: pointer; font-size: 13.5px; }
+.tab:hover { background: var(--page); color: var(--ink); }
+.tab.on { background: var(--clay-soft, #f3e4dd); color: var(--clay-deep); border-color: var(--clay); font-weight: 600; }
+.chip { display: inline-block; padding: 4px 10px; border: 1px solid var(--line); border-radius: 14px; font-size: 12.5px; color: var(--ink); text-decoration: none; background: var(--page); }
+.chip:hover { border-color: var(--clay); color: var(--clay-deep); }

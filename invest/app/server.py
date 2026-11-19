@@ -925,3 +925,31 @@ def settings_test(id: str = Form(...), model: str = Form(...), context: str = Fo
             "input_tokens": reply["input_tokens"], "output_tokens": reply["output_tokens"],
             "actual_model": reply["actual_model"], "finish_reason": reply["finish_reason"],
             "params": json.dumps(reply["params"], ensure_ascii=False)}
+
+
+# ---------------------------------------------------------------- 插件式页面（pages/，掌门 11-19）
+from markupsafe import Markup, escape as _escape
+
+
+def _stock_link(code, name=None):
+    """任何地方出现股票代码都能点进个股详情页：{{ code|stock(name) }}。"""
+    if code in (None, ""):
+        return ""
+    label = f"{name}（{code}）" if name else str(code)
+    return Markup(f'<a class="stock-link" href="/stock/{_escape(code)}">{_escape(label)}</a>')
+
+
+templates.env.filters["stock"] = _stock_link
+
+import importlib as _importlib
+import pkgutil as _pkgutil
+
+from invest.app import pages as _pages
+
+EXTRA_NAV: list[dict] = []
+for _module in sorted(_pkgutil.iter_modules(_pages.__path__), key=lambda m: m.name):
+    _mod = _importlib.import_module(f"invest.app.pages.{_module.name}")
+    app.include_router(_mod.router)
+    EXTRA_NAV.extend(getattr(_mod, "NAV", []))
+EXTRA_NAV.sort(key=lambda item: item.get("order", 50))
+templates.env.globals["EXTRA_NAV"] = EXTRA_NAV

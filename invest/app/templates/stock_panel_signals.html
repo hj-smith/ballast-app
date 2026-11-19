@@ -1,0 +1,43 @@
+<div class="grid2">
+  <div>
+    <h3>历史规则命中（{{ signals|length }} 条规则）</h3>
+    {% if signals %}
+    <table>
+      <thead><tr><th>规则</th><th>命中次数</th><th>最近命中</th><th>历史日期（近 8 次）</th></tr></thead>
+      <tbody>
+        {% for name, days in signals %}
+        <tr>
+          <td><strong>{{ name }}</strong></td>
+          <td class="mono">{{ days|length }}</td>
+          <td class="mono">{{ days[-1] }}</td>
+          <td class="mono" style="font-size:12px;color:var(--ink-2)">{{ days[-8:]|reverse|join(' · ') }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+    {% else %}
+    <p class="sub">该标的尚无规则命中记录。</p>
+    {% endif %}
+  </div>
+  <div>
+    <h3>账户成交记录（{{ fills|length }} 笔）</h3>
+    {% if fills %}
+    <table>
+      <thead><tr><th>日期</th><th>方向</th><th>数量</th><th>成交价</th><th>账户</th></tr></thead>
+      <tbody>
+        {% for day, side, qty, price, acc, atype in fills %}
+        <tr>
+          <td class="mono">{{ day }}</td>
+          <td class="{{ 'up' if side == 'BUY' else 'down' }}">{{ '买入' if side == 'BUY' else '卖出' }}</td>
+          <td class="mono">{{ qty }}</td>
+          <td class="mono">{{ '%.2f'|format(price|float) }}</td>
+          <td>{{ acc }}{% if atype == 'PAPER' %}（模拟）{% endif %}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+    {% else %}
+    <p class="sub">尚无该标的的成交记录。</p>
+    {% endif %}
+  </div>
+</div>

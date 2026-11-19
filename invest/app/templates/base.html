@@ -8,6 +8,10 @@
 {% block headextra %}{% endblock %}
 </head>
 <body>
+{% macro extras(group) %}{% for n in EXTRA_NAV if n.group == group %}
+    <li><a class="{{ 'on' if section == n.section }}" href="{{ url(n.path, account=account) }}">
+      <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5">{{ n.icon|safe }}</svg>{{ n.title }}</a></li>{% endfor %}{% endmacro %}
+{% macro group(name) %}{% if EXTRA_NAV|selectattr('group', 'equalto', name)|list %}<li class="group">{{ name }}</li>{{ extras(name) }}{% endif %}{% endmacro %}
 <aside class="rail">
   <div class="brand">投资工作台<small>本地 · 离线可用</small></div>
   {% if accounts %}
@@ -19,9 +23,14 @@
     <noscript><button class="small">切换</button></noscript>
   </form>
   {% endif %}
+  <form class="gsearch" method="get" action="/stock" autocomplete="off">
+    <input name="q" placeholder="代码 / 名称，回车看个股" list="gsearch-list" oninput="gsearchHint(this)">
+    <datalist id="gsearch-list"></datalist>
+  </form>
   <ul class="nav">
     <li><a class="{{ 'on' if section == 'home' }}" href="{{ url('/', account=account) }}">
       <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M2.5 7.5 8 3l5.5 4.5V13h-11z"/></svg>总览</a></li>
+    {{ group('行情') }}
 
     <li class="group">线 1 · 持仓</li>
     {% set dimcls = '' if account else ' dim' %}
@@ -34,6 +43,7 @@
     <li><a class="{{ 'on' if section == 'accounts' }}" href="{{ url('/accounts', account=account) }}">
       <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="2" y="4" width="12" height="9" rx="1.5"/><path d="M2 7h12M10.5 10h1.5"/></svg>账户与现金</a></li>
 
+    {{ extras('线 1 · 持仓') }}
     <li class="group">线 2 · 选股</li>
     <li><a class="{{ 'on' if section == 'candidates' }}" href="{{ url('/candidates', account=account) }}">
       <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="7" cy="7" r="4.5"/><path d="m10.5 10.5 3 3"/></svg>今日候选</a></li>
@@ -42,16 +52,21 @@
     <li><a class="{{ 'on' if section == 'paper' }}" href="{{ url('/paper', account=account) }}">
       <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="2.5" y="3" width="11" height="10" rx="1.5"/><path d="M5 9.5l2-2 2 1.5 2.5-3"/></svg>模拟交易</a></li>
 
+    {{ extras('线 2 · 选股') }}
     <li class="group">研究</li>
     <li><a class="{{ 'on' if section in ('research', 'valuation') }}" href="{{ url('/research', account=account) }}">
       <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M3 13V3h10v10zM6 10V7M8 10V5M10 10V8"/></svg>估值查询</a></li>
 
+    {{ extras('研究') }}
+    {{ group('复盘') }}
     <li class="group">数据</li>
     <li><a class="{{ 'on' if section == 'data' }}" href="{{ url('/data', account=account) }}">
       <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><ellipse cx="8" cy="4" rx="5" ry="2"/><path d="M3 4v8c0 1.1 2.2 2 5 2s5-.9 5-2V4M3 8c0 1.1 2.2 2 5 2s5-.9 5-2"/></svg>数据状态</a></li>
+    {{ extras('数据') }}
     <li class="group">设置</li>
     <li><a class="{{ 'on' if section == 'settings' }}" href="{{ url('/settings', account=account) }}">
       <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="8" cy="8" r="2.2"/><path d="M8 1.8v2M8 12.2v2M1.8 8h2M12.2 8h2M3.6 3.6l1.4 1.4M11 11l1.4 1.4M3.6 12.4 5 11M11 5l1.4-1.4"/></svg>模型设置</a></li>
+    {{ extras('设置') }}
   </ul>
   <div class="rail-foot">北京时间 {{ now }}<br>数据只存在这台电脑</div>
 </aside>
@@ -80,6 +95,15 @@
   });
   if (document.querySelector('[data-running]')) setTimeout(function () { location.reload(); }, 3000);
 })();
+</script>
+<script>
+function gsearchHint(input) {
+  var q = input.value.trim(); if (q.length < 1) return;
+  fetch('/api/search?q=' + encodeURIComponent(q)).then(function (r) { return r.json(); }).then(function (rows) {
+    var list = document.getElementById('gsearch-list'); list.innerHTML = '';
+    rows.forEach(function (row) { var o = document.createElement('option'); o.value = row.code; o.label = row.name; list.appendChild(o); });
+  });
+}
 </script>
 </body>
 </html>
