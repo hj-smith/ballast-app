@@ -425,8 +425,8 @@ def _call(account, security_id, day, facts, schema, instruction, model, number_f
     started = time.perf_counter()
     try:
         reply = llm.chat([{"role": "system", "content": SYSTEM_PROMPT + "\n" + instruction},
-                          {"role": "user", "content": dumps(_prompt_facts(facts))}], model, json_schema=schema,
-                         max_tokens=6000 if security_id == "组合" else 4000, thinking={"type": "disabled"})
+                          {"role": "user", "content": dumps(_prompt_facts(facts))}], "daily_view", json_schema=schema,
+                         max_tokens=6000 if security_id == "组合" else 4000)
     except requests.exceptions.RequestException as error:
         # 掌门要求逐只独立：保留请求失败原文，不重试，继续下一只；未知用量不填零。
         error_text = str(error)
@@ -460,9 +460,10 @@ def _call(account, security_id, day, facts, schema, instruction, model, number_f
                             "elapsed_seconds": reply["elapsed_seconds"]})
 
 
-def daily_view(account_id, day, model=llm.DEFAULT_MODEL):
+def daily_view(account_id, day, model=None):
     """每只持仓一次调用，最后组合一次调用；返回本轮新行，保存每次实际用量。"""
     day = _day(day)
+    model = model or llm.task_label("daily_view")
     checks = check_triggers(account_id, day)
     portfolio = checkup(account_id, day)
     rows = []

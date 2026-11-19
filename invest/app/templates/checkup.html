@@ -1,6 +1,6 @@
 {% extends "base.html" %}
 {% block title %}持仓体检 · {{ account }}{% endblock %}
-{% block headextra %}{% if refresh and refresh.state == 'running' %}<meta http-equiv="refresh" content="4">{% endif %}{% endblock %}
+
 {% block main %}
 {% set t = result.totals %}
 <div class="head">
@@ -23,7 +23,7 @@
 </div>
 
 {% if refresh %}
-  {% if refresh.state == 'running' %}<div class="note">正在从新浪、腾讯、通达信补近 20 天日线（{{ refresh.started }} 开始，{{ refresh.total or '…' }} 只），页面每 4 秒自动刷新。</div>
+  {% if refresh.state == 'running' %}<div class="note running" data-running>正在从新浪、腾讯、通达信补近 20 天日线（{{ refresh.started }} 开始，{{ refresh.total or '…' }} 只），<span class="spin"></span> 页面会自动刷新。</div>
   {% elif refresh.state == 'done' %}<div class="note ok">日线已更新（{{ refresh.finished }}，写入 {{ refresh.rows }} 行）{% if refresh.actions %}，新记入分红 / 送转 {{ refresh.actions }} 笔{% endif %}。{% if refresh.failed %}部分来源失败：{% for s, e in refresh.failed.items() %}{{ s }} {{ e|length }} 只；{% endfor %}主源新浪成功即不影响估值。{% endif %}</div>
   {% else %}<div class="note err">更新日线出错（{{ refresh.finished }}）：{{ refresh.message }}</div>{% endif %}
 {% endif %}
@@ -72,7 +72,7 @@
   </form>
 </div>
 {% if view_refresh %}
-  {% if view_refresh.state == 'running' %}<div class="note">正在逐只生成（{{ view_refresh.started }} 开始，每只约 10 秒），算完刷新本页即可。</div>
+  {% if view_refresh.state == 'running' %}<div class="note running" data-running>正在逐只生成（{{ view_refresh.started }} 开始，每只约 10 秒）<span class="spin"></span> 页面会自动刷新。</div>
   {% elif view_refresh.state == 'done' %}<div class="note ok">已生成（{{ view_refresh.finished }}，{{ view_refresh.count }} 条，约 {{ view_refresh.tokens }} token）。</div>
   {% else %}<div class="note err">生成出错（{{ view_refresh.finished }}）：{{ view_refresh.message }}</div>{% endif %}
 {% endif %}
@@ -152,7 +152,7 @@
   </form>
 </div>
 {% if val_refresh %}
-  {% if val_refresh.state == 'running' %}<div class="note">正在给 {{ val_refresh.total or '…' }} 只持仓估值（{{ val_refresh.started }} 开始），算完刷新本页即可。</div>
+  {% if val_refresh.state == 'running' %}<div class="note running" data-running>正在给 {{ val_refresh.total or '…' }} 只持仓估值（{{ val_refresh.started }} 开始）<span class="spin"></span> 页面会自动刷新。</div>
   {% elif val_refresh.state == 'done' %}<div class="note ok">估值已更新（{{ val_refresh.finished }}，{{ val_refresh.count }} 只）。</div>
   {% else %}<div class="note err">估值出错（{{ val_refresh.finished }}）：{{ val_refresh.message }}</div>{% endif %}
 {% endif %}

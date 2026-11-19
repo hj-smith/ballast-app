@@ -21,13 +21,15 @@
     {% if s.implied_roe is not none %} · 现价隐含长期 ROE {{ s.implied_roe|pct }}{% elif s.implied_growth is not none %} · 现价隐含未来 5 年增长 {{ s.implied_growth|pct }} / 年{% endif %}</p>
     <a class="btn primary" href="{{ url('/valuation', account=account, security=found.security_id) }}">看结论与方法表</a>
   {% else %}
-    <p>还没估过值。点下面的按钮现算（约 15 秒；财报还没入库的公司会显示缺什么）。</p>
+    <p>还没估过值。点下面的按钮现算（约 15–30 秒，后台算、页面自动刷新；财报还没入库的公司会显示缺什么）。</p>
   {% endif %}
+  {% set job = found.job %}{% set running_text = "正在估值，约 15–30 秒" %}{% set done_text = "估值已更新" %}{% include "_job.html" %}
   <form method="post" action="/research/value" style="margin-top: 10px">
     <input type="hidden" name="account" value="{{ account or '' }}"><input type="hidden" name="security" value="{{ found.security_id }}">
-    <button>{{ '重新估值' if found.summary else '估值' }}</button>
+    <input type="hidden" name="back" value="{{ url('/research', account=account, code=found.code) }}">
+    <button class="primary" {% if found.job and found.job.state == 'running' %}disabled{% endif %}>{{ '重新估值' if found.summary else '估值' }}</button>
   </form>
 </div>
 {% endif %}
-<p class="muted" style="margin-top: 18px">今晚起全市场财报与分红送转回补（明天中午前后完成），之后任意一只都能估；现在已入库约 107 只。</p>
+<p class="muted" style="margin-top: 18px">财报入库了多少只、最近哪天的行情，看 <a href="{{ url('/data', account=account) }}">数据状态</a>。</p>
 {% endblock %}

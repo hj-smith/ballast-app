@@ -46,7 +46,9 @@ from invest.modules.data.erp import equity_risk_premium
 from invest.modules.data.index_bars import load_index_daily
 from invest.modules.data.securities import universe
 from invest.modules.valuation import value_company
-from invest.modules.data.financials import load_financials
+from invest.modules.data.financials import FINANCIALS_ROOT
+from invest.modules.research import llm
+import pyarrow.parquet as pq
 
 BJ = timezone(timedelta(hours=8))
 HERE = Path(__file__).resolve().parent
@@ -60,6 +62,7 @@ templates = Jinja2Templates(directory=HERE / "templates")
 REFRESH: dict[str, dict] = {}   # 账户 → 后台补价状态
 VAL_REFRESH: dict[str, dict] = {}   # 账户 → 后台估值状态
 VIEW_REFRESH: dict[str, dict] = {}  # 账户 → 后台生成每日结论状态
+VALUE_JOBS: dict[str, dict] = {}    # 证券 → 估值查询页的后台估值状态
 VERDICT_KIND = {"加仓": "cheap", "减仓": "dear", "持有": "fair", "观望": "none"}
 
 CLASS_LABELS = {"BANK": "银行", "INSURER": "保险", "GENERIC": "普通工商", "CYCLICAL": "周期",
@@ -291,14 +294,28 @@ def research_page(request: Request, account: str = "", code: str = ""):
         if not hit.empty:
             row = hit.iloc[0]
             found = {"security_id": row.security_id, "code": row.code, "name": row["name"],
-                     "summary": valuation_summary(row.security_id) if load_latest_valuation(row.security_id) else None}
+                     "summary": valuation_summary(row.security_id) if load_latest_valuation(row.security_id) else None,
+                     "job": VALUE_JOBS.get(row.security_id)}
     return _page(request, "research.html", account or None, code=code.strip(), found=found)
 
 
+def _value_job(security):
+    status = VALUE_JOBS[security]
+    try:
+        value_company(security, _today())
+        status["state"] = "done"
+    except Exception as error:   # 后台线程的错误要显示在页面上
+        status.update(state="error", message=f"{type(error).__name__}: {error}")
+    status["finished"] = datetime.now(BJ).strftime("%H:%M:%S")
+
+
 @app.post("/research/value")
-def research_value(account: str = Form(""), security: str = Form(...)):
-    value_company(security, _today())
-    return _back("/valuation", account=account, security=security)
+def research_value(account: str = Form(""), security: str = Form(...), back: str = Form("")):
+    """估一只约 15–30 秒：后台算，页面显示进度并自动刷新。"""
+    if VALUE_JOBS.get(security, {}).get("state") != "running":
+        VALUE_JOBS[security] = {"state": "running", "started": datetime.now(BJ).strftime("%H:%M:%S")}
+        threading.Thread(target=_value_job, args=(security,), daemon=True).start()
+    return RedirectResponse(back or _url("/valuation", account=account, security=security), status_code=303)
 
 
 def _data_status():
@@ -313,13 +330,14 @@ def _data_status():
     conn = sqlite3.connect(BUSINESS_DB)
     scan_last = conn.execute("SELECT MAX(trading_date) FROM scan_run WHERE status='成功'").fetchone()[0]
     conn.close()
-    fin = load_financials()
+    fin_ids = {sid for path in FINANCIALS_ROOT.glob("year=*/*.parquet")
+               for sid in pq.read_table(path, columns=["security_id"]).column(0).unique().to_pylist()}
     actions = pd.read_parquet(STD_ROOT / "corporate_actions" / "corporate_actions.parquet", columns=["security_id"])
     research_files = sorted(runlog.glob("research_*.json"))
     research = json.loads(research_files[-1].read_text(encoding="utf-8")) if research_files else None
     return {"job": job, "job_file": daily[-1].name if daily else None, "night_tail": night_tail, "research": research,
             "bars_last": bars_last, "scan_last": scan_last,
-            "fin_count": fin.security_id.nunique(), "actions_count": actions.security_id.nunique()}
+            "fin_count": len(fin_ids), "actions_count": actions.security_id.nunique()}
 
 
 BACKTEST_JSON = DATA_ROOT / "报告缓存" / "规则回测.json"
@@ -579,13 +597,14 @@ def valuation_refresh(account: str = Form(...), on: str = Form("")):
 def valuation_page(request: Request, security: str, account: str = ""):
     run = load_latest_valuation(security)
     security_row = get_security(security, _today())
+    job = VALUE_JOBS.get(security)
     if run is None:
-        return _page(request, "valuation.html", account or None, run=None, security=security_row)
+        return _page(request, "valuation.html", account or None, run=None, security=security_row, job=job)
     summary = valuation_summary(security)
     rows = sorted(run["results"], key=lambda r: (ROLE_ORDER.get(r["role"], 9), r["method"]))
     inputs = [(key, item) for key, item in run["inputs"].items()
               if isinstance(item, dict) and "@" not in key and key not in ("discount", "price", "shares")]
-    return _page(request, "valuation.html", account or None, run=run, security=security_row, summary=summary,
+    return _page(request, "valuation.html", account or None, run=run, security=security_row, summary=summary, job=job,
                  verdict=_verdict(summary), implied=_implied(run, summary), basis=_discount_basis(run),
                  label=CLASS_LABELS.get(run["asset_class"], run["asset_class"]),
                  rows=rows, inputs=inputs, METHOD_LABELS=METHOD_LABELS, INPUT_LABELS=INPUT_LABELS,
@@ -751,8 +770,8 @@ def drop_position(account: str = Form(...), security_id: str = Form(...), back: 
 # ---------- 账户 ----------
 
 @app.get("/accounts", response_class=HTMLResponse)
-def accounts_page(request: Request, account: str = "", error: str = ""):
-    return _page(request, "accounts.html", account, today=_today().isoformat(), error=error)
+def accounts_page(request: Request, account: str = "", error: str = "", need: str = ""):
+    return _page(request, "accounts.html", account, today=_today().isoformat(), error=error, need=need)
 
 
 @app.post("/accounts/new")
@@ -784,3 +803,93 @@ def account_cash(account: str = Form(...), cash: str = Form(...)):
     save_state(conn, state)
     conn.close()
     return _back("/accounts", account=account)
+
+
+# ---------- 模型设置 ----------
+
+def _mask(key):
+    return "" if not key else (key[:3] + "…" + key[-4:] if len(key) > 10 else "已填")
+
+
+@app.get("/settings", response_class=HTMLResponse)
+def settings_page(request: Request, account: str = "", done: str = "", error: str = "", edit: str = ""):
+    settings = llm.load_settings()
+    used = {p["id"] for p in settings["providers"]}
+    return _page(request, "settings.html", account or None, settings=settings, tasks=llm.TASKS, mask=_mask,
+                 presets=[p for p in llm.PRESETS if p["id"] not in used], edit=edit, done=done, error=error,
+                 file=str(llm.SETTINGS_FILE))
+
+
+@app.post("/settings/provider")
+def settings_provider(account: str = Form(""), id: str = Form(...), name: str = Form(...), base_url: str = Form(...),
+                      api_key: str = Form(""), models: str = Form(""), json_mode: str = Form("object"),
+                      keep_key: str = Form("")):
+    """新增或修改一个服务商；密钥框留空表示不改原来的密钥。"""
+    settings = llm.load_settings()
+    old = next((p for p in settings["providers"] if p["id"] == id), None)
+    entry = {"id": id.strip(), "name": name.strip(), "base_url": base_url.strip().rstrip("/"),
+             "api_key": api_key.strip() or (old["api_key"] if old and keep_key else ""),
+             "json_mode": json_mode, "models": [m.strip() for m in models.replace("，", ",").split(",") if m.strip()]}
+    if old:
+        settings["providers"][settings["providers"].index(old)] = entry
+    else:
+        settings["providers"].append(entry)
+    llm.save_settings(settings)
+    return _back("/settings", account=account, done=f"已保存服务商：{entry['name']}")
+
+
+@app.post("/settings/model/add")
+def settings_model_add(id: str = Form(...), model: str = Form(...)):
+    """测试连接列出的模型，点一下加进该服务商的模型名。"""
+    settings = llm.load_settings()
+    p = llm.provider(settings, id)
+    if model not in p["models"]:
+        p["models"].append(model)
+        llm.save_settings(settings)
+    return {"models": p["models"]}
+
+
+@app.post("/settings/provider/delete")
+def settings_provider_delete(account: str = Form(""), id: str = Form(...)):
+    settings = llm.load_settings()
+    in_use = [llm.TASKS[t] for t, c in settings["tasks"].items() if c["provider"] == id]
+    if in_use:
+        return _back("/settings", account=account, error=f"还有任务在用这个服务商（{'、'.join(in_use)}），先给它们换一个。")
+    settings["providers"] = [p for p in settings["providers"] if p["id"] != id]
+    llm.save_settings(settings)
+    return _back("/settings", account=account, done="已删除")
+
+
+@app.post("/settings/tasks")
+async def settings_tasks(request: Request):
+    form = await request.form()
+    settings = llm.load_settings()
+    for task in llm.TASKS:
+        provider_id, _, model = form[task].partition("|")
+        settings["tasks"][task] = {"provider": provider_id, "model": model}
+    llm.save_settings(settings)
+    return _back("/settings", account=form.get("account", ""), done="已保存各任务用的模型")
+
+
+@app.post("/settings/test")
+def settings_test(id: str = Form(...), model: str = Form("")):
+    """连通测试：先列模型，再用一个模型说一句话。返回 JSON 给页面显示。"""
+    p = llm.provider(llm.load_settings(), id)
+    out = {}
+    try:
+        out["models"] = llm.list_models(p)
+    except Exception as error:
+        out["models_error"] = f"{type(error).__name__}: {error}"[:300]
+    model = model or (p["models"][0] if p["models"] else (out.get("models") or [""])[0])
+    if model:
+        try:
+            reply = llm.raw_chat(p, model, [{"role": "user", "content": "用一句话回答：1+1 等于几？"}], max_tokens=50)
+            out.update(ok=True, model=model, reply=reply["content"][:120], seconds=round(reply["elapsed_seconds"], 1))
+        except Exception as error:
+            text = f"{type(error).__name__}: {error}"
+            if getattr(error, "response", None) is not None:
+                text += " " + error.response.text[:300]
+            out.update(ok=False, model=model, error=text[:500])
+    else:
+        out.update(ok=False, error="没有可试的模型：先在模型名里填一个。")
+    return out

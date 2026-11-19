@@ -188,3 +188,21 @@ details summary::before { content: "▸ "; } details[open] summary::before { con
 .chart .hit:hover { fill: rgba(34, 32, 29, .06); }
 .grid2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 12px; }
 i.sw { display: inline-block; width: 10px; height: 3px; border-radius: 2px; vertical-align: middle; margin: 0 4px 0 8px; }
+
+/* 点了就有反应：顶部进度条、按钮处理中、进行中提示的小转圈 */
+#busybar { position: fixed; top: 0; left: 0; height: 3px; width: 0; background: var(--clay); z-index: 99; opacity: 0; transition: width 8s cubic-bezier(.1,.7,.2,1), opacity .2s; }
+#busybar.on { width: 90%; opacity: 1; }
+button:disabled { opacity: .6; cursor: progress; }
+.spin { display: inline-block; width: 11px; height: 11px; border: 2px solid var(--clay-soft); border-top-color: var(--clay); border-radius: 50%; animation: spin .8s linear infinite; vertical-align: -1px; margin: 0 4px; }
+@keyframes spin { to { transform: rotate(360deg); } }
+.keyrow { display: grid; grid-template-columns: 1.2fr 2fr 1.2fr 2fr auto; gap: 8px 10px; align-items: end; }
+.prov { border: 1px solid var(--line); border-radius: 8px; background: var(--paper); padding: 12px 16px; margin-bottom: 10px; }
+.prov h3 { margin: 0 0 4px; font-size: 15px; display: flex; gap: 10px; align-items: center; }
+.prov .meta { font-size: 12.5px; color: var(--ink-2); word-break: break-all; }
+.testout { font-size: 12.5px; margin-top: 6px; white-space: pre-wrap; }
+.testout.ok { color: var(--ok); } .testout.err { color: var(--clay-deep); }
+.tasktab td, .tasktab th { text-align: left; }
+.presets { display: flex; flex-wrap: wrap; gap: 6px; }
+.modelpick { margin-top: 8px; color: var(--ink); }
+.modelpick input { margin: 6px 0; width: 260px; }
+.modelpick .chips { display: flex; flex-wrap: wrap; gap: 5px; max-height: 220px; overflow-y: auto; }

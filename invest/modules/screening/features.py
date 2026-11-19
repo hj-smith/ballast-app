@@ -114,7 +114,11 @@ def load_bars(start: date, end: date, security_ids: set[str] | None = None) -> p
     """从 std 一次读 [start, end] 的日线（可只取给定证券），按证券、交易日升序。"""
     paths = [DAILY_ROOT / f"year={year}" / "part-000.parquet"
              for year in range(start.year, end.year + 1)]
-    frames = [pd.read_parquet(path, columns=BAR_COLUMNS) for path in paths if path.exists()]
+    # 只取部分证券时让 pyarrow 在读文件时就过滤，不把全市场整年读进内存（模拟交易页从 3 秒降下来）。
+    if security_ids is not None and not security_ids:
+        return pd.DataFrame(columns=BAR_COLUMNS)
+    filters = None if security_ids is None else [("security_id", "in", sorted(security_ids))]
+    frames = [pd.read_parquet(path, columns=BAR_COLUMNS, filters=filters) for path in paths if path.exists()]
     frame = pd.concat(frames, ignore_index=True)
     frame["trading_date"] = pd.to_datetime(frame["trading_date"]).dt.date
     keep = (frame["trading_date"] >= start) & (frame["trading_date"] <= end)

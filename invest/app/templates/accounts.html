@@ -8,6 +8,7 @@
   </div>
 </div>
 {% if error %}<div class="note err">{{ error }}</div>{% endif %}
+{% if need and not accounts %}<div class="note">“{{ need }}”要先有账户：在下面建一个账户（一分钟），建好会直接带你去导入持仓。</div>{% endif %}
 
 {% if accounts %}
 <div class="tablewrap">

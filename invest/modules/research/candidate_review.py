@@ -172,7 +172,7 @@ def _facts(candidate, day, prior, industries):
 def _review(candidate, day, prior, industries):
     record = {"day": str(day), "scan_run_id": candidate["run_id"],
               "candidate_id": candidate["candidate_id"], "security_id": candidate["security_id"],
-              "rule_id": candidate["rule_id"], "model": llm.DEFAULT_MODEL,
+              "rule_id": candidate["rule_id"], "model": llm.task_label("candidate_review"),
               "prompt_version": PROMPT_VERSION, "fact_sheet": {}, "actual_model": None,
               "input_tokens": None, "output_tokens": None}
     started = time.perf_counter()
@@ -185,7 +185,7 @@ def _review(candidate, day, prior, industries):
         reply = llm.chat([
             {"role": "system", "content": SYSTEM_PROMPT},
             {"role": "user", "content": dumps(record["fact_sheet"])}],
-            llm.DEFAULT_MODEL, json_schema=REVIEW_SCHEMA, max_tokens=4000, thinking={"type": "disabled"})
+            "candidate_review", json_schema=REVIEW_SCHEMA, max_tokens=4000)
         record.update({key: reply[key] for key in ("actual_model", "input_tokens", "output_tokens")})
         content = reply["content"].strip()
         if content.startswith("```"):
