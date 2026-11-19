@@ -4,7 +4,7 @@
 <div class="head">
   <div>
     <h1>模型设置</h1>
-    <div class="sub">接哪些模型服务商（地址、密钥、模型名），每项任务用哪个模型。设置只存在这台电脑：{{ file }}</div>
+    <div class="sub">接哪些模型服务商，每个模型的上下文、输出长度、思考强度，每项任务用哪个模型。设置只存在这台电脑：{{ file }}</div>
   </div>
 </div>
 {% if done %}<div class="note ok">{{ done }}</div>{% endif %}
@@ -14,13 +14,13 @@
 <form method="post" action="/settings/tasks" class="panel">
   <input type="hidden" name="account" value="{{ account or '' }}">
   <table class="tasktab">
-    <thead><tr><th>任务</th><th>服务商 · 模型</th></tr></thead>
+    <thead><tr><th>任务</th><th>服务商 · 模型 · 思考强度</th></tr></thead>
     <tbody>
     {% for task, label in tasks.items() %}{% set cur = settings.tasks.get(task, {}) %}
     <tr><td>{{ label }}</td><td>
       <select name="{{ task }}">
-        {% for p in settings.providers %}{% for m in p.models %}
-        <option value="{{ p.id }}|{{ m }}" {% if cur.provider == p.id and cur.model == m %}selected{% endif %}>{{ p.name }} · {{ m }}</option>
+        {% for p in settings.providers %}{% for m in p.models %}{% set o = opts(p, m) %}
+        <option value="{{ p.id }}|{{ m }}" {% if cur.provider == p.id and cur.model == m %}selected{% endif %}>{{ p.name }} · {{ m }} · 思考 {{ level_names.get(o.reasoning, o.reasoning) }}</option>
         {% endfor %}{% endfor %}
       </select>
     </td></tr>
@@ -28,36 +28,64 @@
     </tbody>
   </table>
   <div class="actions" style="margin-top: 10px"><button class="primary">保存</button>
-    <span class="muted">下拉里只列下面各服务商"模型名"里填过的模型。</span></div>
+    <span class="muted">下拉里只列下面各服务商已加的模型；思考强度在下面模型表里改。</span></div>
 </form>
 
 <h2>已接入的服务商 <span class="hint">都走 OpenAI 兼容接口</span></h2>
-{% for p in settings.providers %}
-<div class="prov">
+{% for p in settings.providers %}{% set pi = loop.index %}
+<div class="prov" data-id="{{ p.id }}">
   <h3>{{ p.name }} <span class="chip">{{ p.id }}</span>{% if p.api_key %}<span class="chip CONFIRMED">密钥 {{ mask(p.api_key) }}</span>{% else %}<span class="chip">未填密钥</span>{% endif %}</h3>
-  <div class="meta">地址 {{ p.base_url }} · 模型 {{ p.models|join('、') or '（还没填）' }} · 结构化输出 {{ '严格 JSON Schema' if p.json_mode == 'schema' else 'JSON 对象' }}</div>
+  <div class="meta">地址 {{ p.base_url }} · 结构化输出 {{ '严格 JSON Schema' if p.json_mode == 'schema' else 'JSON 对象' }}</div>
   <div class="actions" style="margin-top: 8px">
-    <form data-no-busy onsubmit="return testProvider(this)"><input type="hidden" name="id" value="{{ p.id }}">
-      <select name="model">{% for m in p.models %}<option>{{ m }}</option>{% endfor %}</select>
-      <button class="small">测试连接</button></form>
+    <button type="button" class="small" onclick="fetchModels(this)">获取模型</button>
+    <button type="button" class="small" onclick="testAll(this)">全部测试</button>
     <form method="post" action="/settings/provider/delete" onsubmit="return confirm('删除 {{ p.name }}？')">
       <input type="hidden" name="account" value="{{ account or '' }}"><input type="hidden" name="id" value="{{ p.id }}">
-      <button class="small">删除</button></form>
+      <button class="small">删除服务商</button></form>
   </div>
-  <div class="testout"></div>
-  <details {% if edit == p.id %}open{% endif %}><summary>修改</summary>
+  <div class="fetchout"></div>
+  <table class="modeltab">
+    <thead><tr><th>模型</th><th>上下文（token）</th><th>单次最多输出</th><th>思考强度</th><th></th><th>测试结果</th></tr></thead>
+    <tbody>
+    {% for m in p.models %}{% set o = opts(p, m) %}{% set fid = 'm' ~ pi ~ '_' ~ loop.index %}
+    <tr class="mrow">
+      <td><form id="{{ fid }}" method="post" action="/settings/model/save">
+          <input type="hidden" name="account" value="{{ account or '' }}"><input type="hidden" name="id" value="{{ p.id }}">
+          <input type="hidden" name="model" value="{{ m }}"></form>
+        <b>{{ m }}</b>
+        {% for t, label in tasks.items() %}{% set c = settings.tasks.get(t, {}) %}{% if c.provider == p.id and c.model == m %}<div class="muted">用于：{{ label }}</div>{% endif %}{% endfor %}</td>
+      <td><input form="{{ fid }}" name="context" type="number" min="1" value="{{ o.context or '' }}" placeholder="未知"></td>
+      <td><input form="{{ fid }}" name="max_output" type="number" min="1" value="{{ o.max_output or '' }}" placeholder="程序默认">
+        {% if o.limit_output %}<div class="muted">模型上限 {{ '{:,}'.format(o.limit_output) }}</div>{% endif %}</td>
+      <td><select form="{{ fid }}" name="reasoning">{% for lv in level_choices(o) %}<option value="{{ lv }}" {% if o.reasoning == lv %}selected{% endif %}>{{ level_names.get(lv, lv) }}</option>{% endfor %}</select></td>
+      <td class="nowrap"><button form="{{ fid }}" class="small">保存</button>
+        <button type="button" class="small" onclick="testModel(this)">测试</button>
+        <button type="button" class="small" onclick="removeModel(this)">移除</button></td>
+      <td class="testout"></td>
+    </tr>
+    {% else %}
+    <tr><td colspan="6" class="muted">还没有模型：点上面"获取模型"挑，或在下面手动加。</td></tr>
+    {% endfor %}
+    </tbody>
+  </table>
+  <form method="post" action="/settings/model/add" class="actions" style="margin-top: 8px">
+    <input type="hidden" name="account" value="{{ account or '' }}"><input type="hidden" name="id" value="{{ p.id }}">
+    <input name="model" required placeholder="手动加模型名" style="width: 260px"><button class="small">加</button>
+  </form>
+  <details {% if edit == p.id %}open{% endif %}><summary>修改名称 / 地址 / 密钥</summary>
     <form method="post" action="/settings/provider" class="keyrow">
       <input type="hidden" name="account" value="{{ account or '' }}"><input type="hidden" name="id" value="{{ p.id }}"><input type="hidden" name="keep_key" value="1">
       <label class="f">名称<input name="name" value="{{ p.name }}" required></label>
       <label class="f">地址（Base URL）<input name="base_url" value="{{ p.base_url }}" required></label>
       <label class="f">密钥（留空 = 不改）<input name="api_key" type="password" autocomplete="off" placeholder="{{ mask(p.api_key) or '没有密钥可留空' }}"></label>
-      <label class="f">模型名（逗号分隔）<input name="models" value="{{ p.models|join(', ') }}"></label>
       <label class="f">结构化输出<select name="json_mode"><option value="schema" {% if p.json_mode == 'schema' %}selected{% endif %}>严格 Schema</option><option value="object" {% if p.json_mode != 'schema' %}selected{% endif %}>JSON 对象</option></select></label>
       <button class="primary">保存</button>
     </form>
   </details>
 </div>
 {% endfor %}
+<p class="muted">上下文：模型一次能读多少 token，发出去前先估一下，超了直接提示。单次最多输出：留空用程序默认（开思考时至少 16000，思考也算输出）。
+思考强度：默认 = 不传参数，由服务商决定；关闭 = 不思考，最快最省；档位越高越慢越贵。"测试"用这一行当前选的设置，不用先保存。</p>
 
 <h2>添加服务商</h2>
 <div class="panel">
@@ -70,12 +98,12 @@
     <label class="f">名称<input name="name" required placeholder="点上面的按钮自动填"></label>
     <label class="f">地址（Base URL）<input name="base_url" required placeholder="https://…/v1"></label>
     <label class="f">密钥（API Key）<input name="api_key" type="password" autocomplete="off" placeholder="sk-…"></label>
-    <label class="f">模型名（逗号分隔）<input name="models" placeholder="如 deepseek-chat"></label>
+    <label class="f">模型名（逗号分隔，可空）<input name="models" placeholder="如 deepseek-chat"></label>
     <label class="f">代号<input name="id" required placeholder="英文，如 deepseek"></label>
     <input type="hidden" name="json_mode" value="object">
     <button class="primary">添加</button>
   </form>
-  <p class="muted" style="margin: 8px 0 0">不知道模型名：先添加，再点"测试连接"，会列出这个服务商能用的模型。</p>
+  <p class="muted" style="margin: 8px 0 0">不知道模型名：先添加，再点"获取模型"，会列出这个服务商能用的模型和上下文。</p>
 </div>
 
 <script>
@@ -85,35 +113,72 @@ function fillPreset(p) {
   e['models'].value = (p.models || []).join(', '); e['json_mode'].value = p.json_mode || 'object';
   e['api_key'].focus();
 }
-function testProvider(form) {
-  var out = form.closest('.prov').querySelector('.testout'), btn = form.querySelector('button');
-  out.className = 'testout'; out.innerHTML = '<span class="spin"></span>正在连接…'; btn.disabled = true;
-  fetch('/settings/test', {method: 'POST', body: new FormData(form)}).then(function (r) { return r.json(); }).then(function (d) {
-    var lines = [];
-    if (d.ok) lines.push('✓ 连通：' + d.model + ' 用 ' + d.seconds + ' 秒回答「' + d.reply + '」');
-    else lines.push('✗ 调用失败' + (d.model ? '（' + d.model + '）' : '') + '：' + d.error);
-    if (d.models_error) lines.push('列模型失败：' + d.models_error);
-    out.className = 'testout ' + (d.ok ? 'ok' : 'err'); out.textContent = lines.join('\n');
-    if (d.models) {
-      var box = document.createElement('div'); box.className = 'modelpick';
-      box.innerHTML = '<div class="muted">这个服务商能用的模型（' + d.models.length + ' 个），点一下加进模型名，上面任务下拉就能选：</div>';
-      var q = document.createElement('input'); q.placeholder = '筛选，如 deepseek'; box.appendChild(q);
-      var list = document.createElement('div'); list.className = 'chips'; box.appendChild(list);
-      var id = form.elements['id'].value;
-      d.models.forEach(function (m) {
-        var b = document.createElement('button'); b.type = 'button'; b.className = 'small'; b.textContent = m;
-        b.onclick = function () {
-          var fd = new FormData(); fd.append('id', id); fd.append('model', m);
-          fetch('/settings/model/add', {method: 'POST', body: fd}).then(function () { location.reload(); });
-        };
-        list.appendChild(b);
-      });
-      q.oninput = function () { var k = q.value.toLowerCase(); list.querySelectorAll('button').forEach(function (b) { b.style.display = b.textContent.toLowerCase().indexOf(k) < 0 ? 'none' : ''; }); };
-      out.appendChild(box);
-    }
+function rowData(tr) {
+  var f = tr.querySelector('form'), fd = new FormData(f);
+  document.querySelectorAll('[form="' + f.id + '"]').forEach(function (el) { if (el.name) fd.set(el.name, el.value); });
+  return fd;
+}
+function testModel(btn) {
+  var tr = btn.closest('tr'), out = tr.querySelector('.testout');
+  out.className = 'testout'; out.innerHTML = '<span class="spin"></span>测试中…'; btn.disabled = true;
+  return fetch('/settings/test', {method: 'POST', body: rowData(tr)}).then(function (r) { return r.json(); }).then(function (d) {
+    if (!d.ok) { out.className = 'testout err'; out.textContent = '✗ ' + d.error; return; }
+    var think = d.reasoning_tokens == null ? '服务商没报思考 token' : (d.reasoning_tokens ? '思考 ' + d.reasoning_tokens + ' token' : '没有思考');
+    out.className = 'testout ' + (d.correct ? 'ok' : 'err');
+    out.textContent = (d.correct ? '✓ ' : '? ') + d.seconds + ' 秒 · 答「' + d.reply + '」' + (d.correct ? '对' : '不对') + ' · ' + think
+      + ' · 输入 ' + d.input_tokens + ' / 输出 ' + d.output_tokens + (d.finish_reason == 'length' ? ' · 输出被截断，调大单次最多输出' : '');
+    out.title = '实际模型 ' + d.actual_model + '\n发送参数 ' + d.params;
   }).catch(function (e) { out.className = 'testout err'; out.textContent = '✗ ' + e; })
     .finally(function () { btn.disabled = false; });
-  return false;
+}
+function testAll(btn) {
+  var rows = Array.from(btn.closest('.prov').querySelectorAll('tr.mrow')); btn.disabled = true;
+  rows.reduce(function (chain, tr) {
+    return chain.then(function () { return testModel(tr.querySelector('button[onclick^="testModel"]')); });
+  }, Promise.resolve()).finally(function () { btn.disabled = false; });
+}
+function removeModel(btn) {
+  var fd = rowData(btn.closest('tr'));
+  if (!confirm('移除 ' + fd.get('model') + '？')) return;
+  var f = document.createElement('form'); f.method = 'post'; f.action = '/settings/model/remove';
+  ['account', 'id', 'model'].forEach(function (k) {
+    var i = document.createElement('input'); i.type = 'hidden'; i.name = k; i.value = fd.get(k); f.appendChild(i);
+  });
+  document.body.appendChild(f); f.submit();
+}
+function fmt(n) { return n >= 1000 ? Math.round(n / 1000) + 'K' : n; }
+function fetchModels(btn) {
+  var card = btn.closest('.prov'), out = card.querySelector('.fetchout'), id = card.dataset.id;
+  out.className = 'fetchout'; out.innerHTML = '<span class="spin"></span>正在获取…'; btn.disabled = true;
+  var fd = new FormData(); fd.append('id', id);
+  fetch('/settings/fetch', {method: 'POST', body: fd}).then(function (r) { return r.json(); }).then(function (d) {
+    if (d.error) { out.className = 'fetchout err'; out.textContent = '✗ 获取失败：' + d.error; return; }
+    out.innerHTML = '<div class="muted">这个服务商能用 ' + d.models.length + ' 个模型（括号里是上下文），点一下加入；已加的模型已补上上下文和思考档位。</div>';
+    var q = document.createElement('input'); q.placeholder = '筛选，如 deepseek'; out.appendChild(q);
+    var list = document.createElement('div'); list.className = 'chips'; out.appendChild(list);
+    var done = document.createElement('button'); done.type = 'button'; done.className = 'primary'; done.hidden = true;
+    done.textContent = '加好了，刷新模型表'; done.onclick = function () { location.reload(); };
+    d.models.forEach(function (m) {
+      var b = document.createElement('button'); b.type = 'button'; b.className = 'small';
+      var added = d.added.indexOf(m.id) >= 0;
+      b.textContent = (added ? '✓ ' : '') + m.id + (m.context ? '（' + fmt(m.context) + '）' : '');
+      b.title = (m.label || '') + (m.levels.length ? '\n思考档位 ' + m.levels.join(' / ') : '');
+      b.disabled = added;
+      b.onclick = function () {
+        var f = new FormData(); f.append('id', id); f.append('model', m.id); f.append('meta', JSON.stringify(m));
+        b.disabled = true;
+        fetch('/settings/model/add', {method: 'POST', body: f}).then(function () { b.textContent = '✓ ' + b.textContent; done.hidden = false; });
+      };
+      list.appendChild(b);
+    });
+    out.appendChild(done);
+    q.oninput = function () {
+      var k = q.value.toLowerCase();
+      list.querySelectorAll('button').forEach(function (b) { b.style.display = b.textContent.toLowerCase().indexOf(k) < 0 ? 'none' : ''; });
+    };
+    q.focus();
+  }).catch(function (e) { out.className = 'fetchout err'; out.textContent = '✗ ' + e; })
+    .finally(function () { btn.disabled = false; });
 }
 </script>
 {% endblock %}

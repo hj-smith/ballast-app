@@ -37,6 +37,11 @@ PRESETS = [
     {"id": "ollama", "name": "本机 Ollama", "base_url": "http://127.0.0.1:11434/v1", "json_mode": "object", "models": []},
 ]
 
+# 思考强度：default = 不传参数，用服务商自己的默认；off = 关闭思考；其余是 reasoning_effort 的档位。
+LEVEL_NAMES = {"default": "默认（不传）", "off": "关闭", "minimal": "最低", "low": "低", "medium": "中",
+               "high": "高", "xhigh": "很高", "max": "最高", "ultra": "极限"}
+FALLBACK_LEVELS = ["low", "medium", "high"]
+
 TASKS = {
     "daily_view": "持仓每日结论（每只持仓 + 组合）",
     "candidate_review": "今日候选评级",
@@ -44,7 +49,7 @@ TASKS = {
 
 
 def _default():
-    magpie = dict(PRESETS[0], api_key="")
+    magpie = dict(PRESETS[0], api_key="", model_opts={"opencode-go/deepseek-v4.1-flash": {"reasoning": "off"}})
     return {"providers": [magpie],
             "tasks": {task: {"provider": "magpie", "model": magpie["models"][0]} for task in TASKS}}
 
@@ -80,17 +85,64 @@ def _headers(p):
     return {"Authorization": f"Bearer {p['api_key']}"} if p.get("api_key") else {}
 
 
+def model_opts(p, model):
+    """某个模型的设置：context 上下文、max_output 单次最多输出（空 = 程序默认）、limit_output 模型输出上限、
+    reasoning 思考强度、levels 服务商报的可选档位。"""
+    return {"context": None, "max_output": None, "limit_output": None, "reasoning": "default", "levels": [],
+            **p.get("model_opts", {}).get(model, {})}
+
+
+def level_choices(opts):
+    return ["default", "off"] + (opts["levels"] or FALLBACK_LEVELS)
+
+
 def list_models(p):
-    """服务商 /models 返回的模型名。"""
+    """服务商 /models 返回的模型，带上下文、输出上限和思考档位（服务商给了才有）。"""
     response = requests.get(p["base_url"].rstrip("/") + "/models", headers=_headers(p), timeout=20)
     response.raise_for_status()
-    return sorted(item["id"] for item in response.json()["data"])
+    out = []
+    for item in response.json()["data"]:
+        levels = item.get("reasoning_levels") or [x["effort"] for x in item.get("supported_reasoning_levels") or []]
+        out.append({"id": item["id"], "label": item.get("display_name") or "",
+                    "context": item.get("context_length") or item.get("context_window") or item.get("max_input_tokens"),
+                    "limit_output": item.get("max_output_tokens") or (item.get("top_provider") or {}).get("max_completion_tokens"),
+                    "levels": levels, "reasoning": item.get("reasoning")})
+    return sorted(out, key=lambda m: m["id"])
 
 
-def raw_chat(p, model, messages, json_schema=None, max_tokens=4000):
-    payload = {"model": model, "messages": messages, "max_tokens": max_tokens}
-    if p["id"] == "magpie":
-        payload["thinking"] = {"type": "disabled"}
+def reasoning_params(p, level):
+    """思考强度换成各家的请求参数。"""
+    if level == "default":
+        return {}
+    if level == "off":
+        if p["id"] in ("openai", "gemini"):
+            return {"reasoning_effort": "none"}
+        if p["id"] == "dashscope":
+            return {"enable_thinking": False}
+        return {"thinking": {"type": "disabled"}}
+    if p["id"] == "openrouter":
+        return {"reasoning": {"effort": level}}
+    if p["id"] == "dashscope":
+        return {"enable_thinking": True}
+    return {"reasoning_effort": level}
+
+
+def effective_max_tokens(opts, default):
+    """单次最多输出：填了用填的；没填用程序默认，开思考时至少 16000（思考也占输出）；不超过模型上限。"""
+    n = opts["max_output"] or (max(default, 16000) if opts["reasoning"] not in ("default", "off") else default)
+    return min(n, opts["limit_output"]) if opts["limit_output"] else n
+
+
+def raw_chat(p, model, messages, json_schema=None, max_tokens=4000, opts=None):
+    opts = opts or model_opts(p, model)
+    max_tokens = effective_max_tokens(opts, max_tokens)
+    if opts["context"]:
+        estimate = int(sum(len(m["content"]) for m in messages) * 0.6)
+        if estimate + max_tokens > opts["context"]:
+            raise ValueError(f"输入约 {estimate} token + 输出上限 {max_tokens} 超过 {model} 的上下文 {opts['context']}，"
+                             "换上下文更长的模型或调小单次最多输出")
+    params = {"max_tokens": max_tokens, **reasoning_params(p, opts["reasoning"])}
+    payload = {"model": model, "messages": messages, **params}
     if json_schema is not None:
         if p.get("json_mode", "schema") == "schema":
             payload["response_format"] = {"type": "json_schema", "json_schema": {
@@ -102,14 +154,15 @@ def raw_chat(p, model, messages, json_schema=None, max_tokens=4000):
             payload["messages"] = messages
     start = perf_counter()
     response = requests.post(p["base_url"].rstrip("/") + "/chat/completions", json=payload,
-                             headers=_headers(p), timeout=240)
+                             headers=_headers(p), timeout=600)
     response.raise_for_status()
     body = response.json()
+    usage = body["usage"]
     return {"content": body["choices"][0]["message"]["content"],
-            "input_tokens": body["usage"]["prompt_tokens"],
-            "output_tokens": body["usage"]["completion_tokens"],
+            "input_tokens": usage["prompt_tokens"], "output_tokens": usage["completion_tokens"],
+            "reasoning_tokens": (usage.get("completion_tokens_details") or {}).get("reasoning_tokens"),
             "actual_model": body.get("model", model), "finish_reason": body["choices"][0]["finish_reason"],
-            "elapsed_seconds": perf_counter() - start}
+            "elapsed_seconds": perf_counter() - start, "params": params}
 
 
 def chat(messages, task, json_schema=None, max_tokens=4000):

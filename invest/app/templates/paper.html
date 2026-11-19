@@ -10,15 +10,16 @@
 {% if not books %}<div class="panel empty"><p>还没有模拟账户。</p></div>{% endif %}
 <div class="kpis">
   {% for o in books %}
-  <div class="kpi {{ 'lead' if loop.first }}">
+  <a class="kpi pick {{ 'lead' if o.id == current.id }}" href="{{ url('/paper', account=account, book=o.id) }}">
     <div class="k">{{ o.account.name }}</div>
     <div class="v">{{ o.ending_nav|money }}</div>
     <div class="n">累计 <span class="{{ o.total_return|signed }}">{{ o.total_return|pct }}</span>{% if o.benchmark_return is not none %} · 沪深 300 <span class="{{ o.benchmark_return|signed }}">{{ o.benchmark_return|pct }}</span>{% endif %} · {{ o.account.start_day }} 起{% if o.account.current_day %}，推进到 {{ o.account.current_day }}{% else %}，还没推进{% endif %}</div>
-  </div>
+  </a>
   {% endfor %}
 </div>
 
-{% for o in books %}{% set N = o.names %}
+{% if books %}<p class="muted" style="margin: 8px 0 0">点上面的卡片切换账户，深色是正在看的。</p>{% endif %}
+{% for o in [current] if current %}{% set N = o.names %}
 <h2>{{ o.account.name }} <span class="hint">{{ o.rules|join('、') }}</span></h2>
 {% if o.nav_svg %}
 <div class="panel"><span class="s"><i class="sw" style="background: {{ STRATEGY_COLOR }}"></i>账户　<i class="sw" style="background: {{ BENCH_COLOR }}"></i>沪深 300（都从 1 起）</span>{{ o.nav_svg|safe }}</div>

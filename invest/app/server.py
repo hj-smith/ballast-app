@@ -380,14 +380,15 @@ def _nav_svg(series):
     line = lambda key: " ".join(f"{xs(i):.1f},{ys(p[key]):.1f}" for i, p in enumerate(pts) if p[key] is not None)
     parts = [f'<svg viewBox="0 0 {w} {h}" class="chart" role="img" aria-label="账户净值与沪深 300">',
              f'<line x1="{pad_l}" x2="{w - pad_r}" y1="{ys(1):.1f}" y2="{ys(1):.1f}" stroke="var(--line)" stroke-dasharray="3 3"/>']
-    for v in (lo, 1.0, hi):
-        parts.append(f'<text x="{pad_l - 6}" y="{ys(v) + 4:.1f}" font-size="11" text-anchor="end" fill="var(--ink-3)">{v:.2f}</text>')
+    nd = 2 if span >= 0.05 else 3 if span >= 0.005 else 4   # 波动小时多给小数位，免得两头都显示 1.00
+    for v in sorted({lo, 1.0, hi}):
+        parts.append(f'<text x="{pad_l - 6}" y="{ys(v) + 4:.1f}" font-size="11" text-anchor="end" fill="var(--ink-3)">{v:.{nd}f}</text>')
     parts.append(f'<polyline points="{line("benchmark_normalized")}" fill="none" stroke="{BENCH_COLOR}" stroke-width="2"/>')
     parts.append(f'<polyline points="{line("normalized_nav")}" fill="none" stroke="{STRATEGY_COLOR}" stroke-width="2"/>')
     last = pts[-1]
-    parts.append(f'<text x="{w - pad_r + 6}" y="{ys(last["normalized_nav"]) + 4:.1f}" font-size="11" fill="var(--ink-2)">账户 {last["normalized_nav"]:.2f}</text>')
+    parts.append(f'<text x="{w - pad_r + 6}" y="{ys(last["normalized_nav"]) + 4:.1f}" font-size="11" fill="var(--ink-2)">账户 {last["normalized_nav"]:.{nd}f}</text>')
     if last["benchmark_normalized"] is not None:
-        parts.append(f'<text x="{w - pad_r + 6}" y="{ys(last["benchmark_normalized"]) + 4:.1f}" font-size="11" fill="var(--ink-2)">沪深 300 {last["benchmark_normalized"]:.2f}</text>')
+        parts.append(f'<text x="{w - pad_r + 6}" y="{ys(last["benchmark_normalized"]) + 4:.1f}" font-size="11" fill="var(--ink-2)">沪深 300 {last["benchmark_normalized"]:.{nd}f}</text>')
     step = (w - pad_l - pad_r) / max(len(pts) - 1, 1)
     for i, p in enumerate(pts):   # 悬停目标：每天一条透明竖带
         bench = "—" if p["benchmark_normalized"] is None else f'{p["benchmark_normalized"]:.3f}'
@@ -412,7 +413,7 @@ def backtest_page(request: Request, account: str = ""):
 
 
 @app.get("/paper", response_class=HTMLResponse)
-def paper_page(request: Request, account: str = ""):
+def paper_page(request: Request, account: str = "", book: str = ""):
     names = universe(_today(), ("STOCK", "ETF")).set_index("security_id")[["code", "name"]].to_dict("index")
     books = []
     for acct in paper_accounts():
@@ -423,9 +424,10 @@ def paper_page(request: Request, account: str = ""):
         skips = {}
         for k in o["skips"]:
             skips[k["reason"]] = skips.get(k["reason"], 0) + 1
-        books.append({**o, "names": names, "nav_svg": _nav_svg(series) if len(series) >= 2 else None,
+        books.append({**o, "id": acct["account_id"], "names": names, "nav_svg": _nav_svg(series) if len(series) >= 2 else None,
                       "skip_counts": skips, "rules": [RULE_LABELS.get(r, r) for r in acct["rule_ids"]]})
-    return _page(request, "paper.html", account or None, books=books, STRATEGY_COLOR=STRATEGY_COLOR, BENCH_COLOR=BENCH_COLOR)
+    current = next((b for b in books if b["id"] == book), books[0] if books else None)
+    return _page(request, "paper.html", account or None, books=books, current=current, STRATEGY_COLOR=STRATEGY_COLOR, BENCH_COLOR=BENCH_COLOR)
 
 
 @app.get("/data", response_class=HTMLResponse)
@@ -816,6 +818,7 @@ def settings_page(request: Request, account: str = "", done: str = "", error: st
     settings = llm.load_settings()
     used = {p["id"] for p in settings["providers"]}
     return _page(request, "settings.html", account or None, settings=settings, tasks=llm.TASKS, mask=_mask,
+                 opts=llm.model_opts, level_choices=llm.level_choices, level_names=llm.LEVEL_NAMES,
                  presets=[p for p in llm.PRESETS if p["id"] not in used], edit=edit, done=done, error=error,
                  file=str(llm.SETTINGS_FILE))
 
@@ -824,12 +827,13 @@ def settings_page(request: Request, account: str = "", done: str = "", error: st
 def settings_provider(account: str = Form(""), id: str = Form(...), name: str = Form(...), base_url: str = Form(...),
                       api_key: str = Form(""), models: str = Form(""), json_mode: str = Form("object"),
                       keep_key: str = Form("")):
-    """新增或修改一个服务商；密钥框留空表示不改原来的密钥。"""
+    """新增或修改一个服务商；密钥框留空表示不改原来的密钥；修改时模型及其设置不动。"""
     settings = llm.load_settings()
     old = next((p for p in settings["providers"] if p["id"] == id), None)
     entry = {"id": id.strip(), "name": name.strip(), "base_url": base_url.strip().rstrip("/"),
-             "api_key": api_key.strip() or (old["api_key"] if old and keep_key else ""),
-             "json_mode": json_mode, "models": [m.strip() for m in models.replace("，", ",").split(",") if m.strip()]}
+             "api_key": api_key.strip() or (old["api_key"] if old and keep_key else ""), "json_mode": json_mode,
+             "models": old["models"] if old else [m.strip() for m in models.replace("，", ",").split(",") if m.strip()],
+             "model_opts": old.get("model_opts", {}) if old else {}}
     if old:
         settings["providers"][settings["providers"].index(old)] = entry
     else:
@@ -838,58 +842,86 @@ def settings_provider(account: str = Form(""), id: str = Form(...), name: str = 
     return _back("/settings", account=account, done=f"已保存服务商：{entry['name']}")
 
 
-@app.post("/settings/model/add")
-def settings_model_add(id: str = Form(...), model: str = Form(...)):
-    """测试连接列出的模型，点一下加进该服务商的模型名。"""
+def _meta_opts(meta):
+    """获取模型带回的上下文、输出上限、思考档位。"""
+    return {k: meta[k] for k in ("context", "limit_output", "levels") if meta.get(k)}
+
+
+@app.post("/settings/fetch")
+def settings_fetch(id: str = Form(...)):
+    """获取服务商能用的模型；已加的模型顺手补上上下文、输出上限和思考档位。"""
     settings = llm.load_settings()
     p = llm.provider(settings, id)
+    try:
+        models = llm.list_models(p)
+    except Exception as error:
+        return {"error": f"{type(error).__name__}: {error}"[:400]}
+    opts = p.setdefault("model_opts", {})
+    for meta in models:
+        if meta["id"] in p["models"]:
+            opts[meta["id"]] = {**opts.get(meta["id"], {}), **_meta_opts(meta)}
+    llm.save_settings(settings)
+    return {"models": models, "added": p["models"]}
+
+
+@app.post("/settings/model/add")
+def settings_model_add(account: str = Form(""), id: str = Form(...), model: str = Form(...), meta: str = Form("{}")):
+    """把模型加进服务商；从获取列表点的会带上上下文和思考档位。"""
+    settings = llm.load_settings()
+    p = llm.provider(settings, id)
+    model = model.strip()
     if model not in p["models"]:
         p["models"].append(model)
-        llm.save_settings(settings)
-    return {"models": p["models"]}
+    p.setdefault("model_opts", {})[model] = {**p["model_opts"].get(model, {}), **_meta_opts(json.loads(meta))}
+    llm.save_settings(settings)
+    return _back("/settings", account=account, done=f"已加模型：{model}")
 
 
-@app.post("/settings/provider/delete")
-def settings_provider_delete(account: str = Form(""), id: str = Form(...)):
+@app.post("/settings/model/remove")
+def settings_model_remove(account: str = Form(""), id: str = Form(...), model: str = Form(...)):
     settings = llm.load_settings()
-    in_use = [llm.TASKS[t] for t, c in settings["tasks"].items() if c["provider"] == id]
+    in_use = [llm.TASKS[t] for t, c in settings["tasks"].items() if c["provider"] == id and c["model"] == model]
     if in_use:
-        return _back("/settings", account=account, error=f"还有任务在用这个服务商（{'、'.join(in_use)}），先给它们换一个。")
-    settings["providers"] = [p for p in settings["providers"] if p["id"] != id]
+        return _back("/settings", account=account, error=f"{model} 还在用于：{'、'.join(in_use)}，先给它们换一个。")
+    p = llm.provider(settings, id)
+    p["models"] = [m for m in p["models"] if m != model]
+    p.get("model_opts", {}).pop(model, None)
     llm.save_settings(settings)
-    return _back("/settings", account=account, done="已删除")
+    return _back("/settings", account=account, done=f"已移除模型：{model}")
 
 
-@app.post("/settings/tasks")
-async def settings_tasks(request: Request):
-    form = await request.form()
+def _row_opts(p, model, context, max_output, reasoning):
+    return {**llm.model_opts(p, model), "context": int(context) if context.strip() else None,
+            "max_output": int(max_output) if max_output.strip() else None, "reasoning": reasoning}
+
+
+@app.post("/settings/model/save")
+def settings_model_save(account: str = Form(""), id: str = Form(...), model: str = Form(...), context: str = Form(""),
+                        max_output: str = Form(""), reasoning: str = Form("default")):
     settings = llm.load_settings()
-    for task in llm.TASKS:
-        provider_id, _, model = form[task].partition("|")
-        settings["tasks"][task] = {"provider": provider_id, "model": model}
+    p = llm.provider(settings, id)
+    p.setdefault("model_opts", {})[model] = _row_opts(p, model, context, max_output, reasoning)
     llm.save_settings(settings)
-    return _back("/settings", account=form.get("account", ""), done="已保存各任务用的模型")
+    return _back("/settings", account=account, done=f"已保存 {model} 的设置")
 
 
 @app.post("/settings/test")
-def settings_test(id: str = Form(...), model: str = Form("")):
-    """连通测试：先列模型，再用一个模型说一句话。返回 JSON 给页面显示。"""
+def settings_test(id: str = Form(...), model: str = Form(...), context: str = Form(""), max_output: str = Form(""),
+                  reasoning: str = Form("default")):
+    """用这一行当前填的设置（没保存也算）问一道小算术，看通不通、快不快、思考有没有生效。"""
     p = llm.provider(llm.load_settings(), id)
-    out = {}
+    opts = _row_opts(p, model, context, max_output, reasoning)
     try:
-        out["models"] = llm.list_models(p)
+        reply = llm.raw_chat(p, model, [{"role": "user", "content": "17×23 等于几？只回答数字。"}],
+                             max_tokens=200, opts=opts)
     except Exception as error:
-        out["models_error"] = f"{type(error).__name__}: {error}"[:300]
-    model = model or (p["models"][0] if p["models"] else (out.get("models") or [""])[0])
-    if model:
-        try:
-            reply = llm.raw_chat(p, model, [{"role": "user", "content": "用一句话回答：1+1 等于几？"}], max_tokens=50)
-            out.update(ok=True, model=model, reply=reply["content"][:120], seconds=round(reply["elapsed_seconds"], 1))
-        except Exception as error:
-            text = f"{type(error).__name__}: {error}"
-            if getattr(error, "response", None) is not None:
-                text += " " + error.response.text[:300]
-            out.update(ok=False, model=model, error=text[:500])
-    else:
-        out.update(ok=False, error="没有可试的模型：先在模型名里填一个。")
-    return out
+        text = f"{type(error).__name__}: {error}"
+        if getattr(error, "response", None) is not None:
+            text += " " + error.response.text[:300]
+        return {"ok": False, "error": text[:500]}
+    content = reply["content"] or ""
+    return {"ok": True, "seconds": round(reply["elapsed_seconds"], 1), "reply": content.strip()[:60],
+            "correct": "391" in content, "reasoning_tokens": reply["reasoning_tokens"],
+            "input_tokens": reply["input_tokens"], "output_tokens": reply["output_tokens"],
+            "actual_model": reply["actual_model"], "finish_reason": reply["finish_reason"],
+            "params": json.dumps(reply["params"], ensure_ascii=False)}
