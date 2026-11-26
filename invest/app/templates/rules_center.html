@@ -36,10 +36,15 @@
 {% else %}
 <h1>规则中心</h1>
 <p class="sub">在同一范围比较信号、可成交的事件收益和账户绩效。</p>
-<section class="card" style="border-left:4px solid #a65b3f;margin:12px 0">
-  <h2><a href="{{ url('/alpha-rules', account=account) }}">三年实证选股规则 · 6 条</a></h2>
-  <p>中大盘低波现金流、行业分散低波现金流、纯现金红利低波、持续红利低波、纯量价低波轮动、广度门控 VCP。</p>
-  <a class="btn" href="{{ url('/alpha-rules', account=account) }}">查看三年实证与今日候选</a>
+<section class="panel" style="border-left:4px solid var(--clay);margin:12px 0">
+  <h2 style="margin-top:0"><a href="{{ url('/alpha-rules', account=account) }}" style="color:var(--ink)">十一年全周期实证选股规则 · 9 条（含 3 条新增基本面规则）</a></h2>
+  <p class="sub" style="margin:0 0 10px">2015–2026 年跨两轮牛熊实证验证，纳入 239 只历史退市股，单回合 0.35% 保守费率口径；五项基本面组合 11 年年化 +9.20%，历史滚动 3 年正收益比例 100%。</p>
+  <p style="margin:0 0 6px"><span class="chip CONFIRMED">新增 3 条基本面规则</span> <b>低换手现金流红利</b>（11 年年化 +9.71%，近 6 年样本外 +16.45% 连续全正）、<b>毛利质量与低应计</b>（+6.92%，成长牛市互补）、<b>财务健康 F 分深度价值</b>（+6.39%，与红利低相关性 0.52）。</p>
+  <p style="margin:0 0 12px"><span class="chip">既有 6 条实证规则</span> 中大盘低波现金流、行业分散低波现金流、纯现金红利低波·平滑风控、持续红利低波·低换手、纯量价60日低波稳健轮动、广度门控 VCP 缩量突破。</p>
+  <div class="actions">
+    <a class="btn primary" href="{{ url('/alpha-rules', account=account) }}">进入实证选股与今日实时扫描</a>
+    <a class="btn" href="{{ url('/allocation', account=account) }}">跨资产配置中心（5 套核卫方案）</a>
+  </div>
 </section>
 <nav class="rules-nav" aria-label="规则中心分区">
   <a class="btn small" href="#rule-selection">条件选股</a><a class="btn small" href="#rule-definitions">规则与版本</a>

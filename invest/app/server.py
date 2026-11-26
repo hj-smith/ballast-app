@@ -911,33 +911,118 @@ def _mask(key):
     return "" if not key else (key[:3] + "…" + key[-4:] if len(key) > 10 else "已填")
 
 
+def _enabled_model_choices(settings):
+    choices = []
+    for p in llm.enabled_providers(settings):
+        for m in p.get("models") or []:
+            choices.append((p, m, llm.model_opts(p, m)))
+    return choices
+
+
+def _recent_health(calls):
+    total = len(calls)
+    ok_count = sum(1 for c in calls if c.get("ok"))
+    fb_count = sum(1 for c in calls if c.get("fallback_used"))
+    times = [c["elapsed_seconds"] for c in calls if c.get("elapsed_seconds") is not None]
+    avg_sec = round(sum(times) / len(times), 2) if times else None
+    return {"total": total, "ok": ok_count, "fail": total - ok_count,
+            "rate": round(ok_count * 100 / total, 1) if total else None,
+            "fallback": fb_count, "avg_sec": avg_sec}
+
+
 @app.get("/settings", response_class=HTMLResponse)
 def settings_page(request: Request, account: str = "", done: str = "", error: str = "", edit: str = ""):
     settings = llm.load_settings()
     used = {p["id"] for p in settings["providers"]}
+    recent_calls = llm.load_recent_calls(30)
     return _page(request, "settings.html", account or None, settings=settings, tasks=llm.TASKS, mask=_mask,
                  opts=llm.model_opts, level_choices=llm.level_choices, level_names=llm.LEVEL_NAMES,
+                 enabled_choices=_enabled_model_choices(settings),
+                 recent_calls=recent_calls, recent_health=_recent_health(recent_calls),
                  presets=[p for p in llm.PRESETS if p["id"] not in used], edit=edit, done=done, error=error,
                  file=str(llm.SETTINGS_FILE))
+
+
+@app.post("/settings/tasks")
+async def settings_tasks(request: Request):
+    """保存全站 5 类任务路由以及全局备用降级通道。"""
+    form = await request.form()
+    account = str(form.get("account") or "")
+    settings = llm.load_settings()
+    for task in llm.TASKS:
+        raw = str(form.get(task) or "").strip()
+        if "|" in raw:
+            pid, model = raw.split("|", 1)
+            settings["tasks"][task] = {"provider": pid, "model": model}
+    fb_raw = str(form.get("fallback") or "").strip()
+    if "|" in fb_raw:
+        fb_pid, fb_model = fb_raw.split("|", 1)
+        settings["fallback"] = {"enabled": True, "provider": fb_pid, "model": fb_model}
+    else:
+        settings["fallback"] = {"enabled": False, "provider": "", "model": ""}
+    llm.save_settings(settings)
+    return _back("/settings", account=account, done="已保存任务路由与备用降级配置")
 
 
 @app.post("/settings/provider")
 def settings_provider(account: str = Form(""), id: str = Form(...), name: str = Form(...), base_url: str = Form(...),
                       api_key: str = Form(""), models: str = Form(""), json_mode: str = Form("object"),
-                      keep_key: str = Form("")):
-    """新增或修改一个服务商；密钥框留空表示不改原来的密钥；修改时模型及其设置不动。"""
+                      default_timeout: str = Form("120"), keep_key: str = Form("")):
+    """新增或修改一个服务商；密钥框留空表示不改原来的密钥；修改时模型及其设置与启用状态不动。"""
     settings = llm.load_settings()
-    old = next((p for p in settings["providers"] if p["id"] == id), None)
-    entry = {"id": id.strip(), "name": name.strip(), "base_url": base_url.strip().rstrip("/"),
-             "api_key": api_key.strip() or (old["api_key"] if old and keep_key else ""), "json_mode": json_mode,
-             "models": old["models"] if old else [m.strip() for m in models.replace("，", ",").split(",") if m.strip()],
-             "model_opts": old.get("model_opts", {}) if old else {}}
+    pid = id.strip()
+    old = next((p for p in settings["providers"] if p["id"] == pid), None)
+    entry = {
+        "id": pid,
+        "name": name.strip(),
+        "base_url": base_url.strip().rstrip("/"),
+        "api_key": api_key.strip() or (old["api_key"] if old and keep_key else ""),
+        "json_mode": json_mode,
+        "enabled": old.get("enabled", True) if old else True,
+        "default_timeout": llm.clamp_timeout(default_timeout.strip() or None, llm.DEFAULT_TIMEOUT),
+        "models": old["models"] if old else [m.strip() for m in models.replace("，", ",").split(",") if m.strip()],
+        "model_opts": old.get("model_opts", {}) if old else {},
+    }
     if old:
         settings["providers"][settings["providers"].index(old)] = entry
     else:
         settings["providers"].append(entry)
     llm.save_settings(settings)
     return _back("/settings", account=account, done=f"已保存服务商：{entry['name']}")
+
+
+@app.post("/settings/provider/toggle")
+def settings_provider_toggle(account: str = Form(""), id: str = Form(...)):
+    """启用或停用服务商；停用后不出现在任务下拉但不丢配置。"""
+    settings = llm.load_settings()
+    p = llm.provider(settings, id)
+    p["enabled"] = not p.get("enabled", True)
+    llm.save_settings(settings)
+    state_text = "启用" if p["enabled"] else "停用"
+    return _back("/settings", account=account, done=f"已{state_text}服务商：{p['name']}")
+
+
+@app.post("/settings/provider/ping")
+def settings_provider_ping(id: str = Form(...)):
+    """一键检测服务商连通性与延迟。"""
+    p = llm.provider(llm.load_settings(), id)
+    return llm.test_provider(p)
+
+
+@app.post("/settings/provider/delete")
+def settings_provider_delete(account: str = Form(""), id: str = Form(...)):
+    """删除未被引用的服务商。"""
+    settings = llm.load_settings()
+    in_use = [llm.TASKS[t] for t, c in settings["tasks"].items() if t in llm.TASKS and c.get("provider") == id]
+    fb = settings.get("fallback") or {}
+    if fb.get("enabled") and fb.get("provider") == id:
+        in_use.append("全局备用降级通道")
+    if in_use:
+        return _back("/settings", account=account, error=f"该服务商还在用于：{'、'.join(in_use)}，请先切换后再删除。")
+    p = llm.provider(settings, id)
+    settings["providers"] = [item for item in settings["providers"] if item["id"] != id]
+    llm.save_settings(settings)
+    return _back("/settings", account=account, done=f"已删除服务商：{p['name']}")
 
 
 def _meta_opts(meta):
@@ -978,7 +1063,11 @@ def settings_model_add(account: str = Form(""), id: str = Form(...), model: str 
 @app.post("/settings/model/remove")
 def settings_model_remove(account: str = Form(""), id: str = Form(...), model: str = Form(...)):
     settings = llm.load_settings()
-    in_use = [llm.TASKS[t] for t, c in settings["tasks"].items() if c["provider"] == id and c["model"] == model]
+    in_use = [llm.TASKS[t] for t, c in settings["tasks"].items()
+              if t in llm.TASKS and c.get("provider") == id and c.get("model") == model]
+    fb = settings.get("fallback") or {}
+    if fb.get("enabled") and fb.get("provider") == id and fb.get("model") == model:
+        in_use.append("全局备用降级通道")
     if in_use:
         return _back("/settings", account=account, error=f"{model} 还在用于：{'、'.join(in_use)}，先给它们换一个。")
     p = llm.provider(settings, id)
@@ -988,30 +1077,41 @@ def settings_model_remove(account: str = Form(""), id: str = Form(...), model: s
     return _back("/settings", account=account, done=f"已移除模型：{model}")
 
 
-def _row_opts(p, model, context, max_output, reasoning):
-    return {**llm.model_opts(p, model), "context": int(context) if context.strip() else None,
-            "max_output": int(max_output) if max_output.strip() else None, "reasoning": reasoning}
+def _row_opts(p, model, context, max_output, reasoning, temperature="", timeout="", tools_enabled="1"):
+    return {
+        **llm.model_opts(p, model),
+        "context": int(context) if context.strip() else None,
+        "max_output": int(max_output) if max_output.strip() else None,
+        "reasoning": reasoning,
+        "temperature": llm.clamp_temperature(temperature.strip() or None),
+        "timeout": llm.clamp_timeout(timeout.strip() or None, p.get("default_timeout", llm.DEFAULT_TIMEOUT)),
+        "tools_enabled": tools_enabled.strip().lower() in ("1", "true", "on", "yes"),
+    }
 
 
 @app.post("/settings/model/save")
 def settings_model_save(account: str = Form(""), id: str = Form(...), model: str = Form(...), context: str = Form(""),
-                        max_output: str = Form(""), reasoning: str = Form("default")):
+                        max_output: str = Form(""), reasoning: str = Form("default"), temperature: str = Form(""),
+                        timeout: str = Form(""), tools_enabled: str = Form("1")):
     settings = llm.load_settings()
     p = llm.provider(settings, id)
-    p.setdefault("model_opts", {})[model] = _row_opts(p, model, context, max_output, reasoning)
+    p.setdefault("model_opts", {})[model] = _row_opts(
+        p, model, context, max_output, reasoning, temperature, timeout, tools_enabled
+    )
     llm.save_settings(settings)
     return _back("/settings", account=account, done=f"已保存 {model} 的设置")
 
 
 @app.post("/settings/test")
 def settings_test(id: str = Form(...), model: str = Form(...), context: str = Form(""), max_output: str = Form(""),
-                  reasoning: str = Form("default")):
-    """用这一行当前填的设置（没保存也算）问一道小算术，看通不通、快不快、思考有没有生效。"""
+                  reasoning: str = Form("default"), temperature: str = Form(""), timeout: str = Form(""),
+                  tools_enabled: str = Form("1")):
+    """用这一行当前填的设置（没保存也算）问一道小算术，看通不通、快不快、思考与参数有没有生效。"""
     p = llm.provider(llm.load_settings(), id)
-    opts = _row_opts(p, model, context, max_output, reasoning)
+    opts = _row_opts(p, model, context, max_output, reasoning, temperature, timeout, tools_enabled)
     try:
         reply = llm.raw_chat(p, model, [{"role": "user", "content": "17×23 等于几？只回答数字。"}],
-                             max_tokens=200, opts=opts)
+                             max_tokens=200, opts=opts, task="manual_test", allow_fallback=False)
     except Exception as error:
         text = f"{type(error).__name__}: {error}"
         if getattr(error, "response", None) is not None:
@@ -1023,6 +1123,48 @@ def settings_test(id: str = Form(...), model: str = Form(...), context: str = Fo
             "input_tokens": reply["input_tokens"], "output_tokens": reply["output_tokens"],
             "actual_model": reply["actual_model"], "finish_reason": reply["finish_reason"],
             "params": json.dumps(reply["params"], ensure_ascii=False)}
+
+
+@app.get("/settings/export")
+def settings_export(include_keys: int = 0):
+    """导出模型设置 JSON；默认不含明文密钥。"""
+    content = llm.export_settings(include_keys=bool(include_keys))
+    name = "model_settings_with_keys.json" if include_keys else "model_settings.json"
+    return Response(content, media_type="application/json; charset=utf-8",
+                    headers={"Content-Disposition": f'attachment; filename="{name}"'})
+
+
+@app.post("/settings/import")
+async def settings_import(account: str = Form(""), raw_json: str = Form(""), preserve_keys: str = Form("1"),
+                          file: UploadFile | None = File(None)):
+    """导入模型设置 JSON（支持上传文件或直接粘贴文本）。"""
+    text = raw_json.strip()
+    if file is not None and file.filename:
+        raw_bytes = await file.read()
+        if raw_bytes:
+            text = raw_bytes.decode("utf-8-sig").strip()
+    if not text:
+        return _back("/settings", account=account, error="请上传 JSON 文件或粘贴设置 JSON 内容。")
+    try:
+        data = json.loads(text)
+        llm.import_settings(data, preserve_existing_keys=(preserve_keys == "1"))
+    except (json.JSONDecodeError, ValueError) as exc:
+        return _back("/settings", account=account, error=f"导入失败：{exc}")
+    return _back("/settings", account=account, done="已导入模型设置并校验生效")
+
+
+@app.post("/settings/reset")
+def settings_reset(account: str = Form("")):
+    """恢复默认预设配置（保留同代号服务商的已有密钥）。"""
+    llm.reset_settings(keep_keys=True)
+    return _back("/settings", account=account, done="已恢复默认预设配置")
+
+
+@app.post("/settings/recent/clear")
+def settings_recent_clear(account: str = Form("")):
+    """清空最近模型调用日志。"""
+    llm.clear_recent_calls()
+    return _back("/settings", account=account, done="已清空最近模型调用记录")
 
 
 # ---------------------------------------------------------------- 插件式页面（pages/，掌门 11-19）

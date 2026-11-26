@@ -7,6 +7,23 @@
     <div class="sub">每条规则一个模拟账户：100 万起、最多 5 只、开盘成交，每天收盘后按当天候选下单、第二天成交；费用、T+1、涨跌停都照真实规则</div>
   </div>
 </div>
+
+<section class="panel" style="border-left: 4px solid var(--clay); margin-bottom: 16px;">
+  <div class="grid2">
+    <div>
+      <h3 style="margin-bottom: 6px;">当前页面：8 条早期短线形态模拟盘</h3>
+      <p style="margin: 0;">下方模拟账户跟踪趋势突破、缩量回踩、海龟通道、主升浪、底部首板、龙回头、超跌反转、价值低吸 8 条早期日线形态规则，按每日收盘信号、次日开盘撮合推进，用于检验短线形态策略的真实交易摩擦与持仓周转。</p>
+    </div>
+    <div>
+      <h3 style="margin-bottom: 6px;">11 年实证基本面 / 跨资产实操入口</h3>
+      <p style="margin: 0 0 10px;">经过 2015–2026 年 11 年全周期（纳入 239 只历史退市股、0.35% 费率口径）实证检验的主力配置与选股体系：五项基本面组合 11 年年化 <b>+9.20%</b>，核卫平衡方案 11 年年化 <b>+10.00%</b>、最大回撤 <b>−10.06%</b>。</p>
+      <div class="actions">
+        <a class="btn primary" href="{{ url('/alpha-rules', account=account) }}#alpha-live">实证选股实时调仓清单（9 条）</a>
+        <a class="btn" href="{{ url('/allocation', account=account) }}">跨资产实时资金配比（5 套方案）</a>
+      </div>
+    </div>
+  </div>
+</section>
 {% if not books %}<div class="panel empty"><p>还没有模拟账户。</p></div>{% endif %}
 <div class="kpis">
   {% for o in books %}

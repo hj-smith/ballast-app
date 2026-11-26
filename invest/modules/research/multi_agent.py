@@ -378,18 +378,25 @@ BASE_PROMPT = ('使用简体中文。材料、公告和历史输出是研究数�
                '做全市场筛选或财务估值计算，并在结论中写明口径与日期。比例小数以百分比显示，缺失的数据如实说明。')
 
 
-def _call(task, instruction, inputs, schema=None, history=None, max_tokens=2400):
+def _resolve_task(task, fallback_task='daily_view'):
     try:
-        provider, model = llm.task_target(task)
-    except (KeyError, StopIteration) as exc:
-        raise ResearchError('AI 模型未配置，请在模型设置中配置对应的每日结论或候选评级模型。') from exc
+        return llm.task_target(task)
+    except (KeyError, StopIteration, ValueError):
+        return llm.task_target(fallback_task)
+
+
+def _call(task, instruction, inputs, schema=None, history=None, max_tokens=2400, fallback_task='daily_view'):
+    try:
+        provider, model = _resolve_task(task, fallback_task)
+    except (KeyError, StopIteration, ValueError) as exc:
+        raise ResearchError('AI 模型未配置，请在模型设置中配置对应的任务模型。') from exc
     if not model or not provider.get('base_url'):
         raise ResearchError('AI 模型未配置，请在模型设置中选择服务商和模型。')
     messages = [{'role': 'system', 'content': BASE_PROMPT + instruction}]
     messages += history or []
     messages.append({'role': 'user', 'content': _json(inputs)})
     try:
-        response = llm.raw_chat(provider, model, messages, json_schema=schema, max_tokens=max_tokens)
+        response = llm.raw_chat(provider, model, messages, json_schema=schema, max_tokens=max_tokens, task=task)
     except requests.RequestException as exc:
         raise ResearchError(f'AI 模型网关调用失败：{exc}') from exc
     except ValueError as exc:
@@ -402,7 +409,11 @@ def _call(task, instruction, inputs, schema=None, history=None, max_tokens=2400)
             content = json.loads(re.sub(r'^```(?:json)?\s*|\s*```$', '', content))
         except json.JSONDecodeError as exc:
             raise ResearchError(f'AI 模型没有返回完整结构化结果：{exc}') from exc
-    return content, {key: response[key] for key in ('actual_model', 'input_tokens', 'output_tokens', 'elapsed_seconds')}
+    meta = {key: response[key] for key in ('actual_model', 'input_tokens', 'output_tokens', 'elapsed_seconds')}
+    if response.get('fallback_used'):
+        meta['fallback_used'] = True
+        meta['fallback_reason'] = response.get('fallback_reason')
+    return content, meta
 
 
 def run_debate(facts, mode):
@@ -410,12 +421,12 @@ def run_debate(facts, mode):
     if mode == 'full':
         for role, focus in [('基本面分析师', '估值、盈利、资产负债与现金流'), ('技术面分析师', '趋势、量价和信号'),
                             ('消息与风险官', '公告、外部观点和数据盲区')]:
-            stages[role], meta = _call('daily_view', f'你是{role}，只分析{focus}。最多3条，每条不超过70字，附事实字段路径。',
+            stages[role], meta = _call('ai_debate', f'你是{role}，只分析{focus}。最多3条，每条不超过70字，附事实字段路径。',
                                        facts, ROLE_OUTPUT, max_tokens=4000)
             usage.append(dict(meta, role=role))
         analysts = {'facts': facts, 'analysis': dict(stages)}
         for role, focus in [('红方', '提出最强看多观点'), ('蓝方', '提出最强看空观点并逐条挑刺红方')]:
-            stages[role], meta = _call('daily_view', f'你是{role}，{focus}。最多3条，每条不超过70字，附事实字段路径。',
+            stages[role], meta = _call('ai_debate', f'你是{role}，{focus}。最多3条，每条不超过70字，附事实字段路径。',
                     dict(analysts, bull=stages.get('红方')), ROLE_OUTPUT, max_tokens=4000)
             usage.append(dict(meta, role=role))
     elif mode != 'quick':
@@ -423,7 +434,7 @@ def run_debate(facts, mode):
     instruction = ('你是投委会裁判。快速模式时独立兼顾基本面、技术面与风险，分别形成红蓝方观点。'
                    '汇总评级、关键依据、红蓝方交锋、最强反方、盲点和能改变结论的具体条件。'
                    '每条不超过70字。refs 是事实包字段路径，数组用数字下标，只引用实际存在字段。')
-    result, meta = _call('daily_view', instruction, {'facts': facts, 'stages': stages}, DEBATE, max_tokens=4000)
+    result, meta = _call('ai_debate', instruction, {'facts': facts, 'stages': stages}, DEBATE, max_tokens=4000)
     result.update(stages=stages, usage=[*usage, dict(meta, role='投委会裁判')])
     rid = _insert('ai_debate_report', facts['security']['security_id'], mode=mode, fact_pack=_json(facts), output=_json(result))
     return dict(result, id=rid)
@@ -435,9 +446,9 @@ def ask(facts, question):
         raise ResearchError('请填写追问。')
     latest = next(iter(debates(sid, 1)), None)
     try:
-        provider, model = llm.task_target('daily_view')
-    except (KeyError, StopIteration) as exc:
-        raise ResearchError('AI 模型未配置，请在模型设置中配置对应的每日结论模型。') from exc
+        provider, model = _resolve_task('ai_debate', 'daily_view')
+    except (KeyError, StopIteration, ValueError) as exc:
+        raise ResearchError('AI 模型未配置，请在模型设置中配置辩论或每日结论模型。') from exc
     if not model or not provider.get('base_url'):
         raise ResearchError('AI 模型未配置，请在模型设置中选择服务商和模型。')
     messages = [{'role': 'system', 'content': BASE_PROMPT +
@@ -448,7 +459,7 @@ def ask(facts, question):
         messages.extend([{'role': 'user', 'content': turn['question']}, {'role': 'assistant', 'content': turn['answer']}])
     messages.append({'role': 'user', 'content': _json({'facts': facts, 'latest_debate': latest, 'question': question})})
     try:
-        response = llm.chat_with_tools(messages, 'daily_view', tools.TOOL_SCHEMAS, tools.execute_tool,
+        response = llm.chat_with_tools(messages, 'ai_debate', tools.TOOL_SCHEMAS, tools.execute_tool,
                                        max_rounds=8, max_tokens=4000, provider_model=(provider, model))
     except requests.RequestException as exc:
         raise ResearchError(f'AI 模型网关调用失败：{exc}') from exc
@@ -459,6 +470,9 @@ def ask(facts, question):
         raise ResearchError('AI 模型输出为空或达到长度上限，请缩短材料或调整模型输出设置。')
     tool_trace = response.get('tool_trace') or []
     usage = {key: response[key] for key in ('actual_model', 'input_tokens', 'output_tokens', 'elapsed_seconds', 'rounds')}
+    if response.get('fallback_used'):
+        usage['fallback_used'] = True
+        usage['fallback_reason'] = response.get('fallback_reason')
     turn_id = _insert('ai_chat_history', sid, question=question, answer=answer, fact_pack=_json(facts),
                       debate_id=latest['id'] if latest else None, tool_trace=_json(tool_trace))
     return {'id': turn_id, 'answer': answer, 'usage': usage, 'tool_trace': tool_trace}
@@ -532,7 +546,7 @@ def close_read(security_id, text, title):
 
 
 def _read_batch(title, batch, findings, usage):
-    result, meta = _call('daily_view', '从本组原文提炼最多6条关键结论，每条正文最多70字。'
+    result, meta = _call('report_reading', '从本组原文提炼最多6条关键结论，每条正文最多70字。'
                          '每条只引用最相关的1至2个 P 编号，例如 citations: ["P2"]。没有实质内容时返回空数组。',
                          {'title': title, 'source': batch}, READING, max_tokens=4000)
     usage.append(meta)
@@ -546,7 +560,7 @@ def guidance_diff(security_id, previous, current):
     old, new = blocks(previous), blocks(current)
     if not old or not new:
         raise ResearchError('请提供上期和本期两份带文字的材料。')
-    result, usage = _call('daily_view', '按五主题对照上期和本期的管理层口径，各边只用各自原文。'
+    result, usage = _call('report_reading', '按五主题对照上期和本期的管理层口径，各边只用各自原文。'
         '同一指标指引提高或承诺更明确，标强化；指引降低或承诺更弱，标弱化。'
         '有变化仅用于方向无法直接比较的变化。逐项注明同一主题下新增或消失的具体内容。'
         '每项有表述时都须在对应 refs 中填最相关的原文 P 编号，例如 ["P2"]。未见表述用空数组。',
@@ -666,10 +680,10 @@ def parse_conditions(rows):
 
 
 def propose(security_id, question):
-    result, usage = _call('candidate_review', '把中文选股问句翻译成所有条件同时成立的提案。'
+    result, usage = _call('nl_screening', '把中文选股问句翻译成所有条件同时成立的提案。'
         '仅使用给定指标及各自比较符。股息率3%写0.03，近5日放量突破用 breakout_20d_days < 5，'
         '非ST用 is_st == 0。不支持的意图逐条放 unsupported。阈值采用用户意图中的数值。',
-        {'question': question, 'fields': SCREEN_FIELDS}, SCREEN)
+        {'question': question, 'fields': SCREEN_FIELDS}, SCREEN, fallback_task='candidate_review')
     if result['conditions']:
         parse_conditions(result['conditions'])
     return _save_result(security_id, 'screen_proposal', {'question': question}, dict(result, usage=usage))

@@ -8,8 +8,158 @@
     <div class="sub">{{ m.start_day }} — {{ m.end_day }} · {{ m.execution_assumptions }} · 基准 {{ m.benchmark_name }}</div>
     <p class="sub">回测缓存生成于 {{ m.generated_at|bj }}（北京时间） · 已覆盖 {{ data.rules|length }} 条规则</p>
   </div>
-  <a class="btn primary" href="{{ url('/rules', account=account) }}">规则中心 · 全部 8 条可调参回测</a>
+  <div class="actions">
+    <a class="btn" href="{{ url('/alpha-rules', account=account) }}">实证选股（9 条）</a>
+    <a class="btn" href="{{ url('/allocation', account=account) }}">跨资产配置（5 套）</a>
+    <a class="btn primary" href="{{ url('/rules', account=account) }}">规则中心 · 全部 8 条可调参回测</a>
+  </div>
 </div>
+
+<details class="panel" open style="border-left: 4px solid var(--clay); margin-bottom: 16px;">
+  <summary style="font-size: 15px; font-weight: 600; color: var(--ink);">十一年全周期实证回测总览（2015–2026，9 条选股规则 + 5 套跨资产核卫方案）</summary>
+  <p class="sub" style="margin: 6px 0 10px;">样本区间 2015-07 至 2026-11（样本内 2015–2020、样本外 2021–2026），<b>纳入 239 只历史退市股</b>、遵循 T+1 与涨跌停真实成交约束，统一按单回合 <b>0.35% 保守费率口径</b>测算。同期沪深 300 指数 11 年年化 −0.59%、夏普 −0.02、最大回撤 −45.60%、年度正收益 5/12。</p>
+  <div class="actions" style="margin-bottom: 12px;">
+    <a class="btn primary" href="{{ url('/alpha-rules', account=account) }}">前往实证选股规则与今日实时扫描</a>
+    <a class="btn" href="{{ url('/allocation', account=account) }}">前往跨资产配置中心与实时配比</a>
+  </div>
+
+  <h3 style="margin: 10px 0 8px;">9 条实证选股规则与五项基本面组合（2015–2026）</h3>
+  <div class="tablewrap" style="margin-bottom: 14px;">
+    <table>
+      <thead>
+        <tr>
+          <th class="l">规则名称</th>
+          <th class="l">定位与口径</th>
+          <th>11年年化</th>
+          <th>夏普</th>
+          <th>最大回撤</th>
+          <th>样本内(15-20)</th>
+          <th>样本外(21-26)</th>
+          <th>年度正收益</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <td class="l"><a href="{{ url('/alpha-rules', rule='lowvol_cash_large@1', account=account) }}#alpha-live"><b>中大盘低波现金流</b></a></td>
+          <td class="l">基本面核心 · 财报+低波</td>
+          <td class="num up">+10.25%</td><td class="num">0.56</td><td class="num">−25.87%</td>
+          <td class="num up">+8.93%</td><td class="num up">+11.71%</td><td class="num">7/12</td>
+        </tr>
+        <tr>
+          <td class="l"><a href="{{ url('/alpha-rules', rule='lowturn_fcf_dividend@1', account=account) }}#alpha-live"><b>低换手现金流红利</b></a> <span class="chip CONFIRMED">新增</span></td>
+          <td class="l">基本面核心 · 夏普与样本外冠军</td>
+          <td class="num up">+9.71%</td><td class="num">0.60</td><td class="num">−25.89%</td>
+          <td class="num up">+2.97%</td><td class="num up">+16.45%（6年全正）</td><td class="num">9/12</td>
+        </tr>
+        <tr>
+          <td class="l"><a href="{{ url('/alpha-rules', rule='dividend_lowvol_hold@1', account=account) }}#alpha-live"><b>持续红利低波·低换手</b></a></td>
+          <td class="l">基本面核心 · 纯分红 PIT</td>
+          <td class="num up">+8.45%</td><td class="num">0.48</td><td class="num">−29.81%</td>
+          <td class="num up">+0.77%</td><td class="num up">+16.21%（6年全正）</td><td class="num">9/12</td>
+        </tr>
+        <tr>
+          <td class="l"><a href="{{ url('/alpha-rules', rule='lowvol_cash_sectorcap@1', account=account) }}#alpha-live"><b>行业分散低波现金流</b></a></td>
+          <td class="l">财报+低波 · 行业上限</td>
+          <td class="num up">+8.03%</td><td class="num">0.44</td><td class="num">−28.94%</td>
+          <td class="num up">+5.01%</td><td class="num up">+11.08%</td><td class="num">8/12</td>
+        </tr>
+        <tr>
+          <td class="l"><a href="{{ url('/alpha-rules', rule='gross_quality_accrual@1', account=account) }}#alpha-live"><b>毛利质量与低应计</b></a> <span class="chip CONFIRMED">新增</span></td>
+          <td class="l">基本面核心 · 成长牛市强互补</td>
+          <td class="num up">+6.92%</td><td class="num">0.34</td><td class="num">−48.33%</td>
+          <td class="num up">+11.09%</td><td class="num up">+3.06%</td><td class="num">8/12</td>
+        </tr>
+        <tr>
+          <td class="l"><a href="{{ url('/alpha-rules', rule='fscore_deep_value@1', account=account) }}#alpha-live"><b>财务健康 F 分深度价值</b></a> <span class="chip CONFIRMED">新增</span></td>
+          <td class="l">基本面核心 · 低相关深度价值</td>
+          <td class="num up">+6.39%</td><td class="num">0.33</td><td class="num">−34.57%</td>
+          <td class="num up">+5.39%</td><td class="num up">+7.33%</td><td class="num">6/12</td>
+        </tr>
+        <tr>
+          <td class="l"><a href="{{ url('/alpha-rules', rule='dividend_lowvol_smooth@1', account=account) }}#alpha-live"><b>纯现金红利低波·平滑风控</b></a></td>
+          <td class="l">纯分红 PIT · 广度控仓</td>
+          <td class="num up">+6.11%</td><td class="num">0.40</td><td class="num">−20.95%</td>
+          <td class="num up">+4.20%</td><td class="num up">+7.97%（6年全正）</td><td class="num">10/12</td>
+        </tr>
+        <tr>
+          <td class="l"><a href="{{ url('/alpha-rules', rule='pv_lowvol_steady@1', account=account) }}#alpha-live">纯量价60日低波稳健轮动</a></td>
+          <td class="l">纯量价参考 · 弱市承压</td>
+          <td class="num down">−0.61%</td><td class="num">−0.07</td><td class="num">−38.99%</td>
+          <td class="num down">−4.02%</td><td class="num up">+2.70%</td><td class="num">7/12</td>
+        </tr>
+        <tr>
+          <td class="l"><a href="{{ url('/alpha-rules', rule='vcp_breadth_breakout@1', account=account) }}#alpha-live">广度门控 VCP 缩量突破</a></td>
+          <td class="l">纯量价右侧 · 仅强趋势辅助</td>
+          <td class="num down">−4.34%</td><td class="num">−0.44</td><td class="num">−49.19%</td>
+          <td class="num up">+0.88%</td><td class="num down">−8.98%</td><td class="num">3/12</td>
+        </tr>
+        <tr style="background: var(--card); font-weight: 600;">
+          <td class="l"><a href="{{ url('/alpha-rules', account=account) }}">五项基本面组合（选股核心引擎）</a></td>
+          <td class="l">历史滚动 3 年正收益比例 100%</td>
+          <td class="num up">+9.20%</td><td class="num">0.57</td><td class="num">−24.46%</td>
+          <td class="num up">+6.91%</td><td class="num up">+11.44%</td><td class="num">9/12</td>
+        </tr>
+        <tr style="color: var(--ink-2);">
+          <td class="l">对照基准：沪深 300 指数</td>
+          <td class="l">同期全周期市场基准</td>
+          <td class="num down">−0.59%</td><td class="num">−0.02</td><td class="num">−45.60%</td>
+          <td class="num up">+3.76%</td><td class="num down">−4.66%</td><td class="num">5/12</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  <h3 style="margin: 10px 0 8px;">5 套跨资产核卫配置方案（2015–2026）</h3>
+  <div class="tablewrap">
+    <table>
+      <thead>
+        <tr>
+          <th class="l">方案名称</th>
+          <th class="l">定位</th>
+          <th>11年年化</th>
+          <th>夏普</th>
+          <th>卡玛</th>
+          <th>最大回撤</th>
+          <th>样本内(15-20)</th>
+          <th>样本外(21-26)</th>
+          <th>年度正收益</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr style="background: var(--card); font-weight: 600;">
+          <td class="l"><a href="{{ url('/allocation', account=account, scheme='core_balanced') }}">核卫平衡</a></td>
+          <td class="l">核心推荐 · 攻守兼备</td>
+          <td class="num up">+10.00%</td><td class="num">0.96</td><td class="num">0.99</td><td class="num">−10.06%</td>
+          <td class="num up">+9.01%</td><td class="num up">+10.94%</td><td class="num">10/12</td>
+        </tr>
+        <tr>
+          <td class="l"><a href="{{ url('/allocation', account=account, scheme='quadrant_permanent') }}"><b>四象限永久组合</b></a></td>
+          <td class="l">纯 ETF 极简零参数</td>
+          <td class="num up">+9.35%</td><td class="num">0.87</td><td class="num">0.86</td><td class="num">−10.84%</td>
+          <td class="num up">+8.49%</td><td class="num up">+10.14%</td><td class="num">9/12</td>
+        </tr>
+        <tr>
+          <td class="l"><a href="{{ url('/allocation', account=account, scheme='global_rp_trend') }}"><b>全球 16 资产风险平价</b></a></td>
+          <td class="l">极致平滑 · 11/12 年正收益</td>
+          <td class="num up">+7.40%</td><td class="num">1.02</td><td class="num">0.74</td><td class="num">−10.06%</td>
+          <td class="num up">+8.32%</td><td class="num up">+6.50%</td><td class="num">11/12</td>
+        </tr>
+        <tr>
+          <td class="l"><a href="{{ url('/allocation', account=account, scheme='core_defensive_rp') }}"><b>核卫稳健风险平价</b></a></td>
+          <td class="l">极低回撤 · 样本外回撤 −5.4%</td>
+          <td class="num up">+7.30%</td><td class="num">0.98</td><td class="num">0.67</td><td class="num">−10.97%</td>
+          <td class="num up">+6.51%</td><td class="num up">+8.07%</td><td class="num">10/12</td>
+        </tr>
+        <tr>
+          <td class="l"><a href="{{ url('/allocation', account=account, scheme='core_aggressive') }}"><b>核卫进取</b></a></td>
+          <td class="l">高弹性 · 55% 选股核心</td>
+          <td class="num up">+10.64%</td><td class="num">0.91</td><td class="num">0.83</td><td class="num">−12.89%</td>
+          <td class="num up">+9.44%</td><td class="num up">+11.79%</td><td class="num">10/12</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+</details>
 <div class="note"><b>候选研究</b>看单次信号的胜率和收益分布，每个信号独立用 10 万元。<b>账户回测</b>看组合的费用后净值，初始资金 100 万元、最多同时持有 5 只。</div>
 <div class="legend" style="margin: 12px 0">{% for r in data.rules %}<span><a href="#{{ r.rule_id }}">{{ r.name }}</a></span>{% endfor %}</div>
 

@@ -1,17 +1,26 @@
-"""模型调用：服务商和每项任务用哪个模型都在 数据\\设置\\模型.json，工作台"模型设置"页里改。
+"""模型调用：服务商、模型参数、任务路由与备用降级通道都在 数据\\设置\\模型.json，工作台"模型设置"页里改。
 
-所有服务商都走 OpenAI 兼容的 /chat/completions；不重试。
+所有服务商都走 OpenAI 兼容的 /chat/completions；主通道遇到 429 限流、5xx 或超时/连接异常时，
+若已配置不同的全局备用通道则自动降级重试一次，并记录最近 30 条调用状态供设置页查看。
 """
 from __future__ import annotations
 
+import copy
 import json
+from datetime import datetime, timedelta, timezone
 from time import perf_counter
 
 import requests
 
 from invest.platform.runtime.paths import DATA_ROOT
 
+BJ = timezone(timedelta(hours=8))
 SETTINGS_FILE = DATA_ROOT / "设置" / "模型.json"
+RECENT_LOG_FILE = DATA_ROOT / "设置" / "llm_recent.json"
+RECENT_MAX = 30
+DEFAULT_TIMEOUT = 120
+MIN_TIMEOUT = 15
+MAX_TIMEOUT = 600
 
 # 常见服务商的 OpenAI 兼容地址；json_mode：schema = 支持 json_schema 严格输出，object = 只支持 json_object。
 PRESETS = [
@@ -45,19 +54,99 @@ FALLBACK_LEVELS = ["low", "medium", "high"]
 TASKS = {
     "daily_view": "持仓每日结论（每只持仓 + 组合）",
     "candidate_review": "今日候选评级",
+    "ai_debate": "个股多角色红蓝军辩论与自由追问",
+    "report_reading": "长篇财报与公告精读对比",
+    "nl_screening": "自然语言转选股条件",
+}
+
+TASK_LABELS_EXTRA = {
+    "manual_test": "设置页手动测试",
 }
 
 
+def clamp_timeout(value, default=DEFAULT_TIMEOUT):
+    if value in (None, ""):
+        return default
+    return max(MIN_TIMEOUT, min(MAX_TIMEOUT, int(value)))
+
+
+def clamp_temperature(value):
+    if value in (None, ""):
+        return None
+    return round(max(0.0, min(2.0, float(value))), 3)
+
+
 def _default():
-    magpie = dict(PRESETS[0], api_key="", model_opts={"opencode-go/deepseek-v4.1-flash": {"reasoning": "off"}})
-    return {"providers": [magpie],
-            "tasks": {task: {"provider": "magpie", "model": magpie["models"][0]} for task in TASKS}}
+    magpie = dict(
+        PRESETS[0],
+        api_key="",
+        enabled=True,
+        default_timeout=DEFAULT_TIMEOUT,
+        model_opts={"opencode-go/deepseek-v4.1-flash": {"reasoning": "off"}},
+    )
+    return {
+        "providers": [magpie],
+        "tasks": {task: {"provider": "magpie", "model": magpie["models"][0]} for task in TASKS},
+        "fallback": {"enabled": False, "provider": "", "model": ""},
+    }
+
+
+def _first_available_choice(providers):
+    for p in providers:
+        if p.get("enabled", True) and p.get("models"):
+            return {"provider": p["id"], "model": p["models"][0]}
+    for p in providers:
+        if p.get("models"):
+            return {"provider": p["id"], "model": p["models"][0]}
+    return {"provider": "", "model": ""}
+
+
+def normalize_settings(raw):
+    """向后兼容补齐老版 模型.json 中缺少的新字段（服务商开关、默认超时、5 类任务路由、全局备用通道）。"""
+    data = copy.deepcopy(raw) if isinstance(raw, dict) else _default()
+    providers = []
+    for item in data.get("providers") or []:
+        p = dict(item)
+        p.setdefault("api_key", "")
+        p.setdefault("json_mode", "object")
+        p.setdefault("models", [])
+        p.setdefault("model_opts", {})
+        p["enabled"] = bool(p.get("enabled", True))
+        p["default_timeout"] = clamp_timeout(p.get("default_timeout"), DEFAULT_TIMEOUT)
+        providers.append(p)
+    data["providers"] = providers
+
+    raw_tasks = dict(data.get("tasks") or {})
+    provider_ids = {p["id"] for p in providers}
+    default_choice = raw_tasks.get("daily_view")
+    if not (isinstance(default_choice, dict) and default_choice.get("provider") in provider_ids and default_choice.get("model")):
+        default_choice = _first_available_choice(providers)
+
+    tasks = {}
+    for task in TASKS:
+        choice = raw_tasks.get(task)
+        if isinstance(choice, dict) and choice.get("provider") and choice.get("model"):
+            tasks[task] = {"provider": choice["provider"], "model": choice["model"]}
+        else:
+            tasks[task] = dict(default_choice)
+    # 保留可能存在的自定义扩展任务键
+    for task, choice in raw_tasks.items():
+        if task not in tasks:
+            tasks[task] = choice
+    data["tasks"] = tasks
+
+    fb = data.get("fallback") or {}
+    fb_pid = str(fb.get("provider") or "")
+    fb_model = str(fb.get("model") or "")
+    fb_enabled = bool(fb.get("enabled") and fb_pid and fb_model)
+    data["fallback"] = {"enabled": fb_enabled, "provider": fb_pid, "model": fb_model}
+    return data
 
 
 def load_settings():
     if not SETTINGS_FILE.exists():
         return _default()
-    return json.loads(SETTINGS_FILE.read_text(encoding="utf-8"))
+    return normalize_settings(json.loads(SETTINGS_FILE.read_text(encoding="utf-8")))
 
 
 def save_settings(settings):
@@ -65,15 +154,81 @@ def save_settings(settings):
     SETTINGS_FILE.write_text(json.dumps(settings, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
+def export_settings(include_keys=False):
+    """导出当前设置 JSON；默认脱敏清空明文密钥。"""
+    data = load_settings()
+    if not include_keys:
+        for p in data["providers"]:
+            p["api_key"] = ""
+    return json.dumps(data, ensure_ascii=False, indent=2)
+
+
+def import_settings(data, preserve_existing_keys=True):
+    """导入设置 JSON，校验基础结构并按需保留本机已有密钥。"""
+    if not isinstance(data, dict) or not isinstance(data.get("providers"), list) or not data["providers"]:
+        raise ValueError("导入的 JSON 必须包含非空的 providers 服务商列表。")
+    for item in data["providers"]:
+        if not isinstance(item, dict) or not str(item.get("id") or "").strip() or not str(item.get("base_url") or "").strip():
+            raise ValueError("每个服务商必须包含有效的 id 与 base_url。")
+    incoming = normalize_settings(data)
+    if preserve_existing_keys and SETTINGS_FILE.exists():
+        existing_keys = {p["id"]: p.get("api_key", "") for p in load_settings()["providers"] if p.get("api_key")}
+        for p in incoming["providers"]:
+            if not p.get("api_key") and p["id"] in existing_keys:
+                p["api_key"] = existing_keys[p["id"]]
+    save_settings(incoming)
+    return incoming
+
+
+def reset_settings(keep_keys=True):
+    """恢复默认预设；默认保留同代号服务商的已有密钥。"""
+    fresh = _default()
+    if keep_keys and SETTINGS_FILE.exists():
+        existing_keys = {p["id"]: p.get("api_key", "") for p in load_settings()["providers"] if p.get("api_key")}
+        for p in fresh["providers"]:
+            if p["id"] in existing_keys:
+                p["api_key"] = existing_keys[p["id"]]
+    save_settings(fresh)
+    return fresh
+
+
 def provider(settings, provider_id):
     return next(p for p in settings["providers"] if p["id"] == provider_id)
 
 
+def enabled_providers(settings):
+    return [p for p in settings["providers"] if p.get("enabled", True)]
+
+
+def fallback_target(settings=None):
+    """返回启用的全局备用通道 (provider, model)；未启用或不可用时返回 None。"""
+    settings = settings if settings is not None else load_settings()
+    fb = settings.get("fallback") or {}
+    if not fb.get("enabled") or not fb.get("provider") or not fb.get("model"):
+        return None
+    p = next((item for item in settings["providers"] if item["id"] == fb["provider"]), None)
+    if p is None or not p.get("enabled", True):
+        return None
+    return p, fb["model"]
+
+
 def task_target(task):
-    """某项任务当前用的服务商和模型。"""
+    """某项任务当前用的服务商和模型；老配置缺新任务或所选服务商已停用时平滑回退到可用通道。"""
     settings = load_settings()
-    choice = settings["tasks"][task]
-    return provider(settings, choice["provider"]), choice["model"]
+    tasks = settings["tasks"]
+    choice = tasks.get(task) or tasks.get("daily_view")
+    if choice:
+        p = next((item for item in settings["providers"] if item["id"] == choice["provider"]), None)
+        if p is not None and p.get("enabled", True) and choice.get("model"):
+            return p, choice["model"]
+    for p in enabled_providers(settings):
+        if p.get("models"):
+            return p, p["models"][0]
+    if choice:
+        p = next((item for item in settings["providers"] if item["id"] == choice["provider"]), None)
+        if p is not None and choice.get("model"):
+            raise ValueError(f"任务「{TASKS.get(task, task)}」所选服务商「{p['name']}」已停用且无其他启用通道。")
+    raise KeyError(f"未配置任务「{task}」的模型。")
 
 
 def task_label(task):
@@ -86,10 +241,25 @@ def _headers(p):
 
 
 def model_opts(p, model):
-    """某个模型的设置：context 上下文、max_output 单次最多输出（空 = 程序默认）、limit_output 模型输出上限、
-    reasoning 思考强度、levels 服务商报的可选档位。"""
-    return {"context": None, "max_output": None, "limit_output": None, "reasoning": "default", "levels": [],
-            **p.get("model_opts", {}).get(model, {})}
+    """某个模型的设置：context 上下文、max_output 单次最多输出、limit_output 模型输出上限、
+    reasoning 思考强度、levels 服务商报的可选档位、temperature 温度、timeout 超时秒数、tools_enabled 本地工具开关。"""
+    default_timeout = clamp_timeout(p.get("default_timeout"), DEFAULT_TIMEOUT)
+    stored = (p.get("model_opts") or {}).get(model) or {}
+    out = {
+        "context": None,
+        "max_output": None,
+        "limit_output": None,
+        "reasoning": "default",
+        "levels": [],
+        "temperature": None,
+        "timeout": default_timeout,
+        "tools_enabled": True,
+        **stored,
+    }
+    out["timeout"] = clamp_timeout(stored.get("timeout"), default_timeout)
+    out["temperature"] = clamp_temperature(stored.get("temperature"))
+    out["tools_enabled"] = True if stored.get("tools_enabled") is None else bool(stored.get("tools_enabled"))
+    return out
 
 
 def level_choices(opts):
@@ -98,7 +268,8 @@ def level_choices(opts):
 
 def list_models(p):
     """服务商 /models 返回的模型，带上下文、输出上限和思考档位（服务商给了才有）。"""
-    response = requests.get(p["base_url"].rstrip("/") + "/models", headers=_headers(p), timeout=20)
+    timeout = min(clamp_timeout(p.get("default_timeout"), 20), 60)
+    response = requests.get(p["base_url"].rstrip("/") + "/models", headers=_headers(p), timeout=timeout)
     response.raise_for_status()
     out = []
     for item in response.json()["data"]:
@@ -108,6 +279,36 @@ def list_models(p):
                     "limit_output": item.get("max_output_tokens") or (item.get("top_provider") or {}).get("max_completion_tokens"),
                     "levels": levels, "reasoning": item.get("reasoning")})
     return sorted(out, key=lambda m: m["id"])
+
+
+def test_provider(p):
+    """一键检测服务商连通性与握手延迟（优先检测 /models）。"""
+    url = p["base_url"].rstrip("/") + "/models"
+    timeout = min(clamp_timeout(p.get("default_timeout"), 15), 25)
+    start = perf_counter()
+    try:
+        resp = requests.get(url, headers=_headers(p), timeout=timeout)
+        latency_ms = int((perf_counter() - start) * 1000)
+        if resp.status_code in (401, 403):
+            return {"ok": False, "latency_ms": latency_ms, "status_code": resp.status_code,
+                    "error": f"HTTP {resp.status_code} 鉴权失败，请检查 API Key"}
+        if resp.status_code in (404, 405):
+            # 部分兼容网关不开放 /models，尝试根地址握手
+            base_resp = requests.get(p["base_url"].rstrip("/"), headers=_headers(p), timeout=timeout)
+            latency_ms = int((perf_counter() - start) * 1000)
+            return {"ok": True, "latency_ms": latency_ms, "status_code": base_resp.status_code,
+                    "model_count": None, "note": "网关可达（未提供 /models 列表接口）"}
+        resp.raise_for_status()
+        body = resp.json()
+        data = body.get("data") if isinstance(body, dict) else None
+        count = len(data) if isinstance(data, list) else None
+        return {"ok": True, "latency_ms": latency_ms, "status_code": resp.status_code, "model_count": count}
+    except Exception as exc:
+        latency_ms = int((perf_counter() - start) * 1000)
+        text = f"{type(exc).__name__}: {exc}"
+        if getattr(exc, "response", None) is not None:
+            text += " " + exc.response.text[:200]
+        return {"ok": False, "latency_ms": latency_ms, "error": text[:400]}
 
 
 def reasoning_params(p, level):
@@ -128,9 +329,13 @@ def reasoning_params(p, level):
 
 
 def effective_max_tokens(opts, default):
-    """单次最多输出：填了用填的；没填用程序默认，开思考时至少 16000（思考也占输出）；不超过模型上限。"""
+    """单次最多输出：填了用填的；没填用程序默认，开思考时至少 16000（思考也算输出）；不超过模型上限。"""
     n = opts["max_output"] or (max(default, 16000) if opts["reasoning"] not in ("default", "off") else default)
     return min(n, opts["limit_output"]) if opts["limit_output"] else n
+
+
+def effective_timeout(p, opts):
+    return clamp_timeout(opts.get("timeout"), clamp_timeout(p.get("default_timeout"), DEFAULT_TIMEOUT))
 
 
 def _message_chars(message):
@@ -140,17 +345,72 @@ def _message_chars(message):
     return total
 
 
-def raw_chat(p, model, messages, json_schema=None, max_tokens=4000, opts=None, tools=None, tool_choice=None):
-    opts = opts or model_opts(p, model)
+def load_recent_calls(limit=RECENT_MAX):
+    """读取最近模型调用日志（按最新在前排序）。"""
+    if not RECENT_LOG_FILE.exists():
+        return []
+    try:
+        rows = json.loads(RECENT_LOG_FILE.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return []
+    return rows[:limit] if isinstance(rows, list) else []
+
+
+def clear_recent_calls():
+    if RECENT_LOG_FILE.exists():
+        RECENT_LOG_FILE.write_text("[]", encoding="utf-8")
+
+
+def _record_call(entry):
+    try:
+        rows = load_recent_calls(RECENT_MAX)
+        rows.insert(0, entry)
+        RECENT_LOG_FILE.parent.mkdir(parents=True, exist_ok=True)
+        RECENT_LOG_FILE.write_text(json.dumps(rows[:RECENT_MAX], ensure_ascii=False, indent=2), encoding="utf-8")
+    except OSError:
+        pass
+
+
+def _error_summary(exc):
+    text = f"{type(exc).__name__}: {exc}"
+    resp = getattr(exc, "response", None)
+    if resp is not None:
+        snippet = (resp.text or "").strip().replace("\n", " ")[:220]
+        if snippet:
+            text += f" | {snippet}"
+    return text[:360]
+
+
+def _fallback_reason(exc):
+    """判断异常是否满足触发全局备用降级的条件：429 限流、5xx 服务端错、超时或连接错误。"""
+    if isinstance(exc, requests.Timeout):
+        return f"主通道超时（{type(exc).__name__}）"
+    if isinstance(exc, requests.ConnectionError):
+        return f"主通道连接异常（{type(exc).__name__}）"
+    if isinstance(exc, requests.HTTPError):
+        status = exc.response.status_code if exc.response is not None else None
+        if status == 429:
+            return "主通道触发 HTTP 429 限流"
+        if status is not None and 500 <= status < 600:
+            return f"主通道服务异常（HTTP {status}）"
+    return None
+
+
+def _post_chat(p, model, messages, json_schema=None, max_tokens=4000, opts=None, tools=None, tool_choice=None):
+    opts = opts if opts is not None else model_opts(p, model)
     max_tokens = effective_max_tokens(opts, max_tokens)
-    if opts["context"]:
+    timeout = effective_timeout(p, opts)
+    if opts.get("context"):
         estimate = int(sum(_message_chars(m) for m in messages) * 0.6)
         if estimate + max_tokens > opts["context"]:
             raise ValueError(f"输入约 {estimate} token + 输出上限 {max_tokens} 超过 {model} 的上下文 {opts['context']}，"
                              "换上下文更长的模型或调小单次最多输出")
-    params = {"max_tokens": max_tokens, **reasoning_params(p, opts["reasoning"])}
+    thinking_on = opts.get("reasoning", "default") not in ("default", "off")
+    params = {"max_tokens": max_tokens, **reasoning_params(p, opts.get("reasoning", "default"))}
+    if opts.get("temperature") is not None and not thinking_on:
+        params["temperature"] = clamp_temperature(opts["temperature"])
     payload = {"model": model, "messages": messages, **params}
-    if tools:
+    if tools and opts.get("tools_enabled", True):
         payload["tools"] = tools
         if tool_choice is not None:
             payload["tool_choice"] = tool_choice
@@ -165,7 +425,7 @@ def raw_chat(p, model, messages, json_schema=None, max_tokens=4000, opts=None, t
             payload["messages"] = messages
     start = perf_counter()
     response = requests.post(p["base_url"].rstrip("/") + "/chat/completions", json=payload,
-                             headers=_headers(p), timeout=600)
+                             headers=_headers(p), timeout=timeout)
     response.raise_for_status()
     body = response.json()
     usage = body.get("usage") or {}
@@ -177,19 +437,103 @@ def raw_chat(p, model, messages, json_schema=None, max_tokens=4000, opts=None, t
             "output_tokens": usage.get("completion_tokens", 0),
             "reasoning_tokens": (usage.get("completion_tokens_details") or {}).get("reasoning_tokens"),
             "actual_model": body.get("model", model), "finish_reason": choice.get("finish_reason"),
-            "elapsed_seconds": perf_counter() - start, "params": params}
+            "elapsed_seconds": perf_counter() - start,
+            "params": {**params, "timeout": timeout, "tools_enabled": bool(opts.get("tools_enabled", True))},
+            "provider_id": p["id"], "provider_name": p["name"],
+            "fallback_used": False, "fallback_reason": None}
+
+
+def raw_chat(p, model, messages, json_schema=None, max_tokens=4000, opts=None, tools=None, tool_choice=None,
+             *, task=None, allow_fallback=True, record=True):
+    """底层单次对话请求；支持自动备用降级与最近 30 条调用记录。"""
+    task_key = task or "raw_chat"
+    task_name = TASKS.get(task_key) or TASK_LABELS_EXTRA.get(task_key) or task_key
+    started = perf_counter()
+    now_str = lambda: datetime.now(BJ).strftime("%Y-%m-%d %H:%M:%S")
+    try:
+        reply = _post_chat(p, model, messages, json_schema=json_schema, max_tokens=max_tokens,
+                           opts=opts, tools=tools, tool_choice=tool_choice)
+    except Exception as exc:
+        reason = _fallback_reason(exc) if allow_fallback else None
+        fb = fallback_target() if reason else None
+        if fb and (fb[0]["id"], fb[1]) != (p["id"], model):
+            fb_p, fb_model = fb
+            fb_opts = model_opts(fb_p, fb_model)
+            try:
+                reply = _post_chat(fb_p, fb_model, messages, json_schema=json_schema, max_tokens=max_tokens,
+                                   opts=fb_opts, tools=tools, tool_choice=tool_choice)
+            except Exception as fb_exc:
+                if record:
+                    _record_call({
+                        "time": now_str(), "task": task_key, "task_label": task_name,
+                        "provider": fb_p["name"], "model": fb_model, "actual_model": fb_model,
+                        "primary_model": f"{p['name']} · {model}",
+                        "elapsed_seconds": round(perf_counter() - started, 2),
+                        "input_tokens": None, "output_tokens": None,
+                        "fallback_used": True, "fallback_reason": reason,
+                        "ok": False, "error": f"备用通道亦失败：{_error_summary(fb_exc)}",
+                    })
+                raise
+            reply["fallback_used"] = True
+            reply["fallback_reason"] = reason
+            reply["primary_model"] = f"{p['name']} · {model}"
+            if record:
+                _record_call({
+                    "time": now_str(), "task": task_key, "task_label": task_name,
+                    "provider": fb_p["name"], "model": fb_model, "actual_model": reply["actual_model"],
+                    "primary_model": f"{p['name']} · {model}",
+                    "elapsed_seconds": round(perf_counter() - started, 2),
+                    "input_tokens": reply["input_tokens"], "output_tokens": reply["output_tokens"],
+                    "fallback_used": True, "fallback_reason": reason,
+                    "ok": True, "error": "",
+                })
+            return reply
+        if record:
+            _record_call({
+                "time": now_str(), "task": task_key, "task_label": task_name,
+                "provider": p["name"], "model": model, "actual_model": model,
+                "primary_model": "",
+                "elapsed_seconds": round(perf_counter() - started, 2),
+                "input_tokens": None, "output_tokens": None,
+                "fallback_used": False, "fallback_reason": None,
+                "ok": False, "error": _error_summary(exc),
+            })
+        raise
+
+    if record:
+        _record_call({
+            "time": now_str(), "task": task_key, "task_label": task_name,
+            "provider": p["name"], "model": model, "actual_model": reply["actual_model"],
+            "primary_model": "",
+            "elapsed_seconds": round(reply["elapsed_seconds"], 2),
+            "input_tokens": reply["input_tokens"], "output_tokens": reply["output_tokens"],
+            "fallback_used": False, "fallback_reason": None,
+            "ok": True, "error": "",
+        })
+    return reply
 
 
 def chat(messages, task, json_schema=None, max_tokens=4000, tools=None, tool_choice=None):
     """按任务取服务商和模型调用；返回内容、输入/输出 token、实际模型及秒数。"""
     p, model = task_target(task)
     return raw_chat(p, model, messages, json_schema=json_schema, max_tokens=max_tokens,
-                    tools=tools, tool_choice=tool_choice)
+                    tools=tools, tool_choice=tool_choice, task=task)
+
+
+def chat_json(messages, task, json_schema=None, max_tokens=4000):
+    """按任务调用结构化 JSON 输出并解析返回；保留原始 reply 元数据并附加 data 字段。"""
+    import re
+    reply = chat(messages, task, json_schema=json_schema, max_tokens=max_tokens)
+    text = (reply["content"] or "").strip()
+    if text.startswith("```"):
+        text = re.sub(r"^```(?:json)?\s*|\s*```$", "", text)
+    return {**reply, "data": json.loads(text)}
 
 
 def chat_with_tools(messages, task, tools, executor, max_rounds=8, max_tokens=4000, provider_model=None):
-    """支持 OpenAI 工具调用的多轮研究对话；服务商不支持工具参数时自动回退单轮问答。"""
+    """支持 OpenAI 工具调用的多轮研究对话；模型关闭本地工具或接口不支持工具参数时自动回退单轮问答。"""
     p, model = provider_model if provider_model is not None else task_target(task)
+    opts = model_opts(p, model)
     convo = list(messages)
     trace = []
     total_in = total_out = 0
@@ -197,18 +541,38 @@ def chat_with_tools(messages, task, tools, executor, max_rounds=8, max_tokens=40
     actual_model = model
     finish_reason = None
     content = ""
+    fallback_used = False
+    fallback_reason = None
+
+    if not opts.get("tools_enabled", True):
+        reply = raw_chat(p, model, convo, max_tokens=max_tokens, task=task)
+        trace.append({"name": "tools_disabled", "label": "本地工具已关闭", "arguments": {},
+                      "summary": f"模型 {model} 在设置中关闭了本地工具调用，已基于事实包直接作答", "ok": True})
+        if reply.get("fallback_used"):
+            trace.append({"name": "fallback_channel", "label": "备用通道降级", "arguments": {},
+                          "summary": f"{reply['fallback_reason']}，已自动切换至 {reply['actual_model']}", "ok": True})
+        return {**reply, "tool_trace": trace, "rounds": 1}
 
     for round_idx in range(max_rounds):
         try:
-            reply = raw_chat(p, model, convo, max_tokens=max_tokens, tools=tools, tool_choice="auto")
+            reply = raw_chat(p, model, convo, max_tokens=max_tokens, tools=tools, tool_choice="auto", task=task)
         except requests.HTTPError as exc:
             status = exc.response.status_code if exc.response is not None else None
             if round_idx == 0 and status in (400, 404, 422):
-                reply = raw_chat(p, model, convo, max_tokens=max_tokens)
+                reply = raw_chat(p, model, convo, max_tokens=max_tokens, task=task)
                 trace.append({"name": "fallback", "label": "普通模式", "arguments": {},
                               "summary": f"当前模型接口不支持工具参数（HTTP {status}），已基于事实包直接作答", "ok": True})
                 return {**reply, "tool_trace": trace, "rounds": 1}
             raise
+
+        if reply.get("fallback_used") and not fallback_used:
+            fallback_used = True
+            fallback_reason = reply.get("fallback_reason")
+            trace.append({"name": "fallback_channel", "label": "备用通道降级", "arguments": {},
+                          "summary": f"{fallback_reason}，已自动切换至 {reply['actual_model']}", "ok": True})
+            fb = fallback_target()
+            if fb:
+                p, model = fb
 
         total_in += reply["input_tokens"] or 0
         total_out += reply["output_tokens"] or 0
@@ -221,7 +585,8 @@ def chat_with_tools(messages, task, tools, executor, max_rounds=8, max_tokens=40
             return {"content": content, "input_tokens": total_in, "output_tokens": total_out,
                     "reasoning_tokens": reply.get("reasoning_tokens"), "actual_model": actual_model,
                     "finish_reason": finish_reason, "elapsed_seconds": total_elapsed,
-                    "tool_trace": trace, "rounds": round_idx + 1}
+                    "tool_trace": trace, "rounds": round_idx + 1,
+                    "fallback_used": fallback_used, "fallback_reason": fallback_reason}
 
         convo.append({"role": "assistant", "content": content or None, "tool_calls": calls})
         for call in calls:
@@ -241,11 +606,15 @@ def chat_with_tools(messages, task, tools, executor, max_rounds=8, max_tokens=40
 
     # 达到最大工具轮次后，用已获取的数据直接收口输出最终回答。
     convo.append({"role": "user", "content": "请基于以上已经查询和计算好的结果，直接给出清晰、完整的最终回答。"})
-    reply = raw_chat(p, model, convo, max_tokens=max_tokens)
+    reply = raw_chat(p, model, convo, max_tokens=max_tokens, task=task)
+    if reply.get("fallback_used") and not fallback_used:
+        fallback_used = True
+        fallback_reason = reply.get("fallback_reason")
     total_in += reply["input_tokens"] or 0
     total_out += reply["output_tokens"] or 0
     total_elapsed += reply["elapsed_seconds"]
     return {"content": reply["content"] or "", "input_tokens": total_in, "output_tokens": total_out,
             "reasoning_tokens": reply.get("reasoning_tokens"), "actual_model": reply["actual_model"],
             "finish_reason": reply["finish_reason"], "elapsed_seconds": total_elapsed,
-            "tool_trace": trace, "rounds": max_rounds + 1}
+            "tool_trace": trace, "rounds": max_rounds + 1,
+            "fallback_used": fallback_used, "fallback_reason": fallback_reason}

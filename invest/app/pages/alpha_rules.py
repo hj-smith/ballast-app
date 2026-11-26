@@ -1,4 +1,4 @@
-"""三年实证工作台和程序化扫描接口。"""
+"""实证选股规则工作台和程序化扫描接口。"""
 from datetime import date
 import csv
 import io
@@ -11,7 +11,7 @@ from invest.app.kit import fragment, page
 from invest.modules.screening import alpha_rules as alpha
 
 router = APIRouter()
-NAV = [dict(group='线 2 · 选股', title='三年实证规则', path='/alpha-rules', section='alpha_rules', order=12,
+NAV = [dict(group='线 2 · 选股', title='实证选股规则', path='/alpha-rules', section='alpha_rules', order=12,
             icon='<path d="M2 13L5.5 8.5l3 2.5L13.5 3.5M10.5 3.5h3v3"/>')]
 
 TUNABLE = dict(top_k='入选数量', min_amt20='20 日均成交额下限（元）',

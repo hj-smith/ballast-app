@@ -1,5 +1,17 @@
 {% extends "base.html" %}
 {% block title %}今日候选 · {{ day }}{% endblock %}
+{% block headextra %}
+<style>
+.alpha-controls {display:flex;flex-wrap:wrap;align-items:end;gap:10px;margin:10px 0}
+.alpha-table {overflow-x:auto;margin:10px 0}
+.alpha-table th,.alpha-table td {white-space:nowrap}
+.alpha-vcp {border-left:4px solid var(--clay);padding-left:9px}
+.alpha-rule {margin:14px 0;padding-top:12px;border-top:1px solid var(--line)}
+.alpha-rule:first-child {border-top:0;padding-top:0}
+.alpha-rule h3 {margin:0 0 6px}
+.alpha-rule summary {cursor:pointer}
+</style>
+{% endblock %}
 {% block main %}
 <div class="head">
   <div>
@@ -40,10 +52,99 @@
   </ul>
   <a href="{{ url('/rules', account=account) }}">打开规则中心查看完整条件与参数</a>
 </details>
-<section class="card" style="border-left:4px solid #a65b3f;margin:12px 0">
-  <h2><a href="{{ url('/alpha-rules', account=account) }}">三年实证选股规则（6 条，含今日实时扫描）</a></h2>
-  <p>对照历史净值和风险，查看今日候选、在线调参或导出 CSV。</p>
+<section class="panel" style="border-left:4px solid var(--clay);margin:12px 0 16px">
+  <div class="head" style="margin-bottom:8px;align-items:center">
+    <div>
+      <h2 style="margin:0"><a href="{{ url('/alpha-rules', account=account) }}" style="color:var(--ink)">十一年实证选股规则（9 条，含今日实时扫描）</a></h2>
+      <div class="sub">五项基本面组合 11 年年化 +9.20%（纳入 239 只历史退市股，含低换手现金流红利、毛利质量与低应计、财务健康 F 分深度价值 3 条新增规则）</div>
+    </div>
+    <div class="actions">
+      <a class="btn primary" href="{{ url('/alpha-rules', account=account) }}#alpha-live">打开完整实证选股页</a>
+      <a class="btn" href="{{ url('/allocation', account=account) }}">跨资产配置（5 套）</a>
+    </div>
+  </div>
+  <details id="cand-alpha-panel">
+    <summary style="font-size:13.5px;font-weight:600">一键展开加载 9 条实证规则当日实时入选名单（{{ day }}）</summary>
+    <div class="alpha-controls" style="margin-top:8px">
+      <label class="f">筛选单条规则
+        <select id="cand-alpha-rule">
+          <option value="">全部 9 条实证规则</option>
+          <option value="lowturn_fcf_dividend@1">低换手现金流红利（新增）</option>
+          <option value="gross_quality_accrual@1">毛利质量与低应计（新增）</option>
+          <option value="fscore_deep_value@1">财务健康 F 分深度价值（新增）</option>
+          <option value="lowvol_cash_large@1">中大盘低波现金流</option>
+          <option value="lowvol_cash_sectorcap@1">行业分散低波现金流</option>
+          <option value="dividend_lowvol_smooth@1">纯现金红利低波·平滑风控</option>
+          <option value="dividend_lowvol_hold@1">持续红利低波·低换手</option>
+          <option value="pv_lowvol_steady@1">纯量价60日低波稳健轮动</option>
+          <option value="vcp_breadth_breakout@1">广度门控 VCP 缩量突破</option>
+        </select>
+      </label>
+      <button type="button" class="btn small" id="cand-alpha-reload">刷新实时扫描</button>
+    </div>
+    <div id="cand-alpha-results" data-day="{{ day }}" data-account="{{ account or '' }}" aria-live="polite">
+      <p class="sub">展开后自动从实证引擎拉取当日 9 条规则入选名单……</p>
+      <noscript><a href="{{ url('/alpha-rules', day=day, account=account, scan_body=1) }}">载入 9 条实证规则扫描结果</a></noscript>
+    </div>
+  </details>
 </section>
+<script>
+(() => {
+  const panel = document.getElementById('cand-alpha-panel');
+  const box = document.getElementById('cand-alpha-results');
+  const ruleSel = document.getElementById('cand-alpha-rule');
+  const reloadBtn = document.getElementById('cand-alpha-reload');
+  let loaded = false;
+
+  function buildUrl() {
+    const q = new URLSearchParams({scan_body: '1'});
+    if (ruleSel.value) q.set('rule', ruleSel.value);
+    if (box.dataset.day) q.set('day', box.dataset.day);
+    if (box.dataset.account) q.set('account', box.dataset.account);
+    return `/alpha-rules?${q.toString()}`;
+  }
+
+  async function fetchScan(url, options, target) {
+    if (!target) box.innerHTML = '<p class="sub"><span class="spin"></span>正在加载 9 条实证规则当日实时选股结果……</p>';
+    const res = await fetch(url, options);
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const html = await res.text();
+    if (!target) {
+      box.innerHTML = html;
+      return;
+    }
+    const tpl = document.createElement('template');
+    tpl.innerHTML = html;
+    target.replaceWith(tpl.content);
+  }
+
+  function loadNow() {
+    loaded = true;
+    fetchScan(buildUrl()).catch(err => {
+      box.innerHTML = `<p class="note err">实证规则实时扫描加载失败（${err.message}），可点击刷新重试或进入实证选股页查看。</p>`;
+    });
+  }
+
+  panel.addEventListener('toggle', () => { if (panel.open && !loaded) loadNow(); });
+  ruleSel.addEventListener('change', () => { if (panel.open) loadNow(); });
+  reloadBtn.addEventListener('click', loadNow);
+  box.addEventListener('submit', async event => {
+    event.preventDefault();
+    const form = event.target;
+    const endpoint = event.submitter?.getAttribute('formaction') || form.getAttribute('action');
+    const values = new URLSearchParams(new FormData(form));
+    if (endpoint.endsWith('/preset') && !values.get('name').trim()) {
+      form.elements.name.focus();
+      return;
+    }
+    try {
+      await fetchScan(endpoint, {method: 'POST', body: values}, form.closest('.alpha-rule'));
+    } catch (err) {
+      window.alert(`提交失败（${err.message}）`);
+    }
+  });
+})();
+</script>
 <div class="legend" style="margin-bottom: 14px">
   {% for g in groups %}<span><a href="#{{ g.rule }}">{{ g.label }}</a> {{ g.rows|length }} 只</span>{% endfor %}
 </div>

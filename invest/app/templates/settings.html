@@ -1,91 +1,210 @@
 {% extends "base.html" %}
 {% block title %}模型设置 · 投资工作台{% endblock %}
+{% block headextra %}
+<style>
+.set-top-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.prov.off { opacity: .68; background: var(--page); }
+.prov-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 4px; }
+.prov-head h3 { margin: 0; }
+.chip.off { background: var(--head); color: var(--ink-3); border-color: var(--line); }
+.chip.warn { background: #f6dcd3; color: var(--clay-deep); border-color: #e2b9aa; }
+.pingout { font-size: 12.5px; margin-left: 4px; }
+.pingout.ok { color: var(--ok); }
+.pingout.err { color: var(--clay-deep); }
+.modelwrap { overflow-x: auto; margin-top: 10px; border: 1px solid var(--line-soft); border-radius: 6px; }
+.modelwrap .modeltab { margin-top: 0; }
+.modeltab input.num-sm { width: 76px; }
+.modeltab input.num-md { width: 98px; }
+.tool-chk { display: inline-flex; align-items: center; gap: 5px; font-size: 12.5px; color: var(--ink-2); cursor: pointer; white-space: nowrap; }
+.tool-chk input { width: auto; margin: 0; }
+.fallback-row { margin-top: 12px; padding-top: 12px; border-top: 1px dashed var(--line); display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px; }
+.fallback-row label { font-weight: 600; font-size: 13.5px; color: var(--ink); }
+.fallback-row select { min-width: 280px; max-width: 100%; }
+.edit-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 8px 10px; align-items: end; padding-top: 6px; }
+.recent-kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 10px; margin-bottom: 12px; }
+.recent-kpi { background: var(--card); border: 1px solid var(--line); border-radius: 6px; padding: 9px 12px; }
+.recent-kpi .k { font-size: 12px; color: var(--ink-2); }
+.recent-kpi .v { font-size: 18px; font-weight: 600; margin-top: 2px; }
+.recent-tab td, .recent-tab th { text-align: left; }
+.recent-tab td.num, .recent-tab th.num { text-align: right; }
+.recent-err { color: var(--clay-deep); font-size: 12px; max-width: 340px; white-space: normal; word-break: break-word; }
+.import-area { width: 100%; min-height: 92px; font-family: Consolas, "Cascadia Mono", monospace; font-size: 12px; border: 1px solid var(--line); border-radius: 6px; padding: 8px; background: var(--page); color: var(--ink); resize: vertical; }
+</style>
+{% endblock %}
 {% block main %}
 <div class="head">
   <div>
     <h1>模型设置</h1>
-    <div class="sub">接哪些模型服务商，每个模型的上下文、输出长度、思考强度，每项任务用哪个模型。设置只存在这台电脑：{{ file }}</div>
+    <div class="sub">管理全站 5 类任务路由、全局备用降级、单模型参数与服务商连通性。设置仅保存在本机：{{ file }}</div>
+  </div>
+  <div class="set-top-actions">
+    <a class="btn small" href="/settings/export?include_keys=0" download>导出设置（不含密钥）</a>
+    <a class="btn small" href="#cfg-io">导入 / 恢复默认</a>
+    <a class="btn small" href="#recent-health">最近调用状态</a>
   </div>
 </div>
 {% if done %}<div class="note ok">{{ done }}</div>{% endif %}
 {% if error %}<div class="note err">{{ error }}</div>{% endif %}
 
-<h2>各项任务用哪个模型</h2>
+<h2>全站任务模型分配与全局备用降级 <span class="hint">5 类真实任务独立路由</span></h2>
 <form method="post" action="/settings/tasks" class="panel">
   <input type="hidden" name="account" value="{{ account or '' }}">
   <table class="tasktab">
-    <thead><tr><th>任务</th><th>服务商 · 模型 · 思考强度</th></tr></thead>
+    <thead><tr><th>业务任务</th><th>服务商 · 模型 · 思考 · 本地工具</th></tr></thead>
     <tbody>
-    {% for task, label in tasks.items() %}{% set cur = settings.tasks.get(task, {}) %}
-    <tr><td>{{ label }}</td><td>
-      <select name="{{ task }}">
-        {% for p in settings.providers %}{% for m in p.models %}{% set o = opts(p, m) %}
-        <option value="{{ p.id }}|{{ m }}" {% if cur.provider == p.id and cur.model == m %}selected{% endif %}>{{ p.name }} · {{ m }} · 思考 {{ level_names.get(o.reasoning, o.reasoning) }}</option>
-        {% endfor %}{% endfor %}
-      </select>
-    </td></tr>
+    {% set enabled_pairs = [] %}
+    {% for p, m, o in enabled_choices %}{% set _ = enabled_pairs.append(p.id ~ '|' ~ m) %}{% endfor %}
+    {% for task, label in tasks.items() %}{% set cur = settings.tasks.get(task, {}) %}{% set cur_val = (cur.provider or '') ~ '|' ~ (cur.model or '') %}
+    <tr>
+      <td><b>{{ label }}</b><span class="s">{{ task }}</span></td>
+      <td>
+        <select name="{{ task }}">
+          {% if cur.provider and cur.model and cur_val not in enabled_pairs %}
+          <option value="{{ cur_val }}" selected>⚠ {{ cur.provider }} · {{ cur.model }}（当前服务商已停用或模型未列出）</option>
+          {% endif %}
+          {% for p, m, o in enabled_choices %}
+          <option value="{{ p.id }}|{{ m }}" {% if cur.provider == p.id and cur.model == m %}selected{% endif %}>{{ p.name }} · {{ m }} · 思考 {{ level_names.get(o.reasoning, o.reasoning) }} · 工具{{ '开' if o.tools_enabled else '关' }}</option>
+          {% endfor %}
+        </select>
+      </td>
+    </tr>
     {% endfor %}
     </tbody>
   </table>
-  <div class="actions" style="margin-top: 10px"><button class="primary">保存</button>
-    <span class="muted">下拉里只列下面各服务商已加的模型；思考强度在下面模型表里改。</span></div>
+
+  {% set fb = settings.fallback or {} %}{% set fb_val = (fb.provider ~ '|' ~ fb.model) if fb.enabled else '' %}
+  <div class="fallback-row">
+    <label for="fallback-select">全局备用降级通道</label>
+    <select id="fallback-select" name="fallback">
+      <option value="" {% if not fb.enabled %}selected{% endif %}>不启用（主通道报错直接返回）</option>
+      {% if fb.enabled and fb_val not in enabled_pairs %}
+      <option value="{{ fb_val }}" selected>⚠ {{ fb.provider }} · {{ fb.model }}（服务商已停用或模型未列出）</option>
+      {% endif %}
+      {% for p, m, o in enabled_choices %}
+      <option value="{{ p.id }}|{{ m }}" {% if fb.enabled and fb.provider == p.id and fb.model == m %}selected{% endif %}>{{ p.name }} · {{ m }} · 思考 {{ level_names.get(o.reasoning, o.reasoning) }}</option>
+      {% endfor %}
+    </select>
+    <span class="muted">主通道遇到 HTTP 429 限流、5xx 异常或超时/断连时，自动切换备用通道重试一次并记录降级原因。</span>
+  </div>
+
+  <div class="actions" style="margin-top: 12px">
+    <button class="primary">保存任务与降级配置</button>
+    <span class="muted">下拉仅列出下方已启用服务商的模型；已停用服务商保留全部配置但不参与任务选择。</span>
+  </div>
 </form>
 
-<h2>已接入的服务商 <span class="hint">都走 OpenAI 兼容接口</span></h2>
+<h2>已接入的服务商 <span class="hint">均走 OpenAI 兼容接口</span></h2>
 {% for p in settings.providers %}{% set pi = loop.index %}
-<div class="prov" data-id="{{ p.id }}">
-  <h3>{{ p.name }} <span class="chip">{{ p.id }}</span>{% if p.api_key %}<span class="chip CONFIRMED">密钥 {{ mask(p.api_key) }}</span>{% else %}<span class="chip">未填密钥</span>{% endif %}</h3>
+<div class="prov{% if not p.enabled %} off{% endif %}" data-id="{{ p.id }}">
+  <div class="prov-head">
+    <h3>
+      {{ p.name }}
+      <span class="chip">{{ p.id }}</span>
+      {% if p.enabled %}<span class="chip CONFIRMED">已启用</span>{% else %}<span class="chip off">已停用</span>{% endif %}
+      {% if p.api_key %}<span class="chip CONFIRMED">密钥 {{ mask(p.api_key) }}</span>{% else %}<span class="chip">未填密钥</span>{% endif %}
+      <span class="chip">默认超时 {{ p.default_timeout or 120 }}s</span>
+    </h3>
+    <div class="actions">
+      <form method="post" action="/settings/provider/toggle">
+        <input type="hidden" name="account" value="{{ account or '' }}"><input type="hidden" name="id" value="{{ p.id }}">
+        <button class="small">{{ '停用服务商' if p.enabled else '启用服务商' }}</button>
+      </form>
+      <form method="post" action="/settings/provider/delete" onsubmit="return confirm('删除 {{ p.name }}？')">
+        <input type="hidden" name="account" value="{{ account or '' }}"><input type="hidden" name="id" value="{{ p.id }}">
+        <button class="small">删除</button>
+      </form>
+    </div>
+  </div>
   <div class="meta">地址 {{ p.base_url }} · 结构化输出 {{ '严格 JSON Schema' if p.json_mode == 'schema' else 'JSON 对象' }}</div>
   <div class="actions" style="margin-top: 8px">
+    <button type="button" class="small" onclick="pingProvider(this)">测试连通性</button>
     <button type="button" class="small" onclick="fetchModels(this)">获取模型</button>
     <button type="button" class="small" onclick="testAll(this)">全部测试</button>
-    <form method="post" action="/settings/provider/delete" onsubmit="return confirm('删除 {{ p.name }}？')">
-      <input type="hidden" name="account" value="{{ account or '' }}"><input type="hidden" name="id" value="{{ p.id }}">
-      <button class="small">删除服务商</button></form>
+    <span class="pingout"></span>
   </div>
   <div class="fetchout"></div>
-  <table class="modeltab">
-    <thead><tr><th>模型</th><th>上下文（token）</th><th>单次最多输出</th><th>思考强度</th><th></th><th>测试结果</th></tr></thead>
-    <tbody>
-    {% for m in p.models %}{% set o = opts(p, m) %}{% set fid = 'm' ~ pi ~ '_' ~ loop.index %}
-    <tr class="mrow">
-      <td><form id="{{ fid }}" method="post" action="/settings/model/save">
-          <input type="hidden" name="account" value="{{ account or '' }}"><input type="hidden" name="id" value="{{ p.id }}">
-          <input type="hidden" name="model" value="{{ m }}"></form>
-        <b>{{ m }}</b>
-        {% for t, label in tasks.items() %}{% set c = settings.tasks.get(t, {}) %}{% if c.provider == p.id and c.model == m %}<div class="muted">用于：{{ label }}</div>{% endif %}{% endfor %}</td>
-      <td><input form="{{ fid }}" name="context" type="number" min="1" value="{{ o.context or '' }}" placeholder="未知"></td>
-      <td><input form="{{ fid }}" name="max_output" type="number" min="1" value="{{ o.max_output or '' }}" placeholder="程序默认">
-        {% if o.limit_output %}<div class="muted">模型上限 {{ '{:,}'.format(o.limit_output) }}</div>{% endif %}</td>
-      <td><select form="{{ fid }}" name="reasoning">{% for lv in level_choices(o) %}<option value="{{ lv }}" {% if o.reasoning == lv %}selected{% endif %}>{{ level_names.get(lv, lv) }}</option>{% endfor %}</select></td>
-      <td class="nowrap"><button form="{{ fid }}" class="small">保存</button>
-        <button type="button" class="small" onclick="testModel(this)">测试</button>
-        <button type="button" class="small" onclick="removeModel(this)">移除</button></td>
-      <td class="testout"></td>
-    </tr>
-    {% else %}
-    <tr><td colspan="6" class="muted">还没有模型：点上面"获取模型"挑，或在下面手动加。</td></tr>
-    {% endfor %}
-    </tbody>
-  </table>
+  <div class="modelwrap">
+    <table class="modeltab">
+      <thead>
+        <tr>
+          <th>模型</th>
+          <th>上下文</th>
+          <th>最多输出</th>
+          <th>思考强度</th>
+          <th>温度</th>
+          <th>超时(秒)</th>
+          <th>本地工具</th>
+          <th>操作</th>
+          <th>测试结果</th>
+        </tr>
+      </thead>
+      <tbody>
+      {% for m in p.models %}{% set o = opts(p, m) %}{% set fid = 'm' ~ pi ~ '_' ~ loop.index %}
+      <tr class="mrow">
+        <td>
+          <form id="{{ fid }}" method="post" action="/settings/model/save">
+            <input type="hidden" name="account" value="{{ account or '' }}">
+            <input type="hidden" name="id" value="{{ p.id }}">
+            <input type="hidden" name="model" value="{{ m }}">
+          </form>
+          <b>{{ m }}</b>
+          {% for t, label in tasks.items() %}{% set c = settings.tasks.get(t, {}) %}{% if c.provider == p.id and c.model == m %}<div class="muted">任务：{{ label }}</div>{% endif %}{% endfor %}
+          {% if settings.fallback and settings.fallback.enabled and settings.fallback.provider == p.id and settings.fallback.model == m %}<div class="muted">全局备用降级模型</div>{% endif %}
+        </td>
+        <td><input class="num-md" form="{{ fid }}" name="context" type="number" min="1" value="{{ o.context or '' }}" placeholder="未知"></td>
+        <td>
+          <input class="num-md" form="{{ fid }}" name="max_output" type="number" min="1" value="{{ o.max_output or '' }}" placeholder="默认">
+          {% if o.limit_output %}<div class="muted">上限 {{ '{:,}'.format(o.limit_output) }}</div>{% endif %}
+        </td>
+        <td>
+          <select form="{{ fid }}" name="reasoning">
+            {% for lv in level_choices(o) %}<option value="{{ lv }}" {% if o.reasoning == lv %}selected{% endif %}>{{ level_names.get(lv, lv) }}</option>{% endfor %}
+          </select>
+        </td>
+        <td>
+          <input class="num-sm" form="{{ fid }}" name="temperature" type="number" step="0.1" min="0" max="2" value="{{ '' if o.temperature is none else o.temperature }}" placeholder="默认" title="0.0–2.0；开启思考档位时自动忽略不传">
+        </td>
+        <td>
+          <input class="num-sm" form="{{ fid }}" name="timeout" type="number" min="15" max="600" value="{{ o.timeout }}" placeholder="{{ p.default_timeout or 120 }}" title="15–600 秒，默认 120 秒">
+        </td>
+        <td>
+          <input type="hidden" form="{{ fid }}" name="tools_enabled" value="{{ '1' if o.tools_enabled else '0' }}">
+          <label class="tool-chk" title="允许工作台 AI 助手调用本地只读查库/筛选/计算工具；旧模型不支持工具协议时可关闭">
+            <input type="checkbox" {% if o.tools_enabled %}checked{% endif %} onchange="this.parentElement.previousElementSibling.value=this.checked?'1':'0'">
+            允许
+          </label>
+        </td>
+        <td class="nowrap">
+          <button form="{{ fid }}" class="small">保存</button>
+          <button type="button" class="small" onclick="testModel(this)">测试</button>
+          <button type="button" class="small" onclick="removeModel(this)">移除</button>
+        </td>
+        <td class="testout"></td>
+      </tr>
+      {% else %}
+      <tr><td colspan="9" class="muted">还没有模型：点上面“获取模型”挑，或在下面手动加。</td></tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </div>
   <form method="post" action="/settings/model/add" class="actions" style="margin-top: 8px">
     <input type="hidden" name="account" value="{{ account or '' }}"><input type="hidden" name="id" value="{{ p.id }}">
-    <input name="model" required placeholder="手动加模型名" style="width: 260px"><button class="small">加</button>
+    <input name="model" required placeholder="手动加模型名" style="width: 260px"><button class="small">加模型</button>
   </form>
-  <details {% if edit == p.id %}open{% endif %}><summary>修改名称 / 地址 / 密钥</summary>
-    <form method="post" action="/settings/provider" class="keyrow">
+  <details {% if edit == p.id %}open{% endif %} style="margin-top: 6px"><summary>修改名称 / 地址 / 密钥 / 结构化输出 / 默认超时</summary>
+    <form method="post" action="/settings/provider" class="edit-grid">
       <input type="hidden" name="account" value="{{ account or '' }}"><input type="hidden" name="id" value="{{ p.id }}"><input type="hidden" name="keep_key" value="1">
       <label class="f">名称<input name="name" value="{{ p.name }}" required></label>
       <label class="f">地址（Base URL）<input name="base_url" value="{{ p.base_url }}" required></label>
       <label class="f">密钥（留空 = 不改）<input name="api_key" type="password" autocomplete="off" placeholder="{{ mask(p.api_key) or '没有密钥可留空' }}"></label>
       <label class="f">结构化输出<select name="json_mode"><option value="schema" {% if p.json_mode == 'schema' %}selected{% endif %}>严格 Schema</option><option value="object" {% if p.json_mode != 'schema' %}selected{% endif %}>JSON 对象</option></select></label>
-      <button class="primary">保存</button>
+      <label class="f">默认超时（秒，15–600）<input name="default_timeout" type="number" min="15" max="600" value="{{ p.default_timeout or 120 }}"></label>
+      <button class="primary">保存服务商</button>
     </form>
   </details>
 </div>
 {% endfor %}
-<p class="muted">上下文：模型一次能读多少 token，发出去前先估一下，超了直接提示。单次最多输出：留空用程序默认（开思考时至少 16000，思考也算输出）。
-思考强度：默认 = 不传参数，由服务商决定；关闭 = 不思考，最快最省；档位越高越慢越贵。"测试"用这一行当前选的设置，不用先保存。</p>
+<p class="muted">参数说明：温度支持 0.0–2.0（留空由服务商决定；开启思考档位时自动忽略不传，避免推理接口报错）。超时支持 15–600 秒（默认 120 秒，深度思考模型可适当加长）。本地工具开关默认开启，供研究对话调用本地只读查库、筛选与计算器，不支持工具协议的模型可一键关闭。“测试”直接用当前行填的设置，无需先保存。</p>
 
 <h2>添加服务商</h2>
 <div class="panel">
@@ -93,17 +212,106 @@
     {% for p in presets %}<button type="button" class="small" onclick='fillPreset({{ p|tojson }})'>{{ p.name }}</button>{% endfor %}
     <button type="button" class="small" onclick='fillPreset({"id":"","name":"","base_url":"","models":[],"json_mode":"object"})'>其他（自己填）</button>
   </div>
-  <form method="post" action="/settings/provider" class="keyrow" id="addform" style="margin-top: 12px">
+  <form method="post" action="/settings/provider" class="edit-grid" id="addform" style="margin-top: 12px">
     <input type="hidden" name="account" value="{{ account or '' }}">
     <label class="f">名称<input name="name" required placeholder="点上面的按钮自动填"></label>
     <label class="f">地址（Base URL）<input name="base_url" required placeholder="https://…/v1"></label>
     <label class="f">密钥（API Key）<input name="api_key" type="password" autocomplete="off" placeholder="sk-…"></label>
     <label class="f">模型名（逗号分隔，可空）<input name="models" placeholder="如 deepseek-chat"></label>
     <label class="f">代号<input name="id" required placeholder="英文，如 deepseek"></label>
+    <label class="f">默认超时（秒）<input name="default_timeout" type="number" min="15" max="600" value="120"></label>
     <input type="hidden" name="json_mode" value="object">
-    <button class="primary">添加</button>
+    <button class="primary">添加服务商</button>
   </form>
-  <p class="muted" style="margin: 8px 0 0">不知道模型名：先添加，再点"获取模型"，会列出这个服务商能用的模型和上下文。</p>
+  <p class="muted" style="margin: 8px 0 0">不知道模型名：先添加，再点“获取模型”，会列出这个服务商能用的模型和上下文。</p>
+</div>
+
+<h2 id="recent-health">最近模型调用与通道健康 <span class="hint">最近 30 条调用记录</span></h2>
+<div class="panel">
+  <div class="recent-kpis">
+    <div class="recent-kpi"><div class="k">近期调用</div><div class="v">{{ recent_health.total }}</div></div>
+    <div class="recent-kpi"><div class="k">成功率</div><div class="v">{{ (recent_health.rate|string ~ '%') if recent_health.rate is not none else '—' }}</div></div>
+    <div class="recent-kpi"><div class="k">失败次数</div><div class="v">{{ recent_health.fail }}</div></div>
+    <div class="recent-kpi"><div class="k">触发备用降级</div><div class="v">{{ recent_health.fallback }}</div></div>
+    <div class="recent-kpi"><div class="k">平均耗时</div><div class="v">{{ (recent_health.avg_sec|string ~ ' 秒') if recent_health.avg_sec is not none else '—' }}</div></div>
+  </div>
+  {% if recent_calls %}
+  <div class="tablewrap">
+    <table class="recent-tab">
+      <thead>
+        <tr>
+          <th>时间（北京）</th>
+          <th>任务</th>
+          <th>实际执行模型</th>
+          <th class="num">耗时</th>
+          <th class="num">Token（入 / 出）</th>
+          <th>状态 / 降级与报错</th>
+        </tr>
+      </thead>
+      <tbody>
+      {% for c in recent_calls %}
+        <tr>
+          <td class="num">{{ c.time }}</td>
+          <td>{{ c.task_label or c.task }}</td>
+          <td>
+            <b>{{ c.provider }} · {{ c.actual_model or c.model }}</b>
+            {% if c.fallback_used %}<span class="s">原主通道：{{ c.primary_model }}</span>{% endif %}
+          </td>
+          <td class="num">{{ c.elapsed_seconds }} 秒</td>
+          <td class="num">{% if c.input_tokens is not none %}{{ '{:,}'.format(c.input_tokens) }} / {{ '{:,}'.format(c.output_tokens or 0) }}{% else %}—{% endif %}</td>
+          <td>
+            {% if c.ok %}<span class="chip CONFIRMED">成功</span>{% else %}<span class="chip warn">失败</span>{% endif %}
+            {% if c.fallback_used %}<span class="chip PENDING">已降级</span> <span class="muted">{{ c.fallback_reason }}</span>{% endif %}
+            {% if c.error %}<div class="recent-err">{{ c.error }}</div>{% endif %}
+          </td>
+        </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  <div class="actions" style="margin-top: 10px">
+    <form method="post" action="/settings/recent/clear" onsubmit="return confirm('清空最近调用记录？')">
+      <input type="hidden" name="account" value="{{ account or '' }}">
+      <button class="small">清空调用记录</button>
+    </form>
+  </div>
+  {% else %}
+  <div class="muted">暂无调用记录。在上方点击“测试”或运行一次每日结论、辩论与精读后，这里会实时展示通道耗时、Token 与报错原文。</div>
+  {% endif %}
+</div>
+
+<h2 id="cfg-io">配置导入 / 导出与恢复默认</h2>
+<div class="grid2">
+  <div class="panel">
+    <h3>导出设置与恢复默认预设</h3>
+    <p class="muted">导出为 JSON 文件便于备份或迁移；默认导出自动清空明文 API Key，防止误传泄露。</p>
+    <div class="actions" style="margin-top: 10px">
+      <a class="btn primary" href="/settings/export?include_keys=0" download>导出 JSON（不含明文密钥）</a>
+      <a class="btn small" href="/settings/export?include_keys=1" download onclick="return confirm('确认导出包含明文 API 密钥的配置？请妥善保管文件。')">导出含密钥 JSON</a>
+    </div>
+    <hr style="border: 0; border-top: 1px dashed var(--line); margin: 14px 0">
+    <p class="muted">将服务商与 5 类任务路由恢复为初始默认预设（本机 Magpie 网关；同代号服务商的已有密钥会自动保留）。</p>
+    <form method="post" action="/settings/reset" onsubmit="return confirm('确认恢复为默认预设配置？自定义服务商列表将被重置。')" style="margin-top: 8px">
+      <input type="hidden" name="account" value="{{ account or '' }}">
+      <button class="small">恢复默认预设</button>
+    </form>
+  </div>
+  <div class="panel">
+    <h3>导入设置 JSON</h3>
+    <form method="post" action="/settings/import" enctype="multipart/form-data">
+      <input type="hidden" name="account" value="{{ account or '' }}">
+      <label class="f">选择 .json 配置文件<input type="file" name="file" accept=".json,application/json"></label>
+      <label class="f" style="margin-top: 8px">或直接粘贴 JSON 文本<textarea class="import-area" name="raw_json" placeholder='{"providers": [...], "tasks": {...}}'></textarea></label>
+      <div class="actions" style="margin-top: 8px; justify-content: space-between">
+        <label class="tool-chk">
+          <input type="hidden" name="preserve_keys" value="1">
+          <input type="checkbox" checked onchange="this.previousElementSibling.value=this.checked?'1':'0'">
+          保留本机已有密钥（导入项留空时不覆盖）
+        </label>
+        <button class="primary">导入并生效</button>
+      </div>
+    </form>
+  </div>
 </div>
 
 <script>
@@ -115,8 +323,26 @@ function fillPreset(p) {
 }
 function rowData(tr) {
   var f = tr.querySelector('form'), fd = new FormData(f);
-  document.querySelectorAll('[form="' + f.id + '"]').forEach(function (el) { if (el.name) fd.set(el.name, el.value); });
+  document.querySelectorAll('[form="' + f.id + '"]').forEach(function (el) {
+    if (el.name) fd.set(el.name, el.value);
+  });
   return fd;
+}
+function pingProvider(btn) {
+  var card = btn.closest('.prov'), out = card.querySelector('.pingout'), id = card.dataset.id;
+  out.className = 'pingout'; out.innerHTML = '<span class="spin"></span>检测连通性…'; btn.disabled = true;
+  var fd = new FormData(); fd.append('id', id);
+  fetch('/settings/provider/ping', {method: 'POST', body: fd}).then(function (r) { return r.json(); }).then(function (d) {
+    if (!d.ok) {
+      out.className = 'pingout err';
+      out.textContent = '✗ ' + d.latency_ms + ' ms · ' + d.error;
+      return;
+    }
+    out.className = 'pingout ok';
+    var detail = d.model_count != null ? ('可用 ' + d.model_count + ' 个模型') : (d.note || ('HTTP ' + d.status_code));
+    out.textContent = '✓ 连通 · ' + d.latency_ms + ' ms · ' + detail;
+  }).catch(function (e) { out.className = 'pingout err'; out.textContent = '✗ ' + e; })
+    .finally(function () { btn.disabled = false; });
 }
 function testModel(btn) {
   var tr = btn.closest('tr'), out = tr.querySelector('.testout');

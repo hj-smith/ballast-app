@@ -1,5 +1,5 @@
 {% if not partial %}{% extends "base.html" %}{% endif %}
-{% block title %}三年实证规则 · 投资工作台{% endblock %}
+{% block title %}实证选股规则 · 投资工作台{% endblock %}
 {% block headextra %}
 <script src="/static/vendor/echarts.min.js" defer></script>
 <style>
@@ -42,7 +42,7 @@
       {% if result.buffer %}<details><summary>缓冲保留区（{{ result.buffer|length }} 只）</summary>{{ row_table(result.buffer, result) }}</details>{% endif %}
       <details {% if rule %}open{% endif %}>
         <summary>在线调参、保存方案与导出</summary>
-        <form method="post" action="/alpha-rules/scan" class="alpha-controls" data-alpha-tune>
+        <form method="post" action="/alpha-rules/scan" class="alpha-controls" data-alpha-tune data-no-busy>
           <input type="hidden" name="rule" value="{{ key }}"><input type="hidden" name="day" value="{{ result.day }}"><input type="hidden" name="account" value="{{ account or '' }}">
           {% for field, label in fields.items() %}{% if field in result.params %}
           <label class="f">{{ label }}<input name="{{ field }}" type="number" step="{{ '1' if result.params[field] is integer else 'any' }}" value="{{ result.params[field] }}"></label>
@@ -63,11 +63,11 @@
 {% set six = evidence.combinations.six %}{% set five = evidence.combinations.five %}
 <div class="alpha-grid">
   <div class="card"><span>在册实证规则</span><strong>{{ rules|length }} 条</strong><span class="sub">含 3 条 11 年新增核心规则</span></div>
-  <div class="card"><span>11 年铁五核年化</span><strong>+9.20%</strong><span class="sub">滚动3年胜率 100%（同期沪深300 −0.59%）</span></div>
+  <div class="card"><span>11 年五项基本面组合年化</span><strong>+9.20%</strong><span class="sub">历史滚动3年正收益比例 100%（同期沪深300 −0.59%）</span></div>
   <div class="card"><span>核卫平衡 11 年年化</span><strong>+10.00%</strong><span class="sub">最大回撤 −10.06% · 夏普 0.96</span></div>
   <div class="card"><span>近 6 年样本外冠军</span><strong>+16.45%</strong><span class="sub">低换手现金流红利（连续 6 年全正）</span></div>
 </div>
-<section class="card"><h2>11 年跨牛熊新增规则（2015–2026 零幸存者偏差验证）</h2>
+<section class="card"><h2>11 年跨牛熊新增规则（2015–2026 纳入 239 只历史退市股验证）</h2>
 <p class="sub">2015–2020 样本内定型、2021–2026 样本外终考；完整纳入历史退市股与 T+1 涨跌停阻塞。下方三条新增规则已接入实时扫描。</p>
 <div class="alpha-table"><table><thead><tr><th>规则</th><th>11年年化</th><th>夏普</th><th>最大回撤</th><th>样本内(15-20)</th><th>样本外(21-26)</th><th>核心机理与互补定位</th></tr></thead><tbody>
 <tr><th><a href="{{ url('/alpha-rules', rule='lowturn_fcf_dividend@1', day=day, account=account) }}#alpha-live">低换手现金流红利</a></th><td>+9.71%</td><td>0.60</td><td>−25.89%</td><td>+2.97%</td><td>+16.45%（6年全正）</td><td class="alpha-risk">真实换手率沉淀 + 自由现金流覆盖 + 持续分红 ≥ 2 年 + 单行业 ≤ 2 只防全押银行。</td></tr>
