@@ -60,11 +60,26 @@ ALPHA_RULES = {
         top_k=10, buffer=3, hold=15, trim=.2, breadth_center=.35, breadth_span=.4, floor=.7),
     'vcp_breadth_breakout@1': _rule(
         '广度门控 VCP 缩量突破', 'VCP 缩量突破', 'ALPHA-2 A', '100% 纯量价右侧突破',
-        '7/12 季盈利，51% 广度硬阈值对 ±20% 扰动敏感。与其他规则日收益相关性为 0.244–0.331。',
+        '近3年表现亮眼，但拉长至11年（2015–2026）全周期年化−4.34%、回撤−49.2%，仅适合强趋势行情辅助参考。',
         '均线抬升 + RS20 + 缩量与波动收敛 + 突破 10 日高点放量，按缩量比升序',
         top_k=10, buffer=1, hold=10, breadth_center=.51, rs=.04, dry=.85,
         narrow=.85, ignite=1.15, stretch=.18, max_ret1=.075, breakout_days=10,
         take_profit=.14, stop_loss=.08),
+    'lowturn_fcf_dividend@1': _rule(
+        '低换手现金流红利', '低换手现金红利', '11年实证 R2D', '11年全周期夏普冠军（0.60）',
+        '2015–2026 年化 +9.71%，2021–2026 样本外连续6年全正（+16.45%/年、回撤−11.9%），单申万行业上限2只防全押银行。',
+        '0.25·R(混合股息率) + 0.20·R(FCF收益率) + 0.20·R(−20日真实换手) + 0.25·R(−vol60) + 0.10·R(ROE)',
+        top_k=12, buffer=3, hold=15, yield_floor=.025, streak=2, sector_cap=2),
+    'gross_quality_accrual@1': _rule(
+        '毛利质量与低应计', '毛利质量低应计', '11年实证 N5', 'Novy-Marx + Sloan 会计硬质量',
+        '2015–2026 年化 +6.92%，2015–2020 成长质量牛市年化 +11.09% 居首，与红利低波形成强风格互补。',
+        '0.30·R(毛利/总资产) + 0.25·R(−应计项) + 0.25·R(自由现金流/总资产) + 0.20·R(−vol60)',
+        top_k=12, buffer=3, hold=20, trim=.2, sector_cap=3),
+    'fscore_deep_value@1': _rule(
+        '财务健康 F 分深度价值', 'F分深度价值', '11年实证 R2C', '连续财务健康改善 × 深度低估',
+        '2015–2026 年化 +6.39%（2017 起近十年 +7.8%/年），与持续红利低波日收益相关性仅 0.52，分散价值显著。',
+        '0.20·R(E/P) + 0.15·R(B/P) + 0.15·R(FCF收益率) + 0.15·R(ΔROE) + 0.15·R(−资产增速) + 0.20·R(−vol60)',
+        top_k=12, buffer=3, hold=20, trim=.2, sector_cap=2),
 }
 
 
@@ -111,27 +126,54 @@ def _action_fields(actions):
 def _financials(db, end):
     cutoff = end.tz_localize(BJ) + pd.Timedelta(hours=15)
     # 季报累计数转 TTM。逐科目选首个已披露版本，再选最近一期报表。
-    rows = db.execute('''SELECT security_id, report_date, std_item, value::DOUBLE AS val
+    fin_items = ('net_income_parent', 'operating_cash_flow', 'equity_parent', 'revenue',
+                 'cost_of_goods_sold', 'capital_expenditure', 'total_assets', 'total_liabilities',
+                 'share_capital_amount')
+    rows = db.execute(f'''SELECT security_id, report_date, std_item, value::DOUBLE AS val
         FROM read_parquet(?) WHERE report_date BETWEEN ? AND ? AND available_at <= ?
           AND scope = '合并' AND value IS NOT NULL
-          AND std_item IN ('net_income_parent', 'operating_cash_flow', 'equity_parent')
+          AND std_item IN {fin_items}
         QUALIFY row_number() OVER (PARTITION BY security_id, report_date, std_item
             ORDER BY available_at, source) = 1''',
         [_parquets('financials', end - pd.DateOffset(years=3), end),
          end - pd.DateOffset(years=3), end, cutoff]).df()
     wide = rows.pivot(index=['security_id', 'report_date'], columns='std_item', values='val')
-    wide = wide.reindex(columns=['net_income_parent', 'operating_cash_flow', 'equity_parent'])
+    wide = wide.reindex(columns=list(fin_items))
     last = wide.groupby(level=0).tail(1).copy()
     security = last.index.get_level_values(0)
     report = last.index.get_level_values(1)
     prior = pd.MultiIndex.from_arrays([security, report - pd.DateOffset(years=1)])
     annual = pd.MultiIndex.from_arrays([security, pd.to_datetime((report.year - 1).astype(str) + '-12-31')])
-    flows = ['net_income_parent', 'operating_cash_flow']
+    flows = ['net_income_parent', 'operating_cash_flow', 'revenue', 'cost_of_goods_sold', 'capital_expenditure']
     ttm = last[flows].to_numpy() + wide[flows].reindex(annual).to_numpy() - wide[flows].reindex(prior).to_numpy()
     last[flows] = np.where((np.asarray(report.month) == 12)[:, None], last[flows].to_numpy(), ttm)
     income = last.net_income_parent
-    return pd.DataFrame({'ocf_ni': last.operating_cash_flow.div(income.where(income.gt(0))).to_numpy(),
-                         'roe': income.div(last.equity_parent.where(last.equity_parent.gt(0))).to_numpy()}, index=security)
+    ta = last.total_assets
+    eq = last.equity_parent
+    ocf = last.operating_cash_flow
+    capex = last.capital_expenditure.fillna(0.0).abs()
+    fcf = ocf - capex
+    ta_prev = wide['total_assets'].reindex(prior).to_numpy()
+    # 上年同期 ROE
+    p_ni = wide['net_income_parent'].reindex(prior)
+    p_eq = wide['equity_parent'].reindex(prior)
+    roe_now = income.div(eq.where(eq.gt(0))).to_numpy()
+    roe_prev = (p_ni / p_eq.where(p_eq.gt(0))).to_numpy()
+    return pd.DataFrame({
+        'ocf_ni': ocf.div(income.where(income.gt(0))).to_numpy(),
+        'roe': roe_now,
+        'roa': income.div(ta.where(ta.gt(0))).to_numpy(),
+        'gpa': (last.revenue - last.cost_of_goods_sold).div(ta.where(ta.gt(0))).to_numpy(),
+        'accruals': (income - ocf).div(ta.where(ta.gt(0))).to_numpy(),
+        'fcf_a': fcf.div(ta.where(ta.gt(0))).to_numpy(),
+        'leverage': last.total_liabilities.div(ta.where(ta.gt(0))).to_numpy(),
+        'asset_growth': np.where(ta_prev > 0, ta.to_numpy() / ta_prev - 1.0, np.nan),
+        'delta_roe': roe_now - roe_prev,
+        'ni_ttm': income.to_numpy(),
+        'eq_parent': eq.to_numpy(),
+        'fcf_ttm': fcf.to_numpy(),
+        'shares': last.share_capital_amount.to_numpy(),
+    }, index=security)
 
 
 def _dividends(actions, end, ids, close):
@@ -264,7 +306,13 @@ def _features(day):
             ignite=volume[-1] / np.mean(volume[-21:-1], axis=0),
             adjusted_close=adjusted[-1], ret1=returns.iloc[-1].to_numpy(),
             at_limit=raw[-1] >= np.floor(limit_ref * np.where(meta.board.eq('MAIN'), 1.1, 1.2) * 100 + .500001) / 100 - .00003,
-            ocf_ni=financial.ocf_ni, roe=financial.roe))
+            ocf_ni=financial.ocf_ni, roe=financial.roe, roa=financial.roa, gpa=financial.gpa,
+            accruals=financial.accruals, fcf_a=financial.fcf_a, leverage=financial.leverage,
+            asset_growth=financial.asset_growth, delta_roe=financial.delta_roe,
+            ep=np.where(raw[-1] * financial.shares > 0, financial.ni_ttm / (raw[-1] * financial.shares), np.nan),
+            bp=np.where(raw[-1] * financial.shares > 0, financial.eq_parent / (raw[-1] * financial.shares), np.nan),
+            fcf_yield=np.where(raw[-1] * financial.shares > 0, financial.fcf_ttm / (raw[-1] * financial.shares), np.nan),
+            turn20=np.where(financial.shares > 0, np.nanmean(volume[-20:], axis=0) / financial.shares, np.nan)))
     industries = cached('alpha-industry', 3600, lambda: pd.read_csv(INDUSTRY, dtype=str).set_index('证券代码').industry)
     data['industry'] = data.code.map(industries).fillna('未知')
     return dict(day=end.date().isoformat(), data=data, b20=float(b20[-1]), b60=float(b60[-1]),
@@ -334,6 +382,19 @@ def _select(rule_id, panel, p):
         factors = dict(vol60=-2., amp20=-1., pos60=1., abs_gap20=-1.)
         order = _rank(values.dropna(subset=list(factors)), factors, 'pv')
         w = p['floor'] + (1 - p['floor']) * np.clip(.5 + (panel['b20_ma5'] - p['breadth_center']) / p['breadth_span'], 0, 1)
+    elif key == 'lowturn_fcf_dividend':
+        factors = dict(yield_blend=.25, fcf_yield=.20, turn20=-.20, vol60=-.25, roe=.10)
+        values = values[values.yield12.ge(p['yield_floor']) & values.dividend_years.ge(p['streak'])
+                        & values.ocf_ni.gt(.75) & values.ep.gt(.04)].dropna(subset=list(factors))
+        order = _rank(values, factors, 'pv')
+    elif key == 'gross_quality_accrual':
+        factors = dict(gpa=.30, accruals=-.25, fcf_a=.25, vol60=-.20)
+        values = values[values.roe.gt(.08) & values.ocf_ni.gt(.60) & values.leverage.lt(.75)].dropna(subset=list(factors))
+        order = _rank(values, factors, 'pv')
+    elif key == 'fscore_deep_value':
+        factors = dict(ep=.20, bp=.15, fcf_yield=.15, delta_roe=.15, asset_growth=-.15, vol60=-.20)
+        values = values[values.roa.gt(.02) & values.ocf_ni.gt(.80) & values.ep.gt(.04) & values.bp.gt(.40)].dropna(subset=list(factors))
+        order = _rank(values, factors, 'pv')
     else:
         if panel['b20'] < p['breadth_center']:
             w, message = 0., 'MA20 广度低于门槛，今日空仓。'

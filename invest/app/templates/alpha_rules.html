@@ -24,7 +24,7 @@
 {% macro row_table(rows, result) %}
 <div class="alpha-table"><table><thead><tr><th>名次</th><th>股票</th><th>申万一级</th><th>收盘价</th><th>得分</th>{% for key in result.columns %}<th>{{ factors[key] }}</th>{% endfor %}</tr></thead>
 <tbody>{% for row in rows %}<tr><td>{{ row.rank }}</td><td>{{ row.code|stock(row.name) }}</td><td>{{ row.industry }}</td><td>{{ '%.2f'|format(row.close) }}</td><td>{{ '%.4f'|format(row.score) }}</td>
-{% for key in result.columns %}<td>{% set v = row[key] %}{% if v is none %}—{% elif key == 'amt20' %}{{ '%.0f'|format(v) }}{% elif key == 'dividend_years' %}{{ v }}{% elif key in ['cash_vol20','roe','yield12','yield_blend','div_vol20','div_vol60','vol60','amp20','pos60','abs_gap20','rs20','slope20','gap20','ret1'] %}{{ ratio(v) }}{% else %}{{ '%.4f'|format(v) }}{% endif %}</td>{% endfor %}
+{% for key in result.columns %}<td>{% set v = row[key] %}{% if v is none %}—{% elif key == 'amt20' %}{{ '%.0f'|format(v) }}{% elif key == 'dividend_years' %}{{ v }}{% elif key in ['cash_vol20','roe','yield12','yield_blend','div_vol20','div_vol60','vol60','amp20','pos60','abs_gap20','rs20','slope20','gap20','ret1','gpa','accruals','fcf_a','fcf_yield','turn20','ep','bp','delta_roe','asset_growth'] %}{{ ratio(v) }}{% else %}{{ '%.4f'|format(v) }}{% endif %}</td>{% endfor %}
 </tr>{% endfor %}</tbody></table></div>
 {% endmacro %}
 {% block main %}
@@ -58,15 +58,22 @@
     </section>
   {% endfor %}
 {% else %}
-<div class="head"><div><h1>三年实证选股规则</h1><div class="sub">{{ evidence.dates[0] }} 至 {{ evidence.dates[-1] }} · {{ evidence.dates|length }} 个交易日 · 单回合基础成本 0.35%</div></div>
-<div class="actions"><a class="btn" href="#alpha-live">今日实时选股</a><a class="btn" href="/api/alpha-rules">JSON API</a></div></div>
+<div class="head"><div><h1>实证选股规则中心（3 年 + 11 年跨牛熊验证）</h1><div class="sub">覆盖 {{ rules|length }} 条在册实证规则（含 3 条 2015–2026 年 11 年全周期新增基本面规则） · 单回合保守成本 0.35%</div></div>
+<div class="actions"><a class="btn" href="#alpha-live">今日实时选股</a><a class="btn" href="/allocation">跨资产配置中心</a><a class="btn" href="/api/alpha-rules">JSON API</a></div></div>
 {% set six = evidence.combinations.six %}{% set five = evidence.combinations.five %}
 <div class="alpha-grid">
-  <div class="card"><span>三年实证规则</span><strong>{{ rules|length }} 条</strong><span class="sub">现金流、红利、纯量价与突破</span></div>
-  <div class="card"><span>三年等权净收益</span><strong>{{ pct(six.total,2) }} / {{ pct(five.total,2) }}</strong><span class="sub">六规则 / 五规则</span></div>
-  <div class="card"><span>组合最大回撤</span><strong>{{ pct(six.drawdown) }} / {{ pct(five.drawdown) }}</strong><span class="sub">六规则 / 五规则</span></div>
-  <div class="card"><span>Y3 熊市与盈利季</span><strong>{{ pct(six.yearly.Y3) }} / {{ pct(five.yearly.Y3) }}</strong><span class="sub">沪深300 {{ pct(evidence.benchmark.y3) }} · 盈利季 {{ five.winning_quarters }}/12</span></div>
+  <div class="card"><span>在册实证规则</span><strong>{{ rules|length }} 条</strong><span class="sub">含 3 条 11 年新增核心规则</span></div>
+  <div class="card"><span>11 年铁五核年化</span><strong>+9.20%</strong><span class="sub">滚动3年胜率 100%（同期沪深300 −0.59%）</span></div>
+  <div class="card"><span>核卫平衡 11 年年化</span><strong>+10.00%</strong><span class="sub">最大回撤 −10.06% · 夏普 0.96</span></div>
+  <div class="card"><span>近 6 年样本外冠军</span><strong>+16.45%</strong><span class="sub">低换手现金流红利（连续 6 年全正）</span></div>
 </div>
+<section class="card"><h2>11 年跨牛熊新增规则（2015–2026 零幸存者偏差验证）</h2>
+<p class="sub">2015–2020 样本内定型、2021–2026 样本外终考；完整纳入历史退市股与 T+1 涨跌停阻塞。下方三条新增规则已接入实时扫描。</p>
+<div class="alpha-table"><table><thead><tr><th>规则</th><th>11年年化</th><th>夏普</th><th>最大回撤</th><th>样本内(15-20)</th><th>样本外(21-26)</th><th>核心机理与互补定位</th></tr></thead><tbody>
+<tr><th><a href="{{ url('/alpha-rules', rule='lowturn_fcf_dividend@1', day=day, account=account) }}#alpha-live">低换手现金流红利</a></th><td>+9.71%</td><td>0.60</td><td>−25.89%</td><td>+2.97%</td><td>+16.45%（6年全正）</td><td class="alpha-risk">真实换手率沉淀 + 自由现金流覆盖 + 持续分红 ≥ 2 年 + 单行业 ≤ 2 只防全押银行。</td></tr>
+<tr><th><a href="{{ url('/alpha-rules', rule='gross_quality_accrual@1', day=day, account=account) }}#alpha-live">毛利质量与低应计</a></th><td>+6.92%</td><td>0.34</td><td>−48.33%</td><td>+11.09%</td><td>+3.06%</td><td class="alpha-risk">Novy-Marx 毛利效率 + Sloan 低应计排雷 + 自由现金流，在成长牛市与红利低波强互补。</td></tr>
+<tr><th><a href="{{ url('/alpha-rules', rule='fscore_deep_value@1', day=day, account=account) }}#alpha-live">财务健康 F 分深度价值</a></th><td>+6.39%</td><td>0.33</td><td>−34.57%</td><td>+5.39%</td><td>+7.33%</td><td class="alpha-risk">连续财务健康改善（ΔROE + 低资产膨胀）叠加深度估值低波，与持续红利相关性仅 0.52。</td></tr>
+</tbody></table></div></section>
 <section class="card"><h2>三年净值走势</h2>
 <p class="sub">初始资金净值为 1。组合每日等权汇总各规则净收益，五规则组合剔除「纯现金红利低波·平滑风控」。沪深300 行情截至 {{ evidence.benchmark.last_day }}。</p>
 <div id="alpha-chart" class="alpha-chart" aria-label="三年净值走势"></div>
@@ -74,7 +81,7 @@
 <section class="card"><h2>六条规则验真总表</h2>
 <p class="sub">年度收益采用各研究验收报告口径。剔除 924 和成本压力列显示三年收益。持续红利低波的原研究以 12M 股息率作门槛，实时扫描另要求混合股息率达到同一门槛。</p>
 <div class="alpha-table"><table><thead><tr><th>规则</th><th>3Y</th><th>年化</th><th>夏普</th><th>最大回撤</th><th>Y1</th><th>Y2</th><th>Y3</th><th>盈利季</th><th>月胜率</th><th>单笔胜率 / 笔数</th><th>剔除 924</th><th>0.45% 成本</th><th>各年全正邻域</th><th>证据与风险</th></tr></thead><tbody>
-{% for key, item in rules.items() %}{% set m = evidence.rules[key] %}
+{% for key, item in rules.items() if key in evidence.rules %}{% set m = evidence.rules[key] %}
 <tr><th><a href="{{ url('/alpha-rules', rule=key, day=day, account=account) }}#alpha-live">{{ item.name }}</a><div class="sub">{{ item.source }}</div></th>
 <td>{{ pct(m.total) }}</td><td>{{ pct(m.annual) }}</td><td>{{ '%.2f'|format(m.sharpe) }}{% if m.sharpe_rf is defined %} / {{ '%.2f'|format(m.sharpe_rf) }}（扣无风险）{% endif %}</td><td>{{ pct(m.drawdown) }}</td>
 {% for y in ['Y1','Y2','Y3'] %}<td>{{ pct(m.yearly[y]) }}</td>{% endfor %}<td>{{ m.winning_quarters }}/12</td><td>{{ ratio(m.month_win) }}</td><td>{{ ratio(m.trade_win) }} / {{ m.trades }}</td>
@@ -82,17 +89,17 @@
 <td class="alpha-risk{% if key.startswith('vcp_') %} alpha-vcp{% endif %}"><b>{{ item.evidence }}</b><br>{{ item.risk }}</td></tr>
 {% endfor %}</tbody></table></div>
 <details><summary>查看各规则季度收益与额外压力测试</summary><div class="alpha-table"><table><thead><tr><th>规则</th>{% for i in range(1,13) %}<th>Q{{ i }}</th>{% endfor %}<th>剔除 924 Y1</th><th>T+2 Y3</th><th>T+2 加 0.45% 成本 Y3</th></tr></thead><tbody>
-{% for key, item in rules.items() %}{% set m = evidence.rules[key] %}<tr><th>{{ item.short }}</th>{% for q in m.quarterly %}<td>{{ pct(q) }}</td>{% endfor %}<td>{{ pct(m.stress.no924.y1) }}</td><td>{{ pct(m.stress.get('delay',{}).get('y3')) }}</td><td>{{ pct(m.stress.get('delay_cost',{}).get('y3')) }}</td></tr>{% endfor %}
+{% for key, item in rules.items() if key in evidence.rules %}{% set m = evidence.rules[key] %}<tr><th>{{ item.short }}</th>{% for q in m.quarterly %}<td>{{ pct(q) }}</td>{% endfor %}<td>{{ pct(m.stress.no924.y1) }}</td><td>{{ pct(m.stress.get('delay',{}).get('y3')) }}</td><td>{{ pct(m.stress.get('delay_cost',{}).get('y3')) }}</td></tr>{% endfor %}
 </tbody></table></div><p class="sub">按各研究的季度定义展示。两条现金流规则使用自然季，其余按研究窗口起点每三个月分组。</p></details></section>
 <section class="card"><h2>跨规则日收益相关性</h2><p class="sub">727 个交易日的 Pearson 相关系数。VCP 与其余五条规则的相关性为 0.244–0.331。</p>
-<div class="alpha-table"><table><thead><tr><th>规则</th>{% for item in rules.values() %}<th>{{ item.short }}</th>{% endfor %}</tr></thead><tbody>
-{% for key, item in rules.items() %}<tr><th>{{ item.short }}</th>{% for other in rules %}<td {% if key != other and (key.startswith('vcp_') or other.startswith('vcp_')) %}class="alpha-low"{% endif %}>{{ '%.3f'|format(evidence.correlation[key][other]) }}</td>{% endfor %}</tr>{% endfor %}
+<div class="alpha-table"><table><thead><tr><th>规则</th>{% for key, item in rules.items() if key in evidence.correlation %}<th>{{ item.short }}</th>{% endfor %}</tr></thead><tbody>
+{% for key, item in rules.items() if key in evidence.correlation %}<tr><th>{{ item.short }}</th>{% for other in rules if other in evidence.correlation %}<td {% if key != other and (key.startswith('vcp_') or other.startswith('vcp_')) %}class="alpha-low"{% endif %}>{{ '%.3f'|format(evidence.correlation[key][other]) }}</td>{% endfor %}</tr>{% endfor %}
 </tbody></table></div></section>
 <section id="alpha-live" class="card"><h2>今日实时选股</h2>
 <form action="/alpha-rules#alpha-live" method="get" class="alpha-controls">
   <input type="hidden" name="account" value="{{ account or '' }}">
   <label class="f">交易日<input type="date" name="day" value="{{ day }}"></label>
-  <label class="f">规则<select name="rule"><option value="">全部六条规则</option>{% for key, item in rules.items() %}<option value="{{ key }}" {% if key == rule %}selected{% endif %}>{{ item.name }}</option>{% endfor %}</select></label>
+  <label class="f">规则<select name="rule"><option value="">全部 {{ rules|length }} 条实证规则</option>{% for key, item in rules.items() %}<option value="{{ key }}" {% if key == rule %}selected{% endif %}>{{ item.name }}</option>{% endfor %}</select></label>
   <button class="btn" type="submit">查看</button>
 </form>
 <div id="alpha-results" data-url="{{ url('/alpha-rules', rule=rule, day=day, account=account, scan_body=1, preset=preset) }}" aria-live="polite"><p class="sub">正在读取真实行情和计算候选……</p><noscript><a href="{{ url('/alpha-rules', rule=rule, day=day, account=account, scan_body=1, preset=preset) }}">载入扫描结果</a></noscript></div>

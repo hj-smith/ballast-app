@@ -1,0 +1,101 @@
+{% extends "base.html" %}
+{% block title %}跨资产配置中心 · 投资工作台{% endblock %}
+{% block main %}
+<h1>跨资产与核卫配置中心</h1>
+<p class="sub">基于 2015–2026 年（11 年完整两轮牛熊、零幸存者偏差）全市场实证验证。数据截至 {{ data.as_of }}（已覆盖 {{ data.etf_count }} 只场内跨资产 ETF）。</p>
+
+<div class="card">
+  <form method="get" action="/allocation" style="display:flex;flex-wrap:wrap;gap:12px;align-items:end;">
+    <label>选择配置方案
+      <select name="scheme">
+        {% for sid, s in schemes.items() %}
+        <option value="{{ sid }}" {% if sid == data.scheme_id %}selected{% endif %}>{{ s.short }}（{{ s.style }}）</option>
+        {% endfor %}
+      </select>
+    </label>
+    <label>测算总资金（元）
+      <input type="number" name="capital" step="10000" min="10000" value="{{ data.capital|int }}">
+    </label>
+    <input type="hidden" name="account" value="{{ account or '' }}">
+    <button type="submit">刷新今日配置清单</button>
+  </form>
+</div>
+
+<div class="card">
+  <h2>{{ data.scheme.name }}</h2>
+  <p>{{ data.scheme.desc }}</p>
+  {% set m = data.scheme.metrics_11y %}
+  <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:10px;margin:12px 0;">
+    <div class="kpi"><div class="k">11 年年化收益</div><div class="v">{{ (m.cagr * 100)|round(2) }}%</div></div>
+    <div class="kpi"><div class="k">11 年夏普比率</div><div class="v">{{ "%.2f"|format(m.sharpe) }}</div></div>
+    <div class="kpi"><div class="k">11 年最大回撤</div><div class="v">{{ (m.max_dd * 100)|round(2) }}%</div></div>
+    <div class="kpi"><div class="k">年度正收益</div><div class="v">{{ m.win_years }} 年</div></div>
+    <div class="kpi"><div class="k">滚动 3 年胜率</div><div class="v">{{ (m.roll_3y * 100)|round(1) }}%</div></div>
+    <div class="kpi"><div class="k">近 6 年样本外年化</div><div class="v">{{ (m.oos_cagr * 100)|round(2) }}%</div></div>
+  </div>
+  <p class="sub">对照基准：同期沪深 300 指数 11 年年化 −0.59%，最大回撤 −45.60%，仅 5/12 年正收益，滚动 3 年胜率 63.8%。</p>
+</div>
+
+<div class="card">
+  <h2>今日目标配置清单（总资金 {{ "{:,.0f}".format(data.capital) }} 元）</h2>
+  <div style="overflow:auto;">
+    <table>
+      <thead>
+        <tr>
+          <th>代码 / 模块</th><th>资产名称</th><th>角色</th><th>目标权重</th>
+          <th>配置金额（元）</th><th>最新价</th><th>参考股/份数（整手）</th>
+          <th>60日年化波动</th><th>60日涨跌</th><th>120日趋势</th><th>说明</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for r in data.rows %}
+        <tr>
+          <td>{% if r.is_stock_sleeve %}<a href="/alpha-rules"><strong>{{ r.code }}</strong></a>{% else %}{{ r.code|stock(r.name) }}{% endif %}</td>
+          <td>{{ r.name }}</td>
+          <td>{{ r.role }}</td>
+          <td><strong>{{ "%.1f%%"|format(r.weight * 100) }}</strong></td>
+          <td>{{ "{:,.0f}".format(r.amount) }}</td>
+          <td>{% if r.close is not none %}{{ "%.3f"|format(r.close) }}{% else %}—{% endif %}</td>
+          <td>{% if r.shares is not none %}{{ "{:,}".format(r.shares) }}{% else %}<a href="/alpha-rules">去选股页查看</a>{% endif %}</td>
+          <td>{% if r.ann_vol is not none %}{{ "%.1f%%"|format(r.ann_vol * 100) }}{% else %}—{% endif %}</td>
+          <td>{% if r.ret60 is not none %}{{ "%+.1f%%"|format(r.ret60 * 100) }}{% else %}—{% endif %}</td>
+          <td>{{ r.trend }}</td>
+          <td class="sub">{{ r.note }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
+
+<div class="card">
+  <h2>五大跨资产配置方案 11 年实证横向对照（2015-07 至 2026-11）</h2>
+  <div style="overflow:auto;">
+    <table>
+      <thead>
+        <tr>
+          <th>方案名称</th><th>定位</th><th>11年年化</th><th>夏普</th><th>卡玛</th><th>最大回撤</th>
+          <th>样本内(15-20)</th><th>样本外(21-26)</th><th>样本外回撤</th><th>盈利年份</th><th>操作</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for sid, s in schemes.items() %}{% set mm = s.metrics_11y %}
+        <tr>
+          <td><strong>{{ s.short }}</strong></td>
+          <td>{{ s.style }}</td>
+          <td>{{ "%+.2f%%"|format(mm.cagr * 100) }}</td>
+          <td>{{ "%.2f"|format(mm.sharpe) }}</td>
+          <td>{{ "%.2f"|format(mm.calmar) }}</td>
+          <td>{{ "%.2f%%"|format(mm.max_dd * 100) }}</td>
+          <td>{{ "%+.2f%%"|format(mm.is_cagr * 100) }}</td>
+          <td>{{ "%+.2f%%"|format(mm.oos_cagr * 100) }}</td>
+          <td>{{ "%.1f%%"|format(mm.oos_dd * 100) }}</td>
+          <td>{{ mm.win_years }}</td>
+          <td><a href="/allocation?scheme={{ sid }}&capital={{ data.capital|int }}">切换查看</a></td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</div>
+{% endblock %}
