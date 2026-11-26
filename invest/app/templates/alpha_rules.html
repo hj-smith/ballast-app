@@ -1,4 +1,4 @@
-{% if not partial %}{% extends "base.html" %}{% endif %}
+{% if not partial %}{% extends "base.html" %}
 {% block title %}实证选股规则 · 投资工作台{% endblock %}
 {% block headextra %}
 <script src="/static/vendor/echarts.min.js" defer></script>
@@ -38,7 +38,7 @@
 .subtab {border:1px solid var(--line);background:var(--paper);color:var(--ink-2);padding:5px 12px;border-radius:6px;font-size:13px;cursor:pointer}
 .subtab.on {border-color:var(--clay);background:var(--clay-soft);color:var(--clay-deep);font-weight:600}
 </style>
-{% endblock %}
+{% endblock %}{% endif %}
 {% macro pct(value, decimals=1) -%}
   {{ ('%+.*f%%'|format(decimals,value*100)) if value is not none else '—' }}
 {%- endmacro %}
@@ -46,7 +46,7 @@
 {% macro row_table(rows, result) %}
 <div class="alpha-table"><table><thead><tr><th>名次</th><th class="l">股票</th><th class="l">申万一级</th><th>收盘价</th><th>得分</th>{% for key in result.columns %}<th>{{ factors[key] }}</th>{% endfor %}</tr></thead>
 <tbody>{% for row in rows %}<tr><td class="num">{{ row.rank }}</td><td class="l">{{ row.code|stock(row.name) }}</td><td class="l">{{ row.industry }}</td><td class="num">{{ '%.2f'|format(row.close) }}</td><td class="num">{{ '%.4f'|format(row.score) }}</td>
-{% for key in result.columns %}<td class="num">{% set v = row[key] %}{% if v is none %}—{% elif key == 'amt20' %}{{ '%.0f'|format(v) }}{% elif key == 'dividend_years' %}{{ v }}{% elif key in ['cash_vol20','roe','yield12','yield_blend','div_vol20','div_vol60','vol60','amp20','pos60','abs_gap20','rs20','slope20','gap20','ret1','gpa','accruals','fcf_a','fcf_yield','turn20','ep','bp','delta_roe','asset_growth'] %}{{ ratio(v) }}{% else %}{{ '%.4f'|format(v) }}{% endif %}</td>{% endfor %}
+{% for key in result.columns %}<td class="num">{% set v = row[key] %}{% if v is none %}—{% elif key == 'amt20' %}{{ '%.2f 亿'|format(v / 100000000) if v >= 100000000 else '%.0f 万'|format(v / 10000) }}{% elif key == 'dividend_years' %}{{ v }}{% elif key in ['cash_vol20','roe','yield12','yield_blend','div_vol20','div_vol60','vol60','amp20','pos60','abs_gap20','rs20','slope20','gap20','ret1','gpa','accruals','fcf_a','fcf_yield','turn20','ep','bp','delta_roe','asset_growth'] %}{{ ratio(v) }}{% else %}{{ '%.4f'|format(v) }}{% endif %}</td>{% endfor %}
 </tr>{% endfor %}</tbody></table></div>
 {% endmacro %}
 {% macro picks_table(rows) %}

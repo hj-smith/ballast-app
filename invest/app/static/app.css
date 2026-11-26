@@ -111,8 +111,9 @@ label.f { display: flex; flex-direction: column; gap: 3px; font-size: 12.5px; co
 .kpi .n { font-size: 12px; color: var(--ink-2); line-height: 1.5; }
 a.kpi.pick { display: block; color: inherit; text-decoration: none; cursor: pointer; }
 a.kpi.pick:hover { border-color: var(--clay); }
-.kpi.lead { background: var(--rail); border-color: var(--rail); color: #f4f0e8; }
-.kpi.lead .k, .kpi.lead .n { color: var(--rail-muted); }
+.kpi.lead, a.kpi.pick.lead { background: var(--rail); border-color: var(--rail); color: #f4f0e8; }
+.kpi.lead .v, a.kpi.pick.lead .v { color: #ffffff; }
+.kpi.lead .k, .kpi.lead .n, a.kpi.pick.lead .k, a.kpi.pick.lead .n { color: #c7c2b8; }
 .up { color: var(--up); } .down { color: var(--down); }
 .kpi.lead .up { color: #f08a6e; } .kpi.lead .down { color: #7cc59b; }
 .panel { background: var(--paper); border: 1px solid var(--line); border-radius: 8px; padding: 16px 18px; }
