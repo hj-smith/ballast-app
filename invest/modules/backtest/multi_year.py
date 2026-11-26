@@ -819,18 +819,6 @@ def _build_clean_financial_panels(
             ca_rep = 1.0
             ca_avail = 1.0
 
-        # 通用识别“报告日后、公告日前送转已被当期财报股本提前吸收”（如 688110 末期、600681 2019Q1）
-        prev_valid_sc = np.nan
-        for pos_i in idxs:
-            sc_i = float(share_cap[pos_i])
-            if not (np.isfinite(sc_i) and sc_i > 0):
-                continue
-            sp_gap = avail_split_arr[pos_i] / max(rep_split_base_arr[pos_i], 1e-12)
-            if (avail_ext_pos_all[pos_i] > rep_ext_pos_all[pos_i]) and (sp_gap > 1.02):
-                if np.isfinite(prev_valid_sc) and (sc_i / prev_valid_sc) >= 1.0 + (sp_gap - 1.0) * 0.80:
-                    rep_split_base_arr[pos_i] = avail_split_arr[pos_i]
-            prev_valid_sc = sc_i
-
         use_avail_base = False
         if tq_val and sc_last > 0:
             err_rep = abs(tq_val / (sc_last * ca_rep) - 1.0)
@@ -839,6 +827,43 @@ def _build_clean_financial_panels(
                 use_avail_base = True
         ca_last = ca_avail if use_avail_base else ca_rep
 
+        rat = float(tq_val / (sc_last * max(ca_last, 1e-12))) if (tq_val and sc_last > 0) else 1.0
+        is_par = bool(tq_val and sc_last > 0) and (
+            rat > 100.0
+            or rat < 0.25
+            or (abs(rat - round(rat)) / max(rat, 1e-9) < 0.005 and round(rat) in (4, 5, 10))
+        )
+        in_strong_band = (rat > 1.30 or rat < 0.70)
+        in_mid_band = (0.70 <= rat < 0.80) or (1.25 < rat <= 1.30)
+        h_med_matches_dir = np.isfinite(h_med) and ((rat < 0.80 and h_med < 0.83) or (rat > 1.25 and h_med > 1.20))
+        is_rev_merger = bool(tq_val and sc_last > 0) and (not is_par) and (in_strong_band or (in_mid_band and h_med_matches_dir))
+
+        # 纯 PIT 识别“报告日后、公告日前送转已被当期财报股本吸收”（普通股要求跳变幅度紧贴 sp_gap，防止 300317/300778 等增发/转债误判）
+        prev_valid_sc = np.nan
+        for pos_i in idxs:
+            sc_i = float(share_cap[pos_i])
+            if not (np.isfinite(sc_i) and sc_i > 0):
+                continue
+            sp_gap = avail_split_arr[pos_i] / max(rep_split_base_arr[pos_i], 1e-12)
+            if (avail_ext_pos_all[pos_i] > rep_ext_pos_all[pos_i]) and (sp_gap > 1.02) and np.isfinite(prev_valid_sc):
+                sc_rat_i = sc_i / prev_valid_sc
+                if is_rev_merger:
+                    absorbed = sc_rat_i >= 1.0 + (sp_gap - 1.0) * 0.80
+                elif sp_gap >= 1.20:
+                    absorbed = abs(sc_rat_i / sp_gap - 1.0) <= 0.06
+                else:
+                    imp_i = float(imp_shares_all[pos_i])
+                    exact_split = abs(sc_rat_i / sp_gap - 1.0) <= 0.005
+                    imp_ok = (
+                        np.isfinite(imp_i)
+                        and abs(imp_i / sc_i - 1.0) <= 0.05
+                        and (imp_i / prev_valid_sc) >= sp_gap * 0.95
+                    )
+                    absorbed = (sc_rat_i >= 1.0 + (sp_gap - 1.0) * 0.80) and (exact_split or imp_ok)
+                if absorbed:
+                    rep_split_base_arr[pos_i] = avail_split_arr[pos_i]
+            prev_valid_sc = sc_i
+
         if use_avail_base:
             post_mask = (avail_ext_pos_all[idxs] > rep_ext_pos_all[idxs]) & (
                 avail_split_arr[idxs] > rep_split_base_arr[idxs] * 1.02
@@ -846,16 +871,6 @@ def _build_clean_financial_panels(
             rep_split_base_arr[idxs[post_mask]] = avail_split_arr[idxs[post_mask]]
 
         if tq_val and sc_last > 0:
-            rat = float(tq_val / (sc_last * max(ca_last, 1e-12)))
-            is_par = (
-                rat > 100.0
-                or rat < 0.25
-                or (abs(rat - round(rat)) / max(rat, 1e-9) < 0.005 and round(rat) in (4, 5, 10))
-            )
-            in_strong_band = (rat > 1.30 or rat < 0.70)
-            in_mid_band = (0.70 <= rat < 0.80) or (1.25 < rat <= 1.30)
-            h_med_matches_dir = np.isfinite(h_med) and ((rat < 0.80 and h_med < 0.83) or (rat > 1.25 and h_med > 1.20))
-            is_rev_merger = (not is_par) and (in_strong_band or (in_mid_band and h_med_matches_dir))
             if is_par:
                 shares_rep_calibrated[idxs] = sc_sub * rat
             elif is_rev_merger:
@@ -906,6 +921,24 @@ def _build_clean_financial_panels(
                         else:
                             sh_u[k - 1] = max(sh_u[k] / max(sp_k, 1e-12), floor_k)
                     shares_rep_calibrated[idxs] = sh_u[uniq_inv]
+            else:
+                # 末期送转已完成但最新几期财报股本仍停留在工商变更前原值（如 603709 2026-07-23 10转3 后三季报仍报 1.26 亿），仅补齐送转后未放大行
+                if len(ext_days) > 0 and not share_actions.empty:
+                    sa_sec = share_actions[(share_actions["security_id"] == sid) & (share_actions["shares"] > 0.05)]
+                    if not sa_sec.empty:
+                        ex_last_row = sa_sec.sort_values("ex_date").iloc[-1]
+                        ex_last_ts = pd.Timestamp(ex_last_row["ex_date"])
+                        sp_last = 1.0 + float(ex_last_row["shares"])
+                        rep_dates_s = pd.to_datetime(piv_df.loc[idxs, "report_date"])
+                        rep_last_ts = pd.Timestamp(piv_df.loc[last_pos, "report_date"])
+                        pre_mask = (rep_dates_s < ex_last_ts).to_numpy() & valid_sc
+                        if rep_last_ts >= ex_last_ts and np.any(pre_mask) and abs(rat / sp_last - 1.0) < 0.05:
+                            sc_pre = float(share_cap[idxs[pre_mask][-1]])
+                            if sc_pre > 0 and (sc_last / sc_pre) < 1.0 + (sp_last - 1.0) * 0.50:
+                                unscaled_after = (rep_dates_s >= ex_last_ts).to_numpy() & valid_sc & (
+                                    (sc_sub / sc_pre) < 1.0 + (sp_last - 1.0) * 0.50
+                                )
+                                shares_rep_calibrated[idxs[unscaled_after]] = sc_sub[unscaled_after] * rat
         elif np.isfinite(h_med) and (h_med > 1.25 or h_med < 0.80):
             shares_rep_calibrated[idxs] = sc_sub * h_med
 
