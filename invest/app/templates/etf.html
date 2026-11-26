@@ -303,9 +303,11 @@
       <td class="num">{{ '%.4f'|format(row.nav) if row.nav is not none else '缺口' }}</td>
       <td class="num">{{ '%.4f'|format(row.iopv) if row.iopv is not none else '—' }}</td>
       <td class="l">{{ row.nav_date }}</td>
-      <td class="num {{ 'up' if row.premium is not none and row.premium > 0 else 'down' if row.premium is not none and row.premium < 0 else '' }}">
-        {{ row.premium|pct if row.premium is not none else '—' }}</td>
-      <td class="num">{{ row.iopv_premium|pct if row.iopv_premium is not none else '—' }}</td>
+      {% set prem_val = 0.0 if (row.premium is not none and row.premium|abs < 0.00005) else row.premium %}
+      {% set iopv_prem_val = 0.0 if (row.iopv_premium is not none and row.iopv_premium|abs < 0.00005) else row.iopv_premium %}
+      <td class="num {{ 'up' if prem_val is not none and prem_val > 0 else 'down' if prem_val is not none and prem_val < 0 else '' }}">
+        {{ prem_val|pct if prem_val is not none else '—' }}</td>
+      <td class="num">{{ iopv_prem_val|pct if iopv_prem_val is not none else '—' }}</td>
       <td class="l">{% if row.warning %}<span class="warn">预警</span>{% endif %}
         {% if row.stale %}<span class="chip PENDING">净值过期（收盘 {{ row.close_date }}）</span>{% endif %}
         {% if not row.warning and not row.stale %}<span class="oknum">正常</span>{% endif %}</td>

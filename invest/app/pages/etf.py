@@ -43,6 +43,24 @@ def _codes(codes: list[str] | str | None) -> list[str]:
     return [item.strip() for item in codes if item.strip()]
 
 
+def _zero_pct(value: float | None) -> float | None:
+    if value is None:
+        return None
+    v = float(value)
+    return 0.0 if abs(v) < 0.00005 else v
+
+
+def _clean_rows_pct(rows: list[dict], keys: tuple[str, ...]) -> list[dict]:
+    out = []
+    for row in rows:
+        patched = dict(row)
+        for k in keys:
+            if k in patched and patched[k] is not None:
+                patched[k] = _zero_pct(patched[k])
+        out.append(patched)
+    return out
+
+
 def _json(value) -> str:
     """图表数据内联：日期转字符串、NaN 转 null。"""
     def clean(item):
@@ -121,6 +139,9 @@ def etf_page(
         etf.valuation_temperature, etf.tracking_error, etf.premium_monitor,
         etf.activity_ranking, etf.share_flow_view, lambda: etf.cb_view(limit),
         lambda: etf.holdings_overlap(selected))
+    premium = {**premium, "rows": _clean_rows_pct(premium["rows"], ("premium", "iopv_premium"))}
+    activity = {**activity, "rows": _clean_rows_pct(activity["rows"], ("chg",))}
+    tracking = {**tracking, "rows": _clean_rows_pct(tracking["rows"], ("tracking_diff", "cum_deviation", "cum_etf", "cum_idx"))}
     tracking_chart = next((row["series"] for row in tracking["rows"] if row.get("series")), [])
     universe = [{"code": code, "name": (kit.find_security(code) or {}).get("name", code)}
                 for code in etf.ETF_UNIVERSE]

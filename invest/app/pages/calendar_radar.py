@@ -151,7 +151,11 @@ def watch_pool(account: str = Form(...), pool: str = Form(...), op: str = Form(.
         return _back(account, done=f"已把导入池「{pool}」新增 {added} 只证券同步进关注池")
     scope = open_tools.GLOBAL_ACCOUNT if op.endswith("global") else account
     open_tools.link_pool(scope, pool, linked=op.startswith("link"))
-    label = "全局（所有账户）" if scope == open_tools.GLOBAL_ACCOUNT else f"账户 {account}"
+    if scope == open_tools.GLOBAL_ACCOUNT:
+        label = "全局（所有账户）"
+    else:
+        from invest.app.server import _account_label
+        label = f"账户 {_account_label(account)}"
     return _back(account, done=f"导入池「{pool}」" + ("已关联到" if op.startswith("link") else "已取消关联：") + label)
 
 

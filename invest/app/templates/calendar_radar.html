@@ -38,7 +38,7 @@ table form { margin: 0; display: inline; }
 <div class="head">
   <div>
     <h1>事件与风险雷达</h1>
-    <p class="sub">账户 {{ account or '（账本里没有账户）' }}{% if account and account.startswith('SIM:') %}（模拟）{% endif %}
+    <p class="sub">账户 {{ account|acct_name if account else '（账本里没有账户）' }}{% if account and account.startswith('SIM:') and '模拟' not in (account|acct_name) %}（模拟）{% endif %}
       · 事件窗口 {{ day }} 至 {{ window_end }} · 公告窗口最近 30 天 · 北京时间</p>
   </div>
   <div class="actions">
