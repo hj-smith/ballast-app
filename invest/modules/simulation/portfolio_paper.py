@@ -668,10 +668,11 @@ def _parse_day_str(val) -> str | None:
 
 
 def load_corporate_actions_for_day(codes: list[str] | set[str], day: date) -> dict[str, dict]:
-    """`day` 当天除权除息/ETF 拆分的证券：{code: {cash_per_share, share_ratio, pay_date}}。
+    """`day` 当天除权除息/ETF 拆分合份事件：{code: {cash_per_share, share_ratio, split_ratio, rounding_mode, pay_date}}。
 
-    - 股票/基金通用事件：取 `std/corporate_actions` 已实施现金红利、送股、转增（按 新浪 > 巨潮 > 东财 去重）；
-    - ETF 权威拆分与分红：取 `std/etf_actions/actions.parquet`（`split_ratio` 1→5 记 `share_ratio=4.0`，`cash_div` 记每股现金）；
+    - ETF 权威拆分/合份与分红优先读取 `std/etf_actions/actions.parquet`（支持 `split_ratio < 1` 缩股合份与 `floor`/`ceil` 取整）；
+    - 按 `(code, ex_date, event_kind)`（分红 `'cash'` vs 股本变动 `'split'`）与通用 `std/corporate_actions` 严格去重，
+      避免同一 ETF 分红在两张表被累加两次；
     - `pay_date` 缺省按交易所下一交易日记录，供 `receivable_cash` 到账日区分使用。
     """
     code_set = {str(c) for c in codes if c}
@@ -679,7 +680,42 @@ def load_corporate_actions_for_day(codes: list[str] | set[str], day: date) -> di
         return {}
     default_pay = next_trading_day("SSE", day).isoformat()
     out: dict[str, dict] = {}
+    etf_cash_codes: set[str] = set()
+    etf_split_codes: set[str] = set()
+    etf_pay_explicit: set[str] = set()
 
+    # 1) ETF 权威拆分/合份与分红事件表优先入账
+    etf_df = _load_etf_action_table()
+    if not etf_df.empty:
+        etf_df = etf_df.copy()
+        etf_df["code"] = etf_df["code"].astype(str)
+        etf_df["_ex"] = pd.to_datetime(etf_df["ex_date"]).dt.date
+        sub = etf_df[(etf_df["code"].isin(code_set)) & (etf_df["_ex"] == day)]
+        for row in sub.itertuples(index=False):
+            code = str(row.code)
+            entry = out.setdefault(code, {
+                "cash_per_share": 0.0, "share_ratio": 0.0, "split_ratio": 1.0,
+                "rounding_mode": "floor", "pay_date": default_pay,
+            })
+            split_ratio = getattr(row, "split_ratio", None)
+            if split_ratio is not None and pd.notna(split_ratio) and float(split_ratio) > 0 and abs(float(split_ratio) - 1.0) > 1e-9:
+                sr = float(split_ratio)
+                entry["split_ratio"] *= sr
+                entry["share_ratio"] = entry["split_ratio"] - 1.0
+                rmode = getattr(row, "rounding_mode", None)
+                if isinstance(rmode, str) and rmode.strip() in ("floor", "ceil"):
+                    entry["rounding_mode"] = rmode.strip()
+                etf_split_codes.add(code)
+            cash_div = getattr(row, "cash_div", None)
+            if cash_div is not None and pd.notna(cash_div) and float(cash_div) > 0:
+                entry["cash_per_share"] += float(cash_div)
+                etf_cash_codes.add(code)
+                p_str = _parse_day_str(getattr(row, "pay_date", None))
+                if p_str:
+                    entry["pay_date"] = p_str
+                    etf_pay_explicit.add(code)
+
+    # 2) 股票与未被权威 ETF 表覆盖的通用事件（按 新浪 > 巨潮 > 东财 去重，绝不与 ETF 权威表重复累加）
     meta_map = _security_meta_by_code()
     sid_to_code = {meta_map[c]["security_id"]: c for c in code_set if c in meta_map}
     if sid_to_code:
@@ -698,42 +734,42 @@ def load_corporate_actions_for_day(codes: list[str] | set[str], day: date) -> di
             df = df.sort_values("priority", kind="stable").drop_duplicates(["security_id", "action_type"])
             for row in df.itertuples(index=False):
                 code = sid_to_code[row.security_id]
-                entry = out.setdefault(code, {"cash_per_share": 0.0, "share_ratio": 0.0, "pay_date": default_pay})
                 if row.action_type == "CASH_DIVIDEND":
+                    if code in etf_cash_codes:
+                        if code not in etf_pay_explicit:
+                            p_str = _parse_day_str(row.pay_date)
+                            if p_str:
+                                out[code]["pay_date"] = p_str
+                        continue
+                    entry = out.setdefault(code, {
+                        "cash_per_share": 0.0, "share_ratio": 0.0, "split_ratio": 1.0,
+                        "rounding_mode": "floor", "pay_date": default_pay,
+                    })
                     entry["cash_per_share"] += float(row.cash_per_share) if pd.notna(row.cash_per_share) else 0.0
                     p_str = _parse_day_str(row.pay_date)
                     if p_str:
                         entry["pay_date"] = p_str
                 else:
-                    entry["share_ratio"] += float(row.ratio_per_share) if pd.notna(row.ratio_per_share) else 0.0
-
-    etf_df = _load_etf_action_table()
-    if not etf_df.empty:
-        etf_df = etf_df.copy()
-        etf_df["code"] = etf_df["code"].astype(str)
-        etf_df["_ex"] = pd.to_datetime(etf_df["ex_date"]).dt.date
-        sub = etf_df[(etf_df["code"].isin(code_set)) & (etf_df["_ex"] == day)]
-        for row in sub.itertuples(index=False):
-            code = str(row.code)
-            entry = out.setdefault(code, {"cash_per_share": 0.0, "share_ratio": 0.0, "pay_date": default_pay})
-            split_ratio = getattr(row, "split_ratio", None)
-            if split_ratio is not None and pd.notna(split_ratio) and float(split_ratio) > 0 and abs(float(split_ratio) - 1.0) > 1e-6:
-                entry["share_ratio"] += float(split_ratio) - 1.0
-            cash_div = getattr(row, "cash_div", None)
-            if cash_div is not None and pd.notna(cash_div) and float(cash_div) > 0:
-                entry["cash_per_share"] += float(cash_div)
-                p_str = _parse_day_str(getattr(row, "pay_date", None))
-                if p_str:
-                    entry["pay_date"] = p_str
+                    if code in etf_split_codes:
+                        continue
+                    entry = out.setdefault(code, {
+                        "cash_per_share": 0.0, "share_ratio": 0.0, "split_ratio": 1.0,
+                        "rounding_mode": "floor", "pay_date": default_pay,
+                    })
+                    add_ratio = float(row.ratio_per_share) if pd.notna(row.ratio_per_share) else 0.0
+                    entry["share_ratio"] += add_ratio
+                    entry["split_ratio"] = 1.0 + entry["share_ratio"]
 
     return {
         code: {
             "cash_per_share": round(ev["cash_per_share"], 6),
-            "share_ratio": round(ev["share_ratio"], 6),
+            "share_ratio": round(ev["share_ratio"], 10),
+            "split_ratio": round(ev["split_ratio"], 10),
+            "rounding_mode": ev["rounding_mode"],
             "pay_date": ev["pay_date"],
         }
         for code, ev in out.items()
-        if ev["cash_per_share"] > 0 or ev["share_ratio"] > 0
+        if ev["cash_per_share"] > 0 or abs(ev["share_ratio"]) > 1e-9
     }
 
 
@@ -1492,8 +1528,21 @@ def _advance_one_day(
             qty0 = pos["qty"]
             cash_amount = round(qty0 * float(event["cash_per_share"]), 2)
             ratio = float(event["share_ratio"])
-            exact = round(qty0 * ratio)
-            added = int(exact) if abs(qty0 * ratio - exact) < 1e-6 else int(qty0 * ratio + 1e-9)
+            split_mult = float(event.get("split_ratio") or (1.0 + ratio))
+            rounding_mode = str(event.get("rounding_mode") or "floor")
+            if pos["instrument_type"] == "ETF" and abs(split_mult - 1.0) > 1e-9:
+                from invest.modules.data import etf_actions
+                if hasattr(etf_actions, "apply_etf_split_shares"):
+                    new_qty = etf_actions.apply_etf_split_shares(qty0, split_mult, rounding_mode)
+                elif rounding_mode == "ceil":
+                    import math
+                    new_qty = int(math.ceil(qty0 * split_mult - 1e-9))
+                else:
+                    new_qty = int(qty0 * split_mult + 1e-9)
+                added = new_qty - qty0
+            else:
+                exact = round(qty0 * ratio)
+                added = int(exact) if abs(qty0 * ratio - exact) < 1e-6 else int(qty0 * ratio + 1e-9)
             pay_day = str(event.get("pay_date") or next_day_str)
             if cash_amount > 0:
                 if pay_day <= day_str:
@@ -1505,7 +1554,7 @@ def _advance_one_day(
                     settled_flag = 0
             else:
                 settled_flag = 1
-            if added:
+            if added != 0 and qty0 + added > 0:
                 pos["avg_cost"] = round(qty0 * pos["avg_cost"] / (qty0 + added), 4)
                 pos["qty"] = qty0 + added
             dividend_cash += cash_amount

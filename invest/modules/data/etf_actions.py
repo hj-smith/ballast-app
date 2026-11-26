@@ -13,6 +13,7 @@ from __future__ import annotations
 import os
 import time
 from datetime import date, datetime, timezone
+from decimal import Decimal, ROUND_CEILING, ROUND_FLOOR
 from pathlib import Path
 
 import numpy as np
@@ -37,20 +38,59 @@ CORE_ETF_CODES: tuple[str, ...] = (
 )
 
 ACTION_COLUMNS = [
-    "code", "event_type", "record_date", "ex_date", "pay_date",
-    "split_ratio", "cash_div", "source",
+    "code", "event_type", "record_date", "change_date", "ex_date", "resume_date", "pay_date",
+    "split_ratio", "cash_div", "rounding_mode", "source",
 ]
 
 ACTION_SCHEMA = pa.schema([
     ("code", pa.large_string()),
     ("event_type", pa.large_string()),
     ("record_date", pa.date32()),
+    ("change_date", pa.date32()),
     ("ex_date", pa.date32()),
+    ("resume_date", pa.date32()),
     ("pay_date", pa.date32()),
     ("split_ratio", pa.float64()),
     ("cash_div", pa.float64()),
+    ("rounding_mode", pa.large_string()),
     ("source", pa.large_string()),
 ])
+
+# 交易所/基金公司正式折算公告精确口径（含登记日、变更日、复牌日、完整比例与零碎份额取整规则）
+ETF_SPLIT_OVERRIDES: dict[tuple[str, date], dict] = {
+    ("510500", date(2015, 4, 15)): {
+        "record_date": date(2015, 4, 13),
+        "change_date": date(2015, 4, 14),
+        "ex_date": date(2015, 4, 15),
+        "resume_date": date(2015, 4, 15),
+        "split_ratio": 0.28032483,
+        "rounding_mode": "floor",
+        "source": "sse:510500_20150415_2",
+    },
+    ("510500", date(2022, 8, 29)): {
+        "record_date": date(2022, 8, 26),
+        "change_date": date(2022, 8, 26),
+        "ex_date": date(2022, 8, 29),
+        "resume_date": date(2022, 8, 29),
+        "split_ratio": 1.14539,
+        "rounding_mode": "ceil",
+        "source": "sse:510500_20220823_1",
+    },
+}
+
+
+def apply_etf_split_shares(shares: int, split_ratio: float, rounding_mode: str = "floor") -> int:
+    """按官方公告折算比例与取整规则（floor 舍去 / ceil 进位）精确计算折算后份数。"""
+    if shares < 0:
+        raise ValueError(f"shares 不能为负：{shares}")
+    if split_ratio <= 0:
+        raise ValueError(f"split_ratio 必须 > 0：{split_ratio}")
+    mode = (rounding_mode or "floor").strip().lower()
+    if mode not in ("floor", "ceil"):
+        raise ValueError(f"不支持的 rounding_mode：{rounding_mode!r}")
+    exact = Decimal(str(shares)) * Decimal(str(split_ratio))
+    rounding = ROUND_FLOOR if mode == "floor" else ROUND_CEILING
+    return int(exact.to_integral_value(rounding=rounding))
 
 
 def _to_date(val) -> date | None:
@@ -62,11 +102,11 @@ def _to_date(val) -> date | None:
 def _atomic_write_actions(df: pd.DataFrame, path: Path = ETF_ACTIONS_PATH) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     work = df[ACTION_COLUMNS].copy()
-    for col in ("record_date", "ex_date", "pay_date"):
+    for col in ("record_date", "change_date", "ex_date", "resume_date", "pay_date"):
         work[col] = work[col].map(_to_date)
     work["split_ratio"] = pd.to_numeric(work["split_ratio"], errors="coerce").astype("float64")
     work["cash_div"] = pd.to_numeric(work["cash_div"], errors="coerce").astype("float64")
-    for col in ("code", "event_type", "source"):
+    for col in ("code", "event_type", "rounding_mode", "source"):
         work[col] = work[col].fillna("").astype(str)
     table = pa.Table.from_pandas(work, schema=ACTION_SCHEMA, preserve_index=False)
     tmp = path.with_suffix(".parquet.tmp")
@@ -111,16 +151,35 @@ def fetch_etf_actions_from_sina(
                 continue
             if abs(ratio - 1.0) <= 1e-9:
                 continue
-            rows.append({
-                "code": code,
-                "event_type": "SPLIT",
-                "record_date": rec_d or ex_d,
-                "ex_date": ex_d,
-                "pay_date": ex_d,
-                "split_ratio": ratio,
-                "cash_div": 0.0,
-                "source": "sina:FdFundService.getJJFHAll",
-            })
+            ov = ETF_SPLIT_OVERRIDES.get((code, ex_d))
+            if ov:
+                rows.append({
+                    "code": code,
+                    "event_type": "SPLIT",
+                    "record_date": ov["record_date"],
+                    "change_date": ov["change_date"],
+                    "ex_date": ov["ex_date"],
+                    "resume_date": ov["resume_date"],
+                    "pay_date": ov["resume_date"],
+                    "split_ratio": ov["split_ratio"],
+                    "cash_div": 0.0,
+                    "rounding_mode": ov["rounding_mode"],
+                    "source": ov["source"],
+                })
+            else:
+                rows.append({
+                    "code": code,
+                    "event_type": "SPLIT",
+                    "record_date": rec_d or ex_d,
+                    "change_date": rec_d or ex_d,
+                    "ex_date": ex_d,
+                    "resume_date": ex_d,
+                    "pay_date": ex_d,
+                    "split_ratio": ratio,
+                    "cash_div": 0.0,
+                    "rounding_mode": "floor",
+                    "source": "sina:FdFundService.getJJFHAll",
+                })
 
         # 2) 现金分红 (fh)：每十份派息除 10 得每份分红
         for item in data.get("fh") or []:
@@ -137,10 +196,13 @@ def fetch_etf_actions_from_sina(
                 "code": code,
                 "event_type": "DIVIDEND",
                 "record_date": rec_d or ex_d,
+                "change_date": ex_d,
                 "ex_date": ex_d,
+                "resume_date": ex_d,
                 "pay_date": pay_d or ex_d,
                 "split_ratio": 1.0,
                 "cash_div": cash_div,
+                "rounding_mode": "",
                 "source": "sina:FdFundService.getJJFHAll",
             })
 

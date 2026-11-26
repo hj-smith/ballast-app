@@ -540,51 +540,89 @@ def _build_clean_financial_panels(
     industries: np.ndarray,
     codes: np.ndarray | None = None,
     actions: pd.DataFrame | None = None,
+    fin_df: pd.DataFrame | None = None,
 ) -> dict[str, np.ndarray]:
-    """按严格修复后的 std/financials 构建干净 11 年日频财报面板（逐截面去重 + 整行切换 + 腾讯/送转全周期股本校准）。"""
+    """按严格修复后的 std/financials 构建干净 11 年日频财报面板（多公告日修订保真 + 整行切换 + 腾讯/借壳/CDR 股本校准）。"""
     items = (
         "revenue", "cost_of_goods_sold", "net_income_parent", "operating_cash_flow",
         "capital_expenditure", "total_assets", "total_liabilities", "equity_parent",
         "share_capital_amount", "eps_basic",
     )
-    with closing(duckdb.connect(config={"threads": 8})) as db:
-        df = db.execute(
-            f"""SELECT security_id, report_date, available_at, version_seen_at, pit_evidence,
-                       accounting_standard, source, std_item, value::DOUBLE AS val, asset_class
-                FROM read_parquet(?)
-                WHERE scope = '合并' AND value IS NOT NULL
-                  AND available_at IS NOT NULL
-                  AND std_item IN {items}
-                QUALIFY row_number() OVER (
-                    PARTITION BY security_id, report_date, std_item, available_at
-                    ORDER BY CASE COALESCE(accounting_standard, 'CAS')
-                                 WHEN 'CAS' THEN 0
-                                 WHEN 'CAS_SOURCE_DIFF' THEN 1
-                                 WHEN 'CAS_RESTATED' THEN 2
-                                 WHEN 'UNKNOWN' THEN 3
-                                 WHEN 'IFRS' THEN 4
-                                 ELSE 3
-                             END ASC,
-                             CASE WHEN source = 'sina' THEN 0 ELSE 1 END ASC,
-                             version_seen_at DESC
-                ) = 1""",
-            [_parquets("financials", "2012")],
-        ).df()
+    if fin_df is None:
+        with closing(duckdb.connect(config={"threads": 8})) as db:
+            df = db.execute(
+                f"""SELECT security_id, report_date, available_at, version_seen_at, pit_evidence,
+                           accounting_standard, source, std_item, value::DOUBLE AS val, asset_class
+                    FROM read_parquet(?)
+                    WHERE scope = '合并' AND value IS NOT NULL
+                      AND available_at IS NOT NULL
+                      AND std_item IN {items}
+                    QUALIFY row_number() OVER (
+                        PARTITION BY security_id, report_date, std_item, available_at
+                        ORDER BY CASE COALESCE(accounting_standard, 'CAS')
+                                     WHEN 'CAS' THEN 0
+                                     WHEN 'CAS_SOURCE_DIFF' THEN 1
+                                     WHEN 'CAS_RESTATED' THEN 2
+                                     WHEN 'UNKNOWN' THEN 3
+                                     WHEN 'IFRS' THEN 4
+                                     ELSE 3
+                                 END ASC,
+                                 CASE WHEN source = 'sina' THEN 0 ELSE 1 END ASC,
+                                 version_seen_at DESC
+                    ) = 1""",
+                [_parquets("financials", "2012")],
+            ).df()
+    else:
+        df = fin_df.copy()
+        if "val" not in df.columns and "value" in df.columns:
+            df = df.rename(columns={"value": "val"})
+        if "scope" in df.columns:
+            df = df[df["scope"].eq("合并")]
+        df = df[df["val"].notna() & df["std_item"].isin(items)].copy()
+        for col, default in (
+            ("version_seen_at", pd.NaT),
+            ("pit_evidence", "CURRENT_TABLE"),
+            ("accounting_standard", "CAS"),
+            ("source", "sina"),
+            ("asset_class", "NON_FIN"),
+        ):
+            if col not in df.columns:
+                df[col] = default
 
     from invest.modules.data.financials import STANDARD_PRIORITY
 
     df = df[df["security_id"].isin(ids)].copy()
+    shape = (len(days), len(ids))
+    if df.empty:
+        nan_mat = np.full(shape, np.nan, dtype=np.float64)
+        out_empty = {
+            k: nan_mat.copy()
+            for k in (
+                "roe", "roa", "gpa", "ocf_ni", "fcf_a", "accruals", "asset_growth",
+                "delta_roe", "leverage", "ni_ttm_raw", "eq_raw", "fcf_ttm_raw",
+                "shares_raw", "mktcap", "ep", "bp", "fcf_yield",
+            )
+        }
+        out_empty["is_financial"] = np.array([str(x) in FINANCIAL_INDUSTRIES for x in industries], dtype=bool)
+        return out_empty
+
     df["report_date"] = pd.to_datetime(df["report_date"]).dt.normalize()
-    avail_ts = pd.to_datetime(df["available_at"], utc=True).dt.tz_convert(BJ)
-    seen_ts = pd.to_datetime(df["version_seen_at"], utc=True, errors="coerce").dt.tz_convert(BJ)
-    # 若为非 CURRENT_TABLE 的历史观测行，需满足版本观测时间不晚于对应公告日收盘前（无未来版本混用）
-    keep_pit = df["pit_evidence"].eq("CURRENT_TABLE") | seen_ts.isna() | (seen_ts <= avail_ts + pd.Timedelta(hours=15))
-    df = df.loc[keep_pit].copy()
-    df["avail_day"] = avail_ts.loc[keep_pit].dt.tz_localize(None).dt.normalize()
-    df = df[df["avail_day"].notna()]
+    if "avail_day" in df.columns and "available_at" not in df.columns:
+        df["avail_day"] = pd.to_datetime(df["avail_day"]).dt.tz_localize(None).dt.normalize()
+        keep_pit = pd.Series(True, index=df.index)
+    else:
+        df = df[df["available_at"].notna()].copy()
+        avail_ts = pd.to_datetime(df["available_at"], utc=True).dt.tz_convert(BJ)
+        seen_ts = pd.to_datetime(df["version_seen_at"], utc=True, errors="coerce").dt.tz_convert(BJ)
+        # 若为非 CURRENT_TABLE 的历史观测行，需满足版本观测时间不晚于对应公告日收盘前（无未来版本混用）
+        keep_pit = df["pit_evidence"].eq("CURRENT_TABLE") | seen_ts.isna() | (seen_ts <= avail_ts + pd.Timedelta(hours=15))
+        df = df.loc[keep_pit].copy()
+        df["avail_day"] = avail_ts.loc[keep_pit].dt.tz_localize(None).dt.normalize()
+    df = df[df["avail_day"].notna()].copy()
+    df["val"] = df["val"].astype(np.float64)
     df["_std_rank"] = df["accounting_standard"].fillna("CAS").map(lambda s: STANDARD_PRIORITY.get(str(s), 3))
     df["_src_rank"] = (df["source"] != "sina").astype(int)
-    # 同证券同报告期同科目优先 CAS 与主源，按可用日推进
+    # 同证券同报告期同科目优先 CAS 与主源，保留各不同公告日 avail_day 版本
     df = (
         df.sort_values(["security_id", "report_date", "std_item", "avail_day", "_std_rank", "_src_rank", "version_seen_at"],
                        ascending=[True, True, True, True, True, True, False])
@@ -604,48 +642,78 @@ def _build_clean_financial_panels(
         for j, sid in enumerate(ids)
     ], dtype=bool)
 
-    piv = df.pivot_table(index=["security_id", "report_date"], columns="std_item", values="val", aggfunc="last")
-    piv = piv.reindex(columns=list(items))
-    piv["avail_day"] = df.groupby(["security_id", "report_date"])["avail_day"].max()
-    piv = piv.sort_index()
+    # 保留同一 (security_id, report_date) 下的全部公告日修订截面，同一报告期内按公告日顺序补齐未修订字段
+    piv = df.pivot_table(index=["security_id", "report_date", "avail_day"], columns="std_item", values="val", aggfunc="last")
+    piv = piv.reindex(columns=list(items)).sort_index()
+    piv = piv.groupby(level=[0, 1], sort=False).ffill()
+
+    piv_df = piv.reset_index()
+    sec_to_num = {s: i for i, s in enumerate(ids)}
+    piv_df["_sec_num"] = piv_df["security_id"].map(sec_to_num).astype(np.int64)
+    piv_df["_rep_ns"] = piv_df["report_date"].to_numpy(dtype="datetime64[ns]").view(np.int64)
+    piv_df["_av_ns"] = piv_df["avail_day"].to_numpy(dtype="datetime64[ns]").view(np.int64)
 
     flows = ["revenue", "cost_of_goods_sold", "net_income_parent", "operating_cash_flow", "capital_expenditure", "eps_basic"]
-    sec_idx = piv.index.get_level_values(0)
-    rep_idx = piv.index.get_level_values(1)
-    prior_key = pd.MultiIndex.from_arrays([sec_idx, rep_idx - pd.DateOffset(years=1)])
-    annual_key = pd.MultiIndex.from_arrays([sec_idx, pd.to_datetime((rep_idx.year - 1).astype(str) + "-12-31")])
-    prior2_key = pd.MultiIndex.from_arrays([sec_idx, rep_idx - pd.DateOffset(years=2)])
-    annual2_key = pd.MultiIndex.from_arrays([sec_idx, pd.to_datetime((rep_idx.year - 2).astype(str) + "-12-31")])
-    is_q4 = np.asarray(rep_idx.month == 12)
-
-    ttm_vals = piv[flows].to_numpy() + piv[flows].reindex(annual_key).to_numpy() - piv[flows].reindex(prior_key).to_numpy()
-    ttm_vals = np.where(is_q4[:, None], piv[flows].to_numpy(), ttm_vals)
-    for k, col in enumerate(flows):
-        piv[col + "_ttm"] = ttm_vals[:, k]
-
-    ni_col = piv["net_income_parent"]
-    ni_prev_ttm = np.where(
-        is_q4,
-        ni_col.reindex(prior_key).to_numpy(),
-        ni_col.reindex(prior_key).to_numpy() + ni_col.reindex(annual2_key).to_numpy() - ni_col.reindex(prior2_key).to_numpy(),
+    lookup_cols = flows + ["total_assets", "equity_parent"]
+    right_df = (
+        piv_df[["_sec_num", "_rep_ns", "_av_ns"] + lookup_cols]
+        .sort_values("_av_ns", kind="mergesort")
+        .reset_index(drop=True)
     )
 
-    ta = piv["total_assets"]
-    ta_prev = ta.reindex(prior_key).to_numpy()
-    eq = piv["equity_parent"]
-    p_eq = eq.reindex(prior_key).to_numpy()
-    ni_ttm = piv["net_income_parent_ttm"]
-    ocf_ttm = piv["operating_cash_flow_ttm"]
-    capex_ttm = piv["capital_expenditure_ttm"].abs()
-    rev_ttm = piv["revenue_ttm"]
-    cogs_ttm = piv["cost_of_goods_sold_ttm"]
+    def _asof_lookup(target_rep: pd.DatetimeIndex, cols: list[str]) -> np.ndarray:
+        t_ns = pd.DatetimeIndex(target_rep).to_numpy(dtype="datetime64[ns]").view(np.int64)
+        left = pd.DataFrame({
+            "_orig": np.arange(len(piv_df), dtype=np.int64),
+            "_sec_num": piv_df["_sec_num"].to_numpy(),
+            "_rep_ns": t_ns,
+            "_av_ns": piv_df["_av_ns"].to_numpy(),
+        }).sort_values("_av_ns", kind="mergesort")
+        merged = pd.merge_asof(
+            left,
+            right_df[["_sec_num", "_rep_ns", "_av_ns"] + cols],
+            on="_av_ns",
+            by=["_sec_num", "_rep_ns"],
+            direction="backward",
+        ).sort_values("_orig")
+        return merged[cols].to_numpy(dtype=np.float64)
+
+    rep_idx = pd.DatetimeIndex(piv_df["report_date"])
+    prior_rep = rep_idx - pd.DateOffset(years=1)
+    annual_rep = pd.to_datetime((rep_idx.year - 1).astype(str) + "-12-31")
+    prior2_rep = rep_idx - pd.DateOffset(years=2)
+    annual2_rep = pd.to_datetime((rep_idx.year - 2).astype(str) + "-12-31")
+    is_q4 = np.asarray(rep_idx.month == 12)
+
+    cur_flows = piv_df[flows].to_numpy(dtype=np.float64)
+    prior_flows = _asof_lookup(prior_rep, flows)
+    annual_flows = _asof_lookup(annual_rep, flows)
+    ttm_vals = np.where(is_q4[:, None], cur_flows, cur_flows + annual_flows - prior_flows)
+    for k, col in enumerate(flows):
+        piv_df[col + "_ttm"] = ttm_vals[:, k]
+
+    prior_bs = _asof_lookup(prior_rep, ["net_income_parent", "total_assets", "equity_parent"])
+    ni_prior_q = prior_bs[:, 0]
+    ta_prev = prior_bs[:, 1]
+    p_eq = prior_bs[:, 2]
+    ni_prior2_q = _asof_lookup(prior2_rep, ["net_income_parent"])[:, 0]
+    ni_ann2_q = _asof_lookup(annual2_rep, ["net_income_parent"])[:, 0]
+    ni_prev_ttm = np.where(is_q4, ni_prior_q, ni_prior_q + ni_ann2_q - ni_prior2_q)
+
+    ta = piv_df["total_assets"].to_numpy(dtype=np.float64)
+    eq = piv_df["equity_parent"].to_numpy(dtype=np.float64)
+    ni_ttm = piv_df["net_income_parent_ttm"].to_numpy(dtype=np.float64)
+    ocf_ttm = piv_df["operating_cash_flow_ttm"].to_numpy(dtype=np.float64)
+    capex_ttm = np.abs(piv_df["capital_expenditure_ttm"].to_numpy(dtype=np.float64))
+    rev_ttm = piv_df["revenue_ttm"].to_numpy(dtype=np.float64)
+    cogs_ttm = piv_df["cost_of_goods_sold_ttm"].to_numpy(dtype=np.float64)
     fcf_ttm = ocf_ttm - capex_ttm
 
-    roe_now = np.where(eq.to_numpy() > 0, ni_ttm.to_numpy() / eq.to_numpy(), np.nan)
-    roe_prev = np.where(p_eq > 0, ni_prev_ttm / p_eq, np.nan)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        roe_now = np.where(eq > 0, ni_ttm / eq, np.nan)
+        roe_prev = np.where(p_eq > 0, ni_prev_ttm / p_eq, np.nan)
 
-    # 全周期历史股本校准：计算送转股日历复权倍数 + 每只股票固定面值/借壳缩放系数（彻底废除 eps>=0.20 阈值）
-    shape = (len(days), len(ids))
+    # 全周期历史股本校准：计算送转股日历复权倍数 + 面值固定缩放 / 借壳向后递推（严禁用 |NI/EPS| 覆盖 CDR）
     if actions is None:
         actions = _load_actions()
     share_actions = actions[
@@ -662,84 +730,138 @@ def _build_clean_financial_panels(
     split_mult_ext = np.ones((len(ext_days), len(ids)), dtype=np.float64)
     if not share_actions.empty:
         sr = np.clip(ext_days.searchsorted(share_actions["ex_date"]), 0, len(ext_days) - 1)
-        sc = ids.get_indexer(share_actions["security_id"])
-        ok = sc >= 0
-        np.multiply.at(split_mult_ext, (sr[ok], sc[ok]), 1.0 + share_actions["shares"].to_numpy()[ok])
+        sc_idx = ids.get_indexer(share_actions["security_id"])
+        ok = sc_idx >= 0
+        np.multiply.at(split_mult_ext, (sr[ok], sc_idx[ok]), 1.0 + share_actions["shares"].to_numpy()[ok])
     cum_split_ext = np.cumprod(split_mult_ext, axis=0)
     cum_split_days = cum_split_ext[ext_days.searchsorted(days)]  # shape (n_days, n_sec)
 
-    share_cap = piv["share_capital_amount"].to_numpy(dtype=np.float64)
-    eps_ttm = piv["eps_basic_ttm"].to_numpy(dtype=np.float64)
-    ni_arr = ni_ttm.to_numpy(dtype=np.float64)
+    share_cap = piv_df["share_capital_amount"].to_numpy(dtype=np.float64)
+    eps_ttm = piv_df["eps_basic_ttm"].to_numpy(dtype=np.float64)
+    sec_num_arr = piv_df["_sec_num"].to_numpy()
+    rep_ext_pos_all = np.clip(ext_days.searchsorted(rep_idx), 0, len(ext_days) - 1)
+    avail_ext_pos_all = np.clip(ext_days.searchsorted(pd.DatetimeIndex(piv_df["avail_day"])), 0, len(ext_days) - 1)
 
     with np.errstate(divide="ignore", invalid="ignore"):
-        raw_imp_ratio = np.abs(ni_arr / eps_ttm) / share_cap
-    valid_imp = np.isfinite(raw_imp_ratio) & (np.abs(eps_ttm) >= 0.02) & (np.abs(ni_arr) > 1e7) & (raw_imp_ratio > 0)
-    imp_df = pd.DataFrame({"sid": sec_idx, "imp_ratio": np.where(valid_imp, raw_imp_ratio, np.nan)})
-    hist_med_map = imp_df.groupby("sid")["imp_ratio"].median().to_dict()
+        raw_imp_ratio = np.abs(ni_ttm / eps_ttm) / share_cap
+    valid_imp = np.isfinite(raw_imp_ratio) & (np.abs(eps_ttm) >= 0.02) & (np.abs(ni_ttm) > 1e7) & (raw_imp_ratio > 0)
+    imp_df = pd.DataFrame({"sec_num": sec_num_arr, "imp_ratio": np.where(valid_imp, raw_imp_ratio, np.nan)})
+    hist_med_map = imp_df.groupby("sec_num")["imp_ratio"].median().to_dict()
 
-    # 读取腾讯快照股本映射，并反推每只股票的面值/借壳固定缩放系数
     tq_snaps = _load_tencent_shares_by_dt(str(days[-1].date()))
     tq_latest_map: dict[str, float] = tq_snaps[-1][1] if tq_snaps else {}
-    latest_sc_series = piv["share_capital_amount"].dropna().groupby(level=0).last()
-    latest_rep_series = piv.loc[piv["share_capital_amount"].notna()].reset_index().groupby("security_id")["report_date"].last()
 
-    par_scale_by_sec: dict[str, float] = {}
+    shares_rep_calibrated = share_cap.copy()
+    rep_split_base_arr = cum_split_ext[rep_ext_pos_all, sec_num_arr].copy()
+
+    row_groups: dict[int, np.ndarray] = {}
+    for sec_num_val, grp_idx in piv_df.groupby("_sec_num", sort=False).groups.items():
+        row_groups[int(sec_num_val)] = np.asarray(list(grp_idx), dtype=np.int64)
+
     for j, sid in enumerate(ids):
+        idxs = row_groups.get(j)
+        if idxs is None or len(idxs) == 0:
+            continue
         code = str(codes[j]) if codes is not None else ""
-        sc_last = float(latest_sc_series.get(sid, np.nan))
-        rep_last = latest_rep_series.get(sid)
-        h_med = float(hist_med_map.get(sid, np.nan))
         tq_val = tq_latest_map.get(code)
-        ca_factor = 1.0
-        if pd.notna(rep_last):
-            r_ext_i = min(int(ext_days.searchsorted(pd.Timestamp(rep_last))), len(ext_days) - 1)
-            ca_factor = float(cum_split_ext[-1, j] / max(cum_split_ext[r_ext_i, j], 1e-12))
+        h_med = float(hist_med_map.get(j, np.nan))
+        sc_sub = share_cap[idxs]
+        valid_sc = np.isfinite(sc_sub) & (sc_sub > 0)
+        if not np.any(valid_sc):
+            continue
 
-        chosen_scale = 1.0
-        if tq_val and np.isfinite(sc_last) and sc_last > 0:
-            raw_ratio = tq_val / sc_last
-            ca_ratio = tq_val / (sc_last * ca_factor)
-            # 若送转发生在财报日后但财报已含新股本（如 688110），ca_ratio 会偏离 1 而 raw_ratio≈1
-            best_ratio = ca_ratio if abs(ca_ratio - 1.0) <= abs(raw_ratio - 1.0) else raw_ratio
-            # 当存在结构性面值/借壳/港美股缩放，或历史 NI/EPS 中位一致确认非 1:1 时启用固定系数
-            if (np.isfinite(h_med) and (h_med > 1.25 or h_med < 0.80)) or best_ratio > 1.80 or best_ratio < 0.55:
-                chosen_scale = best_ratio
+        last_pos = idxs[valid_sc][-1]
+        sc_last = float(share_cap[last_pos])
+        r_ext_last = int(rep_ext_pos_all[last_pos])
+        a_ext_last = int(avail_ext_pos_all[last_pos])
+        ca_rep = float(cum_split_ext[-1, j] / max(cum_split_ext[r_ext_last, j], 1e-12))
+        ca_avail = float(cum_split_ext[-1, j] / max(cum_split_ext[a_ext_last, j], 1e-12))
+
+        use_avail_base = False
+        if tq_val and sc_last > 0:
+            err_rep = abs(tq_val / (sc_last * ca_rep) - 1.0)
+            err_avail = abs(tq_val / (sc_last * ca_avail) - 1.0)
+            if (ca_rep > 1.02 * ca_avail) and (err_avail <= 0.03) and (err_avail + 0.05 < err_rep):
+                use_avail_base = True
+        ca_last = ca_avail if use_avail_base else ca_rep
+
+        if use_avail_base:
+            post_mask = (avail_ext_pos_all[idxs] > rep_ext_pos_all[idxs]) & (
+                cum_split_ext[avail_ext_pos_all[idxs], j] > cum_split_ext[rep_ext_pos_all[idxs], j] * 1.02
+            )
+            rep_split_base_arr[idxs[post_mask]] = cum_split_ext[avail_ext_pos_all[idxs[post_mask]], j]
+
+        if tq_val and sc_last > 0:
+            rat = float(tq_val / (sc_last * max(ca_last, 1e-12)))
+            is_par = (
+                rat > 100.0
+                or rat < 0.25
+                or (abs(rat - round(rat)) / max(rat, 1e-9) < 0.005 and round(rat) in (4, 5, 10))
+            )
+            is_rev_merger = (not is_par) and (rat > 1.30 or rat < 0.70)
+            if is_par:
+                shares_rep_calibrated[idxs] = sc_sub * rat
+            elif is_rev_merger:
+                # 借壳上市：以腾讯终值除末期送转为锚点，沿唯一报告期向后/向前精确递推
+                sub_reps = piv_df.loc[idxs, "report_date"].to_numpy()
+                uniq_reps, uniq_inv = np.unique(sub_reps, return_inverse=True)
+                sc_u = np.full(len(uniq_reps), np.nan, dtype=np.float64)
+                cum_sp_u = np.ones(len(uniq_reps), dtype=np.float64)
+                for u_i, idx_r in enumerate(idxs):
+                    ui = int(uniq_inv[u_i])
+                    if np.isfinite(share_cap[idx_r]) and share_cap[idx_r] > 0:
+                        sc_u[ui] = float(share_cap[idx_r])
+                    cum_sp_u[ui] = float(rep_split_base_arr[idx_r])
+
+                sh_u = np.full(len(uniq_reps), np.nan, dtype=np.float64)
+                valid_u = np.where(np.isfinite(sc_u) & (sc_u > 0))[0]
+                if len(valid_u) > 0:
+                    last_u = int(valid_u[-1])
+                    sh_u[last_u] = float(tq_val / max(ca_last, 1e-12))
+                    for k in range(last_u + 1, len(uniq_reps)):
+                        sp_k = cum_sp_u[k] / max(cum_sp_u[k - 1], 1e-12)
+                        sh_u[k] = sh_u[k - 1] * sp_k
+                    for k in range(last_u, 0, -1):
+                        sp_k = cum_sp_u[k] / max(cum_sp_u[k - 1], 1e-12)
+                        sc_c, sc_p = sc_u[k], sc_u[k - 1]
+                        if not (np.isfinite(sc_c) and sc_c > 0 and np.isfinite(sc_p) and sc_p > 0):
+                            sh_u[k - 1] = sh_u[k] / max(sp_k, 1e-12)
+                        elif sp_k > 1.05 and abs(sc_c / (sc_p * sp_k) - 1.0) < 0.15:
+                            sh_u[k - 1] = max(sh_u[k] / sp_k, sc_p)
+                        elif 0.90 <= (sc_c / sc_p) <= 2.50:
+                            delta_sc = (sc_c - sc_p) if sp_k <= 1.05 else 0.0
+                            sh_u[k - 1] = max(sh_u[k] / max(sp_k, 1e-12) - delta_sc, sc_p)
+                        else:
+                            sh_u[k - 1] = max(sh_u[k] / max(sp_k, 1e-12), sc_p)
+                    shares_rep_calibrated[idxs] = sh_u[uniq_inv]
         elif np.isfinite(h_med) and (h_med > 1.50 or h_med < 0.65):
-            chosen_scale = h_med
-        par_scale_by_sec[sid] = chosen_scale
-
-    # 每行股本先乘每只股票固定面值/借壳缩放系数（若行自身有效 |NI/EPS| 明显属于借壳前旧股本阶段如 002027-2015，则尊重历史实际量级）
-    sec_scale_arr = np.array([par_scale_by_sec.get(s, 1.0) for s in sec_idx], dtype=np.float64)
-    row_scale = sec_scale_arr.copy()
-    pre_backdoor = valid_imp & np.isfinite(raw_imp_ratio) & (np.abs(sec_scale_arr - 1.0) > 0.5) & (raw_imp_ratio / np.maximum(sec_scale_arr, 1e-9) < 0.25)
-    row_scale = np.where(pre_backdoor, raw_imp_ratio, row_scale)
-    shares_rep_calibrated = share_cap * row_scale
+            shares_rep_calibrated[idxs] = sc_sub * h_med
 
     with np.errstate(divide="ignore", invalid="ignore"):
-        piv["roe"] = roe_now
-        piv["roa"] = np.where(ta > 0, ni_ttm / ta, np.nan)
-        piv["gpa"] = np.where((ta > 0) & rev_ttm.notna() & cogs_ttm.notna(), (rev_ttm - cogs_ttm) / ta, np.nan)
-        piv["ocf_ni"] = np.where(ni_ttm > 0, ocf_ttm / ni_ttm, np.nan)
-        piv["fcf_a"] = np.where(ta > 0, fcf_ttm / ta, np.nan)
-        piv["accruals"] = np.where(ta > 0, (ni_ttm - ocf_ttm) / ta, np.nan)
-        piv["asset_growth"] = np.where(ta_prev > 0, ta.to_numpy() / ta_prev - 1.0, np.nan)
-        piv["delta_roe"] = roe_now - roe_prev
-        piv["leverage"] = np.where(ta > 0, piv["total_liabilities"] / ta, np.nan)
-        piv["ni_ttm_raw"] = ni_arr
-        piv["eq_raw"] = eq.to_numpy(dtype=np.float64)
-        piv["fcf_ttm_raw"] = fcf_ttm.to_numpy(dtype=np.float64)
-        piv["shares_rep"] = shares_rep_calibrated
-        rep_ext_pos = np.clip(ext_days.searchsorted(rep_idx), 0, len(ext_days) - 1)
-        piv["rep_split_base"] = cum_split_ext[rep_ext_pos, ids.get_indexer(sec_idx)]
+        piv_df["roe"] = roe_now
+        piv_df["roa"] = np.where(ta > 0, ni_ttm / ta, np.nan)
+        piv_df["gpa"] = np.where((ta > 0) & np.isfinite(rev_ttm) & np.isfinite(cogs_ttm), (rev_ttm - cogs_ttm) / ta, np.nan)
+        piv_df["ocf_ni"] = np.where(ni_ttm > 0, ocf_ttm / ni_ttm, np.nan)
+        piv_df["fcf_a"] = np.where(ta > 0, fcf_ttm / ta, np.nan)
+        piv_df["accruals"] = np.where(ta > 0, (ni_ttm - ocf_ttm) / ta, np.nan)
+        piv_df["asset_growth"] = np.where(ta_prev > 0, ta / ta_prev - 1.0, np.nan)
+        piv_df["delta_roe"] = roe_now - roe_prev
+        piv_df["leverage"] = np.where(ta > 0, piv_df["total_liabilities"].to_numpy(dtype=np.float64) / ta, np.nan)
+        piv_df["ni_ttm_raw"] = ni_ttm
+        piv_df["eq_raw"] = eq
+        piv_df["fcf_ttm_raw"] = fcf_ttm
+        piv_df["shares_rep"] = shares_rep_calibrated
+        piv_df["rep_split_base"] = rep_split_base_arr
 
-    piv_flat = piv.reset_index().sort_values(["security_id", "avail_day", "report_date"])
+    # 同证券按公告日推进：防止新报已披露后再修订旧报告期时把有效截面回退到旧期，同时完整保留当前报告期的多次公告修订
+    piv_flat = piv_df.sort_values(["security_id", "avail_day", "report_date"], kind="mergesort")
+    piv_flat = piv_flat[piv_flat["report_date"] >= piv_flat.groupby("security_id", sort=False)["report_date"].cummax()].copy()
     piv_flat = piv_flat.drop_duplicates(["security_id", "avail_day"], keep="last")
     day_pos = days.searchsorted(piv_flat["avail_day"])
     valid_pos = day_pos < len(days)
     piv_flat = piv_flat.loc[valid_pos].copy()
     piv_flat["day_idx"] = day_pos[valid_pos]
-    piv_flat = piv_flat.sort_values(["security_id", "day_idx", "report_date"]).drop_duplicates(["security_id", "day_idx"], keep="last")
+    piv_flat = piv_flat.sort_values(["security_id", "day_idx", "report_date"], kind="mergesort").drop_duplicates(["security_id", "day_idx"], keep="last")
     piv_flat = piv_flat.reset_index(drop=True)
 
     rr = piv_flat["day_idx"].to_numpy()
@@ -783,6 +905,13 @@ def _build_clean_financial_panels(
         out["ep"] = np.where(out["mktcap"] > 0, out["ni_ttm_raw"] / out["mktcap"], np.nan)
         out["bp"] = np.where(out["mktcap"] > 0, out["eq_raw"] / out["mktcap"], np.nan)
         out["fcf_yield"] = np.where(out["mktcap"] > 0, out["fcf_ttm_raw"] / out["mktcap"], np.nan)
+
+    # 同控并购追溯重述导致单期 EP>50% 的异常行统一置空，禁止误入低估值排名
+    bad_ep = np.isfinite(out["ep"]) & (out["ep"] > 0.50)
+    if np.any(bad_ep):
+        out["ep"] = np.where(bad_ep, np.nan, out["ep"])
+        out["bp"] = np.where(bad_ep, np.nan, out["bp"])
+        out["fcf_yield"] = np.where(bad_ep, np.nan, out["fcf_yield"])
 
     # 金融股排除工业现金流与毛利应计科目
     for col in ("ocf_ni", "gpa", "accruals", "fcf_a", "fcf_yield"):
@@ -879,7 +1008,10 @@ def _backtest_weights(
     buy_cost: float = 0.0012,
     sell_cost: float = 0.0023,
     delay: int = 1,
-) -> pd.Series:
+    take_profit: float | None = None,
+    stop_loss: float | None = None,
+    return_open_nav: bool = False,
+) -> pd.Series | tuple[pd.Series, pd.Series]:
     days = panel["days"]
     adj_open = panel["adj_open"]
     adj_close = panel["adj_close"]
@@ -889,13 +1021,16 @@ def _backtest_weights(
 
     n_days, n_sec = adj_close.shape
     nav = np.ones(n_days, dtype=np.float64)
+    open_nav = np.ones(n_days, dtype=np.float64)
     shares = np.zeros(n_sec, dtype=np.float64)
     cash = 1.0
     last_price = np.full(n_sec, np.nan, dtype=np.float64)
+    entry_price = np.full(n_sec, np.nan, dtype=np.float64)
 
     has_signal = np.any(np.isfinite(target_weights), axis=1)
     active_target = np.zeros(n_sec, dtype=np.float64)
     pending_mask = np.zeros(n_sec, dtype=bool)
+    forced_exit_next = np.zeros(n_sec, dtype=bool)
 
     for t in range(n_days):
         op_t = adj_open[t]
@@ -903,6 +1038,9 @@ def _backtest_weights(
         tr_t = tradable[t]
         valid_cl = np.isfinite(cl_t) & (cl_t > 0)
         mark_open = np.where(tr_t & np.isfinite(op_t) & (op_t > 0), op_t, last_price)
+
+        held_before = shares > 0
+        open_nav[t] = cash + (float(np.sum(shares[held_before] * mark_open[held_before])) if np.any(held_before) else 0.0)
 
         sig_idx = t - delay
         if sig_idx >= 0 and has_signal[sig_idx]:
@@ -913,6 +1051,12 @@ def _backtest_weights(
                 w = w / s_w
             active_target = w
             pending_mask = (w > 1e-6) | (shares > 0)
+
+        if np.any(forced_exit_next):
+            exit_mask = forced_exit_next & (shares > 0)
+            active_target[exit_mask] = 0.0
+            pending_mask[exit_mask] = True
+            forced_exit_next[:] = False
 
         if np.any(pending_mask):
             held = shares > 0
@@ -936,6 +1080,7 @@ def _backtest_weights(
                     shares[j] = max(0.0, shares[j] - sell_amt / op_t[j])
                     if active_target[j] <= 1e-9 or shares[j] * op_t[j] < 1e-7:
                         shares[j] = 0.0
+                        entry_price[j] = np.nan
                     cash += sell_amt * (1.0 - sell_cost)
                     pending_mask[j] = False
 
@@ -951,7 +1096,13 @@ def _backtest_weights(
                         for j, want_v in executable:
                             buy_amt = want_v * scale
                             if buy_amt > 1e-7:
-                                shares[j] += buy_amt / op_t[j]
+                                old_sh = shares[j]
+                                new_sh = buy_amt / op_t[j]
+                                if old_sh <= 0 or not np.isfinite(entry_price[j]):
+                                    entry_price[j] = op_t[j]
+                                else:
+                                    entry_price[j] = (old_sh * entry_price[j] + buy_amt) / (old_sh + new_sh)
+                                shares[j] = old_sh + new_sh
                                 cash -= buy_amt * (1.0 + buy_cost)
                             if (not any_sell_blocked) and scale >= 0.9999:
                                 pending_mask[j] = False
@@ -961,7 +1112,22 @@ def _backtest_weights(
         stock_val = float(np.sum(shares[held] * last_price[held])) if np.any(held) else 0.0
         nav[t] = cash + stock_val
 
-    return pd.Series(nav, index=days)
+        if (take_profit is not None or stop_loss is not None) and np.any(held):
+            chk = held & valid_cl & np.isfinite(entry_price) & (entry_price > 0)
+            if np.any(chk):
+                ret_entry = cl_t[chk] / entry_price[chk] - 1.0
+                hit = np.zeros(len(ret_entry), dtype=bool)
+                if take_profit is not None:
+                    hit |= (ret_entry >= take_profit)
+                if stop_loss is not None:
+                    hit |= (ret_entry <= -stop_loss)
+                if np.any(hit):
+                    forced_exit_next[np.where(chk)[0][hit]] = True
+
+    nav_s = pd.Series(nav, index=days)
+    if return_open_nav:
+        return nav_s, pd.Series(open_nav, index=days)
+    return nav_s
 
 
 def _compute_clean_alpha_navs(p: dict, fin: dict) -> dict[str, pd.Series]:
@@ -1091,24 +1257,39 @@ def _compute_clean_alpha_navs(p: dict, fin: dict) -> dict[str, pd.Series]:
     )
     weights_map["fscore_deep_value@1"] = _make_buffered_weights(sc9, p9, ind, hold_step=20, top_k=12, buffer_mult=3.0, sector_cap=2)
 
+    core_w = {
+        "lowvol_cash_large@1": 0.25,
+        "lowturn_fcf_dividend@1": 0.25,
+        "dividend_lowvol_hold@1": 0.15,
+        "gross_quality_accrual@1": 0.20,
+        "fscore_deep_value@1": 0.15,
+    }
     navs: dict[str, pd.Series] = {}
+    open_navs: dict[str, pd.Series] = {}
     for rid, w in weights_map.items():
-        navs[rid] = _backtest_weights(p, w, buy_cost=0.0012, sell_cost=0.0023, delay=1)
+        if rid == "vcp_breadth_breakout@1":
+            navs[rid] = _backtest_weights(
+                p, w, buy_cost=0.0012, sell_cost=0.0023, delay=1, take_profit=0.14, stop_loss=0.08
+            )
+        elif rid in core_w:
+            nv, op_nv = _backtest_weights(p, w, buy_cost=0.0012, sell_cost=0.0023, delay=1, return_open_nav=True)
+            navs[rid] = nv
+            open_navs[rid] = op_nv
+        else:
+            navs[rid] = _backtest_weights(p, w, buy_cost=0.0012, sell_cost=0.0023, delay=1)
 
     # 五项基本面等权纯股核心组合（25% + 25% + 15% + 20% + 15%）
     df_all = pd.DataFrame(navs)
     df_eval = df_all[df_all.index >= AXIS_START]
-    navs["five_core_combo"] = _combine_navs_fixed(
+    df_open_eval = pd.DataFrame(open_navs)
+    df_open_eval = df_open_eval[df_open_eval.index >= AXIS_START]
+    navs["five_core_combo"], navs["five_core_combo_open"] = _combine_navs_fixed(
         df_eval,
-        {
-            "lowvol_cash_large@1": 0.25,
-            "lowturn_fcf_dividend@1": 0.25,
-            "dividend_lowvol_hold@1": 0.15,
-            "gross_quality_accrual@1": 0.20,
-            "fscore_deep_value@1": 0.15,
-        },
+        core_w,
         rebal_step=20,
         cost=0.0003,
+        open_df=df_open_eval,
+        return_open_nav=True,
     )
     return navs
 
@@ -1187,16 +1368,31 @@ def _load_etf_adj_panel(start: str, end: str) -> dict:
     }
 
 
-def _combine_navs_fixed(nav_df: pd.DataFrame, weights: dict[str, float], rebal_step: int = 20, cost: float = 0.0005) -> pd.Series:
+def _combine_navs_fixed(
+    nav_df: pd.DataFrame,
+    weights: dict[str, float],
+    rebal_step: int = 20,
+    cost: float = 0.0005,
+    open_df: pd.DataFrame | None = None,
+    return_open_nav: bool = False,
+) -> pd.Series | tuple[pd.Series, pd.Series]:
     cols = list(weights.keys())
     w_arr = np.array([weights[c] for c in cols], dtype=np.float64)
     w_arr = w_arr / w_arr.sum()
     sub = nav_df[cols].dropna()
+    sub_np = sub.to_numpy(dtype=np.float64)
     rets = sub.pct_change().fillna(0.0).to_numpy()
+    if open_df is not None:
+        sub_open = open_df[cols].reindex(sub.index).fillna(sub).to_numpy(dtype=np.float64)
+    else:
+        sub_open = sub_np
     n = len(sub)
     nav = np.ones(n, dtype=np.float64)
+    open_nav = np.ones(n, dtype=np.float64)
     cur_w = w_arr.copy()
     for t in range(1, n):
+        open_r = sub_open[t] / np.maximum(sub_np[t - 1], 1e-12) - 1.0
+        open_nav[t] = nav[t - 1] * float((cur_w * (1.0 + open_r)).sum())
         gross = cur_w * (1.0 + rets[t])
         port_g = float(gross.sum())
         nav[t] = nav[t - 1] * port_g
@@ -1205,7 +1401,10 @@ def _combine_navs_fixed(nav_df: pd.DataFrame, weights: dict[str, float], rebal_s
             turn = float(np.sum(np.abs(cur_w - w_arr)))
             nav[t] *= (1.0 - turn * cost)
             cur_w = w_arr.copy()
-    return pd.Series(nav, index=sub.index)
+    nav_s = pd.Series(nav, index=sub.index)
+    if return_open_nav:
+        return nav_s, pd.Series(open_nav, index=sub.index)
+    return nav_s
 
 
 def _cap_weights(raw_w: np.ndarray, max_weight: float = 0.40) -> np.ndarray:
@@ -1257,8 +1456,15 @@ def _combine_inv_vol(nav_df: pd.DataFrame, cols: list[str], vol_win: int = 60, r
     return pd.Series(nav, index=sub.index)
 
 
-def _simulate_core_band_rebal(p0_nav: pd.Series, etf_px: pd.DataFrame, band: float = 0.05, cost: float = 0.0005) -> pd.Series:
-    """独立模拟「核卫固定权重 + 5% 偏离带再平衡」（t-1 日收盘触发后于 t 日初执行再平衡，不先吃全天收益）。"""
+def _simulate_core_band_rebal(
+    p0_nav: pd.Series,
+    etf_px: pd.DataFrame,
+    band: float = 0.05,
+    cost: float = 0.0005,
+    etf_open: pd.DataFrame | None = None,
+    p0_open: pd.Series | None = None,
+) -> pd.Series:
+    """独立模拟「核卫固定权重 + 5% 偏离带再平衡」：t-1 收盘触发（>=band），t 日先按旧仓位结算隔夜收益，开盘再平衡扣费后吃日内收益。"""
     df = pd.DataFrame(index=p0_nav.index)
     df["stock"] = p0_nav
     df["gold"] = etf_px["518880"].reindex(p0_nav.index).ffill()
@@ -1267,10 +1473,21 @@ def _simulate_core_band_rebal(p0_nav: pd.Series, etf_px: pd.DataFrame, band: flo
     df["bond"] = etf_px["511010"].reindex(p0_nav.index).ffill()
     df = df.dropna()
 
+    df_op = pd.DataFrame(index=df.index)
+    df_op["stock"] = p0_open.reindex(df.index).fillna(df["stock"]) if p0_open is not None else df["stock"]
+    for col_name, code in (("gold", "518880"), ("ndx", "513100"), ("spx", "513500"), ("bond", "511010")):
+        if etf_open is not None and code in etf_open.columns:
+            df_op[col_name] = etf_open[code].reindex(df.index).fillna(df[col_name])
+        else:
+            df_op[col_name] = df[col_name]
+
     target = np.array([0.45, 0.20, 0.075, 0.075, 0.20], dtype=np.float64)
-    rets = df.to_numpy(dtype=np.float64)
-    daily_r = np.zeros_like(rets)
-    daily_r[1:] = rets[1:] / np.maximum(rets[:-1], 1e-12) - 1.0
+    cl_mat = df.to_numpy(dtype=np.float64)
+    op_mat = df_op.to_numpy(dtype=np.float64)
+    overnight_r = np.zeros_like(cl_mat)
+    intraday_r = np.zeros_like(cl_mat)
+    overnight_r[1:] = op_mat[1:] / np.maximum(cl_mat[:-1], 1e-12) - 1.0
+    intraday_r[1:] = cl_mat[1:] / np.maximum(op_mat[1:], 1e-12) - 1.0
 
     n = len(df)
     nav = np.ones(n, dtype=np.float64)
@@ -1278,13 +1495,14 @@ def _simulate_core_band_rebal(p0_nav: pd.Series, etf_px: pd.DataFrame, band: flo
     pending_rebal = False
 
     for t in range(1, n):
+        holdings = holdings * (1.0 + overnight_r[t])
         if pending_rebal:
             tot_pre = float(holdings.sum())
             new_h = tot_pre * target
             turnover = float(np.abs(new_h - holdings).sum()) / max(tot_pre, 1e-12)
             holdings = (tot_pre * (1.0 - turnover * cost)) * target
             pending_rebal = False
-        holdings = holdings * (1.0 + daily_r[t])
+        holdings = holdings * (1.0 + intraday_r[t])
         tot = float(holdings.sum())
         nav[t] = tot
         w_now = holdings / max(tot, 1e-12)
@@ -1294,7 +1512,7 @@ def _simulate_core_band_rebal(p0_nav: pd.Series, etf_px: pd.DataFrame, band: flo
             abs((w_now[2] + w_now[3]) - 0.15),
             abs(w_now[4] - 0.20),
         )
-        if group_dev > band:
+        if group_dev >= band - 1e-12:
             pending_rebal = True
 
     return pd.Series(nav / nav[0], index=df.index)
@@ -1368,18 +1586,20 @@ def _sim_daily_portfolio(ret_df: pd.DataFrame, weight_df: pd.DataFrame, cost_bps
     cur_w = np.zeros(r.shape[1], dtype=np.float64)
     cost_rate = cost_bps / 10000.0
     for t in range(1, len(common)):
+        prev_nav = nav[t - 1]
+        fee_mult = 1.0
         if has_rebal[t]:
             wt = w_arr[t]
             turn = float(np.abs(wt - cur_w).sum()) * 0.5
-            nav[t - 1] *= (1.0 - turn * cost_rate)
+            fee_mult = 1.0 - turn * cost_rate
             cur_w = wt.copy()
         gross = cur_w * (1.0 + r[t])
         port_g = float(gross.sum())
         if np.any(cur_w > 0):
-            nav[t] = nav[t - 1] * port_g
+            nav[t] = prev_nav * fee_mult * port_g
             cur_w = gross / port_g if port_g > 1e-12 else cur_w
         else:
-            nav[t] = nav[t - 1]
+            nav[t] = prev_nav * fee_mult
     return pd.Series(nav, index=common)
 
 
@@ -1420,14 +1640,20 @@ def _hrp_weights(cov: np.ndarray, corr: np.ndarray) -> np.ndarray:
     return w / w.sum()
 
 
-def _compute_clean_cross_asset_navs(p0_nav: pd.Series, etf_panel: dict, eval_days: pd.DatetimeIndex) -> dict[str, pd.Series]:
+def _compute_clean_cross_asset_navs(
+    p0_nav: pd.Series,
+    etf_panel: dict,
+    eval_days: pd.DatetimeIndex,
+    p0_open: pd.Series | None = None,
+) -> dict[str, pd.Series]:
     """用干净的五项基本面纯股净值与复权 ETF 面板，独立重算全部 9 套跨资产配置方案。"""
     etf_px = etf_panel["adj_close"]
+    etf_open_df = pd.DataFrame(etf_panel["adj_open"], index=etf_panel["days"], columns=etf_panel["codes"]).fillna(etf_px)
     etf_ret = etf_px.pct_change()
     p0 = p0_nav.reindex(eval_days).ffill()
 
     # 1. core_band_rebal（实盘主锚推荐）：45% 五项基本面 + 20% 黄金 + 7.5% 纳指 + 7.5% 标普 + 20% 五年国债，±5%偏离带
-    nav_band = _simulate_core_band_rebal(p0, etf_px, band=0.05, cost=0.0005)
+    nav_band = _simulate_core_band_rebal(p0, etf_px, band=0.05, cost=0.0005, etf_open=etf_open_df, p0_open=p0_open)
 
     # 2. core_balanced（静态经典对照）：45% 五项基本面 + 20% 黄金 + 10% 纳指 + 5% 标普 + 10% 十年债 + 10% 五年债，月度再平衡
     df_bal = pd.DataFrame(index=eval_days)
@@ -1885,7 +2111,12 @@ def recompute_clean_11y(save: bool = True) -> dict:
     years = sorted({int(d[:4]) for d in dates})
 
     etf_panel = _load_etf_adj_panel("2015-01-01", end_day_str)
-    ca_navs = _compute_clean_cross_asset_navs(alpha_navs["five_core_combo"], etf_panel, eval_days)
+    ca_navs = _compute_clean_cross_asset_navs(
+        alpha_navs["five_core_combo"],
+        etf_panel,
+        eval_days,
+        p0_open=alpha_navs.get("five_core_combo_open"),
+    )
     classic_res = _simulate_classic_rules_11y(stock_panel, eval_days)
     bench_nav, bench_end_date = _load_real_hs300(eval_days)
 

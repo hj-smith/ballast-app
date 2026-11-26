@@ -242,6 +242,8 @@ def model_inputs(sec, rows, run, market, shares):
     """已有基准先用已冻结输入；没有基准时从本地同口径科目搭建当前情景。"""
     refs = run["inputs"]
     bank_floor = company.DEFAULT_PARAMS["bank_coe_floor"]
+    equity_floor = company.DEFAULT_PARAMS["equity_coe_floor"]
+    wacc_floor = company.DEFAULT_PARAMS["wacc_floor"]
     if refs:
         values = {k: v.get("value") for k, v in refs.items()}
         discount = refs.get("discount", {}).get("operator", {})
@@ -249,8 +251,16 @@ def model_inputs(sec, rows, run, market, shares):
         beta_choice = run["params"].get("beta_choice", "ONE")
         raw_coe = (inter.get("coe_scenarios") or {}).get(beta_choice) or discount.get("value")
         values["raw_discount"] = raw_coe if raw_coe is not None else values.get("discount")
-        if run["asset_class"] == "BANK" and values.get("discount") is not None and values["discount"] < bank_floor:
-            values["discount"] = bank_floor
+        coe_floor = bank_floor if run["asset_class"] == "BANK" else equity_floor
+        if values.get("discount") is not None and values["discount"] < coe_floor:
+            values["discount"] = coe_floor
+        wacc_op = (refs.get("wacc") or {}).get("operator") or {}
+        raw_wacc = wacc_op.get("value") if isinstance(wacc_op, dict) else None
+        if raw_wacc is None:
+            raw_wacc = values.get("wacc")
+        values["raw_wacc"] = raw_wacc
+        if values.get("wacc") is not None and values["wacc"] < wacc_floor:
+            values["wacc"] = wacc_floor
         values["treasury"] = inter.get("treasury", {}).get("value")
         return values
     values = {"price": market["price"], "shares": shares["total"]}
@@ -283,8 +293,9 @@ def model_inputs(sec, rows, run, market, shares):
     treasury = treasury_yield(instant)["value"]
     discount = models.cost_of_equity(treasury, ONE, equity_risk_premium(instant)["value"]).value
     values["raw_discount"] = discount
-    if run["asset_class"] == "BANK" and discount is not None and discount < bank_floor:
-        discount = bank_floor
+    coe_floor = bank_floor if run["asset_class"] == "BANK" else equity_floor
+    if discount is not None and discount < coe_floor:
+        discount = coe_floor
     values.update(discount=discount, treasury=treasury)
     if run["asset_class"] not in ("GENERIC", "CYCLICAL"):
         return values
@@ -307,6 +318,9 @@ def model_inputs(sec, rows, run, market, shares):
         debt_cost = treasury + run["params"]["debt_spread"]
     market_value = values["price"] * shares_total if values["price"] is not None and shares_total else None
     wacc = models.wacc(market_value, debt, discount, debt_cost, tax).value
+    values["raw_wacc"] = wacc
+    if wacc is not None and wacc < wacc_floor:
+        wacc = wacc_floor
     values.update(nopat=nopat, roic=ratio(nopat, invested), wacc=wacc, ebit=ebit, tax_rate=tax,
                   common_book=equity, debt=debt, cash_addable=cash, minority_equity=minority,
                   operating_cash=operating_cash, other_equity_instruments=v.get("other_equity_instruments", ZERO))
@@ -402,24 +416,33 @@ def scenario(run, values, params):
             roe_result = point("正常化 ROE / EPV（CoE）", models.epv(normalized["normalized_common_profit"], v("discount"), policy=policy))
             roe_result["value"] = ratio(roe_result["value"], v("shares"))
             anchors.append(roe_result)
-            return {"params": params, "anchors": anchors, "support": support, "implied": implied,
-                    "grid": grid, "price": v("price"), **price_range(anchors), "category": category}
+        else:
+            def forward(x, g):
+                return per_share("FCFF", models.coupled_growth_dcf(v("nopat"), x, settings["industrial_years"],
+                    v("roic"), rate, g, policy=policy))
 
-        def forward(x, g):
-            return per_share("FCFF", models.coupled_growth_dcf(v("nopat"), x, settings["industrial_years"],
-                v("roic"), rate, g, policy=policy))
-
-        anchors.append(forward(growth, terminal))
-        support.append(per_share("零增长 EPV", models.epv(v("nopat"), rate, policy=policy)))
-        implied = point("股价隐含显式期增长", models.reverse_coupled_dcf(v("price"), v("shares"), v("nopat"),
-            settings["industrial_years"], v("roic"), rate, terminal, common_equity_adjustment=bridge.value,
-            lower=settings["growth_lower"], upper=settings["growth_upper"], policy=policy))
-        for g in settings["g_sensitivity"]:
-            grid.append({"terminal": g, "cells": [{**forward(x, g), "name": f"显式增长 {x:.1%}"}
-                                                                  for x in settings["fcff_growths"]]})
+            anchors.append(forward(growth, terminal))
+            support.append(per_share("零增长 EPV", models.epv(v("nopat"), rate, policy=policy)))
+            implied = point("股价隐含显式期增长", models.reverse_coupled_dcf(v("price"), v("shares"), v("nopat"),
+                settings["industrial_years"], v("roic"), rate, terminal, common_equity_adjustment=bridge.value,
+                lower=settings["growth_lower"], upper=settings["growth_upper"], policy=policy))
+            for g in settings["g_sensitivity"]:
+                grid.append({"terminal": g, "cells": [{**forward(x, g), "name": f"显式增长 {x:.1%}"}
+                                                                      for x in settings["fcff_growths"]]})
+        raw_wacc = v("raw_wacc")
+        if raw_wacc is not None and rate is not None and raw_wacc < rate:
+            support.append({"name": "折现率口径", "value": None, "status": "SOLVED",
+                            "reason": f"企业 WACC 底线护栏 {rate:.2%}（原始无风险+ERP 估算 {raw_wacc:.2%}）"})
     sensitivity = [cell for row in grid for cell in row["cells"]] if category == "GENERIC" else []
+    rng = price_range(anchors + sensitivity)
+    price = v("price")
+    if price and price > 0 and rng["low"] is not None and rng["high"] is not None and (
+        rng["high"] < price / 3 or rng["low"] > price * 3
+    ):
+        support.append({"name": "模型适用性提示", "value": None, "status": "SOLVED",
+                        "reason": "模型不适用（估值与市价偏离超 3 倍，请查看下方方法表与假设）"})
     return {"params": params, "anchors": anchors, "support": support, "implied": implied,
-            "grid": grid, "price": v("price"), **price_range(anchors + sensitivity), "category": category}
+            "grid": grid, "price": price, **rng, "category": category}
 
 
 def price_range(anchors):

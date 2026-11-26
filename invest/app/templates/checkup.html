@@ -147,7 +147,7 @@
 </div>
 
 <div class="head" style="margin-top: 26px">
-  <h2 style="margin: 0">估值 <span class="hint">{% if basis %}折现率 {{ basis.coe|pct }} = 10 年国债 {{ basis.rf|pct }} + 风险溢价 {{ basis.erp|pct }} × β 1 · 永续增长 {{ basis.g|pct }}{% else %}还没有估值，点右边按钮算一次{% endif %}</span></h2>
+  <h2 style="margin: 0">估值 <span class="hint">{% if basis %}折现率 {{ basis.coe|pct }}{% if basis.floored %}（底线护栏，原始估算 {{ basis.raw_coe|pct }} = 10 年国债 {{ basis.rf|pct }} + 风险溢价 {{ basis.erp|pct }} × β 1）{% else %} = 10 年国债 {{ basis.rf|pct }} + 风险溢价 {{ basis.erp|pct }} × β 1{% endif %} · 永续增长 {{ basis.g|pct }}{% else %}还没有估值，点右边按钮算一次{% endif %}</span></h2>
   <form method="post" action="/valuation/refresh">
     <input type="hidden" name="account" value="{{ account }}"><input type="hidden" name="on" value="{{ on }}">
     <button {% if val_refresh and val_refresh.state == 'running' %}disabled{% endif %}>重新估值</button>

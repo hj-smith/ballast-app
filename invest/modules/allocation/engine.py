@@ -581,6 +581,46 @@ def _cap_weights(raw_w: np.ndarray, max_weight: float = 0.40) -> np.ndarray:
     return w / max(float(w.sum()), 1e-12)
 
 
+def _bar_files_for_day(as_of_day: date | None, lookback_years: int) -> list[str]:
+    """按请求日年份精确定位所需年度 daily_bars 分区文件，避免历史日期加载截断。"""
+    ref_year = (as_of_day or date.today()).year
+    min_year = str(ref_year - lookback_years)
+    max_year = str(ref_year)
+    files = sorted(
+        str(p) for p in (paths.STD_ROOT / "daily_bars").glob("year=*/*.parquet")
+        if min_year <= p.parent.name[5:] <= max_year
+    )
+    return files or sorted(str(p) for p in (paths.STD_ROOT / "daily_bars").glob("year=*/*.parquet"))
+
+
+def _lookup_asof_close(codes: list[str], as_of_day: date) -> dict[str, float]:
+    """查询指定证券截至 as_of_day 的真实最新收盘价，严禁读取未来价格。"""
+    if not codes:
+        return {}
+    sec = pd.read_parquet(paths.STD_ROOT / "securities" / "securities.parquet")
+    sec = sec.sort_values("valid_from").drop_duplicates("security_id", keep="last")
+    sub = sec[sec["code"].isin(codes) & sec["instrument_type"].eq("STOCK")]
+    sid_to_code = dict(zip(sub["security_id"], sub["code"]))
+    if not sid_to_code:
+        return {}
+    files = _bar_files_for_day(as_of_day, 1)
+    with closing(duckdb.connect(config={"threads": 4})) as db:
+        df = db.execute(
+            """SELECT security_id, close
+               FROM read_parquet(?)
+               WHERE security_id IN (SELECT UNNEST(?))
+                 AND trading_date <= ?
+                 AND close > 0
+               QUALIFY row_number() OVER (PARTITION BY security_id ORDER BY trading_date DESC) = 1""",
+            [files, list(sid_to_code.keys()), as_of_day.isoformat()],
+        ).df()
+    return {
+        sid_to_code[row.security_id]: float(row.close)
+        for row in df.itertuples(index=False)
+        if row.security_id in sid_to_code
+    }
+
+
 def _live_five_core_vol60(as_of_day: date | None = None) -> float:
     """读取五项基本面组合截至 as_of_day 的最近 60 个交易日真实日波动率（与回测一致）。"""
     from invest.modules.backtest import multi_year
@@ -609,7 +649,7 @@ def _live_five_core_vol60(as_of_day: date | None = None) -> float:
         sec = pd.read_parquet(paths.STD_ROOT / "securities" / "securities.parquet").sort_values("valid_from").drop_duplicates("security_id", keep="last")
         sub = sec[sec["code"].isin(list(codes_w)) & sec["instrument_type"].eq("STOCK")]
         sid_map = dict(zip(sub["security_id"], sub["code"]))
-        files = sorted(str(p) for p in (paths.STD_ROOT / "daily_bars").glob("year=*/*.parquet"))[-2:]
+        files = _bar_files_for_day(as_of_day, 1)
         end_str = cutoff or "2099-12-31"
         with closing(duckdb.connect(config={"threads": 4})) as db:
             df = db.execute(
@@ -640,7 +680,7 @@ def _load_recent_etfs(as_of_day: date | None = None) -> dict:
     sub = sec[sec["code"].isin(codes) & sec["instrument_type"].eq("ETF")].set_index("code").reindex(codes)
     sid_to_code = dict(zip(sub["security_id"], sub.index))
 
-    files = sorted(str(p) for p in (paths.STD_ROOT / "daily_bars").glob("year=*/*.parquet"))[-3:]
+    files = _bar_files_for_day(as_of_day, 3)
     cutoff_clause = "AND trading_date <= ?" if as_of_day is not None else ""
     params: list = [files, list(sid_to_code.keys())]
     if as_of_day is not None:
@@ -773,14 +813,22 @@ def _calc_stock_lots(code: str, close: float, target_amount: float) -> tuple[int
     return shares, round(shares * close, 2), ""
 
 
-def _penetrate_stock_picks(five_weight: float, nn_weight: float, capital: float, as_of_day: date | None = None) -> tuple[list[dict], str]:
-    """合并穿透五项基本面（及双核小神经观察名单）个股篮子，计算权重与整手执行明细。"""
+def _penetrate_stock_picks(
+    five_weight: float,
+    nn_weight: float,
+    capital: float,
+    as_of_day: date | None = None,
+) -> tuple[list[dict], str, bool, str | None]:
+    """合并穿透五项基本面（及双核小神经观察名单）个股篮子，计算权重与整手执行明细（严格禁止历史日期混入未来篮子或未来价格）。"""
     stock_weight = five_weight + nn_weight
     if stock_weight <= 0:
-        return [], ""
+        return [], "", True, None
 
     merged: dict[str, dict] = {}
     as_of = ""
+    nn_available = True
+    nn_unavailable_reason: str | None = None
+
     if five_weight > 0:
         basket = cached(("alloc-five-core-basket", as_of_day.isoformat() if as_of_day else "latest"), 600, lambda: _build_five_core_basket(as_of_day))
         as_of = basket["as_of"]
@@ -794,35 +842,62 @@ def _penetrate_stock_picks(five_weight: float, nn_weight: float, capital: float,
                 "sources": list(item["sources"]),
             }
 
+    effective_nn_weight = 0.0
     if nn_weight > 0:
         snap = _load_adaptive_snapshot()
-        nn_list = snap["latest_picks"]["nn4_all"]
-        if not as_of:
-            as_of = str(snap.get("as_of_close") or snap.get("as_of_rebal") or "")
-        per_nn = nn_weight / len(nn_list)
-        nn_label = "三小神经网络观察名单"
-        for item in nn_list:
-            code = str(item["code"])
-            entry = merged.get(code)
-            if entry is None:
-                merged[code] = {
-                    "code": code,
-                    "name": str(item["name"]).strip(),
-                    "industry": str(item.get("industry") or "未知"),
-                    "close": float(item["latest_close"]),
-                    "total_weight": per_nn,
-                    "sources": [nn_label],
-                }
+        snap_rebal = str(snap.get("as_of_rebal") or "")
+        snap_close = str(snap.get("as_of_close") or snap_rebal)
+        req_str = as_of_day.isoformat() if as_of_day is not None else snap_close
+        if as_of_day is not None and snap_rebal and req_str < snap_rebal:
+            nn_available = False
+            nn_unavailable_reason = f"请求日 {req_str} 早于小神经网络有效调仓日 {snap_rebal}，无可用历史神经篮子（已禁止读取未来名单与价格）"
+        else:
+            nn_list = snap["latest_picks"]["nn4_all"]
+            asof_prices = (
+                _lookup_asof_close([str(it["code"]) for it in nn_list], as_of_day)
+                if as_of_day is not None and req_str != snap_close
+                else {}
+            )
+            if not as_of:
+                as_of = req_str if as_of_day is not None else snap_close
+            valid_nn = []
+            for item in nn_list:
+                code = str(item["code"])
+                px = asof_prices.get(code) if asof_prices else (float(item["latest_close"]) if as_of_day is None or req_str == snap_close else None)
+                if px is not None and px > 0:
+                    valid_nn.append((item, float(px)))
+            if valid_nn:
+                effective_nn_weight = nn_weight
+                per_nn = nn_weight / len(valid_nn)
+                nn_label = "三小神经网络观察名单"
+                for item, px in valid_nn:
+                    code = str(item["code"])
+                    entry = merged.get(code)
+                    if entry is None:
+                        merged[code] = {
+                            "code": code,
+                            "name": str(item["name"]).strip(),
+                            "industry": str(item.get("industry") or "未知"),
+                            "close": px,
+                            "total_weight": per_nn,
+                            "sources": [nn_label],
+                        }
+                    else:
+                        entry["total_weight"] += per_nn
+                        if nn_label not in entry["sources"]:
+                            entry["sources"].append(nn_label)
             else:
-                entry["total_weight"] += per_nn
-                if nn_label not in entry["sources"]:
-                    entry["sources"].append(nn_label)
+                nn_available = False
+                nn_unavailable_reason = f"请求日 {req_str} 无可用小神经网络成分行情"
 
+    effective_stock_weight = (five_weight if five_weight > 0 else 0.0) + effective_nn_weight
     raw_sum = sum(item["total_weight"] for item in merged.values())
+    if raw_sum <= 0 or effective_stock_weight <= 0:
+        return [], as_of, nn_available, nn_unavailable_reason
     picks = []
     for item in merged.values():
         sleeve_w = item["total_weight"] / raw_sum
-        total_w = sleeve_w * stock_weight
+        total_w = sleeve_w * effective_stock_weight
         target_amt = capital * total_w
         shares, actual_amt, note = _calc_stock_lots(item["code"], item["close"], target_amt)
         picks.append({
@@ -839,7 +914,7 @@ def _penetrate_stock_picks(five_weight: float, nn_weight: float, capital: float,
             "note": note,
         })
     picks.sort(key=lambda x: (-x["total_weight"], x["code"]))
-    return picks, as_of
+    return picks, as_of, nn_available, nn_unavailable_reason
 
 
 def compute_live_allocation(scheme_id: str, capital: float = 1_000_000.0, as_of_day: date | None = None) -> dict:
@@ -1056,7 +1131,14 @@ def compute_live_allocation(scheme_id: str, capital: float = 1_000_000.0, as_of_
 
     rows.sort(key=lambda r: -r["weight"])
     etf_rows = [r for r in rows if not r["is_stock_sleeve"]]
-    stock_picks, stock_as_of = _penetrate_stock_picks(five_weight, nn_weight, capital, as_of_day=as_of_day)
+    stock_picks, stock_as_of, nn_available, nn_unavailable_reason = _penetrate_stock_picks(
+        five_weight, nn_weight, capital, as_of_day=as_of_day
+    )
+    if nn_weight > 0 and not nn_available:
+        for r in rows:
+            if r.get("is_stock_sleeve") and "神经" in str(r.get("name", "")):
+                r["trend"] = "无可用历史神经篮子"
+                r["note"] = nn_unavailable_reason or "历史神经篮子不可用"
 
     etf_target_amount = sum(r["amount"] for r in etf_rows)
     etf_actual_amount = round(sum(r["actual_amount"] for r in etf_rows), 2)
@@ -1089,8 +1171,10 @@ def compute_live_allocation(scheme_id: str, capital: float = 1_000_000.0, as_of_
         "rows": rows,
         "etf_rows": etf_rows,
         "stock_picks": stock_picks,
-        "stock_weight": five_weight + nn_weight,
+        "stock_weight": five_weight + (nn_weight if nn_available else 0.0),
         "has_nn_sleeve": nn_weight > 0,
+        "nn_available": nn_available,
+        "nn_unavailable_reason": nn_unavailable_reason,
         "execution_summary": execution_summary,
         "all_schemes": SCHEMES,
         "clean_metrics_meta": clean_meta,

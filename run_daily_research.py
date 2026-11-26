@@ -91,8 +91,8 @@ STEP_DEPS = {
 STEP_REVISIONS = {
     "wait_collect": "4", "treasury": "1", "index_bars": "2", "disclosures": "2",
     "scan": "4",       # 4：规则生命周期（停用亏 80%–99.7% 旧短线）+ 输入数据指纹
-    "paper": "5",      # 5：18 套组合盘浓缩补齐 + ETF 拆分/分红应收 + 收盘完备校验
-    "valuation": "2", "daily_view": "2", "candidate_review": "3",
+    "paper": "6",      # 6：ETF 双源分红去重 + 缩股合份与相反取整规则 + 浓缩补齐
+    "valuation": "2", "daily_view": "2", "candidate_review": "4",
 }
 
 
@@ -376,9 +376,9 @@ def step_candidate_review(day, options):
         "输入token": sum((row.get("input_tokens") or 0) for row in rows),
         "输出token": sum((row.get("output_tokens") or 0) for row in rows),
     }
-    if failed_count > 0:
+    if failed_count > 0 or unrated_count > 0:
         raise StepFailed(
-            f"候选评级失败 {failed_count} 条（成功 {succeeded_count}、未评 {unrated_count}），绝不记作成功",
+            f"候选评级未全部完成：失败 {failed_count} 条、未评 {unrated_count} 条（成功 {succeeded_count} 条），绝不误报完全成功",
             detail,
         )
     return STATUS_OK, detail

@@ -25,9 +25,9 @@
       "nn4_post2021_ex_micro_alpha": 0.015,
       "nn4_post2021_ex_micro_t": 0.26,
       "nn4_capacity_rmb": "约 500 万元",
-      "dual_strict_9y_cagr": 0.1143,
-      "dual_strict_9y_sharpe_rf2": 0.931,
-      "dual_strict_9y_dd": -0.1299,
+      "dual_strict_9y_cagr": 0.1169,
+      "dual_strict_9y_sharpe_rf2": 0.935,
+      "dual_strict_9y_dd": -0.1309,
       "dual_forward_cagr": "约 5.5%（3.5%–8%）",
       "dual_forward_dd": "约 −20%（−15%～−28%）",
       "conclusion": "三小神经网络在三倍费率（1.05%）下九年年化 12.78%–12.90%（夏普 rf=2% 为 0.53），同市值十分组中性化 IC 仍达 0.1216；但对五项基本面的优势集中于 2020 单年（+85%，剔除 2020 年后 9.1% 低于基本面 10.0%），2021 年后剔除微盘暴露的超额仅 +1.5%（t=0.26），单策略容量约 500 万元。现阶段作研究与虚拟影子盘观察 12 个月，暂不建议真金白银重仓。"
@@ -48,9 +48,9 @@
     "ai_large_win_6y": "6/6",
     "nn4_large_cagr_9y": 0.1143,
     "nn4_large_sharpe_9y": 0.525,
-    "dual_core_bal_cagr_9y": 0.1143,
-    "dual_core_bal_sharpe_9y": 0.931,
-    "dual_core_bal_dd_9y": -0.1299,
+    "dual_core_bal_cagr_9y": 0.1169,
+    "dual_core_bal_sharpe_9y": 0.935,
+    "dual_core_bal_dd_9y": -0.1309,
     "dual_core_bal_raw_cagr_9y": 0.1205,
     "dual_core_bal_raw_sharpe_9y": 0.979
   },
@@ -215,7 +215,7 @@
       },
       "stress_2x": null,
       "annual_turnover": null,
-      "note": "静态基本面与小神经网络 50/50 对冲（相关性约 0.58），rf=2% 夏普 0.68；叠加核卫严格重放（基本面 1.5x / 神经 3x 费率）9 年年化 11.43%、夏普 0.93，建议先影子盘观察 12 个月。"
+      "note": "静态基本面与小神经网络 50/50 对冲（相关性约 0.58），rf=2% 夏普 0.68；叠加核卫严格重放（干净 11 年基石 + 外部小神经 9 年融合）年化 +11.67%、夏普 0.93、回撤 −13.17%，建议先影子盘观察 12 个月。"
     },
     {
       "id": "nn4_large",
@@ -474,10 +474,10 @@
       "icir": null,
       "pos_ic_rate": null,
       "y9": {
-        "cagr": -0.0031,
-        "sharpe": -0.024,
+        "cagr": -0.0052,
+        "sharpe": -0.036,
         "max_dd": -0.456,
-        "calmar": -0.007,
+        "calmar": -0.011,
         "win_years": "4/9",
         "win3y": 0.5673
       },
@@ -491,7 +491,7 @@
       },
       "stress_2x": null,
       "annual_turnover": null,
-      "note": "同期宽基价格指数对照，9 年年化 −0.31%（补齐末七日约 −0.54%）、夏普(rf=2%) −0.02、最大回撤 −45.60%。"
+      "note": "同期宽基价格指数对照（2018-01-02 至 2026-11-26 真实闭环曲线实算，不含分红再投），9 年年化 −0.52%、夏普(rf=2%) −0.04、最大回撤 −45.60%。"
     }
   ],
   "static_active_corr": {

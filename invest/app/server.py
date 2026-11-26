@@ -398,7 +398,13 @@ def _scan_candidates(day=None, sort="rating", rating=""):
                 "SELECT security_id, hit_reason, feature_snapshot FROM scan_candidate WHERE run_id=? AND rule_id=?", (run_id, rule)):
             f = json.loads(snap)["features"]
             raw_hits = json.loads(hit)
-            hits = [f"{h['condition']} {h['actual']}".strip() if isinstance(h, dict) else str(h) for h in raw_hits]
+            hits = [
+                (f"{h['condition']} {h['actual']}".strip() if isinstance(h, dict) else str(h))
+                .replace("（底部为掌门定义）", "")
+                .replace("底部为掌门定义", "底部区间条件")
+                .replace("掌门定义，待回测检验", "经典结构定义，待回测检验")
+                for h in raw_hits
+            ]
             rows.append({"security_id": sid, **names.get(sid, {"code": sid, "name": sid}),
                          "close": f["close"]["value"], "chg": f.get("chg1", {}).get("value"),
                          "amount": f.get("amount", {}).get("value"),
@@ -840,10 +846,11 @@ def _collect_watermarks(expected_day: date, job: dict | None) -> tuple[list[dict
     # 6. 每日规则扫描 & 模拟盘推进
     conn = sqlite3.connect(BUSINESS_DB)
     scan_last = conn.execute("SELECT MAX(trading_date) FROM scan_run WHERE status IN ('成功', '零命中')").fetchone()[0]
-    scan_rules_cnt = 0
+    scanned_rules: set[str] = set()
     if scan_last:
         for (rjson,) in conn.execute("SELECT rule_ids FROM scan_run WHERE trading_date=? AND status IN ('成功', '零命中')", (scan_last,)):
-            scan_rules_cnt += len(json.loads(rjson))
+            scanned_rules.update(json.loads(rjson))
+    alpha_scanned = sum(1 for rid in ALPHA_RULE_ORDER if rid in scanned_rules)
     paper_total = conn.execute("SELECT COUNT(*) FROM port_paper_account").fetchone()[0]
     paper_last = conn.execute("SELECT MAX(trading_date) FROM port_paper_nav").fetchone()[0]
     paper_cnt = conn.execute("SELECT COUNT(DISTINCT account_id) FROM port_paper_nav WHERE trading_date=?", (paper_last,)).fetchone()[0] if paper_last else 0
@@ -854,7 +861,7 @@ def _collect_watermarks(expected_day: date, job: dict | None) -> tuple[list[dict
         pass
     conn.close()
     add("每日选股规则扫描", scan_last, expected_day, "总览、今日候选、实证选股、模拟盘调仓",
-        coverage=f"{min(scan_rules_cnt, 17)} / 9 实证规则", insufficient=scan_rules_cnt < 9)
+        coverage=f"{alpha_scanned} / 9 条主力实证规则（在用）", insufficient=alpha_scanned < 9)
     add("18 套模拟盘每日净值", paper_last, expected_day, "模拟交易、组合分析、复盘与日记",
         coverage=f"{paper_cnt} / {paper_total} 户", insufficient=bool(paper_total and paper_cnt < paper_total))
 
@@ -881,9 +888,14 @@ def _collect_watermarks(expected_day: date, job: dict | None) -> tuple[list[dict
             rcnt = len(bdf)
             bcnt = int(bdf["board_name"].nunique()) if "board_name" in bdf.columns else 0
         insuff = bcnt < min_boards
+        if folder == "concept":
+            cov = f"{bcnt} 板块 / 轮转自 172 个概念池（每日轮转 50 个，{rcnt} 条）"
+            note_txt = f"仅 {bcnt} 个板块，未达每日轮转 50 个期望" if insuff else "每日从 172 个概念池轮转采集 50 个"
+        else:
+            cov = f"{bcnt} 板块（{rcnt} 条） / 期望 ≥{min_boards}"
+            note_txt = f"仅 {bcnt} 个板块，未达期望覆盖" if insuff else "板块成分已落盘"
         add(title, expected_day if rcnt else None, expected_day, "市场全景、行业/题材轮动",
-            job_key=job_key, coverage=f"{bcnt} 板块（{rcnt} 条） / 期望 ≥{min_boards}",
-            insufficient=insuff, note=(f"仅 {bcnt} 个板块，未达期望覆盖" if insuff else "板块成分已落盘"))
+            job_key=job_key, coverage=cov, insufficient=insuff, note=note_txt)
 
     # 7c. 申万行业成分 / PCF / 个股新闻与公告
     for job_key, title, aff, min_ok in (
@@ -1177,11 +1189,15 @@ def _value(run, key):
 
 
 def _discount_basis(run):
-    """折现率怎么来的：10 年国债 + 风险溢价 × β，一行话放在估值表头。"""
+    """折现率怎么来的：10 年国债 + 风险溢价 × β，一行话放在估值表头；银行触及下限时保留原始估算。"""
     item = run["inputs"].get("discount") or {}
     parts = (item.get("operator") or {}).get("intermediates") or {}
     erp = parts.get("erp") or {}
-    return {"coe": item.get("value"), "rf": (parts.get("treasury") or {}).get("value"),
+    coe = item.get("value")
+    raw_coe = (parts.get("coe_scenarios") or {}).get(run["params"].get("beta_choice", "ONE"))
+    floored = bool(coe is not None and raw_coe is not None and coe > raw_coe)
+    return {"coe": coe, "raw_coe": raw_coe, "floored": floored,
+            "rf": (parts.get("treasury") or {}).get("value"),
             "erp": erp.get("total_erp", erp.get("value")), "beta": run["params"].get("beta_choice"),
             "g": run["params"].get("g"), "erp_date": erp.get("data_date")}
 
@@ -1192,6 +1208,9 @@ def _verdict(summary):
         return {"kind": "none", "text": "ETF 看股息率", "note": "基金不套企业估值法"}
     if low is None or price is None:
         return {"kind": "none", "text": "没有可用的模型价值"}
+    if price > 0 and ((high is not None and high < price / 3) or low > price * 3):
+        return {"kind": "none", "text": "模型不适用（估值与市价偏离超 3 倍，请查看下方方法表与假设）",
+                "note": "稳态折现区间与现价偏离超过 3 倍，不给出方向性百分比结论"}
     if price < low:
         return {"kind": "cheap", "text": f"便宜 {_pct(1 - price / low)}", "note": "现价低于模型价值下沿"}
     if price > high:

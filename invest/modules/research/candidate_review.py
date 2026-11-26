@@ -373,6 +373,20 @@ def _review(candidate, day, prior, industries):
     return saved
 
 
+def _same_batch_reviews_by_cid(day, chosen: dict[str, dict]) -> dict[str, dict]:
+    """按候选批次回溯当天同批次已落库的最新评级，防止重跑误跳过或跨批借用。"""
+    by_cid: dict[str, dict] = {}
+    for rev in load_candidate_reviews(str(day)):
+        run = chosen.get(rev["rule_id"])
+        if run is None or rev["scan_run_id"] != run["run_id"]:
+            continue
+        if rev.get("created_at") and run.get("started_at"):
+            if datetime.fromisoformat(rev["created_at"]) < datetime.fromisoformat(run["started_at"]):
+                continue
+        by_cid[rev["candidate_id"]] = rev
+    return by_cid
+
+
 def summarize_reviews(day, rows=None, rules=None, top_n=10) -> dict:
     """汇总某日候选评级状态：严格区分 succeeded / failed / unrated / empty 及失败详情。"""
     day = _day(day)
@@ -382,16 +396,7 @@ def summarize_reviews(day, rows=None, rules=None, top_n=10) -> dict:
     candidates = _candidates(day, rules, top_n)
     priors = _rule_priors(day, set(chosen))
     if rows is None:
-        all_reviews = load_candidate_reviews(str(day))
-        by_cid = {}
-        for rev in all_reviews:
-            run = chosen.get(rev["rule_id"])
-            if run is None or rev["scan_run_id"] != run["run_id"]:
-                continue
-            if rev.get("created_at") and run.get("started_at"):
-                if datetime.fromisoformat(rev["created_at"]) < datetime.fromisoformat(run["started_at"]):
-                    continue
-            by_cid[rev["candidate_id"]] = rev
+        by_cid = _same_batch_reviews_by_cid(day, chosen)
     else:
         by_cid = {row["candidate_id"]: row for row in rows}
 
@@ -449,13 +454,21 @@ def summarize_reviews(day, rows=None, rules=None, top_n=10) -> dict:
     }
 
 
-def review_candidates(day, rules=None, top_n=10):
-    """每条规则最新扫描取前N只（实证按排名、经典按成交额），每候选一次调用；返回本轮落库记录。"""
+def review_candidates(day, rules=None, top_n=10, skip_succeeded: bool = True):
+    """每条规则最新扫描取前N只（实证按排名、经典按成交额），每候选一次调用；返回本轮新落库记录。"""
     day = _day(day)
+    with closing(sqlite3.connect(BUSINESS_DB)) as conn:
+        conn.row_factory = sqlite3.Row
+        chosen, _ = _latest_runs(conn, day, rules)
     candidates = _candidates(day, rules, top_n)
-    priors = _rule_priors(day, {candidate["rule_id"] for candidate in candidates})
-    industries = _industries() if candidates else {}
+    existing_by_cid = _same_batch_reviews_by_cid(day, chosen) if (skip_succeeded and candidates) else {}
+    pending = [
+        cand for cand in candidates
+        if not (skip_succeeded and review_status(existing_by_cid.get(cand["candidate_id"])) == "succeeded")
+    ]
+    priors = _rule_priors(day, {candidate["rule_id"] for candidate in pending})
+    industries = _industries() if pending else {}
     rows = []
-    for candidate in candidates:
+    for candidate in pending:
         rows.append(_review(candidate, day, priors[candidate["rule_id"]], industries))
     return rows

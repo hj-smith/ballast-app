@@ -73,7 +73,7 @@
     <h3>线 1 · 账户与持仓</h3>
     {% if not real_accts %}
       <p style="margin: 0 0 6px;"><b>真实账户：</b>尚未绑定券商真实账户。</p>
-      <p style="margin: 0 0 10px;" class="muted"><b>模拟账户：</b>已启用 <b>{{ ps.paper_count|default(18) }}</b> 套组合模拟盘{% if ps.sim_accounts %} 与 <b>{{ ps.sim_accounts|length }}</b> 套早期策略盘（{{ ps.sim_accounts|map(attribute='name')|join('、') }}）{% endif %}。</p>
+      <p style="margin: 0 0 10px;" class="muted"><b>模拟账户：</b>已启用 <b>{{ ps.paper_count|default(18) }}</b> 套组合模拟盘{% if ps.sim_accounts %}；另有 <b>{{ ps.sim_accounts|length }}</b> 套早期历史对照盘（规则已停用归档：{{ ps.sim_accounts|map(attribute='name')|join('、') }}）{% endif %}。</p>
       <div class="actions">
         <a class="btn primary" href="{{ url('/accounts') }}">绑定真实账户</a>
         <a class="btn" href="{{ url('/paper') }}">看模拟盘</a>

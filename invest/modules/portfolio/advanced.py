@@ -40,10 +40,9 @@ def list_accounts():
     with closing(sqlite3.connect(ACCOUNTS_DB)) as conn:
         exists = conn.execute("SELECT 1 FROM sqlite_master WHERE name='ledger_account'").fetchone()
         rows = conn.execute("SELECT account_id, account_type, cash FROM ledger_account ORDER BY account_id").fetchall() if exists else []
-    usable = [(identity, kind, Decimal(cash)) for identity, kind, cash in rows
-              if "虚构" not in identity and "示例" not in identity]
-    real = [row for row in usable if row[1] == "REAL" and not row[0].startswith("SIM:")]
-    simulated = [row for row in usable if row[1] == "PAPER" or row[0].startswith("SIM:")]
+    usable = [(identity, kind, Decimal(cash)) for identity, kind, cash in rows]
+    real = [row for row in usable if row[1] == "REAL"]
+    simulated = [row for row in usable if row[1] == "PAPER"]
     return real, simulated
 
 

@@ -237,7 +237,9 @@
       <div class="kpi"><div class="k">三小神经网络（3x 费率 1.05%）</div><div class="v">{{ aud.nn4_stress3x_cagr_range }}</div><div class="n">夏普(rf=2%) {{ '%.2f'|format(aud.nn4_stress3x_sharpe_rf2) }} · 回撤 {{ pct(aud.nn4_stress3x_dd, 2) }} · 市值中性 IC {{ '%.4f'|format(aud.nn4_size_neutral_ic) }}</div></div>
       <div class="kpi"><div class="k">剔除 2020 年与微盘暴露检验</div><div class="v">{{ '%.1f%%'|format(aud.nn4_ex2020_cagr * 100) }} vs {{ '%.1f%%'|format(aud.static_five_ex2020_cagr * 100) }}</div><div class="n">剔 2020(+85%)后低于基本面 · 2021 后剔微盘超额 {{ pct(aud.nn4_post2021_ex_micro_alpha, 1) }}（t={{ '%.2f'|format(aud.nn4_post2021_ex_micro_t) }}）</div></div>
       <div class="kpi"><div class="k">中大盘过滤对照（剔除后 50%）</div><div class="v">{{ pct(adaptive_ml.highlights.nn4_large_cagr_9y, 2) }}</div><div class="n">夏普(rf=2%) {{ '%.2f'|format(adaptive_ml.highlights.nn4_large_sharpe_9y) }} · 近 6 年 +5.58% · 单策略容量 {{ aud.nn4_capacity_rmb }}</div></div>
-      <div class="kpi"><div class="k">静活双核核卫（严格重放 · 观察）</div><div class="v">{{ pct(adaptive_ml.highlights.dual_core_bal_cagr_9y, 2) }}</div><div class="n">夏普(rf=2%) {{ '%.2f'|format(adaptive_ml.highlights.dual_core_bal_sharpe_9y) }} · 回撤 {{ pct(adaptive_ml.highlights.dual_core_bal_dd_9y, 2) }} · 未来预期 {{ aud.dual_forward_cagr }}</div></div>
+{% set dc11 = clean11.schemes.get('dual_core_nn_balanced') if clean11 else none %}
+{% set hs9 = ev3 if ev3 is defined else none %}
+      <div class="kpi"><div class="k">静活双核核卫（严格重放 · 观察）</div><div class="v">{% if dc11 %}{{ pct(dc11.cagr, 2) }}{% else %}{{ pct(adaptive_ml.highlights.dual_core_bal_cagr_9y, 2) }}{% endif %}</div><div class="n">夏普(rf=2%) {{ '%.2f'|format(dc11.sharpe if dc11 else adaptive_ml.highlights.dual_core_bal_sharpe_9y) }} · 回撤 {{ pct(dc11.max_dd if dc11 else adaptive_ml.highlights.dual_core_bal_dd_9y, 2) }} · 未来预期 {{ aud.dual_forward_cagr }}</div></div>
     </div>
 
     <h3>全模型滚动样本外实证对照表（全表统一夏普 rf=2.0%，横向可滑、紧凑行高）</h3>
