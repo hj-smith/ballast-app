@@ -1,0 +1,1102 @@
+{
+  "as_of_rebal": "2026-11-02",
+  "as_of_close": "2026-11-26",
+  "meta": {
+    "oos_window": "2018-01 至 2026-11（9 年纯滚动样本外）",
+    "recent_window": "2021-01 至 2026-11（近 6 年样本外终考）",
+    "base_cost": "单回合 0.35% 保守成本（含滑点与 T+1 涨跌停阻塞）",
+    "stress_cost": "单回合 0.70% 双倍费率压测",
+    "universe_note": "纳入 239 只历史退市股，财务报表严格按公告日滞后处理，无未来信息泄露"
+  },
+  "highlights": {
+    "nn4_all_cagr_9y": 0.1545,
+    "nn4_all_ic": 0.1288,
+    "nn4_all_icir": 3.483,
+    "nn4_all_stress2x": 0.1411,
+    "dual_cagr_9y": 0.132,
+    "dual_sharpe_9y": 0.79,
+    "ai_large_win_6y": "6/6",
+    "nn4_large_cagr_9y": 0.1143,
+    "dual_core_bal_cagr_9y": 0.1205,
+    "dual_core_bal_sharpe_9y": 1.168,
+    "dual_core_bal_dd_9y": -0.1273
+  },
+  "stock_models": [
+    {
+      "id": "nn4_all",
+      "name": "三小神经网络集成（全市场）",
+      "category": "小神经网络集成",
+      "params": "3网络等权",
+      "ic_mean": 0.1288,
+      "icir": 3.483,
+      "pos_ic_rate": 0.875,
+      "y9": {
+        "cagr": 0.1545,
+        "sharpe": 0.703,
+        "max_dd": -0.4073,
+        "calmar": 0.379,
+        "win_years": "7/9",
+        "win3y": 0.9993
+      },
+      "y6": {
+        "cagr": 0.1225,
+        "sharpe": 0.577,
+        "max_dd": -0.4073,
+        "calmar": 0.301,
+        "win_years": "5/6",
+        "win3y": 0.9986
+      },
+      "stress_2x": {
+        "cagr": 0.1411,
+        "sharpe": 0.656,
+        "max_dd": -0.4082
+      },
+      "annual_turnover": 6.72,
+      "note": "残差门控 + 时序 1D-CNN + GRU 截面秩融合，9 年年化与 ICIR 均居前列。"
+    },
+    {
+      "id": "nn3_gru",
+      "name": "GRU 循环时序融合小网络",
+      "category": "小神经网络",
+      "params": 12401,
+      "ic_mean": 0.1265,
+      "icir": 3.447,
+      "pos_ic_rate": 0.875,
+      "y9": {
+        "cagr": 0.1555,
+        "sharpe": 0.7,
+        "max_dd": -0.4328,
+        "calmar": 0.359,
+        "win_years": "7/9",
+        "win3y": 0.9979
+      },
+      "y6": {
+        "cagr": 0.129,
+        "sharpe": 0.589,
+        "max_dd": -0.4328,
+        "calmar": 0.298,
+        "win_years": "5/6",
+        "win3y": 0.9957
+      },
+      "stress_2x": {
+        "cagr": 0.1416,
+        "sharpe": 0.652,
+        "max_dd": -0.4335
+      },
+      "annual_turnover": 6.96,
+      "note": "1.24 万参数轻量 GRU 编码多期价量状态，双倍费率下仍达 +14.16%。"
+    },
+    {
+      "id": "nn1_resgate",
+      "name": "残差门控排序小网络",
+      "category": "小神经网络",
+      "params": 21078,
+      "ic_mean": 0.1252,
+      "icir": 3.451,
+      "pos_ic_rate": 0.8654,
+      "y9": {
+        "cagr": 0.1456,
+        "sharpe": 0.662,
+        "max_dd": -0.4125,
+        "calmar": 0.353,
+        "win_years": "6/9",
+        "win3y": 0.9972
+      },
+      "y6": {
+        "cagr": 0.1032,
+        "sharpe": 0.506,
+        "max_dd": -0.4125,
+        "calmar": 0.25,
+        "win_years": "4/6",
+        "win3y": 0.9943
+      },
+      "stress_2x": {
+        "cagr": 0.131,
+        "sharpe": 0.612,
+        "max_dd": -0.4136
+      },
+      "annual_turnover": 7.38,
+      "note": "2.11 万参数门控残差 MLP + 截面排序损失，捕捉因子非线性交互。"
+    },
+    {
+      "id": "nn2_cnn",
+      "name": "时序 1D-CNN 融合小网络",
+      "category": "小神经网络",
+      "params": 12466,
+      "ic_mean": 0.1263,
+      "icir": 3.432,
+      "pos_ic_rate": 0.875,
+      "y9": {
+        "cagr": 0.1387,
+        "sharpe": 0.662,
+        "max_dd": -0.3889,
+        "calmar": 0.357,
+        "win_years": "7/9",
+        "win3y": 1.0
+      },
+      "y6": {
+        "cagr": 0.1248,
+        "sharpe": 0.595,
+        "max_dd": -0.3889,
+        "calmar": 0.321,
+        "win_years": "5/6",
+        "win3y": 1.0
+      },
+      "stress_2x": {
+        "cagr": 0.1256,
+        "sharpe": 0.614,
+        "max_dd": -0.3898
+      },
+      "annual_turnover": 6.62,
+      "note": "1.25 万参数一维时序卷积提取量价波形，近 6 年波动相对克制。"
+    },
+    {
+      "id": "dual_all",
+      "name": "静活双核选股（50% 五项基本面 + 50% 小神经网络）",
+      "category": "静活双核",
+      "params": "资金层 50/50",
+      "ic_mean": null,
+      "icir": null,
+      "pos_ic_rate": null,
+      "y9": {
+        "cagr": 0.132,
+        "sharpe": 0.79,
+        "max_dd": -0.2923,
+        "calmar": 0.452,
+        "win_years": "7/9",
+        "win3y": 1.0
+      },
+      "y6": {
+        "cagr": 0.1263,
+        "sharpe": 0.77,
+        "max_dd": -0.2183,
+        "calmar": 0.579,
+        "win_years": "5/6",
+        "win3y": 1.0
+      },
+      "stress_2x": null,
+      "annual_turnover": null,
+      "note": "利用静态基本面与小神经网络 0.58 低相关性对冲风格切换，夏普提升至 0.79。"
+    },
+    {
+      "id": "nn4_large",
+      "name": "三小神经网络集成（中大盘流动性保护版）",
+      "category": "小神经网络集成",
+      "params": "剔除后50%市值",
+      "ic_mean": null,
+      "icir": null,
+      "pos_ic_rate": null,
+      "y9": {
+        "cagr": 0.1143,
+        "sharpe": 0.614,
+        "max_dd": -0.3119,
+        "calmar": 0.366,
+        "win_years": "7/9",
+        "win3y": 0.9902
+      },
+      "y6": {
+        "cagr": 0.0558,
+        "sharpe": 0.37,
+        "max_dd": -0.2856,
+        "calmar": 0.195,
+        "win_years": "5/6",
+        "win3y": 0.9801
+      },
+      "stress_2x": {
+        "cagr": 0.1023,
+        "sharpe": 0.564,
+        "max_dd": -0.3164
+      },
+      "annual_turnover": 6.21,
+      "note": "仅在全市场市值前 50% 中大盘内选股，防范微盘流动性踩踏，最大回撤收窄约 10 个百分点。"
+    },
+    {
+      "id": "ai_large",
+      "name": "中大盘全景活态引擎（树模型 + 神经网络 + 卡尔曼）",
+      "category": "多模型集成",
+      "params": "多模型融合",
+      "ic_mean": 0.1134,
+      "icir": 2.281,
+      "pos_ic_rate": 0.75,
+      "y9": {
+        "cagr": 0.1145,
+        "sharpe": 0.652,
+        "max_dd": -0.3112,
+        "calmar": 0.368,
+        "win_years": "8/9",
+        "win3y": 0.9979
+      },
+      "y6": {
+        "cagr": 0.088,
+        "sharpe": 0.543,
+        "max_dd": -0.2627,
+        "calmar": 0.335,
+        "win_years": "6/6",
+        "win3y": 0.9957
+      },
+      "stress_2x": {
+        "cagr": 0.1017,
+        "sharpe": 0.593,
+        "max_dd": -0.3186
+      },
+      "annual_turnover": 6.64,
+      "note": "近 6 年 6/6 年全正收益，8/9 年盈利，兼顾流动性容量与风格稳定性。"
+    },
+    {
+      "id": "dual_large",
+      "name": "中大盘静活双核（50% 五项基本面 + 50% 中大盘小神经）",
+      "category": "静活双核",
+      "params": "资金层 50/50",
+      "ic_mean": null,
+      "icir": null,
+      "pos_ic_rate": null,
+      "y9": {
+        "cagr": 0.1095,
+        "sharpe": 0.71,
+        "max_dd": -0.2779,
+        "calmar": 0.394,
+        "win_years": "6/9",
+        "win3y": 1.0
+      },
+      "y6": {
+        "cagr": 0.0884,
+        "sharpe": 0.623,
+        "max_dd": -0.1699,
+        "calmar": 0.52,
+        "win_years": "4/6",
+        "win3y": 1.0
+      },
+      "stress_2x": null,
+      "annual_turnover": null,
+      "note": "大资金容量友好，近 6 年最大回撤仅 −16.99%。"
+    },
+    {
+      "id": "ml_ridge",
+      "name": "时间衰减自适应岭回归",
+      "category": "自适应线性模型",
+      "params": "指数半衰期加权",
+      "ic_mean": 0.119,
+      "icir": 2.963,
+      "pos_ic_rate": 0.8462,
+      "y9": {
+        "cagr": 0.1089,
+        "sharpe": 0.575,
+        "max_dd": -0.3578,
+        "calmar": 0.304,
+        "win_years": "7/9",
+        "win3y": 1.0
+      },
+      "y6": {
+        "cagr": 0.1018,
+        "sharpe": 0.541,
+        "max_dd": -0.3578,
+        "calmar": 0.284,
+        "win_years": "5/6",
+        "win3y": 1.0
+      },
+      "stress_2x": {
+        "cagr": 0.0943,
+        "sharpe": 0.517,
+        "max_dd": -0.3616
+      },
+      "annual_turnover": 7.57,
+      "note": "给近期样本更高权重，结构简洁透明，历史滚动 3 年正收益比例 100%。"
+    },
+    {
+      "id": "ml_lgb_reg",
+      "name": "LightGBM 非线性回归",
+      "category": "树模型",
+      "params": "滚动重训 GBDT",
+      "ic_mean": 0.1358,
+      "icir": 3.398,
+      "pos_ic_rate": 0.8462,
+      "y9": {
+        "cagr": 0.1009,
+        "sharpe": 0.531,
+        "max_dd": -0.4578,
+        "calmar": 0.221,
+        "win_years": "7/9",
+        "win3y": 0.9993
+      },
+      "y6": {
+        "cagr": 0.0971,
+        "sharpe": 0.513,
+        "max_dd": -0.3445,
+        "calmar": 0.282,
+        "win_years": "5/6",
+        "win3y": 0.9986
+      },
+      "stress_2x": {
+        "cagr": 0.0836,
+        "sharpe": 0.463,
+        "max_dd": -0.4668
+      },
+      "annual_turnover": 9.1,
+      "note": "单模型 60 日截面 IC 最高（0.1358），换手偏高但非线性因子捕捉能力强。"
+    },
+    {
+      "id": "ml_kalman",
+      "name": "控制论卡尔曼滤波动态因子",
+      "category": "控制论动态估计",
+      "params": "状态空间递推",
+      "ic_mean": 0.0838,
+      "icir": 1.942,
+      "pos_ic_rate": 0.7788,
+      "y9": {
+        "cagr": 0.1002,
+        "sharpe": 0.531,
+        "max_dd": -0.3472,
+        "calmar": 0.289,
+        "win_years": "7/9",
+        "win3y": 0.9881
+      },
+      "y6": {
+        "cagr": 0.0878,
+        "sharpe": 0.482,
+        "max_dd": -0.3472,
+        "calmar": 0.253,
+        "win_years": "5/6",
+        "win3y": 0.9758
+      },
+      "stress_2x": {
+        "cagr": 0.0848,
+        "sharpe": 0.471,
+        "max_dd": -0.3491
+      },
+      "annual_turnover": 8.08,
+      "note": "逐月在线追踪 37 个因子收益率漂移，自动压低失效因子权重。"
+    },
+    {
+      "id": "ml_lgb_rank",
+      "name": "LightGBM LambdaRank 排序",
+      "category": "树模型",
+      "params": "列表排序目标",
+      "ic_mean": 0.0836,
+      "icir": 2.042,
+      "pos_ic_rate": 0.75,
+      "y9": {
+        "cagr": 0.0689,
+        "sharpe": 0.528,
+        "max_dd": -0.276,
+        "calmar": 0.25,
+        "win_years": "7/9",
+        "win3y": 0.9958
+      },
+      "y6": {
+        "cagr": 0.0728,
+        "sharpe": 0.565,
+        "max_dd": -0.276,
+        "calmar": 0.264,
+        "win_years": "4/6",
+        "win3y": 0.9915
+      },
+      "stress_2x": {
+        "cagr": 0.0615,
+        "sharpe": 0.482,
+        "max_dd": -0.2843
+      },
+      "annual_turnover": 3.96,
+      "note": "换手率最低（年化 3.96 倍），波动仅 15.3%，抗 2026 风格回撤表现突出。"
+    },
+    {
+      "id": "static_five",
+      "name": "静态五项基本面组合（对照组）",
+      "category": "静态基本面标杆",
+      "params": "零机器学习参数",
+      "ic_mean": null,
+      "icir": null,
+      "pos_ic_rate": null,
+      "y9": {
+        "cagr": 0.0978,
+        "sharpe": 0.718,
+        "max_dd": -0.2446,
+        "calmar": 0.4,
+        "win_years": "7/9",
+        "win3y": 1.0
+      },
+      "y6": {
+        "cagr": 0.1144,
+        "sharpe": 0.871,
+        "max_dd": -0.1439,
+        "calmar": 0.795,
+        "win_years": "5/6",
+        "win3y": 1.0
+      },
+      "stress_2x": null,
+      "annual_turnover": null,
+      "note": "纯 A 股五项基本面组合，近 6 年年化 +11.44%、最大回撤 −14.39%，与小神经网络高度互补。"
+    },
+    {
+      "id": "benchmark_300",
+      "name": "沪深 300 指数（市场基准）",
+      "category": "宽基基准",
+      "params": "—",
+      "ic_mean": null,
+      "icir": null,
+      "pos_ic_rate": null,
+      "y9": {
+        "cagr": -0.0031,
+        "sharpe": 0.08,
+        "max_dd": -0.456,
+        "calmar": -0.007,
+        "win_years": "4/9",
+        "win3y": 0.5673
+      },
+      "y6": {
+        "cagr": -0.0466,
+        "sharpe": -0.184,
+        "max_dd": -0.456,
+        "calmar": -0.102,
+        "win_years": "2/6",
+        "win3y": 0.4424
+      },
+      "stress_2x": null,
+      "annual_turnover": null,
+      "note": "同期宽基对照，9 年年化 −0.31%、最大回撤 −45.60%。"
+    }
+  ],
+  "static_active_corr": {
+    "labels": [
+      "静态五项基本面",
+      "LightGBM 回归",
+      "卡尔曼动态因子",
+      "残差门控小神经",
+      "时序 1D-CNN",
+      "全景活态引擎",
+      "沪深 300 指数"
+    ],
+    "matrix": [
+      [
+        1.0,
+        0.606,
+        0.63,
+        0.579,
+        0.589,
+        0.637,
+        0.768
+      ],
+      [
+        0.606,
+        1.0,
+        0.81,
+        0.897,
+        0.886,
+        0.932,
+        0.638
+      ],
+      [
+        0.63,
+        0.81,
+        1.0,
+        0.827,
+        0.803,
+        0.858,
+        0.636
+      ],
+      [
+        0.579,
+        0.897,
+        0.827,
+        1.0,
+        0.947,
+        0.925,
+        0.653
+      ],
+      [
+        0.589,
+        0.886,
+        0.803,
+        0.947,
+        1.0,
+        0.919,
+        0.655
+      ],
+      [
+        0.637,
+        0.932,
+        0.858,
+        0.925,
+        0.919,
+        1.0,
+        0.664
+      ],
+      [
+        0.768,
+        0.638,
+        0.636,
+        0.653,
+        0.655,
+        0.664,
+        1.0
+      ]
+    ]
+  },
+  "feature_importance": {
+    "latest_year": "2026-01",
+    "top_features": [
+      {
+        "key": "mkt_vol_60d",
+        "label": "市场 60 日波动率（宏观状态）",
+        "w_2026": 0.2172,
+        "w_2022": 0.1176,
+        "w_2018": 0.1868
+      },
+      {
+        "key": "mkt_trend_120d",
+        "label": "市场 120 日趋势（宏观状态）",
+        "w_2026": 0.0958,
+        "w_2022": 0.1117,
+        "w_2018": 0.0647
+      },
+      {
+        "key": "mkt_disp_20d",
+        "label": "市场 20 日收益离散度",
+        "w_2026": 0.0794,
+        "w_2022": 0.1274,
+        "w_2018": 0.0566
+      },
+      {
+        "key": "amihud_20d",
+        "label": "20 日 Amihud 非流动性",
+        "w_2026": 0.0745,
+        "w_2022": 0.0449,
+        "w_2018": 0.1101
+      },
+      {
+        "key": "log_mktcap",
+        "label": "对数总市值",
+        "w_2026": 0.0686,
+        "w_2022": 0.0481,
+        "w_2018": 0.0328
+      },
+      {
+        "key": "idio_vol_60d",
+        "label": "60 日特质波动率",
+        "w_2026": 0.0573,
+        "w_2022": 0.0,
+        "w_2018": 0.0319
+      },
+      {
+        "key": "ret_20d",
+        "label": "20 日短期动量/反转",
+        "w_2026": 0.0485,
+        "w_2022": 0.033,
+        "w_2018": 0.0
+      },
+      {
+        "key": "bp",
+        "label": "账面市值比 (B/P)",
+        "w_2026": 0.0437,
+        "w_2022": 0.0285,
+        "w_2018": 0.0926
+      },
+      {
+        "key": "vol_20d",
+        "label": "20 日股价波动率",
+        "w_2026": 0.0432,
+        "w_2022": 0.0391,
+        "w_2018": 0.0
+      },
+      {
+        "key": "vol_120d",
+        "label": "120 日股价波动率",
+        "w_2026": 0.032,
+        "w_2022": 0.0,
+        "w_2018": 0.032
+      }
+    ],
+    "kalman_top_positive": [
+      {
+        "key": "beta_120d",
+        "label": "120 日市场 Beta",
+        "weight": 0.03516
+      },
+      {
+        "key": "bp",
+        "label": "账面市值比 (B/P)",
+        "weight": 0.03188
+      },
+      {
+        "key": "turn_ratio",
+        "label": "换手率变化比",
+        "weight": 0.02502
+      },
+      {
+        "key": "asset_growth",
+        "label": "总资产增速",
+        "weight": 0.02444
+      },
+      {
+        "key": "fcf_yield",
+        "label": "自由现金流收益率",
+        "weight": 0.02423
+      }
+    ],
+    "kalman_top_negative": [
+      {
+        "key": "turn_proxy_20d",
+        "label": "20 日换手率代理",
+        "weight": -0.05817
+      },
+      {
+        "key": "ret_20d",
+        "label": "20 日短期动量/反转",
+        "weight": -0.05121
+      },
+      {
+        "key": "vol_20d",
+        "label": "20 日股价波动率",
+        "weight": -0.04534
+      },
+      {
+        "key": "vol_120d",
+        "label": "120 日股价波动率",
+        "weight": -0.03487
+      },
+      {
+        "key": "log_mktcap",
+        "label": "对数总市值",
+        "weight": -0.02927
+      }
+    ]
+  },
+  "hmm_fallback": {
+    "date": "2026-11-02",
+    "probs": {
+      "顺风态": 0.8653,
+      "均衡态": 0.0,
+      "防守态": 0.1347
+    },
+    "weights": {
+      "A股选股": 0.5028,
+      "黄金": 0.1675,
+      "美股": 0.1892,
+      "国债": 0.1404
+    },
+    "regime_months_11y": {
+      "顺风态": 49,
+      "均衡态": 36,
+      "防守态": 37
+    }
+  },
+  "hrp_fallback": {
+    "date": "2026-11-02",
+    "weights": {
+      "A股静活双核": 0.1594,
+      "红利": 0.0999,
+      "恒生": 0.1055,
+      "纳指": 0.0485,
+      "标普": 0.068,
+      "德指": 0.0378,
+      "黄金": 0.0308,
+      "五年国债": 0.3165,
+      "城投债": 0.1335
+    }
+  },
+  "latest_picks": {
+    "nn4_all": [
+      {
+        "rank": 1,
+        "code": "603041",
+        "name": "美思德",
+        "industry": "基础化工",
+        "score": 1.0,
+        "latest_close": 8.02
+      },
+      {
+        "rank": 2,
+        "code": "688193",
+        "name": "仁度生物",
+        "industry": "医药生物",
+        "score": 0.9996,
+        "latest_close": 34.53
+      },
+      {
+        "rank": 3,
+        "code": "300564",
+        "name": "筑博设计",
+        "industry": "建筑装饰",
+        "score": 0.9992,
+        "latest_close": 8.38
+      },
+      {
+        "rank": 4,
+        "code": "600051",
+        "name": "宁波联合",
+        "industry": "综合",
+        "score": 0.9988,
+        "latest_close": 4.86
+      },
+      {
+        "rank": 5,
+        "code": "301006",
+        "name": "迈拓股份",
+        "industry": "机械设备",
+        "score": 0.9984,
+        "latest_close": 9.64
+      },
+      {
+        "rank": 6,
+        "code": "002887",
+        "name": "绿茵生态",
+        "industry": "环保",
+        "score": 0.998,
+        "latest_close": 6.54
+      },
+      {
+        "rank": 7,
+        "code": "300923",
+        "name": "研奥股份",
+        "industry": "机械设备",
+        "score": 0.9976,
+        "latest_close": 15.5
+      },
+      {
+        "rank": 8,
+        "code": "300583",
+        "name": "赛托生物",
+        "industry": "医药生物",
+        "score": 0.9971,
+        "latest_close": 9.22
+      },
+      {
+        "rank": 9,
+        "code": "603079",
+        "name": "圣达生物",
+        "industry": "基础化工",
+        "score": 0.9967,
+        "latest_close": 9.18
+      },
+      {
+        "rank": 10,
+        "code": "000605",
+        "name": "渤海股份",
+        "industry": "环保",
+        "score": 0.9963,
+        "latest_close": 4.5
+      },
+      {
+        "rank": 11,
+        "code": "688021",
+        "name": "奥福科技",
+        "industry": "汽车",
+        "score": 0.9959,
+        "latest_close": 13.66
+      },
+      {
+        "rank": 12,
+        "code": "300535",
+        "name": "达威股份",
+        "industry": "基础化工",
+        "score": 0.9955,
+        "latest_close": 10.43
+      },
+      {
+        "rank": 13,
+        "code": "300899",
+        "name": "上海凯鑫",
+        "industry": "环保",
+        "score": 0.9951,
+        "latest_close": 18.86
+      },
+      {
+        "rank": 14,
+        "code": "603238",
+        "name": "诺邦股份",
+        "industry": "纺织服饰",
+        "score": 0.9947,
+        "latest_close": 9.09
+      },
+      {
+        "rank": 15,
+        "code": "002521",
+        "name": "齐峰新材",
+        "industry": "轻工制造",
+        "score": 0.9943,
+        "latest_close": 4.53
+      },
+      {
+        "rank": 16,
+        "code": "002133",
+        "name": "广宇集团",
+        "industry": "房地产",
+        "score": 0.9939,
+        "latest_close": 2.1
+      },
+      {
+        "rank": 17,
+        "code": "300371",
+        "name": "汇中股份",
+        "industry": "机械设备",
+        "score": 0.9935,
+        "latest_close": 7.35
+      },
+      {
+        "rank": 18,
+        "code": "002566",
+        "name": "益盛药业",
+        "industry": "医药生物",
+        "score": 0.9931,
+        "latest_close": 5.16
+      },
+      {
+        "rank": 19,
+        "code": "300778",
+        "name": "新城市",
+        "industry": "建筑装饰",
+        "score": 0.9927,
+        "latest_close": 7.14
+      },
+      {
+        "rank": 20,
+        "code": "301298",
+        "name": "东利机械",
+        "industry": "汽车",
+        "score": 0.991,
+        "latest_close": 8.99
+      },
+      {
+        "rank": 21,
+        "code": "301167",
+        "name": "建研设计",
+        "industry": "建筑装饰",
+        "score": 0.9906,
+        "latest_close": 9.97
+      },
+      {
+        "rank": 22,
+        "code": "003003",
+        "name": "天元股份",
+        "industry": "轻工制造",
+        "score": 0.9902,
+        "latest_close": 7.83
+      },
+      {
+        "rank": 23,
+        "code": "605151",
+        "name": "西上海",
+        "industry": "汽车",
+        "score": 0.9894,
+        "latest_close": 12.96
+      },
+      {
+        "rank": 24,
+        "code": "301198",
+        "name": "喜悦智行",
+        "industry": "轻工制造",
+        "score": 0.9866,
+        "latest_close": 9.3
+      },
+      {
+        "rank": 25,
+        "code": "600493",
+        "name": "凤竹纺织",
+        "industry": "纺织服饰",
+        "score": 0.9862,
+        "latest_close": 4.3
+      }
+    ],
+    "nn4_large": [
+      {
+        "rank": 1,
+        "code": "002438",
+        "name": "江苏神通",
+        "industry": "机械设备",
+        "score": 1.0,
+        "latest_close": 10.74
+      },
+      {
+        "rank": 2,
+        "code": "000922",
+        "name": "佳电股份",
+        "industry": "电力设备",
+        "score": 0.9992,
+        "latest_close": 8.59
+      },
+      {
+        "rank": 3,
+        "code": "601163",
+        "name": "三角轮胎",
+        "industry": "汽车",
+        "score": 0.9984,
+        "latest_close": 10.62
+      },
+      {
+        "rank": 4,
+        "code": "600724",
+        "name": "宁波富达",
+        "industry": "房地产",
+        "score": 0.9976,
+        "latest_close": 4.0
+      },
+      {
+        "rank": 5,
+        "code": "300109",
+        "name": "新开源",
+        "industry": "基础化工",
+        "score": 0.9968,
+        "latest_close": 8.3
+      },
+      {
+        "rank": 6,
+        "code": "000553",
+        "name": "安道麦A",
+        "industry": "基础化工",
+        "score": 0.996,
+        "latest_close": 4.01
+      },
+      {
+        "rank": 7,
+        "code": "601003",
+        "name": "柳钢股份",
+        "industry": "钢铁",
+        "score": 0.9952,
+        "latest_close": 2.99
+      },
+      {
+        "rank": 8,
+        "code": "002053",
+        "name": "云南能投",
+        "industry": "公用事业",
+        "score": 0.9944,
+        "latest_close": 7.61
+      },
+      {
+        "rank": 9,
+        "code": "301339",
+        "name": "苏交数智",
+        "industry": "计算机",
+        "score": 0.9936,
+        "latest_close": 9.05
+      },
+      {
+        "rank": 10,
+        "code": "002399",
+        "name": "海普瑞",
+        "industry": "医药生物",
+        "score": 0.9928,
+        "latest_close": 8.34
+      },
+      {
+        "rank": 11,
+        "code": "000631",
+        "name": "顺发恒能",
+        "industry": "公用事业",
+        "score": 0.992,
+        "latest_close": 2.49
+      },
+      {
+        "rank": 12,
+        "code": "000597",
+        "name": "东北制药",
+        "industry": "医药生物",
+        "score": 0.9911,
+        "latest_close": 3.98
+      },
+      {
+        "rank": 13,
+        "code": "000401",
+        "name": "金隅冀东",
+        "industry": "建筑材料",
+        "score": 0.9903,
+        "latest_close": 2.85
+      },
+      {
+        "rank": 14,
+        "code": "002283",
+        "name": "天润工业",
+        "industry": "汽车",
+        "score": 0.9895,
+        "latest_close": 6.15
+      },
+      {
+        "rank": 15,
+        "code": "600846",
+        "name": "同济科技",
+        "industry": "建筑装饰",
+        "score": 0.9887,
+        "latest_close": 9.01
+      },
+      {
+        "rank": 16,
+        "code": "601686",
+        "name": "友发集团",
+        "industry": "钢铁",
+        "score": 0.9879,
+        "latest_close": 4.26
+      },
+      {
+        "rank": 17,
+        "code": "600780",
+        "name": "通宝能源",
+        "industry": "公用事业",
+        "score": 0.9871,
+        "latest_close": 5.6
+      },
+      {
+        "rank": 18,
+        "code": "600748",
+        "name": "上实发展",
+        "industry": "房地产",
+        "score": 0.9863,
+        "latest_close": 3.03
+      },
+      {
+        "rank": 19,
+        "code": "603223",
+        "name": "恒通股份",
+        "industry": "石油石化",
+        "score": 0.9847,
+        "latest_close": 8.41
+      },
+      {
+        "rank": 20,
+        "code": "600618",
+        "name": "氯碱化工",
+        "industry": "基础化工",
+        "score": 0.9839,
+        "latest_close": 7.84
+      },
+      {
+        "rank": 21,
+        "code": "688739",
+        "name": "成大生物",
+        "industry": "医药生物",
+        "score": 0.9823,
+        "latest_close": 17.88
+      },
+      {
+        "rank": 22,
+        "code": "603218",
+        "name": "日月股份",
+        "industry": "电力设备",
+        "score": 0.9807,
+        "latest_close": 8.18
+      },
+      {
+        "rank": 23,
+        "code": "601512",
+        "name": "中新集团",
+        "industry": "房地产",
+        "score": 0.9799,
+        "latest_close": 6.91
+      },
+      {
+        "rank": 24,
+        "code": "600894",
+        "name": "广日股份",
+        "industry": "机械设备",
+        "score": 0.9791,
+        "latest_close": 7.44
+      },
+      {
+        "rank": 25,
+        "code": "000012",
+        "name": "南  玻Ａ",
+        "industry": "建筑材料",
+        "score": 0.9783,
+        "latest_close": 3.02
+      }
+    ]
+  }
+}

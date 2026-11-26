@@ -2,13 +2,17 @@
 from datetime import date
 import csv
 import io
+import json
+from pathlib import Path
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import Response
 from starlette.concurrency import run_in_threadpool
 
-from invest.app.kit import fragment, page
+from invest.app.kit import cached, fragment, page
 from invest.modules.screening import alpha_rules as alpha
+
+ADAPTIVE_ML_SNAPSHOT_PATH = Path(__file__).resolve().parents[2] / "modules" / "screening" / "adaptive_ml_snapshot.json"
 
 router = APIRouter()
 NAV = [dict(group='线 2 · 选股', title='实证选股规则', path='/alpha-rules', section='alpha_rules', order=12,
@@ -26,6 +30,14 @@ FACTORS = dict(amt20='20 日均成交额（元）', cash_vol20='20 日波动', o
                gpa='毛利/总资产', accruals='会计应计项', fcf_a='自由现金流/总资产', fcf_yield='自由现金流收益率',
                turn20='20 日真实换手率', ep='盈利收益率(E/P)', bp='账面市值比(B/P)',
                delta_roe='ΔROE(盈利改善)', asset_growth='总资产增速')
+
+
+def _adaptive_ml_snapshot() -> dict:
+    return cached(
+        'adaptive-ml-snapshot',
+        300,
+        lambda: json.loads(ADAPTIVE_ML_SNAPSHOT_PATH.read_text(encoding='utf-8')),
+    )
 
 
 def _rule(rule_id):
@@ -60,7 +72,14 @@ def workbench(request: Request, rule: str = '', day: date | None = None, account
         selected = next((item for item in choices if item['id'] == preset and item['rule_id'] == rule), None)
         results = _scan(rule, day, selected['params'] if selected else None)
         return fragment(request, 'alpha_rules.html', partial=True, **_context(rule, day, account, results, choices=choices))
-    return page(request, 'alpha_rules.html', preset=preset, evidence=alpha.snapshot(), **_context(rule, day, account))
+    return page(
+        request,
+        'alpha_rules.html',
+        preset=preset,
+        evidence=alpha.snapshot(),
+        adaptive_ml=_adaptive_ml_snapshot(),
+        **_context(rule, day, account),
+    )
 
 
 def _render_scan(request, fields, save=False):
@@ -106,7 +125,7 @@ def export(request: Request, rule_id: str, day: date | None = None):
 
 @router.get('/api/alpha-rules')
 def catalog():
-    return dict(rules=alpha.ALPHA_RULES, evidence=alpha.snapshot())
+    return dict(rules=alpha.ALPHA_RULES, evidence=alpha.snapshot(), adaptive_ml=_adaptive_ml_snapshot())
 
 
 @router.get('/api/alpha-rules/{rule_id}/scan')

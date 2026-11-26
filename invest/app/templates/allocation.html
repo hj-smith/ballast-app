@@ -1,66 +1,173 @@
 {% extends "base.html" %}
 {% block title %}跨资产配置中心 · 投资工作台{% endblock %}
+{% block headextra %}
+<style>
+.alloc-card { background: var(--paper); border: 1px solid var(--line); border-radius: 8px; padding: 16px 18px; margin-bottom: 16px; }
+.alloc-card h2 { margin-top: 0; }
+.alloc-card h3 { margin: 0 0 8px; font-size: 15px; display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.alloc-badge { display: inline-block; font-size: 12px; font-weight: 600; padding: 2px 10px; border-radius: 12px; border: 1px solid var(--line); }
+.alloc-badge.ok { background: var(--ok-soft); border-color: #c5d2b3; color: var(--ok); }
+.alloc-badge.warn { background: var(--clay-soft); border-color: #e2c3b4; color: var(--clay-deep); }
+.alloc-badge.alert { background: #f6dcd3; border-color: #d9a08f; color: var(--up); }
+.alloc-badge.live { background: #e9eff4; border-color: #bfd0de; color: #2d5575; }
+.alloc-mini-kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(110px, 1fr)); gap: 8px; margin: 10px 0; }
+.alloc-mini { background: var(--page); border: 1px solid var(--line-soft); border-radius: 6px; padding: 8px 10px; }
+.alloc-mini .k { font-size: 11.5px; color: var(--ink-2); }
+.alloc-mini .v { font-size: 16px; font-weight: 600; margin-top: 2px; }
+.regime-bars { display: grid; grid-template-columns: 56px 1fr 56px; gap: 6px 10px; align-items: center; margin: 10px 0; font-size: 13px; }
+.regime-track { height: 10px; background: var(--head); border-radius: 5px; overflow: hidden; }
+.regime-track b { display: block; height: 100%; border-radius: 5px; }
+.regime-track b.bull { background: #4f6b3a; }
+.regime-track b.norm { background: #c28546; }
+.regime-track b.bear { background: #b23a2a; }
+.alloc-active-row td { background: #f7efe4; }
+.alloc-tag { display: inline-block; font-size: 11px; padding: 1px 6px; border-radius: 4px; background: var(--head); color: var(--ink-2); margin-right: 4px; }
+.alloc-tag.live { background: #e6efe8; color: #2b5a3f; font-weight: 600; }
+</style>
+{% endblock %}
 {% block main %}
-<h1>跨资产与核卫配置中心</h1>
-<p class="sub">基于 2015–2026 年（11 年完整两轮牛熊、零幸存者偏差）全市场实证验证。数据截至 {{ data.as_of }}（已覆盖 {{ data.etf_count }} 只场内跨资产 ETF）。</p>
+<div class="head">
+  <div>
+    <h1>跨资产与核卫配置中心</h1>
+    <p class="sub">基于 2015–2026 年（11 年完整两轮牛熊、纳入 239 只历史退市股）全市场实证验证，内置 3 套活态自适应配置与 5 套静态经典配置。数据截至 {{ data.as_of }}（已覆盖 {{ data.etf_count }} 只场内跨资产 ETF）。</p>
+  </div>
+  <div class="actions">
+    <a class="btn" href="/alpha-rules#adaptive-ml">小神经网络选股名单</a>
+    <a class="btn" href="/alpha-rules">实证选股规则</a>
+  </div>
+</div>
 
-<div class="card">
+{% set rg = data.risk_gauge %}
+{% set hm = data.hmm_regime %}
+<div class="grid2" style="margin-bottom:16px;">
+  <section class="alloc-card" style="margin-bottom:0;" aria-label="随机矩阵吸收率系统风险仪表">
+    <h3>
+      <span>当前市场耦合度 · 随机矩阵吸收率仪表</span>
+      <span class="alloc-badge {{ rg.tone }}">{{ rg.level }}</span>
+    </h3>
+    <div class="alloc-mini-kpis">
+      <div class="alloc-mini">
+        <div class="k">当日吸收率（前 2 特征值）</div>
+        <div class="v">{{ "%.1f%%"|format(rg.ar_now * 100) }}</div>
+      </div>
+      <div class="alloc-mini">
+        <div class="k">15 日均值 / 252 日均值</div>
+        <div class="v">{{ "%.1f%%"|format(rg.ar_fast_15d * 100) }} / {{ "%.1f%%"|format(rg.ar_slow_252d * 100) }}</div>
+      </div>
+      <div class="alloc-mini">
+        <div class="k">标准化突跃（15d vs 252d）</div>
+        <div class="v">{{ "%+.2f"|format(rg.ar_shift) }}σ</div>
+      </div>
+    </div>
+    <p class="sub" style="margin:6px 0 0;">基于本地 {{ rg.asset_count }} 类跨资产近 120 日相关系数矩阵实时测算（截至 {{ rg.as_of }}）。{{ rg.advice }}</p>
+  </section>
+
+  <section class="alloc-card" style="margin-bottom:0;" aria-label="隐马尔可夫实时宏观状态">
+    <h3>
+      <span>当前宏观状态 · 隐马尔可夫（HMM）实时择态</span>
+      <span class="alloc-badge live">主态：{{ hm.state }}</span>
+    </h3>
+    <div class="regime-bars">
+      <span>顺风态</span>
+      <div class="regime-track"><b class="bull" style="width:{{ '%.1f'|format(hm.probs['顺风态'] * 100) }}%"></b></div>
+      <span class="num" style="text-align:right;">{{ "%.1f%%"|format(hm.probs['顺风态'] * 100) }}</span>
+
+      <span>均衡态</span>
+      <div class="regime-track"><b class="norm" style="width:{{ '%.1f'|format(hm.probs['均衡态'] * 100) }}%"></b></div>
+      <span class="num" style="text-align:right;">{{ "%.1f%%"|format(hm.probs['均衡态'] * 100) }}</span>
+
+      <span>防守态</span>
+      <div class="regime-track"><b class="bear" style="width:{{ '%.1f'|format(hm.probs['防守态'] * 100) }}%"></b></div>
+      <span class="num" style="text-align:right;">{{ "%.1f%%"|format(hm.probs['防守态'] * 100) }}</span>
+    </div>
+    <p class="sub" style="margin:6px 0 0;">
+      {% if hm.obs %}
+      近 60 日 A股趋势 {{ "%+.1f%%"|format(hm.obs.eq_tr * 100) }} · 40 日波动 {{ "%.1f%%"|format(hm.obs.eq_vol * 100) }} · 黄金趋势 {{ "%+.1f%%"|format(hm.obs.gold_tr * 100) }} · 股债相关 {{ "%+.2f"|format(hm.obs.sb_corr) }}。
+      {% endif %}
+      {% if data.scheme_id != 'hmm_regime_adaptive' %}
+      <a href="/allocation?scheme=hmm_regime_adaptive&capital={{ data.capital|int }}&account={{ account or '' }}">切至隐马尔可夫宏观择态方案</a>
+      {% else %}
+      当前已应用该实时状态概率混合权重。
+      {% endif %}
+    </p>
+  </section>
+</div>
+
+<div class="alloc-card">
   <form method="get" action="/allocation" style="display:flex;flex-wrap:wrap;gap:12px;align-items:end;">
-    <label>选择配置方案
+    <label class="f">选择配置方案（共 {{ schemes|length }} 套）
       <select name="scheme">
-        {% for sid, s in schemes.items() %}
-        <option value="{{ sid }}" {% if sid == data.scheme_id %}selected{% endif %}>{{ s.short }}（{{ s.style }}）</option>
-        {% endfor %}
+        <optgroup label="活态自适应方案（3 套）">
+          {% for sid, s in schemes.items() if s.category == '活态自适应' %}
+          <option value="{{ sid }}" {% if sid == data.scheme_id %}selected{% endif %}>{{ s.short }}（{{ s.style }}）</option>
+          {% endfor %}
+        </optgroup>
+        <optgroup label="静态经典方案（5 套）">
+          {% for sid, s in schemes.items() if s.category != '活态自适应' %}
+          <option value="{{ sid }}" {% if sid == data.scheme_id %}selected{% endif %}>{{ s.short }}（{{ s.style }}）</option>
+          {% endfor %}
+        </optgroup>
       </select>
     </label>
-    <label>测算总资金（元）
+    <label class="f">测算总资金（元）
       <input type="number" name="capital" step="10000" min="10000" value="{{ data.capital|int }}">
     </label>
     <input type="hidden" name="account" value="{{ account or '' }}">
-    <button type="submit">刷新今日配置清单</button>
+    <button class="primary" type="submit">刷新今日配置清单</button>
   </form>
 </div>
 
-<div class="card">
+<div class="alloc-card">
   <h2>{{ data.scheme.name }}</h2>
   <p>{{ data.scheme.desc }}</p>
-  {% set m = data.scheme.metrics_11y %}
-  <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:10px;margin:12px 0;">
-    <div class="kpi"><div class="k">11 年年化收益</div><div class="v">{{ (m.cagr * 100)|round(2) }}%</div></div>
-    <div class="kpi"><div class="k">11 年夏普比率</div><div class="v">{{ "%.2f"|format(m.sharpe) }}</div></div>
-    <div class="kpi"><div class="k">11 年最大回撤</div><div class="v">{{ (m.max_dd * 100)|round(2) }}%</div></div>
-    <div class="kpi"><div class="k">年度正收益</div><div class="v">{{ m.win_years }} 年</div></div>
-    <div class="kpi"><div class="k">滚动 3 年胜率</div><div class="v">{{ (m.roll_3y * 100)|round(1) }}%</div></div>
-    <div class="kpi"><div class="k">近 6 年样本外年化</div><div class="v">{{ (m.oos_cagr * 100)|round(2) }}%</div></div>
+  {% if data.scheme_id == 'dual_core_nn_balanced' %}
+  <div class="note ok">
+    股票核心（45%）由 <strong>五项基本面组合（22.5%）</strong> 与 <strong>三小神经网络选股引擎（22.5%）</strong> 各占一半；
+    <a href="/alpha-rules#adaptive-ml">直达实证选股页查看小神经网络最新 25 只实盘候选名单 →</a>
   </div>
-  <p class="sub">对照基准：同期沪深 300 指数 11 年年化 −0.59%，最大回撤 −45.60%，仅 5/12 年正收益，滚动 3 年胜率 63.8%。</p>
+  {% elif data.scheme_id == 'hrp_graph_12y' %}
+  <div class="note">
+    实时 Ward 层次聚类叶序（近 {{ data.hrp_summary.window_days }} 个交易日）：{{ data.hrp_summary.cluster_order|join(' → ') }}；国债与城投债合计权重 {{ "%.1f%%"|format(data.hrp_summary.bond_total * 100) }}（上限 45%）。
+  </div>
+  {% endif %}
+  {% set m = data.scheme.metrics_11y %}
+  {% set pl = data.scheme.period_label %}
+  <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:10px;margin:12px 0;">
+    <div class="kpi"><div class="k">{{ pl }}年化收益</div><div class="v">{{ "%+.2f%%"|format(m.cagr * 100) }}</div></div>
+    <div class="kpi"><div class="k">{{ pl }}夏普比率</div><div class="v">{{ "%.2f"|format(m.sharpe) }}</div></div>
+    <div class="kpi"><div class="k">{{ pl }}最大回撤</div><div class="v">{{ "%.2f%%"|format(m.max_dd * 100) }}</div></div>
+    <div class="kpi"><div class="k">年度正收益</div><div class="v">{{ m.win_years }} 年</div></div>
+    <div class="kpi"><div class="k">历史滚动 3 年正收益比例</div><div class="v">{{ "%.1f%%"|format(m.roll_3y * 100) }}</div></div>
+    <div class="kpi"><div class="k">近 6 年样本外年化</div><div class="v">{{ "%+.2f%%"|format(m.oos_cagr * 100) }}</div></div>
+  </div>
+  <p class="sub">对照基准：同期沪深 300 指数 11 年年化 −0.59%，最大回撤 −45.60%，仅 5/12 年正收益，历史滚动 3 年正收益比例 63.8%。</p>
 </div>
 
-<div class="card">
+<div class="alloc-card">
   <h2>今日目标配置清单（总资金 {{ "{:,.0f}".format(data.capital) }} 元）</h2>
-  <div style="overflow:auto;">
+  <div class="tablewrap">
     <table>
       <thead>
         <tr>
-          <th>代码 / 模块</th><th>资产名称</th><th>角色</th><th>目标权重</th>
+          <th class="l">代码 / 模块</th><th class="l">资产名称</th><th class="l">角色</th><th>目标权重</th>
           <th>配置金额（元）</th><th>最新价</th><th>参考股/份数（整手）</th>
-          <th>60日年化波动</th><th>60日涨跌</th><th>120日趋势</th><th>说明</th>
+          <th>60日年化波动</th><th>60日涨跌</th><th class="l">120日趋势 / 入口</th><th class="l">说明</th>
         </tr>
       </thead>
       <tbody>
         {% for r in data.rows %}
         <tr>
-          <td>{% if r.is_stock_sleeve %}<a href="/alpha-rules"><strong>{{ r.code }}</strong></a>{% else %}{{ r.code|stock(r.name) }}{% endif %}</td>
-          <td>{{ r.name }}</td>
-          <td>{{ r.role }}</td>
-          <td><strong>{{ "%.1f%%"|format(r.weight * 100) }}</strong></td>
-          <td>{{ "{:,.0f}".format(r.amount) }}</td>
-          <td>{% if r.close is not none %}{{ "%.3f"|format(r.close) }}{% else %}—{% endif %}</td>
-          <td>{% if r.shares is not none %}{{ "{:,}".format(r.shares) }}{% else %}<a href="/alpha-rules">去选股页查看</a>{% endif %}</td>
-          <td>{% if r.ann_vol is not none %}{{ "%.1f%%"|format(r.ann_vol * 100) }}{% else %}—{% endif %}</td>
-          <td>{% if r.ret60 is not none %}{{ "%+.1f%%"|format(r.ret60 * 100) }}{% else %}—{% endif %}</td>
-          <td>{{ r.trend }}</td>
-          <td class="sub">{{ r.note }}</td>
+          <td class="l">{% if r.is_stock_sleeve %}<a href="{{ r.href or '/alpha-rules' }}"><strong>{{ r.code }}</strong></a>{% else %}{{ r.code|stock(r.name) }}{% endif %}</td>
+          <td class="l">{{ r.name }}</td>
+          <td class="l">{{ r.role }}</td>
+          <td class="num"><strong>{{ "%.1f%%"|format(r.weight * 100) }}</strong></td>
+          <td class="num">{{ "{:,.0f}".format(r.amount) }}</td>
+          <td class="num">{% if r.close is not none %}{{ "%.3f"|format(r.close) }}{% else %}—{% endif %}</td>
+          <td class="num">{% if r.shares is not none %}{{ "{:,}".format(r.shares) }}{% else %}<a href="{{ r.href or '/alpha-rules' }}">去选股页查看</a>{% endif %}</td>
+          <td class="num">{% if r.ann_vol is not none %}{{ "%.1f%%"|format(r.ann_vol * 100) }}{% else %}—{% endif %}</td>
+          <td class="num">{% if r.ret60 is not none %}{{ "%+.1f%%"|format(r.ret60 * 100) }}{% else %}—{% endif %}</td>
+          <td class="l">{% if r.is_stock_sleeve %}<a href="{{ r.href or '/alpha-rules' }}">{{ r.trend }}</a>{% else %}{{ r.trend }}{% endif %}</td>
+          <td class="l wrap sub">{{ r.note }}</td>
         </tr>
         {% endfor %}
       </tbody>
@@ -68,30 +175,31 @@
   </div>
 </div>
 
-<div class="card">
-  <h2>五大跨资产配置方案 11 年实证横向对照（2015-07 至 2026-11）</h2>
-  <div style="overflow:auto;">
+<div class="alloc-card">
+  <h2>八大跨资产配置方案实证横向对照（含 3 套活态自适应 + 5 套静态经典）</h2>
+  <div class="tablewrap">
     <table>
       <thead>
         <tr>
-          <th>方案名称</th><th>定位</th><th>11年年化</th><th>夏普</th><th>卡玛</th><th>最大回撤</th>
+          <th class="l">方案名称</th><th class="l">检验周期</th><th class="l">定位</th><th>区间年化</th><th>夏普</th><th>卡玛</th><th>最大回撤</th>
           <th>样本内(15-20)</th><th>样本外(21-26)</th><th>样本外回撤</th><th>盈利年份</th><th>操作</th>
         </tr>
       </thead>
       <tbody>
         {% for sid, s in schemes.items() %}{% set mm = s.metrics_11y %}
-        <tr>
-          <td><strong>{{ s.short }}</strong></td>
-          <td>{{ s.style }}</td>
-          <td>{{ "%+.2f%%"|format(mm.cagr * 100) }}</td>
-          <td>{{ "%.2f"|format(mm.sharpe) }}</td>
-          <td>{{ "%.2f"|format(mm.calmar) }}</td>
-          <td>{{ "%.2f%%"|format(mm.max_dd * 100) }}</td>
-          <td>{{ "%+.2f%%"|format(mm.is_cagr * 100) }}</td>
-          <td>{{ "%+.2f%%"|format(mm.oos_cagr * 100) }}</td>
-          <td>{{ "%.1f%%"|format(mm.oos_dd * 100) }}</td>
-          <td>{{ mm.win_years }}</td>
-          <td><a href="/allocation?scheme={{ sid }}&capital={{ data.capital|int }}">切换查看</a></td>
+        <tr {% if sid == data.scheme_id %}class="alloc-active-row"{% endif %}>
+          <td class="l"><span class="alloc-tag {{ 'live' if s.category == '活态自适应' else '' }}">{{ s.category }}</span><strong>{{ s.short }}</strong></td>
+          <td class="l">{{ s.period_label }}</td>
+          <td class="l">{{ s.style }}</td>
+          <td class="num">{{ "%+.2f%%"|format(mm.cagr * 100) }}</td>
+          <td class="num">{{ "%.2f"|format(mm.sharpe) }}</td>
+          <td class="num">{{ "%.2f"|format(mm.calmar) }}</td>
+          <td class="num">{{ "%.2f%%"|format(mm.max_dd * 100) }}</td>
+          <td class="num">{% if mm.is_cagr is not none %}{{ "%+.2f%%"|format(mm.is_cagr * 100) }}{% else %}纯样本外{% endif %}</td>
+          <td class="num">{{ "%+.2f%%"|format(mm.oos_cagr * 100) }}</td>
+          <td class="num">{{ "%.1f%%"|format(mm.oos_dd * 100) }}</td>
+          <td class="num">{{ mm.win_years }}</td>
+          <td><a href="/allocation?scheme={{ sid }}&capital={{ data.capital|int }}&account={{ account or '' }}">{% if sid == data.scheme_id %}当前方案{% else %}切换查看{% endif %}</a></td>
         </tr>
         {% endfor %}
       </tbody>
