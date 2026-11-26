@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from collections import Counter
 from contextlib import closing
-from datetime import datetime
+from datetime import date, datetime, timezone
 from hashlib import sha256
 import json
 from pathlib import Path
@@ -290,6 +290,7 @@ def _features(day):
     cash_sample = pd.DataFrame(cash_ret[-20:])
     with np.errstate(invalid='ignore', divide='ignore'):
         data = pd.DataFrame(dict(code=meta.code, name=names, close=raw[-1],
+            chg1=raw[-1] / previous[-1] - 1, day_amount=amount[-1],
             eligible=eligible[-1], age=age[-1], amt20=amount20[-1],
             amt_cash=pd.DataFrame(amount[-20:]).mean().to_numpy(), cash_age_bar=seen.sum(axis=0),
             cash_vol20=cash_sample.std().where(cash_sample.count().ge(16)).to_numpy(),
@@ -447,6 +448,135 @@ def scan_rule(rule_id, day=None, overrides=None):
 
 def scan_all(day=None):
     return {rule_id: scan_rule(rule_id, day) for rule_id in ALPHA_RULES}
+
+
+FACTOR_SPECS = {
+    'cash_vol20': ('20日波动', 'pct'),
+    'div_vol20': ('20日波动', 'pct'),
+    'div_vol60': ('60日波动', 'pct'),
+    'vol60': ('60日波动', 'pct'),
+    'ocf_ni': ('经营现金流/净利', 'x'),
+    'roe': ('ROE', 'pct'),
+    'yield12': ('12M股息率', 'pct'),
+    'yield_blend': ('混合股息率', 'pct'),
+    'dividend_years': ('连续派息', 'yr'),
+    'amp20': ('20日振幅', 'pct'),
+    'pos60': ('60日上涨占比', 'pct'),
+    'abs_gap20': ('MA20偏离', 'pct'),
+    'dry': ('缩量比', 'x'),
+    'narrow': ('波动比', 'x'),
+    'ignite': ('当日量比', 'x'),
+    'rs20': ('RS20', 'pct'),
+    'slope20': ('MA20抬升', 'pct'),
+    'gap20': ('MA20偏离', 'pct'),
+    'ret1': ('单日涨幅', 'pct'),
+    'gpa': ('毛利/总资产', 'pct'),
+    'accruals': ('会计应计项', 'pct'),
+    'fcf_a': ('自由现金流/总资产', 'pct'),
+    'fcf_yield': ('自由现金流收益率', 'pct'),
+    'turn20': ('20日换手率', 'pct'),
+    'ep': ('盈利收益率', 'pct'),
+    'bp': ('账面市值比', 'pct'),
+    'delta_roe': ('ΔROE', 'pct'),
+    'asset_growth': ('总资产增速', 'pct'),
+}
+
+
+def _clean_num(value):
+    if value is None or pd.isna(value):
+        return None
+    num = float(value)
+    return num if np.isfinite(num) else None
+
+
+def _fmt_factor(field, value):
+    num = _clean_num(value)
+    if num is None:
+        return None
+    label, kind = FACTOR_SPECS[field]
+    if kind == 'pct':
+        text = f'{num * 100:.2f}%'
+    elif kind == 'yr':
+        text = f'{int(round(num))}年'
+    else:
+        text = f'{num:.2f}'
+    return {'condition': label, 'unit': kind, 'actual': text, 'threshold': ''}
+
+
+def scan_alpha_to_db(day: date | None = None) -> dict:
+    """将 9 条实证选股规则当日扫描结果幂等写入业务库 scan_run / scan_candidate。"""
+    started_at = datetime.now(timezone.utc)
+    results = scan_all(day)
+    scan_day = next(iter(results.values()))['day']
+    panel_data = _panel(date.fromisoformat(scan_day))['data']
+    run_id = f'ALPHA:{scan_day}'
+    rule_ids = list(ALPHA_RULES)
+    rule_hashes = [
+        sha256(json.dumps(ALPHA_RULES[rid], sort_keys=True, ensure_ascii=False).encode()).hexdigest()
+        for rid in rule_ids
+    ]
+    signal_at = f'{scan_day}T07:00:00+00:00'
+    candidate_rows = []
+    for rule_id in rule_ids:
+        result = results[rule_id]
+        for row in result['top']:
+            sid = row['security_id']
+            rank = int(row['rank'])
+            score = _clean_num(row['score'])
+            chg1 = _clean_num(panel_data.at[sid, 'chg1']) if sid in panel_data.index else None
+            day_amount = _clean_num(panel_data.at[sid, 'day_amount']) if sid in panel_data.index else None
+            hits = [{'condition': f'实证排名第 {rank}', 'unit': '名次',
+                     'actual': f'/ 得分 {score:.3f}' if score is not None else '', 'threshold': f"Top {result['params']['top_k']}"}]
+            for col in result['columns']:
+                if col != 'amt20' and col in FACTOR_SPECS:
+                    item = _fmt_factor(col, row.get(col))
+                    if item is not None:
+                        hits.append(item)
+            features = {
+                'close': {'value': _clean_num(row.get('close')), 'unit': '元'},
+                'chg1': {'value': chg1, 'unit': '比例'},
+                'amount': {'value': day_amount, 'unit': '元'},
+                'amount_ma20': {'value': _clean_num(row.get('amt20')), 'unit': '元'},
+                'rank': {'value': rank, 'unit': '名次'},
+                'score': {'value': score, 'unit': '分'},
+                'industry': {'value': row.get('industry'), 'unit': '行业'},
+                'target_weight': {'value': _clean_num(result.get('target_weight')), 'unit': '比例'},
+            }
+            for col in result['columns']:
+                if col != 'amt20' and col in FACTOR_SPECS:
+                    features[col] = {'value': _clean_num(row.get(col)), 'unit': FACTOR_SPECS[col][1]}
+            snapshot_payload = {'asof': scan_day, 'features': features}
+            candidate_rows.append((
+                f'{run_id}-{sid}-{rule_id}', run_id, scan_day, sid, rule_id, signal_at,
+                json.dumps(hits, ensure_ascii=False), json.dumps(snapshot_payload, ensure_ascii=False),
+            ))
+
+    pool_count = max((int(r['pool_count']) for r in results.values()), default=0)
+    status = '成功' if candidate_rows else '零命中'
+    excluded = {rid: r['message'] for rid, r in results.items() if r.get('message')}
+    finished_at = datetime.now(timezone.utc)
+
+    register_rules()
+    with closing(sqlite3.connect(paths.BUSINESS_DB)) as conn:
+        conn.executescript(';\n'.join(SCHEMA))
+        with conn:
+            conn.execute('DELETE FROM scan_candidate WHERE run_id = ?', (run_id,))
+            conn.execute('DELETE FROM scan_run WHERE run_id = ?', (run_id,))
+            conn.execute(
+                'INSERT INTO scan_run VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+                (run_id, scan_day, 'ALPHA',
+                 json.dumps(rule_ids, ensure_ascii=False),
+                 json.dumps(rule_hashes, ensure_ascii=False),
+                 scan_day, status, pool_count, pool_count, len(candidate_rows), 0,
+                 json.dumps(excluded, ensure_ascii=False),
+                 started_at.isoformat(), finished_at.isoformat()),
+            )
+            conn.executemany('INSERT INTO scan_candidate VALUES (?, ?, ?, ?, ?, ?, ?, ?)', candidate_rows)
+    return {
+        'run_id': run_id, 'trading_date': scan_day, 'mode': 'ALPHA', 'status': status,
+        'rule_count': len(rule_ids), 'hit_count': len(candidate_rows),
+        'by_rule': {rid: len(results[rid]['top']) for rid in rule_ids},
+    }
 
 
 def register_rules():

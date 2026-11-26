@@ -50,12 +50,31 @@
   </div>
   <div class="panel">
     <h3>线 2 · 今日候选 <span class="hint">{{ scan_day }}</span></h3>
-    <div class="bars">
-      {% set top = (scan_counts|map(attribute=1)|max) if scan_counts else 1 %}
-      {% for label, n in scan_counts %}
-      <span>{{ label }}</span><span class="t"><b style="width: {{ (n / (top or 1) * 100)|round(1) }}%"></b></span><span class="val">{{ n }} 只</span>
-      {% endfor %}
-    </div>
+    {% if alpha_counts %}
+      <p class="muted" style="margin: 0 0 6px; font-weight: 600; color: var(--clay-deep);">主力实证规则（{{ alpha_counts|length }} 条）</p>
+      <div class="bars" style="margin-bottom: 12px;">
+        {% set alpha_top = (alpha_counts|map(attribute=1)|max) if alpha_counts else 1 %}
+        {% for label, n, rule in alpha_counts %}
+        <span><a href="{{ url('/candidates', account=account) }}#{{ rule }}">{{ label }}</a></span><span class="t"><b style="width: {{ (n / (alpha_top or 1) * 100)|round(1) }}%"></b></span><span class="val">{{ n }} 只</span>
+        {% endfor %}
+      </div>
+    {% endif %}
+    {% if classic_counts %}
+      <p class="muted" style="margin: 0 0 6px; font-weight: 600;">早期短线规则（{{ classic_counts|length }} 条）</p>
+      <div class="bars" style="margin-bottom: 12px;">
+        {% set classic_top = (classic_counts|map(attribute=1)|max) if classic_counts else 1 %}
+        {% for label, n, rule in classic_counts %}
+        <span><a href="{{ url('/candidates', account=account) }}#{{ rule }}">{{ label }}</a></span><span class="t"><b class="soft" style="width: {{ (n / (classic_top or 1) * 100)|round(1) }}%"></b></span><span class="val">{{ n }} 只</span>
+        {% endfor %}
+      </div>
+    {% elif not alpha_counts %}
+      <div class="bars" style="margin-bottom: 12px;">
+        {% set top = (scan_counts|map(attribute=1)|max) if scan_counts else 1 %}
+        {% for label, n in scan_counts %}
+        <span>{{ label }}</span><span class="t"><b style="width: {{ (n / (top or 1) * 100)|round(1) }}%"></b></span><span class="val">{{ n }} 只</span>
+        {% endfor %}
+      </div>
+    {% endif %}
     <a class="btn" href="{{ url('/candidates', account=account) }}">看候选明细</a>
   </div>
   <div class="panel">

@@ -3,27 +3,40 @@
 {% block headextra %}
 <script src="/static/vendor/echarts.min.js" defer></script>
 <style>
-.alpha-grid {display:grid;grid-template-columns:repeat(auto-fit,minmax(185px,1fr));gap:12px;margin:14px 0}
-.alpha-grid .card {margin:0}
-.alpha-grid strong {display:block;font-size:1.45rem;margin:4px 0}
+.alpha-grid {display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:12px;margin:12px 0 16px}
+.alpha-grid .card {margin:0;padding:12px 15px}
+.alpha-grid strong {display:block;font-size:1.38rem;margin:3px 0;color:var(--ink)}
 .alpha-controls {display:flex;flex-wrap:wrap;align-items:end;gap:10px;margin:10px 0}
-.alpha-table {overflow-x:auto;margin:10px 0}
+.alpha-table {overflow-x:auto;margin:10px 0;border:1px solid var(--line);border-radius:8px;background:var(--paper)}
+.alpha-table table {width:100%;border-collapse:collapse}
 .alpha-table th,.alpha-table td {white-space:nowrap}
-.alpha-table td:last-child.alpha-risk {white-space:normal;min-width:16em}
-.alpha-chart {height:390px}
+.alpha-table td.alpha-risk {white-space:normal;min-width:240px;max-width:340px;line-height:1.48;font-size:12.5px}
+.alpha-chart {height:390px;width:100%}
 .alpha-low {background:#edf4ef;color:#23563f;font-weight:650}
 .alpha-vcp {border-left:4px solid #a65b3f;padding-left:9px}
 .alpha-rule {margin:12px 0}
 .alpha-rule summary {cursor:pointer}
-.ml-card {background:var(--paper);border:1px solid var(--line);border-radius:8px;padding:16px 18px;margin:16px 0}
+.alpha-tabs {display:flex;flex-wrap:wrap;gap:8px;margin:14px 0 16px;padding-bottom:10px;border-bottom:1px solid var(--line)}
+.alpha-tab {border:1px solid var(--line);background:var(--paper);color:var(--ink-2);padding:7px 14px;border-radius:7px;font-size:13.5px;font-weight:500;cursor:pointer}
+.alpha-tab:hover {border-color:var(--clay);color:var(--ink)}
+.alpha-tab.on {background:var(--rail);border-color:var(--rail);color:#f4f0e8;font-weight:600}
+.alpha-pane[hidden] {display:none}
+.ml-card {background:var(--paper);border:1px solid var(--line);border-radius:8px;padding:16px 18px;margin:0 0 16px}
 .ml-card h2 {margin-top:0}
 .ml-card h3 {font-size:15px;margin:16px 0 8px}
 .ml-highlight td {background:#f6efe5;font-weight:600}
 .ml-bench td {color:var(--ink-2);background:#f7f5f0}
-.ml-tag {display:inline-block;font-size:11px;padding:1px 7px;border-radius:10px;background:var(--head);color:var(--ink-2)}
+.ml-tag {display:inline-block;font-size:11px;padding:1px 7px;border-radius:10px;background:var(--head);color:var(--ink-2);white-space:nowrap}
 .ml-tag.nn {background:#e6efe8;color:#23563f;font-weight:600}
 .ml-tag.dual {background:var(--clay-soft);color:var(--clay-deep);font-weight:600}
+.ml-table {overflow-x:auto;border:1px solid var(--line);border-radius:8px;background:var(--paper)}
+.ml-table table {width:max-content;min-width:100%;border-collapse:collapse;font-size:13px}
+.ml-table th,.ml-table td {white-space:nowrap;padding:8px 10px;vertical-align:middle}
+.ml-table td.ml-note {white-space:normal;min-width:250px;max-width:340px;line-height:1.45;font-size:12px;color:var(--ink-2)}
 .ml-pick-pane[hidden] {display:none}
+.subtabs {display:flex;flex-wrap:wrap;gap:8px;margin:10px 0}
+.subtab {border:1px solid var(--line);background:var(--paper);color:var(--ink-2);padding:5px 12px;border-radius:6px;font-size:13px;cursor:pointer}
+.subtab.on {border-color:var(--clay);background:var(--clay-soft);color:var(--clay-deep);font-weight:600}
 </style>
 {% endblock %}
 {% macro pct(value, decimals=1) -%}
@@ -31,9 +44,9 @@
 {%- endmacro %}
 {% macro ratio(value) -%}{{ '%.2f%%'|format(value*100) }}{%- endmacro %}
 {% macro row_table(rows, result) %}
-<div class="alpha-table"><table><thead><tr><th>名次</th><th>股票</th><th>申万一级</th><th>收盘价</th><th>得分</th>{% for key in result.columns %}<th>{{ factors[key] }}</th>{% endfor %}</tr></thead>
-<tbody>{% for row in rows %}<tr><td>{{ row.rank }}</td><td>{{ row.code|stock(row.name) }}</td><td>{{ row.industry }}</td><td>{{ '%.2f'|format(row.close) }}</td><td>{{ '%.4f'|format(row.score) }}</td>
-{% for key in result.columns %}<td>{% set v = row[key] %}{% if v is none %}—{% elif key == 'amt20' %}{{ '%.0f'|format(v) }}{% elif key == 'dividend_years' %}{{ v }}{% elif key in ['cash_vol20','roe','yield12','yield_blend','div_vol20','div_vol60','vol60','amp20','pos60','abs_gap20','rs20','slope20','gap20','ret1','gpa','accruals','fcf_a','fcf_yield','turn20','ep','bp','delta_roe','asset_growth'] %}{{ ratio(v) }}{% else %}{{ '%.4f'|format(v) }}{% endif %}</td>{% endfor %}
+<div class="alpha-table"><table><thead><tr><th>名次</th><th class="l">股票</th><th class="l">申万一级</th><th>收盘价</th><th>得分</th>{% for key in result.columns %}<th>{{ factors[key] }}</th>{% endfor %}</tr></thead>
+<tbody>{% for row in rows %}<tr><td class="num">{{ row.rank }}</td><td class="l">{{ row.code|stock(row.name) }}</td><td class="l">{{ row.industry }}</td><td class="num">{{ '%.2f'|format(row.close) }}</td><td class="num">{{ '%.4f'|format(row.score) }}</td>
+{% for key in result.columns %}<td class="num">{% set v = row[key] %}{% if v is none %}—{% elif key == 'amt20' %}{{ '%.0f'|format(v) }}{% elif key == 'dividend_years' %}{{ v }}{% elif key in ['cash_vol20','roe','yield12','yield_blend','div_vol20','div_vol60','vol60','amp20','pos60','abs_gap20','rs20','slope20','gap20','ret1','gpa','accruals','fcf_a','fcf_yield','turn20','ep','bp','delta_roe','asset_growth'] %}{{ ratio(v) }}{% else %}{{ '%.4f'|format(v) }}{% endif %}</td>{% endfor %}
 </tr>{% endfor %}</tbody></table></div>
 {% endmacro %}
 {% macro picks_table(rows) %}
@@ -89,214 +102,234 @@
     </section>
   {% endfor %}
 {% else %}
-<div class="head"><div><h1>实证选股规则中心（3 年 + 11 年跨牛熊验证）</h1><div class="sub">覆盖 {{ rules|length }} 条在册实证规则与 2018–2026 机器学习 / 小神经网络研究引擎 · 全页夏普统一按 rf = 2.0% 计算</div></div>
-<div class="actions"><a class="btn" href="#adaptive-ml">机器学习与小神经网络（观察）</a><a class="btn" href="#alpha-live">今日实时选股</a><a class="btn" href="/allocation?scheme=core_band_rebal">跨资产主锚配置</a><a class="btn" href="/api/alpha-rules">JSON API</a></div></div>
-<div class="note" style="margin-bottom:14px;border-left:4px solid #b55a3c;background:#fbf4ec;">
-  <strong>底层数据说明（已查明待修，当前回测口径均受以下两项影响）</strong>
-  <ul style="margin:6px 0 0;padding-left:18px;font-size:13.5px;">
-    {% for item in adaptive_ml.meta.data_caveats %}
-    <li>{{ item }}</li>
-    {% endfor %}
-  </ul>
-</div>
-{% set six = evidence.combinations.six %}{% set five = evidence.combinations.five %}
-<div class="alpha-grid">
-  <div class="card"><span>在册实证规则</span><strong>{{ rules|length }} 条</strong><span class="sub">含 3 条 11 年新增核心规则（实盘股票基石）</span></div>
-  <div class="card"><span>11 年五项基本面组合年化</span><strong>+9.20%</strong><span class="sub">夏普(rf=2%) 0.57 · 剔除 2020 后 9 年 10.0%（同期沪深300 −0.59%）</span></div>
-  <div class="card"><span>核卫固定权重 + 5%偏离带（实盘主锚）</span><strong>+10.00%</strong><span class="sub">夏普(rf=2%) 0.96 · 回撤 −10.06% · 未来实盘预期 5.5%–6.0%</span></div>
-  <div class="card"><span>静活双核核卫（影子盘观察）</span><strong>{{ pct(adaptive_ml.highlights.dual_core_bal_cagr_9y, 2) }}</strong><span class="sub">严格重放夏普(rf=2%) {{ '%.2f'|format(adaptive_ml.highlights.dual_core_bal_sharpe_9y) }} · 回撤 {{ pct(adaptive_ml.highlights.dual_core_bal_dd_9y, 2) }} · 暂不推荐实盘</span></div>
+<div class="head">
+  <div>
+    <h1>实证选股规则中心</h1>
+    <div class="sub">共 {{ rules|length }} 条在册实证规则 + 2018–2026 机器学习与小神经网络观察引擎 · 全页夏普统一按 rf = 2.0% 计算</div>
+  </div>
+  <div class="actions">
+    <a class="btn primary" href="/allocation?scheme=core_band_rebal">跨资产今日执行清单</a>
+    <a class="btn" href="/candidates">今日候选总览</a>
+    <a class="btn" href="/api/alpha-rules">JSON API</a>
+  </div>
 </div>
 
 {% set aud = adaptive_ml.meta.elder_audit_summary %}
-<section id="adaptive-ml" class="ml-card">
-  <h2>机器学习与小神经网络活态选股（研究与影子盘观察 · 暂不建议真金白银重仓）</h2>
-  <p class="sub">{{ adaptive_ml.meta.universe_note }}。{{ adaptive_ml.meta.sharpe_note }}；基础费率为{{ adaptive_ml.meta.base_cost }}，同步提供{{ adaptive_ml.meta.stress_cost }}。</p>
-  <div class="note" style="margin:10px 0;border-left:4px solid #b55a3c;background:#fbf4ec;">
-    <strong>审稿定论（研究与影子盘观察）</strong>：{{ aud.conclusion }}
-  </div>
-  <div class="kpis" style="margin:12px 0;">
-    <div class="kpi">
-      <div class="k">三小神经网络（3x 费率 1.05%）</div>
-      <div class="v">{{ aud.nn4_stress3x_cagr_range }}</div>
-      <div class="n">夏普(rf=2%) {{ '%.2f'|format(aud.nn4_stress3x_sharpe_rf2) }} · 回撤 {{ pct(aud.nn4_stress3x_dd, 2) }} · 市值十分组中性化 IC {{ '%.4f'|format(aud.nn4_size_neutral_ic) }}</div>
-    </div>
-    <div class="kpi">
-      <div class="k">剔除 2020 年与微盘暴露检验</div>
-      <div class="v">{{ '%.1f%%'|format(aud.nn4_ex2020_cagr * 100) }} vs {{ '%.1f%%'|format(aud.static_five_ex2020_cagr * 100) }}</div>
-      <div class="n">剔除 2020(+85%)后低于基本面 · 2021 后剔微盘超额 {{ pct(aud.nn4_post2021_ex_micro_alpha, 1) }}（t={{ '%.2f'|format(aud.nn4_post2021_ex_micro_t) }}）</div>
-    </div>
-    <div class="kpi">
-      <div class="k">中大盘过滤对照（剔除后 50%）</div>
-      <div class="v">{{ pct(adaptive_ml.highlights.nn4_large_cagr_9y, 2) }}</div>
-      <div class="n">夏普(rf=2%) {{ '%.2f'|format(adaptive_ml.highlights.nn4_large_sharpe_9y) }} · 近 6 年仅 +5.58% · 单策略容量 {{ aud.nn4_capacity_rmb }}</div>
-    </div>
-    <div class="kpi">
-      <div class="k">静活双核核卫（严格重放 · 观察）</div>
-      <div class="v">{{ pct(adaptive_ml.highlights.dual_core_bal_cagr_9y, 2) }}</div>
-      <div class="n">夏普(rf=2%) {{ '%.2f'|format(adaptive_ml.highlights.dual_core_bal_sharpe_9y) }} · 回撤 {{ pct(adaptive_ml.highlights.dual_core_bal_dd_9y, 2) }} · 未来预期 {{ aud.dual_forward_cagr }} · <a href="/allocation?scheme=dual_core_nn_balanced&account={{ account or '' }}">去配置页查看</a></div>
-    </div>
-  </div>
+<div class="alpha-grid">
+  <div class="card"><span class="sub">在册实证规则</span><strong>{{ rules|length }} 条</strong><span class="sub">7 条 11 年正收益基本面 + 2 条量价对照</span></div>
+  <div class="card"><span class="sub">11 年五项基本面年化</span><strong>+9.20%</strong><span class="sub">夏普(rf=2%) 0.57 · 剔 2020 后 9 年 10.0%</span></div>
+  <div class="card"><span class="sub">实盘主锚（核卫 5% 偏离带）</span><strong>+10.00%</strong><span class="sub">夏普 0.96 · 回撤 −10.06% · 预期 5.5%–6.0%</span></div>
+  <div class="card"><span class="sub">小神经网络（3x 费率 · 影子盘）</span><strong>{{ aud.nn4_stress3x_cagr_range }}</strong><span class="sub">夏普 0.53 · 回撤 −40.92% · 暂不推荐实盘</span></div>
+</div>
 
-  <h3>全模型滚动样本外实证对照表（全表统一夏普 rf=2.0%，含双倍/三倍费率压测）</h3>
-  <div class="tablewrap">
-    <table>
-      <thead>
-        <tr>
-          <th class="l">模型 / 策略</th>
-          <th class="l">定位</th>
-          <th>60日IC / ICIR</th>
-          <th>9年年化(18–26)</th>
-          <th>9年夏普(rf=2%)</th>
-          <th>9年最大回撤</th>
-          <th>近6年年化(21–26)</th>
-          <th>盈利年份</th>
-          <th>2x / 3x 费率年化</th>
-          <th>年换手率</th>
-          <th class="l">审稿结论与风险说明</th>
-        </tr>
-      </thead>
-      <tbody>
-        {% for row in adaptive_ml.stock_models %}
-        <tr class="{% if row.id in ('static_five', 'nn4_all', 'dual_all') %}ml-highlight{% elif row.id == 'benchmark_300' %}ml-bench{% endif %}">
-          <td class="l"><strong>{{ row.name }}</strong></td>
-          <td class="l"><span class="ml-tag {% if '基石' in row.category %}nn{% elif '影子盘' in row.category %}dual{% endif %}">{{ row.category }}</span></td>
-          <td class="num">{% if row.ic_mean is not none %}{{ '%.4f'|format(row.ic_mean) }} / {{ '%.2f'|format(row.icir) }}{% else %}—{% endif %}</td>
-          <td class="num">{{ pct(row.y9.cagr, 2) }}</td>
-          <td class="num">{{ '%.2f'|format(row.y9.sharpe) }}</td>
-          <td class="num">{{ pct(row.y9.max_dd, 2) }}</td>
-          <td class="num">{{ pct(row.y6.cagr, 2) }}</td>
-          <td class="num">{{ row.y9.win_years }}</td>
-          <td class="num">{% if row.stress_3x is defined and row.stress_3x %}{{ pct(row.stress_2x.cagr, 2) }} / {{ '%.2f%%'|format(row.stress_3x.cagr * 100) }}–{{ '%.2f%%'|format(row.stress_3x.cagr_retrain * 100) }}{% elif row.stress_2x %}{{ pct(row.stress_2x.cagr, 2) }}{% else %}—{% endif %}</td>
-          <td class="num">{% if row.annual_turnover is not none %}{{ '%.2f'|format(row.annual_turnover) }}x{% else %}—{% endif %}</td>
-          <td class="l wrap sub">{{ row.note }}</td>
-        </tr>
-        {% endfor %}
-      </tbody>
-    </table>
-  </div>
+<nav class="alpha-tabs" role="tablist" aria-label="实证选股规则分区">
+  <button type="button" class="alpha-tab on" role="tab" aria-selected="true" data-main-tab="live">今日实时选股（{{ rules|length }} 条）</button>
+  <button type="button" class="alpha-tab" role="tab" aria-selected="false" data-main-tab="evidence">11 年与 3 年验真总表</button>
+  <button type="button" class="alpha-tab" role="tab" aria-selected="false" data-main-tab="ml">机器学习与小神经网络（影子盘观察）</button>
+  <button type="button" class="alpha-tab" role="tab" aria-selected="false" data-main-tab="caveats">数据口径与待修说明</button>
+</nav>
 
-  <h3>最新一期（{{ adaptive_ml.as_of_rebal }} 截面）三小神经网络影子盘观察清单 Top 25</h3>
-  <p class="sub">仅供研究与虚拟影子盘跟踪（暂不建议真金白银重仓）；由残差门控排序小网络、时序 1D-CNN 与 GRU 融合小网络截面秩等权集成，单行业上限 3 只；收盘价截至 {{ adaptive_ml.as_of_close }}，点击股票名称可直达个股详情页。</p>
-  <div class="tabs" role="tablist" aria-label="切换三小神经网络影子盘观察清单">
-    <button type="button" class="tab on" role="tab" aria-selected="true" data-ml-tab="nn4_all">全市场三小神经网络（Top 25 · 影子盘观察）</button>
-    <button type="button" class="tab" role="tab" aria-selected="false" data-ml-tab="nn4_large">中大盘过滤对照（Top 25 · 观察）</button>
-  </div>
-  <div id="ml-pane-nn4_all" class="ml-pick-pane" style="margin-top:10px;">
-    {{ picks_table(adaptive_ml.latest_picks.nn4_all) }}
-  </div>
-  <div id="ml-pane-nn4_large" class="ml-pick-pane" style="margin-top:10px;" hidden>
-    {{ picks_table(adaptive_ml.latest_picks.nn4_large) }}
-  </div>
+<!-- 页签 1：默认首开，直达今日 9 条实证规则实时选股 -->
+<div id="pane-live" class="alpha-pane">
+  <section id="alpha-live" class="panel">
+    <h2 style="margin-top:0">今日实时选股（{{ rules|length }} 条规则在线扫描与调参）</h2>
+    <form action="/alpha-rules#alpha-live" method="get" class="alpha-controls">
+      <input type="hidden" name="account" value="{{ account or '' }}">
+      <label class="f">交易日<input type="date" name="day" value="{{ day }}"></label>
+      <label class="f">规则筛选<select name="rule"><option value="">全部 {{ rules|length }} 条实证规则</option>{% for key, item in rules.items() %}<option value="{{ key }}" {% if key == rule %}selected{% endif %}>{{ item.name }}</option>{% endfor %}</select></label>
+      <button class="btn primary" type="submit">扫描查看</button>
+    </form>
+    <div id="alpha-results" data-url="{{ url('/alpha-rules', rule=rule, day=day, account=account, scan_body=1, preset=preset) }}" aria-live="polite"><p class="sub">正在读取本地最新行情并计算 9 条规则当日入选股票……</p><noscript><a href="{{ url('/alpha-rules', rule=rule, day=day, account=account, scan_body=1, preset=preset) }}">载入扫描结果</a></noscript></div>
+  </section>
+</div>
 
-  <details style="margin-top:12px;">
-    <summary>查看静活日收益相关性矩阵与特征重要度演进（2018 → 2026）</summary>
-    <div class="grid2" style="margin-top:10px;">
-      <div>
-        <h3 style="margin-top:0;">静态五项基本面与活态引擎日收益相关性</h3>
-        <div class="tablewrap">
-          <table>
-            <thead>
-              <tr>
-                <th class="l">策略</th>
-                {% for lbl in adaptive_ml.static_active_corr.labels %}<th>{{ lbl }}</th>{% endfor %}
-              </tr>
-            </thead>
-            <tbody>
-              {% for r_idx in range(adaptive_ml.static_active_corr.labels|length) %}
-              <tr>
-                <th class="l">{{ adaptive_ml.static_active_corr.labels[r_idx] }}</th>
-                {% for c_idx in range(adaptive_ml.static_active_corr.labels|length) %}
-                {% set cv = adaptive_ml.static_active_corr.matrix[r_idx][c_idx] %}
-                <td class="num {% if r_idx != c_idx and (r_idx == 0 or c_idx == 0) and cv < 0.65 %}alpha-low{% endif %}">{{ '%.3f'|format(cv) }}</td>
-                {% endfor %}
-              </tr>
-              {% endfor %}
-            </tbody>
-          </table>
+<!-- 页签 2：11 年与 3 年历史验真 -->
+<div id="pane-evidence" class="alpha-pane" hidden>
+  <section class="panel" style="margin-bottom:14px">
+    <h2 style="margin-top:0">11 年跨牛熊新增三条基本面规则（2015–2026 · 夏普 rf=2.0%）</h2>
+    <p class="sub">2015–2020 样本内定型、2021–2026 样本外检验，含 T+1 涨跌停阻塞；点击规则名可直跳该规则实时扫描。</p>
+    <div class="alpha-table"><table><thead><tr><th class="l">规则</th><th>11年年化</th><th>夏普(rf=2%)</th><th>最大回撤</th><th>样本内(15-20)</th><th>样本外(21-26)</th><th class="l">核心机理与互补定位</th></tr></thead><tbody>
+    <tr><th class="l"><a href="{{ url('/alpha-rules', rule='lowturn_fcf_dividend@1', day=day, account=account) }}#alpha-live">低换手现金流红利</a></th><td class="num">+9.71%</td><td class="num">0.60</td><td class="num">−25.89%</td><td class="num">+2.97%</td><td class="num">+16.45%（6年全正）</td><td class="l alpha-risk">真实换手率沉淀 + 自由现金流覆盖 + 持续分红 ≥ 2 年 + 单行业 ≤ 2 只防全押银行。</td></tr>
+    <tr><th class="l"><a href="{{ url('/alpha-rules', rule='gross_quality_accrual@1', day=day, account=account) }}#alpha-live">毛利质量与低应计</a></th><td class="num">+6.92%</td><td class="num">0.34</td><td class="num">−48.33%</td><td class="num">+11.09%</td><td class="num">+3.06%</td><td class="l alpha-risk">Novy-Marx 毛利效率 + Sloan 低应计排雷 + 自由现金流，在成长牛市与红利低波强互补。</td></tr>
+    <tr><th class="l"><a href="{{ url('/alpha-rules', rule='fscore_deep_value@1', day=day, account=account) }}#alpha-live">财务健康 F 分深度价值</a></th><td class="num">+6.39%</td><td class="num">0.33</td><td class="num">−34.57%</td><td class="num">+5.39%</td><td class="num">+7.33%</td><td class="l alpha-risk">连续财务健康改善（ΔROE + 低资产膨胀）叠加深度估值低波，与持续红利相关性仅 0.52。</td></tr>
+    </tbody></table></div>
+  </section>
+
+  <section class="panel" style="margin-bottom:14px">
+    <h2 style="margin-top:0">三年净值走势（既有六条规则）</h2>
+    <p class="sub">初始资金净值为 1。组合每日等权汇总各规则净收益，五规则组合剔除「纯现金红利低波·平滑风控」。沪深300 行情截至 {{ evidence.benchmark.last_day }}。</p>
+    <div id="alpha-chart" class="alpha-chart" aria-label="三年净值走势"></div>
+    <script id="alpha-chart-data" type="application/json">{{ {'dates':evidence.dates,'series':evidence.series,'labels':evidence.labels,'years':evidence.year_starts,'event':evidence.event_924}|tojson }}</script>
+  </section>
+
+  <section class="panel" style="margin-bottom:14px">
+    <h2 style="margin-top:0">既有六条规则三年验真总表</h2>
+    <div class="alpha-table"><table><thead><tr><th class="l">规则</th><th>3Y</th><th>年化</th><th>夏普(原始 / rf=2%)</th><th>最大回撤</th><th>Y1</th><th>Y2</th><th>Y3</th><th>盈利季</th><th>月胜率</th><th>单笔胜率 / 笔数</th><th>剔除 924</th><th>0.45% 成本</th><th>全正邻域</th><th class="l">证据与风险</th></tr></thead><tbody>
+    {% for key, item in rules.items() if key in evidence.rules %}{% set m = evidence.rules[key] %}
+    <tr><th class="l"><a href="{{ url('/alpha-rules', rule=key, day=day, account=account) }}#alpha-live">{{ item.name }}</a><div class="sub">{{ item.source }}</div></th>
+    <td class="num">{{ pct(m.total) }}</td><td class="num">{{ pct(m.annual) }}</td><td class="num">{{ '%.2f'|format(m.sharpe) }}{% if m.sharpe_rf is defined %} / {{ '%.2f'|format(m.sharpe_rf) }}{% endif %}</td><td class="num">{{ pct(m.drawdown) }}</td>
+    {% for y in ['Y1','Y2','Y3'] %}<td class="num">{{ pct(m.yearly[y]) }}</td>{% endfor %}<td class="num">{{ m.winning_quarters }}/12</td><td class="num">{{ ratio(m.month_win) }}</td><td class="num">{{ ratio(m.trade_win) }} / {{ m.trades }}</td>
+    <td class="num">{{ pct(m.stress.no924.total) }}</td><td class="num">{{ pct(m.stress.cost045.total) }}</td><td class="num">{{ m.neighbor_pass }}/{{ m.neighbor_count }}</td>
+    <td class="l alpha-risk{% if key.startswith('vcp_') %} alpha-vcp{% endif %}"><b>{{ item.evidence }}</b><br>{{ item.risk }}</td></tr>
+    {% endfor %}</tbody></table></div>
+    <details style="margin-top:8px"><summary>查看各规则季度收益与额外压力测试</summary><div class="alpha-table"><table><thead><tr><th class="l">规则</th>{% for i in range(1,13) %}<th>Q{{ i }}</th>{% endfor %}<th>剔除 924 Y1</th><th>T+2 Y3</th><th>T+2+0.45% Y3</th></tr></thead><tbody>
+    {% for key, item in rules.items() if key in evidence.rules %}{% set m = evidence.rules[key] %}<tr><th class="l">{{ item.short }}</th>{% for q in m.quarterly %}<td class="num">{{ pct(q) }}</td>{% endfor %}<td class="num">{{ pct(m.stress.no924.y1) }}</td><td class="num">{{ pct(m.stress.get('delay',{}).get('y3')) }}</td><td class="num">{{ pct(m.stress.get('delay_cost',{}).get('y3')) }}</td></tr>{% endfor %}
+    </tbody></table></div></details>
+  </section>
+
+  <section class="panel">
+    <h2 style="margin-top:0">跨规则日收益相关性</h2>
+    <p class="sub">727 个交易日的 Pearson 相关系数。VCP 与其余五条规则的相关性为 0.244–0.331。</p>
+    <div class="alpha-table"><table><thead><tr><th class="l">规则</th>{% for key, item in rules.items() if key in evidence.correlation %}<th>{{ item.short }}</th>{% endfor %}</tr></thead><tbody>
+    {% for key, item in rules.items() if key in evidence.correlation %}<tr><th class="l">{{ item.short }}</th>{% for other in rules if other in evidence.correlation %}<td class="num {% if key != other and (key.startswith('vcp_') or other.startswith('vcp_')) %}alpha-low{% endif %}">{{ '%.3f'|format(evidence.correlation[key][other]) }}</td>{% endfor %}</tr>{% endfor %}
+    </tbody></table></div>
+  </section>
+</div>
+
+<!-- 页签 3：机器学习与小神经网络（影子盘观察，彻底修好表格行高与宽列） -->
+<div id="pane-ml" class="alpha-pane" hidden>
+  <section id="adaptive-ml" class="ml-card">
+    <h2>机器学习与小神经网络活态选股（研究与影子盘观察 · 暂不建议真金白银重仓）</h2>
+    <p class="sub">{{ adaptive_ml.meta.universe_note }}。{{ adaptive_ml.meta.sharpe_note }}；基础费率为{{ adaptive_ml.meta.base_cost }}，同步提供{{ adaptive_ml.meta.stress_cost }}。</p>
+    <div class="note" style="margin:10px 0;border-left:4px solid #b55a3c;background:#fbf4ec;">
+      <strong>独立复核与盲审定论</strong>：{{ aud.conclusion }}
+    </div>
+    <div class="kpis" style="margin:12px 0;">
+      <div class="kpi"><div class="k">三小神经网络（3x 费率 1.05%）</div><div class="v">{{ aud.nn4_stress3x_cagr_range }}</div><div class="n">夏普(rf=2%) {{ '%.2f'|format(aud.nn4_stress3x_sharpe_rf2) }} · 回撤 {{ pct(aud.nn4_stress3x_dd, 2) }} · 市值中性 IC {{ '%.4f'|format(aud.nn4_size_neutral_ic) }}</div></div>
+      <div class="kpi"><div class="k">剔除 2020 年与微盘暴露检验</div><div class="v">{{ '%.1f%%'|format(aud.nn4_ex2020_cagr * 100) }} vs {{ '%.1f%%'|format(aud.static_five_ex2020_cagr * 100) }}</div><div class="n">剔 2020(+85%)后低于基本面 · 2021 后剔微盘超额 {{ pct(aud.nn4_post2021_ex_micro_alpha, 1) }}（t={{ '%.2f'|format(aud.nn4_post2021_ex_micro_t) }}）</div></div>
+      <div class="kpi"><div class="k">中大盘过滤对照（剔除后 50%）</div><div class="v">{{ pct(adaptive_ml.highlights.nn4_large_cagr_9y, 2) }}</div><div class="n">夏普(rf=2%) {{ '%.2f'|format(adaptive_ml.highlights.nn4_large_sharpe_9y) }} · 近 6 年 +5.58% · 单策略容量 {{ aud.nn4_capacity_rmb }}</div></div>
+      <div class="kpi"><div class="k">静活双核核卫（严格重放 · 观察）</div><div class="v">{{ pct(adaptive_ml.highlights.dual_core_bal_cagr_9y, 2) }}</div><div class="n">夏普(rf=2%) {{ '%.2f'|format(adaptive_ml.highlights.dual_core_bal_sharpe_9y) }} · 回撤 {{ pct(adaptive_ml.highlights.dual_core_bal_dd_9y, 2) }} · 未来预期 {{ aud.dual_forward_cagr }}</div></div>
+    </div>
+
+    <h3>全模型滚动样本外实证对照表（全表统一夏普 rf=2.0%，横向可滑、紧凑行高）</h3>
+    <div class="ml-table">
+      <table>
+        <thead>
+          <tr>
+            <th class="l">模型 / 策略</th>
+            <th class="l">定位</th>
+            <th>60日IC / ICIR</th>
+            <th>9年年化(18–26)</th>
+            <th>9年夏普(rf=2%)</th>
+            <th>9年最大回撤</th>
+            <th>近6年年化(21–26)</th>
+            <th>盈利年份</th>
+            <th>2x / 3x 费率年化</th>
+            <th>年换手</th>
+            <th class="l">核对与风险要点</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for row in adaptive_ml.stock_models %}
+          <tr class="{% if row.id in ('static_five', 'nn4_all', 'dual_all') %}ml-highlight{% elif row.id == 'benchmark_300' %}ml-bench{% endif %}">
+            <td class="l"><strong>{{ row.name }}</strong></td>
+            <td class="l"><span class="ml-tag {% if '基石' in row.category %}nn{% elif '影子盘' in row.category %}dual{% endif %}">{{ row.category }}</span></td>
+            <td class="num">{% if row.ic_mean is not none %}{{ '%.4f'|format(row.ic_mean) }} / {{ '%.2f'|format(row.icir) }}{% else %}—{% endif %}</td>
+            <td class="num">{{ pct(row.y9.cagr, 2) }}</td>
+            <td class="num">{{ '%.2f'|format(row.y9.sharpe) }}</td>
+            <td class="num">{{ pct(row.y9.max_dd, 2) }}</td>
+            <td class="num">{{ pct(row.y6.cagr, 2) }}</td>
+            <td class="num">{{ row.y9.win_years }}</td>
+            <td class="num">{% if row.stress_3x is defined and row.stress_3x %}{{ pct(row.stress_2x.cagr, 2) }} / {{ '%.2f%%'|format(row.stress_3x.cagr * 100) }}–{{ '%.2f%%'|format(row.stress_3x.cagr_retrain * 100) }}{% elif row.stress_2x %}{{ pct(row.stress_2x.cagr, 2) }}{% else %}—{% endif %}</td>
+            <td class="num">{% if row.annual_turnover is not none %}{{ '%.2f'|format(row.annual_turnover) }}x{% else %}—{% endif %}</td>
+            <td class="l ml-note">{{ row.note }}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+
+    <h3>最新一期（{{ adaptive_ml.as_of_rebal }} 截面）三小神经网络影子盘观察清单 Top 25</h3>
+    <p class="sub">仅供研究与 12 个月虚拟影子盘跟踪（暂不建议真金白银重仓）；单行业上限 3 只，收盘价截至 {{ adaptive_ml.as_of_close }}，点击股票名可看个股详情。</p>
+    <div class="subtabs" role="tablist">
+      <button type="button" class="subtab on" role="tab" aria-selected="true" data-ml-tab="nn4_all">全市场三小神经网络（Top 25 · 影子盘）</button>
+      <button type="button" class="subtab" role="tab" aria-selected="false" data-ml-tab="nn4_large">中大盘过滤对照（Top 25 · 观察）</button>
+    </div>
+    <div id="ml-pane-nn4_all" class="ml-pick-pane">{{ picks_table(adaptive_ml.latest_picks.nn4_all) }}</div>
+    <div id="ml-pane-nn4_large" class="ml-pick-pane" hidden>{{ picks_table(adaptive_ml.latest_picks.nn4_large) }}</div>
+
+    <details style="margin-top:12px;">
+      <summary>查看静活日收益相关性矩阵与特征重要度演进（2018 → 2026）</summary>
+      <div class="grid2" style="margin-top:10px;">
+        <div>
+          <h3 style="margin-top:0;">静态五项基本面与活态引擎日收益相关性</h3>
+          <div class="tablewrap"><table><thead><tr><th class="l">策略</th>{% for lbl in adaptive_ml.static_active_corr.labels %}<th>{{ lbl }}</th>{% endfor %}</tr></thead><tbody>
+          {% for r_idx in range(adaptive_ml.static_active_corr.labels|length) %}
+          <tr><th class="l">{{ adaptive_ml.static_active_corr.labels[r_idx] }}</th>
+          {% for c_idx in range(adaptive_ml.static_active_corr.labels|length) %}{% set cv = adaptive_ml.static_active_corr.matrix[r_idx][c_idx] %}<td class="num {% if r_idx != c_idx and (r_idx == 0 or c_idx == 0) and cv < 0.65 %}alpha-low{% endif %}">{{ '%.3f'|format(cv) }}</td>{% endfor %}</tr>
+          {% endfor %}</tbody></table></div>
+        </div>
+        <div>
+          <h3 style="margin-top:0;">LightGBM 特征重要度演进（2026-01 前 10）</h3>
+          <div class="tablewrap"><table><thead><tr><th class="l">特征</th><th>2018-01</th><th>2022-01</th><th>2026-01</th></tr></thead><tbody>
+          {% for f in adaptive_ml.feature_importance.top_features %}
+          <tr><td class="l">{{ f.label }}</td><td class="num">{{ '%.1f%%'|format(f.w_2018 * 100) }}</td><td class="num">{{ '%.1f%%'|format(f.w_2022 * 100) }}</td><td class="num"><strong>{{ '%.1f%%'|format(f.w_2026 * 100) }}</strong></td></tr>
+          {% endfor %}</tbody></table></div>
         </div>
       </div>
-      <div>
-        <h3 style="margin-top:0;">LightGBM 特征重要度演进（2026-01 前 10）</h3>
-        <div class="tablewrap">
-          <table>
-            <thead>
-              <tr><th class="l">特征</th><th>2018-01</th><th>2022-01</th><th>2026-01</th></tr>
-            </thead>
-            <tbody>
-              {% for f in adaptive_ml.feature_importance.top_features %}
-              <tr>
-                <td class="l">{{ f.label }}</td>
-                <td class="num">{{ '%.1f%%'|format(f.w_2018 * 100) }}</td>
-                <td class="num">{{ '%.1f%%'|format(f.w_2022 * 100) }}</td>
-                <td class="num"><strong>{{ '%.1f%%'|format(f.w_2026 * 100) }}</strong></td>
-              </tr>
-              {% endfor %}
-            </tbody>
-          </table>
-        </div>
-      </div>
-    </div>
-  </details>
-</section>
+    </details>
+  </section>
+</div>
 
-<section class="card"><h2>11 年跨牛熊新增规则（2015–2026 历史实证 · 夏普 rf=2.0%）</h2>
-<p class="sub">2015–2020 样本内定型、2021–2026 样本外检验，含 T+1 涨跌停阻塞；下方三条新增规则已接入实时扫描。注：当前历史数字受顶部所述“2025 前财报滞后一年”与“退市股缺财报”两项待修口径影响。</p>
-<div class="alpha-table"><table><thead><tr><th>规则</th><th>11年年化</th><th>夏普(rf=2%)</th><th>最大回撤</th><th>样本内(15-20)</th><th>样本外(21-26)</th><th>核心机理与互补定位</th></tr></thead><tbody>
-<tr><th><a href="{{ url('/alpha-rules', rule='lowturn_fcf_dividend@1', day=day, account=account) }}#alpha-live">低换手现金流红利</a></th><td>+9.71%</td><td>0.60</td><td>−25.89%</td><td>+2.97%</td><td>+16.45%（6年全正）</td><td class="alpha-risk">真实换手率沉淀 + 自由现金流覆盖 + 持续分红 ≥ 2 年 + 单行业 ≤ 2 只防全押银行。</td></tr>
-<tr><th><a href="{{ url('/alpha-rules', rule='gross_quality_accrual@1', day=day, account=account) }}#alpha-live">毛利质量与低应计</a></th><td>+6.92%</td><td>0.34</td><td>−48.33%</td><td>+11.09%</td><td>+3.06%</td><td class="alpha-risk">Novy-Marx 毛利效率 + Sloan 低应计排雷 + 自由现金流，在成长牛市与红利低波强互补。</td></tr>
-<tr><th><a href="{{ url('/alpha-rules', rule='fscore_deep_value@1', day=day, account=account) }}#alpha-live">财务健康 F 分深度价值</a></th><td>+6.39%</td><td>0.33</td><td>−34.57%</td><td>+5.39%</td><td>+7.33%</td><td class="alpha-risk">连续财务健康改善（ΔROE + 低资产膨胀）叠加深度估值低波，与持续红利相关性仅 0.52。</td></tr>
-</tbody></table></div></section>
-<section class="card"><h2>三年净值走势</h2>
-<p class="sub">初始资金净值为 1。组合每日等权汇总各规则净收益，五规则组合剔除「纯现金红利低波·平滑风控」。沪深300 行情截至 {{ evidence.benchmark.last_day }}。</p>
-<div id="alpha-chart" class="alpha-chart" aria-label="三年净值走势"></div>
-<script id="alpha-chart-data" type="application/json">{{ {'dates':evidence.dates,'series':evidence.series,'labels':evidence.labels,'years':evidence.year_starts,'event':evidence.event_924}|tojson }}</script></section>
-<section class="card"><h2>六条规则验真总表</h2>
-<p class="sub">年度收益采用各研究验收报告口径。剔除 924 和成本压力列显示三年收益。持续红利低波的原研究以 12M 股息率作门槛，实时扫描另要求混合股息率达到同一门槛。</p>
-<div class="alpha-table"><table><thead><tr><th>规则</th><th>3Y</th><th>年化</th><th>夏普(原始 / rf=2%)</th><th>最大回撤</th><th>Y1</th><th>Y2</th><th>Y3</th><th>盈利季</th><th>月胜率</th><th>单笔胜率 / 笔数</th><th>剔除 924</th><th>0.45% 成本</th><th>各年全正邻域</th><th>证据与风险</th></tr></thead><tbody>
-{% for key, item in rules.items() if key in evidence.rules %}{% set m = evidence.rules[key] %}
-<tr><th><a href="{{ url('/alpha-rules', rule=key, day=day, account=account) }}#alpha-live">{{ item.name }}</a><div class="sub">{{ item.source }}</div></th>
-<td>{{ pct(m.total) }}</td><td>{{ pct(m.annual) }}</td><td>{{ '%.2f'|format(m.sharpe) }}{% if m.sharpe_rf is defined %} / {{ '%.2f'|format(m.sharpe_rf) }}（扣无风险）{% endif %}</td><td>{{ pct(m.drawdown) }}</td>
-{% for y in ['Y1','Y2','Y3'] %}<td>{{ pct(m.yearly[y]) }}</td>{% endfor %}<td>{{ m.winning_quarters }}/12</td><td>{{ ratio(m.month_win) }}</td><td>{{ ratio(m.trade_win) }} / {{ m.trades }}</td>
-<td>{{ pct(m.stress.no924.total) }}</td><td>{{ pct(m.stress.cost045.total) }}</td><td>{{ m.neighbor_pass }}/{{ m.neighbor_count }}</td>
-<td class="alpha-risk{% if key.startswith('vcp_') %} alpha-vcp{% endif %}"><b>{{ item.evidence }}</b><br>{{ item.risk }}</td></tr>
-{% endfor %}</tbody></table></div>
-<details><summary>查看各规则季度收益与额外压力测试</summary><div class="alpha-table"><table><thead><tr><th>规则</th>{% for i in range(1,13) %}<th>Q{{ i }}</th>{% endfor %}<th>剔除 924 Y1</th><th>T+2 Y3</th><th>T+2 加 0.45% 成本 Y3</th></tr></thead><tbody>
-{% for key, item in rules.items() if key in evidence.rules %}{% set m = evidence.rules[key] %}<tr><th>{{ item.short }}</th>{% for q in m.quarterly %}<td>{{ pct(q) }}</td>{% endfor %}<td>{{ pct(m.stress.no924.y1) }}</td><td>{{ pct(m.stress.get('delay',{}).get('y3')) }}</td><td>{{ pct(m.stress.get('delay_cost',{}).get('y3')) }}</td></tr>{% endfor %}
-</tbody></table></div><p class="sub">按各研究的季度定义展示。两条现金流规则使用自然季，其余按研究窗口起点每三个月分组。</p></details></section>
-<section class="card"><h2>跨规则日收益相关性</h2><p class="sub">727 个交易日的 Pearson 相关系数。VCP 与其余五条规则的相关性为 0.244–0.331。</p>
-<div class="alpha-table"><table><thead><tr><th>规则</th>{% for key, item in rules.items() if key in evidence.correlation %}<th>{{ item.short }}</th>{% endfor %}</tr></thead><tbody>
-{% for key, item in rules.items() if key in evidence.correlation %}<tr><th>{{ item.short }}</th>{% for other in rules if other in evidence.correlation %}<td {% if key != other and (key.startswith('vcp_') or other.startswith('vcp_')) %}class="alpha-low"{% endif %}>{{ '%.3f'|format(evidence.correlation[key][other]) }}</td>{% endfor %}</tr>{% endfor %}
-</tbody></table></div></section>
-<section id="alpha-live" class="card"><h2>今日实时选股</h2>
-<form action="/alpha-rules#alpha-live" method="get" class="alpha-controls">
-  <input type="hidden" name="account" value="{{ account or '' }}">
-  <label class="f">交易日<input type="date" name="day" value="{{ day }}"></label>
-  <label class="f">规则<select name="rule"><option value="">全部 {{ rules|length }} 条实证规则</option>{% for key, item in rules.items() %}<option value="{{ key }}" {% if key == rule %}selected{% endif %}>{{ item.name }}</option>{% endfor %}</select></label>
-  <button class="btn" type="submit">查看</button>
-</form>
-<div id="alpha-results" data-url="{{ url('/alpha-rules', rule=rule, day=day, account=account, scan_body=1, preset=preset) }}" aria-live="polite"><p class="sub">正在读取真实行情和计算候选……</p><noscript><a href="{{ url('/alpha-rules', rule=rule, day=day, account=account, scan_body=1, preset=preset) }}">载入扫描结果</a></noscript></div>
-</section>
+<!-- 页签 4：数据口径与待修说明 -->
+<div id="pane-caveats" class="alpha-pane" hidden>
+  <section class="panel" style="border-left:4px solid #b55a3c;">
+    <h2 style="margin-top:0">底层数据口径实况与待修事项</h2>
+    <p class="sub">以下两项为独立复核与盲审查明的真实数据边界，已排入下一阶段优先修复清单；未完成重跑前，历史回测数字均按此实况解读。</p>
+    <ul style="line-height:1.85;padding-left:20px;">
+      {% for item in adaptive_ml.meta.data_caveats %}
+      <li>{{ item }}</li>
+      {% endfor %}
+    </ul>
+  </section>
+</div>
+
 <script>
 window.addEventListener('DOMContentLoaded', () => {
-  const evidence = JSON.parse(document.getElementById('alpha-chart-data').textContent);
-  const node = document.getElementById('alpha-chart');
-  const chart = echarts.init(node);
-  const series = Object.entries(evidence.series).map(([key, data]) => ({
-    type: 'line', name: evidence.labels[key], data, showSymbol: false,
-    lineStyle: {width: key.startsWith('combo') ? 3 : 1.5, type: key === 'benchmark' ? 'dashed' : 'solid'},
-    ...(key === 'combo_five' ? {
-      markArea: {silent:true, itemStyle:{color:'#b0744630'}, data:[[{name:'924 区间',xAxis:evidence.event[0]}, {xAxis:evidence.event[1]}]]},
-      markLine: {silent:true, symbol:'none', data:evidence.years.map((day, index) => ({name:'Y' + (index + 1), xAxis:day, label:{formatter:'{b}'}}))}
-    } : {})
-  }));
-  chart.setOption({
-    color:['#39685f','#c27b39','#819446','#92705c','#338fa7','#8067a3','#385165','#a64834','#7e8790'],
-    tooltip:{trigger:'axis',valueFormatter:value => value == null ? '—' : Number(value).toFixed(3)},
-    legend:{type:'scroll'}, grid:{left:52,right:22,top:55,bottom:60},
-    dataZoom:[{type:'inside'},{type:'slider',height:18,bottom:12}],
-    xAxis:{type:'category',data:evidence.dates}, yAxis:{type:'value',scale:true}, series
+  let chart = null;
+  function ensureChart() {
+    if (chart) { chart.resize(); return; }
+    const node = document.getElementById('alpha-chart');
+    if (!node || !window.echarts) return;
+    const evidence = JSON.parse(document.getElementById('alpha-chart-data').textContent);
+    chart = echarts.init(node);
+    const series = Object.entries(evidence.series).map(([key, data]) => ({
+      type: 'line', name: evidence.labels[key], data, showSymbol: false,
+      lineStyle: {width: key.startsWith('combo') ? 3 : 1.5, type: key === 'benchmark' ? 'dashed' : 'solid'},
+      ...(key === 'combo_five' ? {
+        markArea: {silent:true, itemStyle:{color:'#b0744630'}, data:[[{name:'924 区间',xAxis:evidence.event[0]}, {xAxis:evidence.event[1]}]]},
+        markLine: {silent:true, symbol:'none', data:evidence.years.map((day, index) => ({name:'Y' + (index + 1), xAxis:day, label:{formatter:'{b}'}}))}
+      } : {})
+    }));
+    chart.setOption({
+      color:['#39685f','#c27b39','#819446','#92705c','#338fa7','#8067a3','#385165','#a64834','#7e8790'],
+      tooltip:{trigger:'axis',valueFormatter:value => value == null ? '—' : Number(value).toFixed(3)},
+      legend:{type:'scroll'}, grid:{left:52,right:22,top:55,bottom:60},
+      dataZoom:[{type:'inside'},{type:'slider',height:18,bottom:12}],
+      xAxis:{type:'category',data:evidence.dates}, yAxis:{type:'value',scale:true}, series
+    });
+    new ResizeObserver(() => chart && chart.resize()).observe(node);
+  }
+
+  function switchMainTab(name) {
+    document.querySelectorAll('[data-main-tab]').forEach(b => {
+      const on = b.dataset.mainTab === name;
+      b.classList.toggle('on', on);
+      b.setAttribute('aria-selected', on ? 'true' : 'false');
+    });
+    document.querySelectorAll('.alpha-pane').forEach(p => {
+      p.hidden = p.id !== `pane-${name}`;
+    });
+    if (name === 'evidence') setTimeout(ensureChart, 40);
+  }
+
+  document.querySelectorAll('[data-main-tab]').forEach(btn => {
+    btn.addEventListener('click', () => switchMainTab(btn.dataset.mainTab));
   });
-  new ResizeObserver(() => chart.resize()).observe(node);
+
+  if (location.hash === '#adaptive-ml') switchMainTab('ml');
+  else if (location.hash === '#evidence') switchMainTab('evidence');
+  else if (location.hash === '#caveats') switchMainTab('caveats');
 
   document.querySelectorAll('[data-ml-tab]').forEach(btn => {
     btn.addEventListener('click', () => {
@@ -311,39 +344,39 @@ window.addEventListener('DOMContentLoaded', () => {
       });
     });
   });
-});
 
-const alphaResults = document.getElementById('alpha-results');
-async function loadAlpha(url, options, target) {
-  const response = await fetch(url, options);
-  if (!response.ok) throw new Error(`HTTP ${response.status}`);
-  if (!target) {
-    alphaResults.innerHTML = await response.text();
-    const current = alphaResults.querySelector('[data-day]');
-    if (current) document.querySelector('#alpha-live input[name="day"]').value = current.dataset.day;
-    return;
+  const alphaResults = document.getElementById('alpha-results');
+  async function loadAlpha(url, options, target) {
+    const response = await fetch(url, options);
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    if (!target) {
+      alphaResults.innerHTML = await response.text();
+      const current = alphaResults.querySelector('[data-day]');
+      if (current) document.querySelector('#alpha-live input[name="day"]').value = current.dataset.day;
+      return;
+    }
+    const body = document.createElement('template');
+    body.innerHTML = await response.text();
+    target.replaceWith(body.content);
   }
-  const body = document.createElement('template');
-  body.innerHTML = await response.text();
-  target.replaceWith(body.content);
-}
-loadAlpha(alphaResults.dataset.url).catch(error => {
-  alphaResults.textContent = `扫描加载失败（${error.message}），请刷新页面重试。`;
-});
-alphaResults.addEventListener('submit', async event => {
-  event.preventDefault();
-  const form = event.target;
-  const endpoint = event.submitter?.getAttribute('formaction') || form.getAttribute('action');
-  const values = new URLSearchParams(new FormData(form));
-  if (endpoint.endsWith('/preset') && !values.get('name').trim()) {
-    form.elements.name.focus();
-    return;
-  }
-  try {
-    await loadAlpha(endpoint, {method:'POST', body:values}, form.closest('.alpha-rule'));
-  } catch (error) {
-    window.alert(`提交失败（${error.message}）`);
-  }
+  loadAlpha(alphaResults.dataset.url).catch(error => {
+    alphaResults.textContent = `扫描加载失败（${error.message}），请刷新页面重试。`;
+  });
+  alphaResults.addEventListener('submit', async event => {
+    event.preventDefault();
+    const form = event.target;
+    const endpoint = event.submitter?.getAttribute('formaction') || form.getAttribute('action');
+    const values = new URLSearchParams(new FormData(form));
+    if (endpoint.endsWith('/preset') && !values.get('name').trim()) {
+      form.elements.name.focus();
+      return;
+    }
+    try {
+      await loadAlpha(endpoint, {method:'POST', body:values}, form.closest('.alpha-rule'));
+    } catch (error) {
+      window.alert(`提交失败（${error.message}）`);
+    }
+  });
 });
 </script>
 {% endif %}

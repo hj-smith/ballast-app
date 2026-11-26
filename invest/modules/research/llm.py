@@ -82,12 +82,57 @@ def _default():
         api_key="",
         enabled=True,
         default_timeout=DEFAULT_TIMEOUT,
-        model_opts={"opencode-go/deepseek-v4.1-flash": {"reasoning": "off"}},
+        models=[
+            "opencode-go/deepseek-v4.1-flash",
+            "opencode-go/deepseek-v4-pro",
+            "opencode-go/qwen3.8-max",
+            "auto/deepseek-v4.1-flash",
+        ],
+        model_opts={
+            "opencode-go/deepseek-v4.1-flash": {
+                "reasoning": "low",
+                "context": 1000000,
+                "limit_output": 384000,
+                "levels": ["low", "high", "max"],
+                "timeout": 120,
+                "tools_enabled": True,
+            },
+            "opencode-go/deepseek-v4-pro": {
+                "reasoning": "high",
+                "context": 1000000,
+                "limit_output": 384000,
+                "levels": ["low", "high", "max"],
+                "timeout": 180,
+                "tools_enabled": True,
+            },
+            "opencode-go/qwen3.8-max": {
+                "reasoning": "high",
+                "context": 1000000,
+                "limit_output": 65536,
+                "levels": ["low", "medium", "high"],
+                "timeout": 180,
+                "tools_enabled": True,
+            },
+            "auto/deepseek-v4.1-flash": {
+                "reasoning": "high",
+                "context": 1000000,
+                "limit_output": 384000,
+                "levels": ["high"],
+                "timeout": 120,
+                "tools_enabled": True,
+            },
+        },
     )
     return {
         "providers": [magpie],
-        "tasks": {task: {"provider": "magpie", "model": magpie["models"][0]} for task in TASKS},
-        "fallback": {"enabled": False, "provider": "", "model": ""},
+        "tasks": {
+            "daily_view": {"provider": "magpie", "model": "opencode-go/deepseek-v4.1-flash"},
+            "candidate_review": {"provider": "magpie", "model": "opencode-go/deepseek-v4.1-flash"},
+            "ai_debate": {"provider": "magpie", "model": "opencode-go/deepseek-v4-pro"},
+            "report_reading": {"provider": "magpie", "model": "opencode-go/deepseek-v4-pro"},
+            "nl_screening": {"provider": "magpie", "model": "opencode-go/deepseek-v4.1-flash"},
+        },
+        "fallback": {"enabled": True, "provider": "magpie", "model": "auto/deepseek-v4.1-flash"},
     }
 
 

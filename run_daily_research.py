@@ -33,9 +33,12 @@ from invest.modules.data.index_bars import ingest_index_bars
 from invest.modules.data.rates import ingest_treasury_yield
 from invest.modules.ledger import init_schema, load_seed, load_state
 from invest.modules.research.daily_view import daily_view
+from invest.modules.screening import alpha_rules
+from invest.modules.screening.rules import RULES
 from invest.modules.screening.scan import (
     DEFAULT_RULE_IDS, load_candidates, load_run, rule_defs, scan_range,
 )
+from invest.modules.simulation import portfolio_paper
 from invest.modules.simulation.paper import step_all
 from invest.modules.valuation import value_many
 from invest.platform.runtime.paths import BUSINESS_DB, DATA_ROOT, SEED_ROOT
@@ -98,24 +101,29 @@ def step_index_bars(day, options):
 
 
 def step_scan(day, options):
-    registered = sorted(rule_defs()["rule_id"])
+    registered = sorted(rule_id for rule_id in rule_defs()["rule_id"] if rule_id in RULES)
     rule_ids = registered if registered else list(DEFAULT_RULE_IDS)
-    run_id = scan_range(rule_ids, day, day)[0]
+    run_ids = scan_range(rule_ids, day, day)
+    if not run_ids:
+        return STATUS_SKIPPED, {"说明": "非交易日，跳过扫描"}
+    run_id = run_ids[0]
     run = load_run(run_id)
     candidates = load_candidates(run_id)
     counts = candidates["rule_id"].value_counts().to_dict() if len(candidates) else {}
     waiting = sorted(key.split(":", 1)[1] for key in run["excluded"]
                      if key.startswith("WAITING_DATA:"))
+    alpha_res = alpha_rules.scan_alpha_to_db(day)
     return STATUS_OK, {"run_id": run_id, "运行模式": run["mode"], "运行状态": run["status"],
                        "池子": run["pool_count"],
                        "评估": run["evaluated_count"], "命中": run["hit_count"],
                        "出错": run["error_count"],
                        "每规则命中": {rule_id: int(counts.get(rule_id, 0)) for rule_id in rule_ids},
-                       "WAITING_DATA 跳过": waiting}
+                       "WAITING_DATA 跳过": waiting,
+                       "实证规则扫描": alpha_res}
 
 
 def step_paper(day, options):
-    """推进所有运行中的模拟账户；当天没有含本账户规则的 RANGE 扫描时 note 记“当天无扫描”。"""
+    """推进所有运行中的模拟账户（旧短线形态模拟盘 + 新全量 18 套组合与实证模拟盘）。"""
     results = step_all(day)
     rows = [{"account": row.account_id, "交易日": row.trading_date.isoformat(),
              "新委托数": row.orders_created, "成交数": row.entries + row.exits,
@@ -124,7 +132,9 @@ def step_paper(day, options):
              "跳过明细": [f"{security_id}:{reason}" for security_id, reason in row.skipped],
              "净值": None if row.nav is None else str(row.nav), "说明": row.note}
             for row in results]
-    return STATUS_OK, {"账户数": len(results), "每账户": rows}
+    port_results = portfolio_paper.step_all_portfolios(day)
+    return STATUS_OK, {"账户数": len(results), "每账户": rows,
+                       "组合模拟盘数": len(port_results), "组合模拟盘": port_results}
 
 
 def step_disclosures(day, options):

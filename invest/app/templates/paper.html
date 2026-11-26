@@ -1,33 +1,293 @@
 {% extends "base.html" %}
 {% block title %}模拟交易{% endblock %}
+{% block headextra %}
+<style>
+.pp-bar { display: flex; flex-wrap: wrap; gap: 10px 14px; align-items: flex-end; }
+.pp-summary { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 12px; margin-bottom: 18px; }
+.pp-group-head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 8px; margin: 22px 0 10px; }
+.pp-group-head h2 { margin: 0; font-size: 16px; }
+.pp-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 11px; }
+.pp-card { position: relative; transition: border-color .15s, transform .12s; }
+.pp-card:hover { transform: translateY(-1px); }
+.pp-card-top { display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; margin-bottom: 4px; }
+.pp-card-top .k { font-weight: 600; color: var(--ink); font-size: 13.5px; line-height: 1.4; }
+.kpi.lead .pp-card-top .k { color: #f6f2ea; }
+.pp-pill { font-size: 11px; padding: 1px 7px; border-radius: 999px; white-space: nowrap; border: 1px solid var(--line); background: var(--page); color: var(--ink-2); }
+.pp-pill.running { background: var(--ok-soft); border-color: #c5d2b3; color: var(--ok); }
+.pp-pill.paused { background: var(--clay-soft); border-color: #e2c3b4; color: var(--clay-deep); }
+.kpi.lead .pp-pill.running { background: rgba(124, 197, 155, .18); border-color: rgba(124, 197, 155, .45); color: #9de0b9; }
+.kpi.lead .pp-pill.paused { background: rgba(240, 138, 110, .18); border-color: rgba(240, 138, 110, .45); color: #f5aa94; }
+.pp-detail-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 12px; margin-bottom: 14px; }
+.pp-detail-head h2 { margin: 0; }
+.pp-side { display: inline-block; font-size: 11.5px; font-weight: 600; padding: 1px 8px; border-radius: 4px; }
+.pp-side.buy { background: #f6e5e1; color: var(--up); border: 1px solid #e6c0b8; }
+.pp-side.sell { background: #e7f1ea; color: var(--down); border: 1px solid #b9d6c4; }
+.pp-kind { display: inline-block; font-size: 11px; padding: 1px 6px; border-radius: 4px; background: var(--head); color: var(--ink-2); }
+.pp-section-divider { margin: 36px 0 14px; padding-top: 20px; border-top: 1px solid var(--line); }
+.pp-create-box { background: var(--paper); border: 1px solid var(--line); border-left: 4px solid var(--clay); border-radius: 8px; padding: 14px 18px; margin-bottom: 18px; }
+.pp-create-box summary { font-size: 14px; font-weight: 600; color: var(--ink); padding: 0; }
+.pp-create-form { display: flex; flex-wrap: wrap; gap: 12px; align-items: flex-end; margin-top: 12px; }
+</style>
+{% endblock %}
 {% block main %}
+{% set pp = load_port_paper_context(request.query_params.get('port', ''), request.query_params.get('msg', ''), account or '') %}
+
 <div class="head">
   <div>
-    <h1>模拟交易</h1>
-    <div class="sub">每条规则一个模拟账户：100 万起、最多 5 只、开盘成交，每天收盘后按当天候选下单、第二天成交；费用、T+1、涨跌停都照真实规则</div>
+    <h1>模拟交易中心</h1>
+    <div class="sub">前向实盘级模拟账户 · 100 万起步 · 每日盘后按收盘信号定权、次一交易日开盘整手撮合（含真实佣金、印花税、涨跌停与 T+1 约束）</div>
+  </div>
+  <div class="actions">
+    <form method="post" action="/paper/portfolio/step">
+      <input type="hidden" name="account_id" value="ALL">
+      <input type="hidden" name="account" value="{{ account or '' }}">
+      <button type="submit">一键核验推进全部模拟盘</button>
+    </form>
+    <a class="btn" href="{{ url('/allocation', account=account) }}">跨资产配置</a>
+    <a class="btn" href="{{ url('/alpha-rules', account=account) }}#alpha-live">实证选股规则</a>
   </div>
 </div>
 
-<section class="panel" style="border-left: 4px solid var(--clay); margin-bottom: 16px;">
+{% if pp.msg %}
+<div class="note ok">{{ pp.msg }}</div>
+{% endif %}
+
+<details class="pp-create-box" {% if not pp.portfolios %}open{% endif %}>
+  <summary>一键新建自定义模拟盘（支持全部 9 套跨资产方案 + 9 条实证选股规则 + 五项合成与小神经影子盘）</summary>
+  <form method="post" action="/paper/portfolio/create" class="pp-create-form">
+    <input type="hidden" name="account" value="{{ account or '' }}">
+    <label class="f" style="flex: 2; min-width: 260px;">选择策略
+      <select name="strategy" required>
+        <optgroup label="跨资产配置方案（9 套）">
+          {% for sid, s in pp.alloc_schemes.items() %}
+          <option value="allocation:{{ sid }}">{{ s.short }}（{{ s.category }}）</option>
+          {% endfor %}
+        </optgroup>
+        <optgroup label="实证选股规则（9 条，含 2 条对照规则）">
+          {% for rid, r in pp.alpha_rules.items() %}
+          <option value="alpha_rule:{{ rid }}">{{ r.name }}（{{ r.source }}）</option>
+          {% endfor %}
+        </optgroup>
+        <optgroup label="核心合成与影子盘（2 套）">
+          <option value="five_core:five_core_equity">五项基本面等权纯股组合</option>
+          <option value="nn_shadow:nn4_all">三小神经网络12个月影子盘（Top 25）</option>
+        </optgroup>
+      </select>
+    </label>
+    <label class="f" style="width: 170px;">初始资金（元）
+      <input type="number" name="capital" value="1000000" min="50000" max="1000000000" step="50000" required>
+    </label>
+    <label class="f" style="flex: 1; min-width: 180px;">自定义名称（可选）
+      <input type="text" name="name" placeholder="留空自动命名">
+    </label>
+    <button class="primary" type="submit">创建并排明日建仓单</button>
+  </form>
+</details>
+
+<div class="pp-summary">
+  <div class="kpi lead">
+    <div class="k">核心组合与实证模拟盘</div>
+    <div class="v">{{ pp.total_count }} 个</div>
+    <div class="n">运行中 {{ pp.running_count }} 个{% if pp.paused_count %} · 已暂停 {{ pp.paused_count }} 个{% endif %} · 均独立建账</div>
+  </div>
+  <div class="kpi">
+    <div class="k">最新估值与信号日</div>
+    <div class="v">{{ pp.latest_day or '—' }}</div>
+    <div class="n">每日 16:10 自动推进撮合与调仓</div>
+  </div>
+  <div class="kpi">
+    <div class="k">次日开盘待执行委托</div>
+    <div class="v">{{ pp.total_pending }} 笔</div>
+    <div class="n">主板/ETF 100 股整手 · 科创板 200 股起</div>
+  </div>
+  <div class="kpi">
+    <div class="k">早期短线形态对照盘</div>
+    <div class="v">{{ books|length }} 个</div>
+    <div class="n">保留下方独立展示，与新体系互不干扰</div>
+  </div>
+</div>
+
+{% for grp in pp.groups if grp.cards %}
+<div class="pp-group-head">
+  <h2>{{ grp.title }} <span class="hint">{{ grp.cards|length }} 个</span></h2>
+  <span class="sub">{{ grp.desc }}</span>
+</div>
+<div class="pp-grid">
+  {% for p in grp.cards %}
+  <a class="kpi pick pp-card {{ 'lead' if p.account_id == pp.selected_id }}"
+     href="{{ url('/paper', account=account, port=p.account_id, book=(current.id if current else '')) }}#port-detail">
+    <div class="pp-card-top">
+      <div class="k">{{ p.name }}</div>
+      <span class="pp-pill {{ 'running' if p.status == 'RUNNING' else 'paused' }}">{{ '运行中' if p.status == 'RUNNING' else '已暂停' }}</span>
+    </div>
+    <div class="v">{{ p.ending_nav|money }}</div>
+    <div class="n">
+      累计 <span class="{{ p.total_return|signed }}">{{ p.total_return|pct }}</span>
+      · 持仓 {{ p.position_count }} 只 · 明日挂单 {{ p.pending_count }} 笔
+      <br>{{ p.rebal_label }} · {{ p.start_day }} 起{% if p.current_day %}，推进至 {{ p.current_day }}{% endif %}
+    </div>
+  </a>
+  {% endfor %}
+</div>
+{% endfor %}
+
+{% if pp.detail %}{% set d = pp.detail %}{% set a = d.account %}
+<section id="port-detail" class="panel" style="margin-top: 22px;">
+  <div class="pp-detail-head">
+    <div>
+      <h2>{{ a.name }} <span class="hint">{{ a.account_id }} · {{ a.category }} · {{ d.rebal_label }}</span></h2>
+      <div class="sub">起始资金 {{ a.opening_cash|money }} 元 · 起始日 {{ a.start_day }} · 最近估值日 {{ a.current_day or a.start_day }} · 最近调仓日 {{ a.last_rebal_day or a.start_day }}</div>
+    </div>
+    <div class="actions">
+      <form method="post" action="/paper/portfolio/toggle">
+        <input type="hidden" name="account_id" value="{{ a.account_id }}">
+        <input type="hidden" name="account" value="{{ account or '' }}">
+        <button type="submit" class="small">{{ '暂停模拟' if a.status == 'RUNNING' else '恢复运行' }}</button>
+      </form>
+      <form method="post" action="/paper/portfolio/step">
+        <input type="hidden" name="account_id" value="{{ a.account_id }}">
+        <input type="hidden" name="account" value="{{ account or '' }}">
+        <button type="submit" class="small primary">推进最新交易日</button>
+      </form>
+    </div>
+  </div>
+
+  <div class="kpis" style="margin-bottom: 14px;">
+    <div class="kpi">
+      <div class="k">总资产净值（元）</div>
+      <div class="v">{{ d.ending_nav|money }}</div>
+      <div class="n">单位净值 {{ "%.4f"|format(d.ending_nav / a.opening_cash) }}</div>
+    </div>
+    <div class="kpi">
+      <div class="k">累计收益率</div>
+      <div class="v {{ d.total_return|signed }}">{{ d.total_return|pct }}</div>
+      <div class="n">状态：{{ '运行中' if a.status == 'RUNNING' else '已暂停' }}</div>
+    </div>
+    <div class="kpi">
+      <div class="k">持仓市值（{{ d.holdings|length }} 只）</div>
+      <div class="v">{{ d.market_value|money }}</div>
+      <div class="n">仓位 {{ d.position_ratio|pct }}</div>
+    </div>
+    <div class="kpi">
+      <div class="k">可用现金（元）</div>
+      <div class="v">{{ d.cash|money }}</div>
+      <div class="n">明日待执行：买 {{ d.buy_pending_count }} / 卖 {{ d.sell_pending_count }} 笔</div>
+    </div>
+  </div>
+
+  {% if d.nav_svg %}
+  <div class="panel" style="margin-bottom: 14px; background: var(--page);">
+    <span class="s"><i class="sw" style="background: {{ STRATEGY_COLOR }}"></i>模拟组合　<i class="sw" style="background: {{ BENCH_COLOR }}"></i>沪深 300（同日起点归一到 1）</span>
+    {{ d.nav_svg|safe }}
+  </div>
+  {% else %}
+  <div class="note" style="margin-bottom: 14px;">
+    当前处于起始建账日（{{ a.start_day }}，初始净值 {{ d.ending_nav|money }} 元）。已排好 <strong>{{ d.pending_orders|length }}</strong> 笔次一交易日开盘建仓委托，推进 2 个交易日以上后自动绘制净值对比曲线。
+  </div>
+  {% endif %}
+
+  <div style="margin-bottom: 16px;">
+    <h3 style="margin: 0 0 8px;">明日开盘待执行买卖指令明细 <span class="hint">{{ d.pending_orders|length }} 笔（买 {{ d.buy_pending_count }} / 卖 {{ d.sell_pending_count }}）</span></h3>
+    {% if d.pending_orders %}
+    <div class="tablewrap">
+      <table>
+        <thead>
+          <tr>
+            <th class="l">方向</th><th class="l">代码</th><th class="l">名称</th><th class="l">类型</th>
+            <th>整手股数</th><th class="l">信号日</th><th class="l">预计执行日</th><th class="l">委托原因</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for x in d.pending_orders %}
+          <tr>
+            <td class="l"><span class="pp-side {{ 'buy' if x.side == 'BUY' else 'sell' }}">{{ '买入' if x.side == 'BUY' else '卖出' }}</span></td>
+            <td class="l">{{ x.code|stock }}</td>
+            <td class="l"><strong>{{ x.name }}</strong></td>
+            <td class="l"><span class="pp-kind">{{ 'ETF' if x.instrument_type == 'ETF' else 'A股' }}</span></td>
+            <td class="num"><strong>{{ x.qty|qty }}</strong></td>
+            <td class="l">{{ x.signal_day }}</td>
+            <td class="l">{{ x.exec_day }}</td>
+            <td class="l wrap sub">{{ x.reason }}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% else %}
+    <p class="muted">当前无待执行委托，下次到达调仓周期或触发偏离带时将自动生成差额指令。</p>
+    {% endif %}
+  </div>
+
   <div class="grid2">
     <div>
-      <h3 style="margin-bottom: 6px;">当前页面：8 条早期短线形态模拟盘</h3>
-      <p style="margin: 0;">下方模拟账户跟踪趋势突破、缩量回踩、海龟通道、主升浪、底部首板、龙回头、超跌反转、价值低吸 8 条早期日线形态规则，按每日收盘信号、次日开盘撮合推进，用于检验短线形态策略的真实交易摩擦与持仓周转。</p>
-    </div>
-    <div>
-      <h3 style="margin-bottom: 6px;">11 年实证基本面 / 跨资产实操入口</h3>
-      <p style="margin: 0 0 10px;">经过 2015–2026 年 11 年全周期（纳入 239 只历史退市股、0.35% 费率口径）实证检验的主力配置与选股体系：五项基本面组合 11 年年化 <b>+9.20%</b>，核卫平衡方案 11 年年化 <b>+10.00%</b>、最大回撤 <b>−10.06%</b>。</p>
-      <div class="actions">
-        <a class="btn primary" href="{{ url('/alpha-rules', account=account) }}#alpha-live">实证选股实时调仓清单（9 条）</a>
-        <a class="btn" href="{{ url('/allocation', account=account) }}">跨资产实时资金配比（5 套方案）</a>
+      <h3 style="margin: 0 0 8px;">当前持仓明细 <span class="hint">{{ d.holdings|length }} 只</span></h3>
+      {% if d.holdings %}
+      <div class="tablewrap">
+        <table>
+          <thead>
+            <tr><th class="l">代码 / 名称</th><th class="l">类型</th><th>股数</th><th>成本价</th><th>收盘价</th><th>市值</th><th>权重</th><th>浮盈</th></tr>
+          </thead>
+          <tbody>
+            {% for h in d.holdings %}
+            <tr>
+              <td class="l">{{ h.code|stock(h.name) }}</td>
+              <td class="l"><span class="pp-kind">{{ 'ETF' if h.instrument_type == 'ETF' else 'A股' }}</span></td>
+              <td class="num">{{ h.qty|qty }}</td>
+              <td class="num">{{ h.avg_cost|price }}</td>
+              <td class="num">{{ h.last_price|price }}</td>
+              <td class="num">{{ h.market_value|money }}</td>
+              <td class="num">{{ h.weight|pct }}</td>
+              <td class="num {{ h.unrealized_pnl|signed }}">{{ h.unrealized_pnl|money }}</td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
       </div>
+      {% else %}
+      <p class="muted">当前空仓（建仓委托待下一交易日开盘撮合成交）。</p>
+      {% endif %}
+    </div>
+
+    <div>
+      <h3 style="margin: 0 0 8px;">历史成交记录 <span class="hint">最近 {{ d.recent_fills|length }} 笔</span></h3>
+      {% if d.recent_fills %}
+      <div class="tablewrap">
+        <table>
+          <thead>
+            <tr><th class="l">成交日</th><th class="l">方向</th><th class="l">代码 / 名称</th><th>股数</th><th>成交价</th><th>费用</th><th class="l">原因</th></tr>
+          </thead>
+          <tbody>
+            {% for f in d.recent_fills %}
+            <tr>
+              <td class="l">{{ f.trading_date }}</td>
+              <td class="l"><span class="pp-side {{ 'buy' if f.side == 'BUY' else 'sell' }}">{{ '买入' if f.side == 'BUY' else '卖出' }}</span></td>
+              <td class="l">{{ f.code|stock(f.name) }}</td>
+              <td class="num">{{ f.qty|qty }}</td>
+              <td class="num">{{ f.price|price }}</td>
+              <td class="num">{{ f.fee|money }}</td>
+              <td class="l wrap sub">{{ f.reason }}</td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+      {% else %}
+      <p class="muted">尚无成交记录（首批委托将在下一交易日开盘按真实规则撮合）。</p>
+      {% endif %}
     </div>
   </div>
 </section>
-{% if not books %}<div class="panel empty"><p>还没有模拟账户。</p></div>{% endif %}
+{% endif %}
+
+<div class="pp-section-divider">
+  <h2 style="margin-top: 0;">早期短线形态模拟盘 <span class="hint">{{ books|length }} 个 · 经典日线形态对照（100 万起、最多 5 只）</span></h2>
+  <p class="muted" style="margin: 0 0 12px;">保留原有短线形态模拟账户（趋势突破、缩量回踩、海龟通道、主升浪），继续按每日收盘信号与次日开盘撮合独立运行。</p>
+</div>
+
+{% if not books %}<div class="panel empty"><p>还没有早期短线模拟账户。</p></div>{% endif %}
 <div class="kpis">
   {% for o in books %}
-  <a class="kpi pick {{ 'lead' if o.id == current.id }}" href="{{ url('/paper', account=account, book=o.id) }}">
+  <a class="kpi pick {{ 'lead' if o.id == current.id }}" href="{{ url('/paper', account=account, book=o.id, port=pp.selected_id) }}">
     <div class="k">{{ o.account.name }}</div>
     <div class="v">{{ o.ending_nav|money }}</div>
     <div class="n">累计 <span class="{{ o.total_return|signed }}">{{ o.total_return|pct }}</span>{% if o.benchmark_return is not none %} · 沪深 300 <span class="{{ o.benchmark_return|signed }}">{{ o.benchmark_return|pct }}</span>{% endif %} · {{ o.account.start_day }} 起{% if o.account.current_day %}，推进到 {{ o.account.current_day }}{% else %}，还没推进{% endif %}</div>
@@ -35,7 +295,7 @@
   {% endfor %}
 </div>
 
-{% if books %}<p class="muted" style="margin: 8px 0 0">点上面的卡片切换账户，深色是正在看的。</p>{% endif %}
+{% if books %}<p class="muted" style="margin: 8px 0 0">点上面的卡片切换早期短线账户，深色是正在看的。</p>{% endif %}
 {% for o in [current] if current %}{% set N = o.names %}
 <h2>{{ o.account.name }} <span class="hint">{{ o.rules|join('、') }}</span></h2>
 {% if o.nav_svg %}
@@ -65,5 +325,5 @@
   </div>
 </div>
 {% endfor %}
-<p class="muted" style="margin-top: 20px">模拟账户只记纸面交易，和你的真实账户分开；规则过去一年的同类回测见"规则回测"。</p>
+<p class="muted" style="margin-top: 20px">模拟账户只记纸面交易，和你的真实账户完全分开；规则历史实证回测见“实证选股规则”与“跨资产配置”。</p>
 {% endblock %}

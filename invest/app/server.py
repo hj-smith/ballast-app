@@ -52,6 +52,7 @@ from invest.modules.data.securities import universe
 from invest.modules.valuation import value_company
 from invest.modules.data.financials import FINANCIALS_ROOT
 from invest.modules.research import llm
+from invest.modules.screening.alpha_rules import ALPHA_RULES
 import pyarrow.parquet as pq
 
 BJ = timezone(timedelta(hours=8))
@@ -219,10 +220,19 @@ def _back(path, **params):
     return RedirectResponse(_url(path, **params), status_code=303)
 
 
-RULE_LABELS = {
+ALPHA_RULE_ORDER = (
+    "lowturn_fcf_dividend@1", "gross_quality_accrual@1", "fscore_deep_value@1",
+    "lowvol_cash_large@1", "lowvol_cash_sectorcap@1", "dividend_lowvol_smooth@1",
+    "dividend_lowvol_hold@1", "pv_lowvol_steady@1", "vcp_breadth_breakout@1",
+)
+CLASSIC_RULE_LABELS = {
     "trend_breakout@1": "趋势突破", "support_pullback@1": "缩量回踩", "turtle_breakout@1": "海龟通道",
     "main_wave@1": "主升浪", "bottom_first_limit@1": "底部首板", "dragon_pullback@1": "龙回头",
     "oversold_reversal@1": "超跌反转", "value_dip@1": "价值低吸",
+}
+RULE_LABELS = {
+    **{rid: ALPHA_RULES[rid]["name"] for rid in ALPHA_RULE_ORDER},
+    **CLASSIC_RULE_LABELS,
 }
 
 
@@ -253,14 +263,18 @@ def _market():
 
 
 def _scan_runs(conn, day):
-    """每条规则取 day 当天最近一次完整扫描，零命中也是有效结果。"""
-    chosen = {}
-    for run_id, rule_ids in conn.execute(
-            "SELECT run_id, rule_ids FROM scan_run WHERE trading_date=? AND status IN ('成功', '零命中') "
-            "ORDER BY finished_at DESC", (str(day),)):
+    """每条规则取 day 当天最近一次完整扫描（实证规则优先 ALPHA 批次），零命中也是有效结果。"""
+    chosen, messages = {}, {}
+    for run_id, rule_ids, excluded_json in conn.execute(
+            "SELECT run_id, rule_ids, excluded_json FROM scan_run WHERE trading_date=? AND status IN ('成功', '零命中') "
+            "ORDER BY CASE WHEN mode='ALPHA' THEN 0 ELSE 1 END, finished_at DESC", (str(day),)):
+        excluded = json.loads(excluded_json) if excluded_json else {}
         for rule in json.loads(rule_ids):
-            chosen.setdefault(rule, run_id)
-    return chosen
+            if rule not in chosen:
+                chosen[rule] = run_id
+                if isinstance(excluded.get(rule), str):
+                    messages[rule] = excluded[rule]
+    return chosen, messages
 
 
 def _scan_candidates(day=None, sort="rating", rating=""):
@@ -270,33 +284,52 @@ def _scan_candidates(day=None, sort="rating", rating=""):
         "FROM scan_run WHERE status IN ('成功', '零命中')").fetchone()
     day = day or latest
     recovery_day = latest_hits or latest
-    runs = _scan_runs(conn, day)
+    runs, rule_messages = _scan_runs(conn, day)
     if not runs:
         conn.close()
         return day, [], recovery_day
-    reviews = {r["candidate_id"]: r for r in load_candidate_reviews(str(day))}
+    review_list = load_candidate_reviews(str(day))
+    reviews = {r["candidate_id"]: r for r in review_list}
+    reviews_by_pair = {(r["security_id"], r["rule_id"]): r for r in review_list}
     names = universe(date.fromisoformat(str(day)), ("STOCK",)).set_index("security_id")[["code", "name"]].to_dict("index")
+    rule_order = list(RULE_LABELS)
     groups = []
-    for rule, run_id in sorted(runs.items(), key=lambda kv: list(RULE_LABELS).index(kv[0]) if kv[0] in RULE_LABELS else 99):
+    for rule, run_id in sorted(runs.items(), key=lambda kv: (0 if kv[0] in ALPHA_RULES else 1,
+                                                             rule_order.index(kv[0]) if kv[0] in rule_order else 99)):
+        tier = "alpha" if rule in ALPHA_RULES else "classic"
+        meta = ALPHA_RULES.get(rule, {})
         rows = []
         for sid, hit, snap in conn.execute(
                 "SELECT security_id, hit_reason, feature_snapshot FROM scan_candidate WHERE run_id=? AND rule_id=?", (run_id, rule)):
             f = json.loads(snap)["features"]
+            raw_hits = json.loads(hit)
+            hits = [f"{h['condition']} {h['actual']}".strip() if isinstance(h, dict) else str(h) for h in raw_hits]
             rows.append({"security_id": sid, **names.get(sid, {"code": sid, "name": sid}),
                          "close": f["close"]["value"], "chg": f.get("chg1", {}).get("value"),
                          "amount": f.get("amount", {}).get("value"),
-                         "hits": [f"{h['condition']} {h['actual']}" for h in json.loads(hit)],
-                         "review": reviews.get(f"{run_id}-{sid}-{rule}")})
+                         "rank": f.get("rank", {}).get("value"),
+                         "score": f.get("score", {}).get("value"),
+                         "industry": f.get("industry", {}).get("value"),
+                         "hits": hits,
+                         "review": reviews.get(f"{run_id}-{sid}-{rule}") or reviews_by_pair.get((sid, rule))})
         for row in rows:
             row["rating"] = (row["review"]["output"].get("rating") or "未评") if row["review"] else "未评"
         hit_count = len(rows)
         if rating:
             rows = [row for row in rows if row["rating"] == rating]
-        rows.sort(key=lambda row: -(row["amount"] or 0))
-        if sort == "rating":
+        if sort == "amount":
+            rows.sort(key=lambda row: -(row["amount"] or 0))
+        elif tier == "alpha":
+            rows.sort(key=lambda row: (RATING_ORDER.get(row["rating"], 3),
+                                       row["rank"] if row["rank"] is not None else 9999,
+                                       -(row["amount"] or 0)))
+        else:
+            rows.sort(key=lambda row: -(row["amount"] or 0))
             rows.sort(key=lambda row: RATING_ORDER.get(row["rating"], 3))
         groups.append({"rule": rule, "label": RULE_LABELS.get(rule, rule), "run_id": run_id,
-                       "rows": rows, "hit_count": hit_count})
+                       "group_tier": tier, "source": meta.get("source", ""), "evidence": meta.get("evidence", ""),
+                       "formula": meta.get("formula", ""), "risk": meta.get("risk", ""),
+                       "message": rule_messages.get(rule, ""), "rows": rows, "hit_count": hit_count})
     conn.close()
     return day, groups, recovery_day
 
@@ -307,8 +340,11 @@ def home(request: Request, account: str | None = None):
     account = account or (accounts[0]["account_id"] if accounts else None)
     day, groups, _ = _scan_candidates()
     views = load_daily_views(account, _today()) if account else []
+    alpha_counts = [(g["label"], g["hit_count"], g["rule"]) for g in groups if g["group_tier"] == "alpha"]
+    classic_counts = [(g["label"], g["hit_count"], g["rule"]) for g in groups if g["group_tier"] == "classic"]
     return _page(request, "home.html", account, market=_market(), scan_day=day,
                  scan_counts=[(g["label"], len(g["rows"])) for g in groups],
+                 alpha_counts=alpha_counts, classic_counts=classic_counts,
                  portfolio_view=next((v for v in views if v["security_id"] == "组合"), None),
                  status=_data_status(), VERDICT_KIND=VERDICT_KIND)
 
@@ -317,6 +353,8 @@ def home(request: Request, account: str | None = None):
 def candidates_page(request: Request, account: str = "", day: str = "", sort: str = "rating", rating: str = ""):
     sort = "amount" if sort == "amount" else "rating"
     day, groups, latest = _scan_candidates(day or None, sort, rating)
+    alpha_groups = [g for g in groups if g["group_tier"] == "alpha"]
+    classic_groups = [g for g in groups if g["group_tier"] == "classic"]
     message = ""
     if not groups and day:
         try:
@@ -331,7 +369,8 @@ def candidates_page(request: Request, account: str = "", day: str = "", sort: st
         message = "尚无成功的扫描记录。"
     elif not any(g["hit_count"] for g in groups):
         message = "当日扫描已完成，零命中。"
-    return _page(request, "candidates.html", account or None, day=day or "", groups=groups, latest=latest,
+    return _page(request, "candidates.html", account or None, day=day or "", groups=groups,
+                 alpha_groups=alpha_groups, classic_groups=classic_groups, latest=latest,
                  message=message, sort=sort, rating=rating, ratings=RATING_ORDER,
                  RATING_KIND={"值得买": "cheap", "观望": "fair", "剔除": "dear"})
 
