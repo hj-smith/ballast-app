@@ -18,10 +18,10 @@ from invest.modules.simulation.store import CANDIDATE_COLUMNS, _decode_outcome
 from invest.modules.valuation.company import _snapshots, valuation_summary
 from invest.platform.runtime.paths import BUSINESS_DB
 from . import llm
-from .daily_view import _announcements, _day, _market, _news, _plain, unverified_numbers
+from .daily_view import _announcements, _day, _market, _news, _plain
 from .store import dumps, load_candidate_reviews, save_candidate_review
 
-PROMPT_VERSION = "LLM-3-v0"
+PROMPT_VERSION = "LLM-3-v1"
 PRIOR_DB = BUSINESS_DB.with_name("示例业务.sqlite")
 PRIOR_SOURCE = "最近一次候选研究（2025-11-17—2026-11-16，复权因子回补前）"
 REVIEW_SCHEMA = {
@@ -33,15 +33,14 @@ REVIEW_SCHEMA = {
         "risk": {"type": "string"}, "holding_days": {"type": "integer"},
         "stop": {"type": "string"},
         "refs": {"type": "array", "items": {"type": "string"}},
-        "unverified_numbers": {"type": "array", "items": {"type": "string"}},
     },
-    "required": ["rating", "confidence", "reasons", "risk", "holding_days", "stop", "refs", "unverified_numbers"],
+    "required": ["rating", "confidence", "reasons", "risk", "holding_days", "stop", "refs"],
 }
 SYSTEM_PROMPT = """你是 A 股候选研究助手，对输入的这一个规则候选直接给出值得买、观望或剔除。
 AI 只调整用户关注顺序，不能改写规则命中事实。hit_reason 内各项已经通过扫描判定。
 “或”条件满足任意一支即可：如距离20日均线不合格、距离60日均线合格，依然有效命中，不能说超过门槛或没命中。
 可以认为信号吸引力弱，但理由不能否认已经通过的条件，也不能把靠近均线理解成必须站在均线上方。
-所有事实数字只引用代码事实表，不能凭记忆补行情或财报。
+基础行情、财报和规则扫描数据以输入事实表为准，可基于输入数据直接做换算与对比分析，不凭记忆编造外部数字。
 结合规则含义、命中原因、技术位置、成交额、板块、估值、当天标题以及规则过去一年候选研究做出判断。
 先验按执行情景与退出方式分列，不能相加信号数或混为独立样本。完成交易平均收益和胜率不是全部候选表现；
 同时关注六次卖不出比例与收益、观察期未结束数量。R 是独立候选资金的收益率，不是风险倍数。
@@ -56,8 +55,7 @@ rule_prior.groups.0.closed_r.mean；不要加 refs. 或 scan. 前缀，不要填
 建议观察期和止损仅写在 holding_days 与 stop，理由和风险只分析事实，不重复建议数值。
 比例用小数存储，正文换算百分比，价格单位元，成交额单位元。理由最多三条，总正文约250汉字。
 holding_days 是建议观察交易日数，结合规则默认观察期给出；stop 是建议止损价格或可执行条件，明确称建议。
-建议观察期和止损是模型建议，不能伪装成既有事实；其数字不作为事实数字核对。
-unverified_numbers 先给空数组，代码随后轻核对理由和风险，只标注不拦截。
+建议观察期和止损是模型建议，明确写清适用条件。
 严格输出指定 JSON，不加 Markdown 围栏。"""
 
 
@@ -191,17 +189,12 @@ def _review(candidate, day, prior, industries):
         if content.startswith("```"):
             content = re.sub(r"^```(?:json)?\s*|\s*```$", "", content)
         output = json.loads(content)
-        # 观察期与止损是建议；事实核对只针对理由、风险与其他事实性正文。
-        output["unverified_numbers"] = unverified_numbers(
-            {key: value for key, value in output.items() if key not in ("holding_days", "stop")},
-            record["fact_sheet"])
     except Exception as error:
-        # 卡要求逐只独立：完整保存本只原文失败，继续下一只，不重试。
+        # 逐只独立：完整保存本只原文失败，继续下一只，不重试。
         error_text = str(error)
         if isinstance(error, requests.exceptions.RequestException) and error.response is not None:
             error_text += "\n" + error.response.text
-        output = {"status": "FAILED", "error_type": type(error).__name__, "error": error_text,
-                  "unverified_numbers": []}
+        output = {"status": "FAILED", "error_type": type(error).__name__, "error": error_text}
         if reply is not None:
             output.update(raw_content=reply["content"], finish_reason=reply["finish_reason"])
     return save_candidate_review({**record, "output": output,

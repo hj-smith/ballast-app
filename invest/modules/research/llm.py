@@ -133,16 +133,27 @@ def effective_max_tokens(opts, default):
     return min(n, opts["limit_output"]) if opts["limit_output"] else n
 
 
-def raw_chat(p, model, messages, json_schema=None, max_tokens=4000, opts=None):
+def _message_chars(message):
+    total = len(message.get("content") or "")
+    if message.get("tool_calls"):
+        total += len(json.dumps(message["tool_calls"], ensure_ascii=False))
+    return total
+
+
+def raw_chat(p, model, messages, json_schema=None, max_tokens=4000, opts=None, tools=None, tool_choice=None):
     opts = opts or model_opts(p, model)
     max_tokens = effective_max_tokens(opts, max_tokens)
     if opts["context"]:
-        estimate = int(sum(len(m["content"]) for m in messages) * 0.6)
+        estimate = int(sum(_message_chars(m) for m in messages) * 0.6)
         if estimate + max_tokens > opts["context"]:
             raise ValueError(f"输入约 {estimate} token + 输出上限 {max_tokens} 超过 {model} 的上下文 {opts['context']}，"
                              "换上下文更长的模型或调小单次最多输出")
     params = {"max_tokens": max_tokens, **reasoning_params(p, opts["reasoning"])}
     payload = {"model": model, "messages": messages, **params}
+    if tools:
+        payload["tools"] = tools
+        if tool_choice is not None:
+            payload["tool_choice"] = tool_choice
     if json_schema is not None:
         if p.get("json_mode", "schema") == "schema":
             payload["response_format"] = {"type": "json_schema", "json_schema": {
@@ -157,15 +168,84 @@ def raw_chat(p, model, messages, json_schema=None, max_tokens=4000, opts=None):
                              headers=_headers(p), timeout=600)
     response.raise_for_status()
     body = response.json()
-    usage = body["usage"]
-    return {"content": body["choices"][0]["message"]["content"],
-            "input_tokens": usage["prompt_tokens"], "output_tokens": usage["completion_tokens"],
+    usage = body.get("usage") or {}
+    choice = body["choices"][0]
+    message = choice["message"]
+    return {"content": message.get("content") or "",
+            "tool_calls": message.get("tool_calls") or [],
+            "input_tokens": usage.get("prompt_tokens", 0),
+            "output_tokens": usage.get("completion_tokens", 0),
             "reasoning_tokens": (usage.get("completion_tokens_details") or {}).get("reasoning_tokens"),
-            "actual_model": body.get("model", model), "finish_reason": body["choices"][0]["finish_reason"],
+            "actual_model": body.get("model", model), "finish_reason": choice.get("finish_reason"),
             "elapsed_seconds": perf_counter() - start, "params": params}
 
 
-def chat(messages, task, json_schema=None, max_tokens=4000):
+def chat(messages, task, json_schema=None, max_tokens=4000, tools=None, tool_choice=None):
     """按任务取服务商和模型调用；返回内容、输入/输出 token、实际模型及秒数。"""
     p, model = task_target(task)
-    return raw_chat(p, model, messages, json_schema=json_schema, max_tokens=max_tokens)
+    return raw_chat(p, model, messages, json_schema=json_schema, max_tokens=max_tokens,
+                    tools=tools, tool_choice=tool_choice)
+
+
+def chat_with_tools(messages, task, tools, executor, max_rounds=8, max_tokens=4000, provider_model=None):
+    """支持 OpenAI 工具调用的多轮研究对话；服务商不支持工具参数时自动回退单轮问答。"""
+    p, model = provider_model if provider_model is not None else task_target(task)
+    convo = list(messages)
+    trace = []
+    total_in = total_out = 0
+    total_elapsed = 0.0
+    actual_model = model
+    finish_reason = None
+    content = ""
+
+    for round_idx in range(max_rounds):
+        try:
+            reply = raw_chat(p, model, convo, max_tokens=max_tokens, tools=tools, tool_choice="auto")
+        except requests.HTTPError as exc:
+            status = exc.response.status_code if exc.response is not None else None
+            if round_idx == 0 and status in (400, 404, 422):
+                reply = raw_chat(p, model, convo, max_tokens=max_tokens)
+                trace.append({"name": "fallback", "label": "普通模式", "arguments": {},
+                              "summary": f"当前模型接口不支持工具参数（HTTP {status}），已基于事实包直接作答", "ok": True})
+                return {**reply, "tool_trace": trace, "rounds": 1}
+            raise
+
+        total_in += reply["input_tokens"] or 0
+        total_out += reply["output_tokens"] or 0
+        total_elapsed += reply["elapsed_seconds"]
+        actual_model = reply["actual_model"]
+        finish_reason = reply["finish_reason"]
+        content = reply["content"] or ""
+        calls = reply.get("tool_calls") or []
+        if not calls:
+            return {"content": content, "input_tokens": total_in, "output_tokens": total_out,
+                    "reasoning_tokens": reply.get("reasoning_tokens"), "actual_model": actual_model,
+                    "finish_reason": finish_reason, "elapsed_seconds": total_elapsed,
+                    "tool_trace": trace, "rounds": round_idx + 1}
+
+        convo.append({"role": "assistant", "content": content or None, "tool_calls": calls})
+        for call in calls:
+            fn = call.get("function") or {}
+            name = fn.get("name") or ""
+            raw_args = fn.get("arguments") or "{}"
+            try:
+                args = json.loads(raw_args) if isinstance(raw_args, str) else dict(raw_args)
+            except json.JSONDecodeError:
+                args = {}
+            outcome = executor(name, args)
+            trace.append({"name": name, "label": outcome.get("label", name),
+                          "arguments": args, "summary": outcome.get("summary", ""),
+                          "ok": bool(outcome.get("ok", True))})
+            convo.append({"role": "tool", "tool_call_id": call.get("id") or name, "name": name,
+                          "content": json.dumps(outcome.get("data"), ensure_ascii=False, default=str)})
+
+    # 达到最大工具轮次后，用已获取的数据直接收口输出最终回答。
+    convo.append({"role": "user", "content": "请基于以上已经查询和计算好的结果，直接给出清晰、完整的最终回答。"})
+    reply = raw_chat(p, model, convo, max_tokens=max_tokens)
+    total_in += reply["input_tokens"] or 0
+    total_out += reply["output_tokens"] or 0
+    total_elapsed += reply["elapsed_seconds"]
+    return {"content": reply["content"] or "", "input_tokens": total_in, "output_tokens": total_out,
+            "reasoning_tokens": reply.get("reasoning_tokens"), "actual_model": reply["actual_model"],
+            "finish_reason": reply["finish_reason"], "elapsed_seconds": total_elapsed,
+            "tool_trace": trace, "rounds": max_rounds + 1}

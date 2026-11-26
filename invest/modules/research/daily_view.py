@@ -1,4 +1,4 @@
-"""持仓每日研究意见：代码事实表、单只与组合各一次调用、轻核对与落库。"""
+"""持仓每日研究意见：代码事实表、单只与组合各一次调用与落库。"""
 from __future__ import annotations
 
 import json
@@ -6,7 +6,7 @@ import re
 import time
 from dataclasses import asdict
 from datetime import date, datetime, time as day_time, timedelta, timezone
-from decimal import Decimal, ROUND_HALF_UP, localcontext
+from decimal import Decimal
 from operator import ge, gt, le, lt
 
 import akshare as ak
@@ -28,11 +28,11 @@ from .store import (dumps, load_previous_daily_views, save_daily_view,
                     save_trigger_checks)
 
 BJ = timezone(timedelta(hours=8))
-PROMPT_VERSION = "LLM-2-v0"
+PROMPT_VERSION = "LLM-2-v1"
 EM_URL = "https://np-anotice-stock.eastmoney.com/api/security/ann"
 EM_HEADERS = {"Referer": "https://data.eastmoney.com/notices/",
               "User-Agent": "Mozilla/5.0"}
-NOTICE = "结论是模型基于事实表的研究意见，数字以事实表为准。"
+NOTICE = "结论是模型结合事实表给出的研究意见，基础行情与财报数据以事实表为准。"
 
 TRIGGERS_SCHEMA = {
     "type": "array", "items": {
@@ -78,7 +78,7 @@ PORTFOLIO_SCHEMA = {
     "required": ["position", "concentration", "rebalance_priority", "confidence", "counter", "change_mind", "refs", "suggested_thresholds", "triggers", "trigger_response"],
 }
 SYSTEM_PROMPT = """你是偏价值与股息的 A 股长期投资者的研究助手。请直接给出可用的研究判断。
-所有已知数字只用输入事实表，不能凭记忆补行情或财报。
+行情、财报和持仓基础数以输入事实表为准，基于这些基础数可以按需做同比、差值或比例推算，不凭记忆编造未提供的行情或财报。
 这是给用户本人看的结论：正文用自然中文，不出现字段名、英文变量或“字段=数值”的写法；market、holding等英文名称也不能出现。
 数字用人读的格式，如43.40元、4.65%、一年高位附近93%；每条理由一两句话。
 引用过的事实字段路径单列在 refs 数组，如 market.close、dividend.dividend_yield，不混入正文。
@@ -348,56 +348,6 @@ def check_triggers(account_id, day):
     return save_trigger_checks(account_id, day, checks)
 
 
-NUMBER = re.compile(r"(?<![\d.])[-+]?\d+(?:,\d{3})*(?:\.\d+)?(?:%|％|万亿|亿|万|千|个百分点)?")
-SCALES = {"%": Decimal("0.01"), "％": Decimal("0.01"), "个百分点": Decimal("0.01"),
-          "万亿": Decimal("1e12"), "亿": Decimal("1e8"), "万": Decimal("1e4"), "千": Decimal("1e3")}
-
-
-def _numbers(value):
-    if isinstance(value, dict):
-        return [number for child in value.values() for number in _numbers(child)]
-    if isinstance(value, (list, tuple)):
-        return [number for child in value for number in _numbers(child)]
-    if isinstance(value, bool) or value is None:
-        return []
-    if isinstance(value, (int, float, Decimal)):
-        return [(str(value), Decimal(str(value)), Decimal(1))]
-    if re.fullmatch(r"[-+]?\d+(?:\.\d+)?(?:[eE][-+]?\d+)?", str(value)):
-        return [(str(value), Decimal(str(value)), Decimal(1))]
-    result = []
-    text = str(value)
-    for match in NUMBER.finditer(text):
-        raw = match.group()
-        suffix = next((suffix for suffix in SCALES if raw.endswith(suffix)), "")
-        numeric = raw[:-len(suffix)] if suffix else raw
-        number = Decimal(numeric.replace(",", ""))
-        prefix = text[max(0, match.start() - 16):match.start()]
-        negative_word = r"(下降|下滑|下跌|跌|降|减少|降幅|跌幅|亏损|负增长|负)"
-        suffix_text = text[match.end():match.end() + 16]
-        negative = (re.search(negative_word + r"(?:约|达|为|了|超|超过|近|至|在|仅|有|累计|进一步|\s)*$", prefix)
-                    or re.match(r"(?:的)?(?:同比|环比)?" + negative_word, suffix_text))
-        if number > 0 and negative:
-            number = -number
-        result.append((raw, number, SCALES.get(suffix, Decimal(1))))
-    return result
-
-
-def unverified_numbers(output, facts):
-    """按同值/四舍五入与百分比、万亿单位换算轻核对；只标注，不拦截。"""
-    known = [value * scale for _, value, scale in _numbers(facts)]
-    missing = []
-    verified_output = {key: value for key, value in output.items() if key not in (
-        "refs", "change_mind", "suggested_thresholds", "triggers", "dropped_triggers", "unverified_numbers")}
-    for raw, value, scale in _numbers(verified_output):
-        quantum = Decimal(1).scaleb(value.as_tuple().exponent)
-        with localcontext() as context:
-            context.prec = 80
-            found = any((number / scale).quantize(quantum, rounding=ROUND_HALF_UP) == value for number in known)
-        if not found and raw not in missing:
-            missing.append(raw)
-    return missing
-
-
 TEXT_LABELS = {"market": "行情", "valuation": "估值", "financials": "财报",
                "holding": "持仓", "dividend": "分红", "metrics": "组合指标"}
 
@@ -419,7 +369,7 @@ def _prompt_facts(value):
     return value
 
 
-def _call(account, security_id, day, facts, schema, instruction, model, number_facts=None):
+def _call(account, security_id, day, facts, schema, instruction, model):
     record = {"account": account, "security_id": security_id, "day": str(day),
               "model": model, "prompt_version": PROMPT_VERSION, "fact_sheet": facts}
     started = time.perf_counter()
@@ -428,14 +378,14 @@ def _call(account, security_id, day, facts, schema, instruction, model, number_f
                           {"role": "user", "content": dumps(_prompt_facts(facts))}], "daily_view", json_schema=schema,
                          max_tokens=6000 if security_id == "组合" else 4000)
     except requests.exceptions.RequestException as error:
-        # 掌门要求逐只独立：保留请求失败原文，不重试，继续下一只；未知用量不填零。
+        # 逐只独立：保留请求失败原文，不重试，继续下一只；未知用量不填零。
         error_text = str(error)
         if error.response is not None:
             error_text += "\n" + error.response.text
         return save_daily_view({**record, "actual_model": None, "input_tokens": None, "output_tokens": None,
                                 "elapsed_seconds": time.perf_counter() - started,
                                 "output": {"status": "FAILED", "error_type": type(error).__name__,
-                                           "error": error_text, "unverified_numbers": []}})
+                                           "error": error_text}})
     content = reply["content"].strip()
     if content.startswith("```"):
         content = re.sub(r"^```(?:json)?\s*|\s*```$", "", content)
@@ -446,15 +396,13 @@ def _call(account, security_id, day, facts, schema, instruction, model, number_f
                                 "input_tokens": reply["input_tokens"], "output_tokens": reply["output_tokens"],
                                 "elapsed_seconds": reply["elapsed_seconds"],
                                 "output": {"status": "FAILED", "error_type": type(error).__name__, "error": str(error),
-                                           "finish_reason": reply["finish_reason"], "raw_content": reply["content"],
-                                           "unverified_numbers": []}})
+                                           "finish_reason": reply["finish_reason"], "raw_content": reply["content"]}})
     output = {key: value if key in ("refs", "triggers") else _readable(value) for key, value in parsed.items()}
     if "triggers" in output:
         fields = _fields(facts)
         output["dropped_triggers"] = [{"trigger": trigger, "reason": "字段不在事实表中"}
                                       for trigger in output["triggers"] if trigger["field"] not in fields]
         output["triggers"] = [trigger for trigger in output["triggers"] if trigger["field"] in fields]
-    output["unverified_numbers"] = unverified_numbers(output, facts if number_facts is None else number_facts)
     return save_daily_view({**record, "actual_model": reply["actual_model"], "output": output,
                             "input_tokens": reply["input_tokens"], "output_tokens": reply["output_tokens"],
                             "elapsed_seconds": reply["elapsed_seconds"]})
@@ -489,12 +437,10 @@ def daily_view(account_id, day, model=None):
                                   "code": row["fact_sheet"]["security"]["code"],
                                   "name": row["fact_sheet"]["security"]["name"],
                                   "source_view_id": row["id"], "view": row["output"]} for row in rows]})
-    # 数字只对代码事实核对，单只模型观点（包括建议阈值）不成为新的已验证事实。
-    number_facts = _plain({"metrics": metrics, "holdings": [row["fact_sheet"] for row in rows]})
     rows.append(_call(account_id, "组合", day, facts, PORTFOLIO_SCHEMA,
                       "结合全部单只结论和组合指标给出组合建议：position（仓位）、concentration（集中度）、"
                       "rebalance_priority（调仓优先级）、confidence、counter、change_mind。单只结论属于模型观点，不能当作新事实。",
-                      model, number_facts=number_facts))
+                      model))
     for row in rows:
         row["trigger_checks"] = [check for check in checks
                                  if row["security_id"] == "组合" or check["security_id"] == row["security_id"]]

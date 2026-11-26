@@ -126,11 +126,11 @@
     {% if notes %}<ul>{% for note in notes %}<li><strong>{{ note.side }}</strong> {{ note.text }}{% if note.url %} · <a href="{{ note.url }}" target="_blank" rel="noopener">出处</a>{% endif %}</li>{% endfor %}</ul>{% endif %}
   </div>
   <div class="card">
-    <h2>个股追问</h2>
-    <p class="sub">回答会引用当前事实包、最近辩论和本股前序对话。</p>
-    {% if chat %}<div class="ai-chat-log">{% for turn in chat %}<p class="ai-message"><strong>你：</strong>{{ turn.question }}</p><p class="ai-message"><strong>AI：</strong>{{ turn.answer }}</p>{% endfor %}</div>{% endif %}
+    <h2>个股追问与自由查数</h2>
+    <p class="sub">可直接查询本地业务库、对照任意同行行情与财报、检索历史公告、执行全市场筛选并做估值/复利计算。</p>
+    {% if chat %}<div class="ai-chat-log">{% for turn in chat %}<p class="ai-message"><strong>你：</strong>{{ turn.question }}</p>{% if turn.tool_trace %}<details class="ai-tools"><summary class="sub">已调用 {{ turn.tool_trace|length }} 项本地查询/计算</summary><ul>{% for step in turn.tool_trace %}<li class="sub">{{ step.label }}：{{ step.summary }}</li>{% endfor %}</ul></details>{% endif %}<p class="ai-message"><strong>AI：</strong>{{ turn.answer }}</p>{% endfor %}</div>{% endif %}
     <form method="post" action="{{ endpoint }}">{{ hidden('ask') }}
-      <textarea name="text" required aria-label="追问" placeholder="例如：哪项因素最可能改变当前评级？"></textarea>
+      <textarea name="text" required aria-label="追问" placeholder="例如：对比招商银行与兴业银行的市盈率和股息率，或查近半年分红公告"></textarea>
       <button type="submit">发送追问</button><span hidden role="status"></span>
     </form>
     {% if chat %}<form method="post" action="{{ endpoint }}" onsubmit="if(!confirm('清空这只证券的对话？')){event.preventDefault();event.stopPropagation();}">{{ hidden('clear') }}<button type="submit">清空对话并重开</button><span hidden role="status"></span></form>{% endif %}
