@@ -1,0 +1,296 @@
+"""实盘差额调仓指令单插件页面：GET /rebalance、POST /rebalance/plan、GET|POST /rebalance/export.csv。"""
+from __future__ import annotations
+
+import csv
+import io
+import os
+import threading
+from urllib.parse import urlencode
+
+from fastapi import APIRouter, Form, Request
+from fastapi.responses import HTMLResponse, Response
+
+from invest.app.kit import page
+from invest.modules.portfolio import rebalance_diff as rd
+
+router = APIRouter()
+
+
+def _warmup_default_rebalance() -> None:
+    """服务启动后后台静默预热默认主锚缓存，消除首次打开 /rebalance 的冷启动等待。"""
+    rd.warmup_default_cache()
+
+
+if not os.environ.get("PYTEST_CURRENT_TEST"):
+    threading.Thread(target=_warmup_default_rebalance, daemon=True, name="rebalance-warmup").start()
+NAV = [dict(
+    group="线 1 · 持仓",
+    title="实盘调仓指令",
+    path="/rebalance",
+    section="rebalance",
+    order=55,
+    icon='<path d="M2.5 5h11M10.5 2.5 13.5 5l-3 2.5M13.5 11h-11M5.5 8.5 2.5 11l3 2.5"/>',
+)]
+
+MIN_TRADE_OPTIONS = (
+    (0.0, "0%（精确对齐每一手）"),
+    (0.005, "±0.5%（默认推荐，省去微调零头）"),
+    (0.01, "±1.0%（稳健低换手）"),
+    (0.02, "±2.0%（极简低换手）"),
+    (0.05, "±5.0%（大类偏离带口径）"),
+)
+
+QUICK_EXTRA_CASH = (
+    (0, "不追加"),
+    (10_000, "+1万"),
+    (20_000, "+2万"),
+    (50_000, "+5万"),
+    (100_000, "+10万"),
+)
+
+
+def _as_bool(value: str | bool | None) -> bool:
+    if isinstance(value, bool):
+        return value
+    return str(value or "").strip().lower() in ("1", "true", "on", "yes")
+
+
+def _as_float(value: str | float | int | None, default: float = 0.0) -> float:
+    if value is None or value == "":
+        return default
+    return float(value)
+
+
+def _build_csv_response(plan: dict) -> Response:
+    buf = io.StringIO()
+    writer = csv.writer(buf)
+    s = plan["summary"]
+    meta = plan["strategy_meta"]
+
+    writer.writerow([
+        "执行阶段", "方向", "代码", "名称", "板块/类别",
+        "现持仓(股)", "目标股数(股)", "委托整手(股)", "参考收盘价(元)",
+        "预计交易金额(元)", "预计佣金(元)", "预计印花税(元)", "现金变动/市值(元)",
+        "当前权重(%)", "目标权重(%)", "调仓原因",
+    ])
+
+    for o in plan["sell_orders"]:
+        writer.writerow([
+            "第一步·先卖", "卖出", o["code"], o["name"], o["board_label"],
+            o["held_qty"], o["target_qty"], o["trade_qty"], f"{o['price']:.3f}",
+            f"{o['trade_amount']:.2f}", f"{o['commission']:.2f}", f"{o['stamp_duty']:.2f}",
+            f"+{o['cash_impact']:.2f}",
+            f"{o['current_weight'] * 100:.2f}", f"{o['target_weight'] * 100:.2f}",
+            o["reason"],
+        ])
+
+    for o in plan["buy_orders"]:
+        writer.writerow([
+            "第二步·后买", "买入", o["code"], o["name"], o["board_label"],
+            o["held_qty"], o["target_qty"], o["trade_qty"], f"{o['price']:.3f}",
+            f"{o['trade_amount']:.2f}", f"{o['commission']:.2f}", "0.00",
+            f"-{o['cash_impact']:.2f}",
+            f"{o['current_weight'] * 100:.2f}", f"{o['target_weight'] * 100:.2f}",
+            o["reason"],
+        ])
+
+    for h in plan["hold_items"]:
+        writer.writerow([
+            "第三步·保留不动", "保留", h["code"], h["name"], h["board_label"],
+            h["held_qty"], h["target_qty"], 0, f"{h['price']:.3f}",
+            "0.00", "0.00", "0.00", f"{h['market_value']:.2f}",
+            f"{h['current_weight'] * 100:.2f}", f"{h['target_weight'] * 100:.2f}",
+            h["reason"],
+        ])
+
+    writer.writerow([])
+    writer.writerow([
+        "汇总核对",
+        "定投不卖模式" if plan["incremental_only"] else "先卖后买再平衡",
+        plan["strategy_key"],
+        meta.get("name", ""),
+        plan["source_label"],
+        "", "", "", "",
+        f"卖 {s['sell_gross']:.2f} / 买 {s['buy_gross']:.2f}",
+        f"{s['total_commission']:.2f}",
+        f"{s['total_stamp_duty']:.2f}",
+        f"留存现金 {s['ending_cash']:.2f}",
+        f"换手 {s['turnover_one_way'] * 100:.2f}%",
+        f"资金守恒={'通过' if s['cash_conserved'] else '异常'}",
+        (
+            f"当前总资产 {s['current_total_assets']:,.2f} + 新增 {s['extra_cash']:,.2f} "
+            f"= 调仓后市值 {s['ending_market_value']:,.2f} + 留存现金 {s['ending_cash']:,.2f} "
+            f"+ 总费用 {s['total_fees']:,.2f}（行情截至 {plan['as_of']}，执行参考日 {plan['exec_day']}）"
+        ),
+    ])
+
+    safe_ref = plan["strategy_key"].replace(":", "_").replace("@", "_")
+    filename = f"rebalance_order_{safe_ref}_{plan['as_of']}.csv"
+    return Response(
+        content=buf.getvalue().encode("utf-8-sig"),
+        media_type="text/csv; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
+
+
+def _export_query_url(plan: dict) -> str:
+    params = {
+        "source_mode": plan["resolved_source_mode"],
+        "source_id": plan["resolved_source_id"],
+        "strategy": plan["strategy_key"],
+        "extra_cash": f"{plan['summary']['extra_cash']:.2f}",
+        "incremental_only": "1" if plan["incremental_only"] else "0",
+        "min_trade_pct": f"{plan['min_trade_pct']:.4f}",
+    }
+    if plan["resolved_source_mode"] == "manual":
+        params["manual_holdings"] = plan["manual_holdings_text"]
+        params["manual_cash"] = f"{plan['manual_cash']:.2f}"
+    return "/rebalance/export.csv?" + urlencode(params)
+
+
+def _render_plan_page(request: Request, account: str, plan: dict) -> HTMLResponse:
+    return page(
+        request,
+        "rebalance.html",
+        account=account,
+        plan=plan,
+        catalog=plan["strategy_catalog"],
+        sources=plan["account_sources"],
+        min_trade_options=MIN_TRADE_OPTIONS,
+        quick_extra_cash=QUICK_EXTRA_CASH,
+        export_csv_url=_export_query_url(plan),
+    )
+
+
+@router.get("/rebalance", response_class=HTMLResponse)
+def rebalance_page(
+    request: Request,
+    account: str = "",
+    source_mode: str = "auto",
+    source_id: str = "",
+    strategy: str = rd.DEFAULT_STRATEGY,
+    extra_cash: float = 0.0,
+    incremental_only: str = "0",
+    min_trade_pct: float = rd.DEFAULT_MIN_TRADE_PCT,
+    manual_holdings: str = "",
+    manual_cash: float = rd.DEFAULT_MANUAL_CASH,
+):
+    if source_mode == "auto" and account and not source_id:
+        # 若侧栏当前选中了真实账户，直接对齐该真实账户
+        sources = rd.list_account_sources()
+        if any(a["account_id"] == account for a in sources["real_accounts"]):
+            source_mode = "real"
+            source_id = f"ledger:{account}"
+
+    plan = rd.generate_rebalance_plan(
+        source_mode=source_mode,
+        source_id=source_id,
+        manual_holdings=manual_holdings,
+        manual_cash=manual_cash,
+        strategy_key=strategy,
+        extra_cash=extra_cash,
+        incremental_only=_as_bool(incremental_only),
+        min_trade_pct=min_trade_pct,
+    )
+    return _render_plan_page(request, account, plan)
+
+
+@router.post("/rebalance/plan", response_class=HTMLResponse)
+def rebalance_plan_post(
+    request: Request,
+    account: str = Form(""),
+    source_mode: str = Form("auto"),
+    source_id: str = Form(""),
+    strategy: str = Form(rd.DEFAULT_STRATEGY),
+    extra_cash: str = Form("0"),
+    incremental_only: str = Form("0"),
+    min_trade_pct: str = Form(str(rd.DEFAULT_MIN_TRADE_PCT)),
+    manual_holdings: str = Form(""),
+    manual_cash: str = Form(str(rd.DEFAULT_MANUAL_CASH)),
+):
+    plan = rd.generate_rebalance_plan(
+        source_mode=source_mode,
+        source_id=source_id,
+        manual_holdings=manual_holdings,
+        manual_cash=_as_float(manual_cash, 0.0),
+        strategy_key=strategy,
+        extra_cash=_as_float(extra_cash, 0.0),
+        incremental_only=_as_bool(incremental_only),
+        min_trade_pct=_as_float(min_trade_pct, rd.DEFAULT_MIN_TRADE_PCT),
+    )
+    return _render_plan_page(request, account, plan)
+
+
+@router.get("/rebalance/export.csv")
+def rebalance_export_csv_get(
+    source_mode: str = "auto",
+    source_id: str = "",
+    strategy: str = rd.DEFAULT_STRATEGY,
+    extra_cash: float = 0.0,
+    incremental_only: str = "0",
+    min_trade_pct: float = rd.DEFAULT_MIN_TRADE_PCT,
+    manual_holdings: str = "",
+    manual_cash: float = rd.DEFAULT_MANUAL_CASH,
+):
+    plan = rd.generate_rebalance_plan(
+        source_mode=source_mode,
+        source_id=source_id,
+        manual_holdings=manual_holdings,
+        manual_cash=manual_cash,
+        strategy_key=strategy,
+        extra_cash=extra_cash,
+        incremental_only=_as_bool(incremental_only),
+        min_trade_pct=min_trade_pct,
+    )
+    return _build_csv_response(plan)
+
+
+@router.post("/rebalance/export.csv")
+def rebalance_export_csv_post(
+    source_mode: str = Form("auto"),
+    source_id: str = Form(""),
+    strategy: str = Form(rd.DEFAULT_STRATEGY),
+    extra_cash: str = Form("0"),
+    incremental_only: str = Form("0"),
+    min_trade_pct: str = Form(str(rd.DEFAULT_MIN_TRADE_PCT)),
+    manual_holdings: str = Form(""),
+    manual_cash: str = Form(str(rd.DEFAULT_MANUAL_CASH)),
+):
+    plan = rd.generate_rebalance_plan(
+        source_mode=source_mode,
+        source_id=source_id,
+        manual_holdings=manual_holdings,
+        manual_cash=_as_float(manual_cash, 0.0),
+        strategy_key=strategy,
+        extra_cash=_as_float(extra_cash, 0.0),
+        incremental_only=_as_bool(incremental_only),
+        min_trade_pct=_as_float(min_trade_pct, rd.DEFAULT_MIN_TRADE_PCT),
+    )
+    return _build_csv_response(plan)
+
+
+@router.get("/api/rebalance/plan")
+def rebalance_plan_api(
+    source_mode: str = "auto",
+    source_id: str = "",
+    strategy: str = rd.DEFAULT_STRATEGY,
+    extra_cash: float = 0.0,
+    incremental_only: str = "0",
+    min_trade_pct: float = rd.DEFAULT_MIN_TRADE_PCT,
+    manual_holdings: str = "",
+    manual_cash: float = rd.DEFAULT_MANUAL_CASH,
+):
+    plan = rd.generate_rebalance_plan(
+        source_mode=source_mode,
+        source_id=source_id,
+        manual_holdings=manual_holdings,
+        manual_cash=manual_cash,
+        strategy_key=strategy,
+        extra_cash=extra_cash,
+        incremental_only=_as_bool(incremental_only),
+        min_trade_pct=min_trade_pct,
+    )
+    return {
+        k: v for k, v in plan.items()
+        if k not in ("account_sources", "strategy_catalog")
+    }

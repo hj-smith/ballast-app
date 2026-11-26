@@ -1,0 +1,554 @@
+{% extends "base.html" %}
+{% block title %}实盘调仓指令单 · 投资工作台{% endblock %}
+{% block headextra %}
+<style>
+.rb-card { background: var(--paper); border: 1px solid var(--line); border-radius: 10px; padding: 16px 18px; margin-bottom: 16px; }
+.rb-card h2 { margin-top: 0; }
+.rb-mode-tabs { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 14px; }
+.rb-mode-tab { display: inline-flex; align-items: center; gap: 6px; padding: 6px 13px; border-radius: 999px; border: 1px solid var(--line); background: var(--page); color: var(--ink-2); font-size: 13px; cursor: pointer; transition: all .15s; }
+.rb-mode-tab:hover { border-color: var(--clay); color: var(--clay-deep); }
+.rb-mode-tab.on { background: var(--rail); border-color: var(--rail); color: #fff; font-weight: 600; }
+.rb-form-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; align-items: end; }
+.rb-manual-box { display: grid; grid-template-columns: minmax(260px, 2fr) minmax(180px, 1fr); gap: 12px; margin-top: 12px; padding-top: 12px; border-top: 1px dashed var(--line); }
+.rb-manual-box textarea { width: 100%; min-height: 86px; font-family: Consolas, "Cascadia Mono", monospace; font-size: 13px; line-height: 1.5; padding: 8px 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--page); color: var(--ink); resize: vertical; }
+.rb-manual-box textarea:focus { outline: 2px solid var(--clay-soft); border-color: var(--clay); }
+.rb-opt-bar { display: flex; flex-wrap: wrap; gap: 12px 18px; align-items: center; justify-content: space-between; margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--line-soft); }
+.rb-check { display: inline-flex; align-items: center; gap: 8px; padding: 7px 12px; border-radius: 8px; border: 1px solid #c5d2b3; background: var(--ok-soft); color: #2b4520; font-size: 13px; font-weight: 600; cursor: pointer; }
+.rb-check input { width: 16px; height: 16px; accent-color: var(--ok); margin: 0; }
+.rb-quick-cash { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 12.5px; color: var(--ink-2); margin-top: 6px; }
+.rb-pill { display: inline-flex; align-items: center; padding: 2px 9px; border-radius: 999px; border: 1px solid var(--line); background: var(--page); color: var(--ink); font-size: 12px; cursor: pointer; }
+.rb-pill:hover { border-color: var(--clay); color: var(--clay-deep); }
+.rb-kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(175px, 1fr)); gap: 11px; margin-bottom: 16px; }
+.rb-order-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 10px; }
+.rb-order-head h2 { margin: 0; }
+.rb-step-badge { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; font-weight: 700; padding: 3px 10px; border-radius: 999px; letter-spacing: .02em; }
+.rb-step-badge.sell { background: #e3eef6; color: #1c4e73; border: 1px solid #b8d2e5; }
+.rb-step-badge.buy { background: #f8e3de; color: #9c2b1e; border: 1px solid #e3b9b0; }
+.rb-step-badge.hold { background: var(--ok-soft); color: #365224; border: 1px solid #c5d2b3; }
+.rb-side-sell { display: inline-block; padding: 2px 8px; border-radius: 4px; background: #1e5680; color: #fff; font-weight: 700; font-size: 12px; }
+.rb-side-buy { display: inline-block; padding: 2px 8px; border-radius: 4px; background: #b23a2a; color: #fff; font-weight: 700; font-size: 12px; }
+.rb-side-hold { display: inline-block; padding: 2px 8px; border-radius: 4px; background: #4f6b3a; color: #fff; font-weight: 600; font-size: 12px; }
+.rb-qty-strong { font-weight: 700; font-size: 14.5px; color: var(--ink); }
+.rb-foot-row td { background: var(--head); font-weight: 600; border-top: 1px solid var(--line); }
+.rb-conserve { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; padding: 11px 14px; border-radius: 8px; border: 1px solid #c5d2b3; background: var(--ok-soft); color: #243b1b; font-size: 13px; margin-top: 12px; }
+.rb-conserve.err { border-color: #d9a08f; background: #f6dcd3; color: #7a2116; }
+.rb-class-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 10px; margin-top: 8px; }
+.rb-class-item { background: var(--page); border: 1px solid var(--line-soft); border-radius: 8px; padding: 10px 12px; }
+.rb-class-top { display: flex; justify-content: space-between; align-items: baseline; font-size: 13px; font-weight: 600; margin-bottom: 6px; }
+.rb-bar-row { display: grid; grid-template-columns: 36px 1fr 48px; gap: 6px; align-items: center; font-size: 11.5px; color: var(--ink-2); margin-top: 4px; }
+.rb-track { height: 7px; background: var(--head); border-radius: 4px; overflow: hidden; }
+.rb-track b { display: block; height: 100%; border-radius: 4px; }
+.rb-track b.before { background: #a89f90; }
+.rb-track b.target { background: #2c5e85; }
+.rb-track b.after { background: var(--clay); }
+.rb-check-cell { width: 34px; text-align: center !important; }
+.rb-check-cell input { width: 15px; height: 15px; cursor: pointer; accent-color: var(--ok); }
+.rb-row-done td { opacity: .48; text-decoration: line-through; }
+.rb-sheet-banner { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; background: var(--rail); color: #f4f0e8; border-radius: 10px; padding: 14px 18px; margin-bottom: 16px; }
+.rb-sheet-banner h2 { margin: 0; color: #fff; font-size: 17px; }
+.rb-sheet-banner h2::before { background: var(--rail-active); }
+.rb-sheet-banner .meta { font-size: 12.5px; color: #d0cabd; margin-top: 2px; }
+.rb-sheet-banner .tag-pill { display: inline-block; padding: 3px 10px; border-radius: 999px; background: rgba(255,255,255,.12); color: #fff; font-size: 12px; font-weight: 600; }
+.rb-empty-box { padding: 18px 14px; text-align: center; color: var(--ink-2); background: var(--page); border: 1px dashed var(--line); border-radius: 8px; font-size: 13.5px; }
+.rb-print-only { display: none; }
+
+@media (max-width: 780px) {
+  .rb-manual-box { grid-template-columns: 1fr; }
+}
+
+@media print {
+  .rail, .rb-no-print, #busybar { display: none !important; }
+  body { display: block !important; background: #fff !important; color: #111 !important; font-size: 12px !important; }
+  main { padding: 0 !important; max-width: none !important; }
+  .rb-card, .kpi { border: 1px solid #bbb !important; box-shadow: none !important; break-inside: avoid; page-break-inside: avoid; background: #fff !important; color: #111 !important; }
+  .rb-sheet-banner { background: #fff !important; color: #111 !important; border: 2px solid #222 !important; }
+  .rb-sheet-banner h2, .rb-sheet-banner .meta, .rb-sheet-banner .tag-pill { color: #111 !important; background: #eee !important; }
+  .kpi.lead { background: #f3f3f3 !important; color: #111 !important; }
+  .kpi.lead .v, .kpi.lead .k, .kpi.lead .n { color: #111 !important; }
+  .tablewrap { overflow: visible !important; border: 1px solid #999 !important; }
+  table { font-size: 11px !important; }
+  th, td { padding: 5px 6px !important; white-space: normal !important; }
+  .rb-print-only { display: block !important; }
+  a { color: #111 !important; text-decoration: none !important; }
+}
+</style>
+{% endblock %}
+
+{% block main %}
+{% set s = plan.summary %}
+{% set sm = plan.strategy_meta %}
+
+<div class="head" style="margin-bottom:14px;">
+  <div>
+    <h1>实盘差额调仓指令单</h1>
+    <p class="sub">
+      真实持仓与目标策略精确逐只对账 · 严格先卖后买、现金守恒不透支 · <strong>真钱实盘由您在券商 App 人工确认下单</strong>
+    </p>
+  </div>
+  <div class="actions rb-no-print">
+    <a class="btn" download href="{{ export_csv_url }}">导出指令单 CSV</a>
+    <button type="button" class="primary" onclick="window.print()">打印《明日开盘调仓指令单》</button>
+  </div>
+</div>
+
+{% if plan.used_demo_fallback %}
+<div class="note rb-no-print">
+  当前业务库尚未导入真实账户，已自动预填示例持仓（<code>518880 10000</code> + <code>600036 2000</code> + 现金 <code>100,000</code> 元）供立即测算。您可以直接改写下方持仓、切到「模拟账户演练」，或前往 <a href="{{ url('/import', account=account) }}">导入持仓</a> / <a href="{{ url('/accounts', account=account) }}">账户与现金</a>。
+</div>
+{% endif %}
+
+{% for w in plan.warnings %}
+<div class="note err rb-no-print">{{ w }}</div>
+{% endfor %}
+
+<section class="rb-card rb-no-print" aria-label="调仓参数与持仓来源配置">
+  <form method="post" action="/rebalance/plan" id="rb-form">
+    <input type="hidden" name="account" value="{{ account or '' }}">
+    <input type="hidden" name="source_mode" id="rb-source-mode" value="{{ plan.resolved_source_mode }}">
+
+    <div class="rb-mode-tabs" role="tablist" aria-label="持仓来源模式">
+      <button type="button" class="rb-mode-tab {% if plan.resolved_source_mode == 'real' %}on{% endif %}"
+              onclick="rbSwitchMode('real')">
+        真实账户（{{ sources.real_accounts|length }} 个）
+      </button>
+      <button type="button" class="rb-mode-tab {% if plan.resolved_source_mode == 'sim' %}on{% endif %}"
+              onclick="rbSwitchMode('sim')">
+        模拟账户演练（{{ sources.sim_accounts|length }} 个）
+      </button>
+      <button type="button" class="rb-mode-tab {% if plan.resolved_source_mode == 'manual' %}on{% endif %}"
+              onclick="rbSwitchMode('manual')">
+        手工快录持仓（免导入即算）
+      </button>
+    </div>
+
+    <div class="rb-form-grid">
+      <label class="f" id="rb-real-wrap" {% if plan.resolved_source_mode != 'real' %}hidden{% endif %}>
+        选择真实账户
+        <select name="source_id" id="rb-real-select" {% if plan.resolved_source_mode != 'real' %}disabled{% endif %}>
+          {% if sources.real_accounts %}
+          <option value="ALL" {% if plan.resolved_source_id in ('', 'ALL') %}selected{% endif %}>全部真实账户合并（{{ sources.real_accounts|length }} 个）</option>
+          {% for a in sources.real_accounts %}
+          <option value="{{ a.source_id }}" {% if plan.resolved_source_id == a.source_id %}selected{% endif %}>{{ a.label }}</option>
+          {% endfor %}
+          {% else %}
+          <option value="">暂未导入真实账户（请先导入或切手工快录）</option>
+          {% endif %}
+        </select>
+      </label>
+
+      <label class="f" id="rb-sim-wrap" {% if plan.resolved_source_mode != 'sim' %}hidden{% endif %}>
+        选择模拟账户做差额演练
+        <select name="source_id" id="rb-sim-select" {% if plan.resolved_source_mode != 'sim' %}disabled{% endif %}>
+          {% for grp, items in sources.sim_accounts|groupby('group') %}
+          <optgroup label="{{ grp }}">
+            {% for a in items %}
+            <option value="{{ a.source_id }}" {% if plan.resolved_source_id == a.source_id %}selected{% endif %}>{{ a.label }}</option>
+            {% endfor %}
+          </optgroup>
+          {% endfor %}
+        </select>
+      </label>
+
+      <label class="f" style="grid-column: span 1;">
+        目标对齐策略（共 19 套）
+        <select name="strategy">
+          <optgroup label="跨资产配置方案（9 套 · 默认实盘主锚）">
+            {% for item in catalog.alloc_items %}
+            <option value="{{ item.key }}" {% if item.key == plan.strategy_key %}selected{% endif %}>
+              [{{ item.category }}] {{ item.name }}
+            </option>
+            {% endfor %}
+          </optgroup>
+          <optgroup label="五项基本面等权纯股组合（1 套）">
+            <option value="{{ catalog.five_core_item.key }}" {% if catalog.five_core_item.key == plan.strategy_key %}selected{% endif %}>
+              {{ catalog.five_core_item.name }}
+            </option>
+          </optgroup>
+          <optgroup label="实证选股单规则（9 条）">
+            {% for item in catalog.rule_items %}
+            <option value="{{ item.key }}" {% if item.key == plan.strategy_key %}selected{% endif %}>
+              {{ item.name }}（{{ item.style }}）
+            </option>
+            {% endfor %}
+          </optgroup>
+        </select>
+      </label>
+
+      <label class="f">
+        本次额外转入现金（元）
+        <input type="number" name="extra_cash" id="rb-extra-cash" step="1000" min="0" value="{{ '%.0f'|format(s.extra_cash) }}">
+        <div class="rb-quick-cash">
+          {% for amt, lbl in quick_extra_cash %}
+          <button type="button" class="rb-pill" onclick="document.getElementById('rb-extra-cash').value='{{ amt }}'">{{ lbl }}</button>
+          {% endfor %}
+        </div>
+      </label>
+
+      <label class="f">
+        免折腾保留容忍带（单只权重偏差）
+        <select name="min_trade_pct">
+          {% for val, lbl in min_trade_options %}
+          <option value="{{ val }}" {% if (plan.min_trade_pct - val)|abs < 0.0001 %}selected{% endif %}>{{ lbl }}</option>
+          {% endfor %}
+        </select>
+      </label>
+    </div>
+
+    <div class="rb-manual-box" id="rb-manual-wrap" {% if plan.resolved_source_mode != 'manual' %}hidden{% endif %}>
+      <label class="f">
+        粘贴或录入当前持仓（每行“代码 股数”，支持空格/逗号/制表符或证券简称）
+        <textarea name="manual_holdings" placeholder="例如：&#10;518880 10000&#10;600036 2000&#10;511010 500">{{ plan.manual_holdings_text }}</textarea>
+      </label>
+      <label class="f">
+        当前账户可用现金（元）
+        <input type="number" name="manual_cash" step="1000" value="{{ '%.2f'|format(plan.manual_cash) }}">
+        <span class="muted" style="margin-top:4px;">填纯现金（持仓留空）可测算「全现金首次建仓」指令；若账户存在负现金欠款可如实填负数。</span>
+      </label>
+    </div>
+
+    <div class="rb-opt-bar">
+      <label class="rb-check">
+        <input type="checkbox" name="incremental_only" value="1" {% if plan.incremental_only %}checked{% endif %}>
+        仅增量买入不卖出（定投无税再平衡模式 · 零印花税）
+      </label>
+      <div class="actions">
+        <button type="submit" class="primary">生成《明日开盘调仓指令单》</button>
+      </div>
+    </div>
+  </form>
+</section>
+
+<div class="rb-sheet-banner">
+  <div>
+    <h2>《明日开盘调仓指令单》 · {{ sm.name }}</h2>
+    <div class="meta">
+      持仓来源：{{ plan.source_label }} · 参考行情日：{{ plan.as_of }} · 计划执行日：<strong>{{ plan.exec_day }} 开盘集合竞价/开盘后</strong>
+    </div>
+  </div>
+  <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
+    <span class="tag-pill">{{ '定投不卖 · 无税模式' if plan.incremental_only else '标准先卖后买再平衡' }}</span>
+    <span class="tag-pill">卖 {{ s.sell_count }} 笔 / 买 {{ s.buy_count }} 笔 / 保留 {{ s.hold_count }} 只</span>
+  </div>
+</div>
+
+{% if plan.band_status %}
+<div class="note {{ 'ok' if not plan.band_status.triggered else '' }}">
+  <strong>核卫 ±5% 偏离带检查：</strong>{{ plan.band_status.summary }}
+</div>
+{% elif plan.strategy_note %}
+<div class="note ok">
+  <strong>策略说明：</strong>{{ plan.strategy_note }}
+</div>
+{% endif %}
+
+<div class="rb-kpis" aria-label="调仓资金与费用汇总">
+  <div class="kpi lead">
+    <div class="k">当前总资产 → 调仓资金基数</div>
+    <div class="v">{{ "{:,.2f}".format(s.post_deposit_assets) }} 元</div>
+    <div class="n">当前市值 {{ "{:,.2f}".format(s.current_market_value) }} + 现现金 {{ "{:,.2f}".format(s.current_cash) }}{% if s.extra_cash > 0 %} + 新增 {{ "{:,.2f}".format(s.extra_cash) }}{% endif %}</div>
+  </div>
+  <div class="kpi">
+    <div class="k">第一步 · 预计卖出回笼</div>
+    <div class="v">{{ "{:,.2f}".format(s.sell_gross) }} 元</div>
+    <div class="n">{{ s.sell_count }} 笔卖单 · 净回笼现金 {{ "{:,.2f}".format(s.sell_net_proceeds) }} 元</div>
+  </div>
+  <div class="kpi">
+    <div class="k">第二步 · 预计买入投入</div>
+    <div class="v">{{ "{:,.2f}".format(s.buy_gross) }} 元</div>
+    <div class="n">{{ s.buy_count }} 笔买单 · 实付含佣 {{ "{:,.2f}".format(s.buy_total_cost) }} 元</div>
+  </div>
+  <div class="kpi">
+    <div class="k">调仓后预计市值 / 留存现金</div>
+    <div class="v">{{ "{:,.2f}".format(s.ending_market_value) }} 元</div>
+    <div class="n">留存现金 <strong>{{ "{:,.2f}".format(s.ending_cash) }} 元</strong>（占比 {{ "%.2f%%"|format(s.ending_cash / s.ending_total_assets * 100 if s.ending_total_assets > 0 else 0) }}）</div>
+  </div>
+  <div class="kpi">
+    <div class="k">单边换手率 / 预计总税费</div>
+    <div class="v">{{ "%.1f%%"|format(s.turnover_one_way * 100) }}</div>
+    <div class="n">总费用 <strong>{{ "{:,.2f}".format(s.total_fees) }} 元</strong>（佣金 {{ "{:,.2f}".format(s.total_commission) }} + 印花税 {{ "{:,.2f}".format(s.total_stamp_duty) }}）</div>
+  </div>
+</div>
+
+<!-- 第一步 · 先卖清单 -->
+<section class="rb-card" aria-label="第一步 先卖清单">
+  <div class="rb-order-head">
+    <h2>第一步 · 先卖清单<span class="hint">按卖出金额降序 · 卖出成交释放资金后再执行第二步买入</span></h2>
+    <span class="rb-step-badge sell">共 {{ s.sell_count }} 笔 · 预计净回笼 {{ "{:,.2f}".format(s.sell_net_proceeds) }} 元</span>
+  </div>
+  {% if plan.sell_orders %}
+  <div class="tablewrap">
+    <table>
+      <thead>
+        <tr>
+          <th class="rb-check-cell">已下</th>
+          <th class="l">方向</th>
+          <th class="l">代码</th>
+          <th class="l">名称</th>
+          <th class="l">类别</th>
+          <th>现持仓(股)</th>
+          <th>目标股数</th>
+          <th>需卖整手(股)</th>
+          <th>参考价(元)</th>
+          <th>卖出金额(元)</th>
+          <th>佣金+印花税</th>
+          <th>预计净回笼(元)</th>
+          <th class="l">调仓原因</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for o in plan.sell_orders %}
+        <tr>
+          <td class="rb-check-cell"><input type="checkbox" aria-label="标记已下单" onchange="this.closest('tr').classList.toggle('rb-row-done', this.checked)"></td>
+          <td class="l"><span class="rb-side-sell">卖出</span></td>
+          <td class="l">{{ o.code|stock }}</td>
+          <td class="l"><strong>{{ o.name }}</strong></td>
+          <td class="l"><span class="chip">{{ o.board_label }}</span></td>
+          <td class="num">{{ "{:,}".format(o.held_qty) }}</td>
+          <td class="num">{{ "{:,}".format(o.target_qty) }}</td>
+          <td class="num"><span class="rb-qty-strong">{{ "{:,}".format(o.trade_qty) }}</span></td>
+          <td class="num">{{ "%.3f"|format(o.price) if o.instrument_type == 'ETF' else "%.2f"|format(o.price) }}</td>
+          <td class="num">{{ "{:,.2f}".format(o.trade_amount) }}</td>
+          <td class="num">{{ "{:,.2f}".format(o.fee) }}<span class="s">税 {{ "{:,.2f}".format(o.stamp_duty) }}</span></td>
+          <td class="num"><strong>+{{ "{:,.2f}".format(o.cash_impact) }}</strong></td>
+          <td class="l wrap sub">{{ o.reason }}</td>
+        </tr>
+        {% endfor %}
+        <tr class="rb-foot-row">
+          <td class="l" colspan="9">第一步卖出合计（{{ s.sell_count }} 笔）</td>
+          <td class="num">{{ "{:,.2f}".format(s.sell_gross) }}</td>
+          <td class="num">{{ "{:,.2f}".format(s.sell_fee) }}</td>
+          <td class="num">+{{ "{:,.2f}".format(s.sell_net_proceeds) }}</td>
+          <td class="l">股票卖 0.08%（含 0.05% 印花税），ETF 卖 0.02% 免税</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+  {% else %}
+  <div class="rb-empty-box">
+    {% if plan.incremental_only %}
+    已启用<strong>「仅增量买入不卖出（定投无税再平衡）」</strong>模式：本次不卖出任何持仓，印花税 <strong>0.00 元</strong>，直接进入第二步增量买入。
+    {% else %}
+    当前持仓无需减仓或为纯现金建仓，请直接执行下方第二步买入清单。
+    {% endif %}
+  </div>
+  {% endif %}
+</section>
+
+<!-- 第二步 · 后买清单 -->
+<section class="rb-card" aria-label="第二步 后买清单">
+  <div class="rb-order-head">
+    <h2>第二步 · 后买清单<span class="hint">按买入金额降序 · 严格由“现有现金 + 新增转入 + 卖出净回笼”覆盖，绝不透支</span></h2>
+    <span class="rb-step-badge buy">共 {{ s.buy_count }} 笔 · 实付含佣 {{ "{:,.2f}".format(s.buy_total_cost) }} 元</span>
+  </div>
+  {% if plan.buy_orders %}
+  <div class="tablewrap">
+    <table>
+      <thead>
+        <tr>
+          <th class="rb-check-cell">已下</th>
+          <th class="l">方向</th>
+          <th class="l">代码</th>
+          <th class="l">名称</th>
+          <th class="l">类别</th>
+          <th>现持仓(股)</th>
+          <th>目标股数</th>
+          <th>需买整手(股)</th>
+          <th>参考价(元)</th>
+          <th>买入金额(元)</th>
+          <th>预计佣金</th>
+          <th>预计实付(元)</th>
+          <th class="l">调仓原因</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for o in plan.buy_orders %}
+        <tr>
+          <td class="rb-check-cell"><input type="checkbox" aria-label="标记已下单" onchange="this.closest('tr').classList.toggle('rb-row-done', this.checked)"></td>
+          <td class="l"><span class="rb-side-buy">买入</span></td>
+          <td class="l">{{ o.code|stock }}</td>
+          <td class="l"><strong>{{ o.name }}</strong></td>
+          <td class="l"><span class="chip">{{ o.board_label }}</span></td>
+          <td class="num">{{ "{:,}".format(o.held_qty) }}</td>
+          <td class="num">{{ "{:,}".format(o.target_qty) }}</td>
+          <td class="num"><span class="rb-qty-strong">{{ "{:,}".format(o.trade_qty) }}</span></td>
+          <td class="num">{{ "%.3f"|format(o.price) if o.instrument_type == 'ETF' else "%.2f"|format(o.price) }}</td>
+          <td class="num">{{ "{:,.2f}".format(o.trade_amount) }}</td>
+          <td class="num">{{ "{:,.2f}".format(o.fee) }}</td>
+          <td class="num"><strong>-{{ "{:,.2f}".format(o.cash_impact) }}</strong></td>
+          <td class="l wrap sub">{{ o.reason }}</td>
+        </tr>
+        {% endfor %}
+        <tr class="rb-foot-row">
+          <td class="l" colspan="9">第二步买入合计（{{ s.buy_count }} 笔）</td>
+          <td class="num">{{ "{:,.2f}".format(s.buy_gross) }}</td>
+          <td class="num">{{ "{:,.2f}".format(s.buy_fee) }}</td>
+          <td class="num">-{{ "{:,.2f}".format(s.buy_total_cost) }}</td>
+          <td class="l">主板/创业板/ETF 100 股整手，科创板 688 开头 200 股起</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+  {% else %}
+  <div class="rb-empty-box">
+    当前无需新增买入（目标仓位已对齐，或可用现金不足买 1 手）。
+  </div>
+  {% endif %}
+
+  <div class="rb-conserve {% if not s.cash_conserved %}err{% endif %}">
+    <div>
+      <strong>资金守恒核对（{{ '通过 · 绝不透支' if s.cash_conserved else '异常' }}）：</strong>
+      可用买单资金 <strong>{{ "{:,.2f}".format(s.available_cash_for_buy) }} 元</strong>（现现金 {{ "{:,.2f}".format(s.current_cash) }} + 新增 {{ "{:,.2f}".format(s.extra_cash) }} + 卖出净回笼 {{ "{:,.2f}".format(s.sell_net_proceeds) }}）
+      − 买单实付 <strong>{{ "{:,.2f}".format(s.buy_total_cost) }} 元</strong>
+      = 留存现金 <strong>{{ "{:,.2f}".format(s.ending_cash) }} 元</strong>
+    </div>
+    <div>
+      资产恒等：调仓后市值 {{ "{:,.2f}".format(s.ending_market_value) }} + 留存现金 {{ "{:,.2f}".format(s.ending_cash) }} + 总费用 {{ "{:,.2f}".format(s.total_fees) }} = <strong>{{ "{:,.2f}".format(s.post_deposit_assets) }} 元</strong>
+    </div>
+  </div>
+
+  {% if plan.skipped_targets %}
+  <details style="margin-top:10px;">
+    <summary>有 {{ plan.skipped_targets|length }} 只目标标的因不足最小整手或余款已分配完未生成买单（点击展开）</summary>
+    <div class="tablewrap" style="margin-top:8px;">
+      <table>
+        <thead>
+          <tr>
+            <th class="l">代码</th><th class="l">名称</th><th class="l">类别</th>
+            <th>目标权重</th><th>参考价(元)</th><th>最小 1 手金额(元)</th><th class="l">未生成买单说明</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for sk in plan.skipped_targets %}
+          <tr>
+            <td class="l">{{ sk.code|stock }}</td>
+            <td class="l">{{ sk.name }}</td>
+            <td class="l">{{ sk.board_label }}</td>
+            <td class="num">{{ "%.2f%%"|format(sk.target_weight * 100) }}</td>
+            <td class="num">{{ "%.2f"|format(sk.price) }}</td>
+            <td class="num">{{ "{:,.2f}".format(sk.min_lot_amount) }}</td>
+            <td class="l wrap sub">{{ sk.reason }}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </details>
+  {% endif %}
+</section>
+
+<!-- 第三步 · 保留不动清单 -->
+<section class="rb-card" aria-label="第三步 保留不动清单">
+  <div class="rb-order-head">
+    <h2>第三步 · 保留不动清单<span class="hint">偏差在容忍带内或定投模式免卖持仓，减少无谓手续费</span></h2>
+    <span class="rb-step-badge hold">共 {{ s.hold_count }} 只 · 合计市值 {{ "{:,.2f}".format(s.hold_value) }} 元</span>
+  </div>
+  {% if plan.hold_items %}
+  <div class="tablewrap">
+    <table>
+      <thead>
+        <tr>
+          <th class="l">动作</th>
+          <th class="l">代码</th>
+          <th class="l">名称</th>
+          <th class="l">类别</th>
+          <th>现持仓(股)</th>
+          <th>参考目标股数</th>
+          <th>参考价(元)</th>
+          <th>当前市值(元)</th>
+          <th>当前权重</th>
+          <th>目标权重</th>
+          <th>偏差</th>
+          <th class="l">保留原因</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for h in plan.hold_items %}
+        <tr>
+          <td class="l"><span class="rb-side-hold">保留</span></td>
+          <td class="l">{{ h.code|stock }}</td>
+          <td class="l"><strong>{{ h.name }}</strong></td>
+          <td class="l"><span class="chip">{{ h.board_label }}</span></td>
+          <td class="num">{{ "{:,}".format(h.held_qty) }}</td>
+          <td class="num">{{ "{:,}".format(h.target_qty) }}</td>
+          <td class="num">{{ "%.3f"|format(h.price) if h.instrument_type == 'ETF' else "%.2f"|format(h.price) }}</td>
+          <td class="num">{{ "{:,.2f}".format(h.market_value) }}</td>
+          <td class="num">{{ "%.2f%%"|format(h.current_weight * 100) }}</td>
+          <td class="num">{{ "%.2f%%"|format(h.target_weight * 100) }}</td>
+          <td class="num">{{ "%+.2f%%"|format(h.weight_diff * 100) }}</td>
+          <td class="l wrap sub">{{ h.reason }}</td>
+        </tr>
+        {% endfor %}
+        <tr class="rb-foot-row">
+          <td class="l" colspan="7">保留不动持仓合计（{{ s.hold_count }} 只）</td>
+          <td class="num">{{ "{:,.2f}".format(s.hold_value) }}</td>
+          <td class="num">{{ "%.2f%%"|format(s.hold_value / s.post_deposit_assets * 100 if s.post_deposit_assets > 0 else 0) }}</td>
+          <td class="l" colspan="3">0 笔交易，0 元佣金与印花税</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+  {% else %}
+  <div class="rb-empty-box">
+    本次全部持仓均已纳入上方卖出或买入调仓清单（或当前为全现金首次建仓），无单独保留持仓。
+  </div>
+  {% endif %}
+</section>
+
+<!-- 大类资产配置前后对比 -->
+{% if plan.class_compare %}
+<section class="rb-card" aria-label="大类资产配置前后对照">
+  <h2>大类资产权重：调仓前 vs 目标 vs 调仓后</h2>
+  <div class="rb-class-grid">
+    {% for c in plan.class_compare %}
+    <div class="rb-class-item">
+      <div class="rb-class-top">
+        <span>{{ c.label }}</span>
+        <span class="muted">后 {{ "{:,.0f}".format(c.after_amount) }} 元</span>
+      </div>
+      <div class="rb-bar-row">
+        <span>调前</span>
+        <div class="rb-track"><b class="before" style="width:{{ '%.1f'|format([c.before_weight * 100, 100]|min) }}%"></b></div>
+        <span class="num" style="text-align:right;">{{ "%.1f%%"|format(c.before_weight * 100) }}</span>
+      </div>
+      <div class="rb-bar-row">
+        <span>目标</span>
+        <div class="rb-track"><b class="target" style="width:{{ '%.1f'|format([c.target_weight * 100, 100]|min) }}%"></b></div>
+        <span class="num" style="text-align:right;">{{ "%.1f%%"|format(c.target_weight * 100) }}</span>
+      </div>
+      <div class="rb-bar-row">
+        <span>调后</span>
+        <div class="rb-track"><b class="after" style="width:{{ '%.1f'|format([c.after_weight * 100, 100]|min) }}%"></b></div>
+        <span class="num" style="text-align:right;"><strong>{{ "%.1f%%"|format(c.after_weight * 100) }}</strong></span>
+      </div>
+    </div>
+    {% endfor %}
+  </div>
+</section>
+{% endif %}
+
+<div class="rb-print-only" style="margin-top:16px;padding-top:10px;border-top:1px solid #999;font-size:11px;color:#444;">
+  打印时间：{{ now }}（北京时间） · 本指令单按 {{ plan.as_of }} 收盘参考价生成，请于 {{ plan.exec_day }} 盘中在券商 App 内核对实时价格与可用资金后人工确认下单。
+</div>
+
+<script>
+function rbSwitchMode(mode) {
+  document.getElementById('rb-source-mode').value = mode;
+  var tabs = document.querySelectorAll('.rb-mode-tab');
+  var modes = ['real', 'sim', 'manual'];
+  tabs.forEach(function (btn, idx) {
+    btn.classList.toggle('on', modes[idx] === mode);
+  });
+  var realWrap = document.getElementById('rb-real-wrap');
+  var simWrap = document.getElementById('rb-sim-wrap');
+  var manualWrap = document.getElementById('rb-manual-wrap');
+  var realSel = document.getElementById('rb-real-select');
+  var simSel = document.getElementById('rb-sim-select');
+
+  realWrap.hidden = (mode !== 'real');
+  simWrap.hidden = (mode !== 'sim');
+  manualWrap.hidden = (mode !== 'manual');
+  if (realSel) realSel.disabled = (mode !== 'real');
+  if (simSel) simSel.disabled = (mode !== 'sim');
+}
+</script>
+{% endblock %}

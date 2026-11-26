@@ -12,7 +12,8 @@ from fastapi.responses import HTMLResponse, Response
 from pydantic import BaseModel, Field, FiniteFloat
 
 from invest.app import kit
-from invest.modules.screening import custom_rules as engine
+from invest.modules.backtest import multi_year
+from invest.modules.screening import alpha_rules, custom_rules as engine
 from invest.platform import calendar
 
 router = APIRouter()
@@ -137,13 +138,87 @@ def _scan_result(spec, day, codes, live_at):
                 rows=[row for row in records if row["security_id"] in matched])
 
 
+ALPHA_RULE_GROUPS = {
+    "lowvol_cash_large@1": ("alpha_core", "实证基本面"),
+    "lowturn_fcf_dividend@1": ("alpha_core", "实证基本面"),
+    "dividend_lowvol_hold@1": ("alpha_core", "实证基本面"),
+    "lowvol_cash_sectorcap@1": ("alpha_core", "实证基本面"),
+    "gross_quality_accrual@1": ("alpha_core", "实证基本面"),
+    "fscore_deep_value@1": ("alpha_core", "实证基本面"),
+    "dividend_lowvol_smooth@1": ("alpha_core", "实证基本面"),
+    "pv_lowvol_steady@1": ("alpha_pv", "实证量价对照"),
+    "vcp_breadth_breakout@1": ("alpha_pv", "实证量价对照"),
+}
+
+
+def _unified_catalog(classic_rules: dict) -> list[dict]:
+    """统一收编 9 条实证选股规则与 8 条经典短线规则（附 11 年实证绩效摘要与直达跳转）。"""
+    summaries = multi_year.summary_by_id()
+    items: list[dict] = []
+
+    for rid, meta in alpha_rules.ALPHA_RULES.items():
+        grp_key, grp_label = ALPHA_RULE_GROUPS.get(rid, ("alpha_core", "实证规则"))
+        s = summaries.get(rid)
+        items.append({
+            "rule_id": rid,
+            "name": meta["name"],
+            "tier": grp_key,
+            "tier_label": grp_label,
+            "source": "11 年基本面实证" if grp_key == "alpha_core" else "11 年量价对照",
+            "formula": meta["formula"],
+            "risk": meta["risk"],
+            "has_multi_year": s is not None,
+            "metrics": s["metrics"] if s else None,
+            "win_years": s["win_years"] if s else "—",
+            "tune_url": f"/alpha-rules?rule={rid}#alpha-live",
+            "backtest_url": f"/backtest?focus={rid}",
+            "is_alpha": True,
+        })
+
+    for rid, rule in classic_rules.items():
+        if rid != rule["base_id"]:
+            continue
+        s = summaries.get(rid)
+        items.append({
+            "rule_id": rid,
+            "name": rule["name"],
+            "tier": "classic",
+            "tier_label": "经典短线",
+            "source": "规则中心内置",
+            "formula": rule["description"],
+            "risk": "经典短线规则，支持下方自由改参、敏感性热力图与多年度回测。",
+            "has_multi_year": s is not None,
+            "metrics": s["metrics"] if s else None,
+            "win_years": s["win_years"] if s else "—",
+            "tune_url": f"#rule-def-{rid}",
+            "backtest_url": f"/backtest?focus={rid}" if s else "/backtest?group=classic",
+            "is_alpha": False,
+        })
+
+    return items
+
+
 @router.get("/rules", response_class=HTMLResponse)
 def center(request: Request, account: str = ""):
-    today = kit.today()
-    return kit.page(request, "rules_center.html", account, rules=engine.definitions(),
-                    masters=engine.MASTERS, labels=engine.PARAM_NAMES, fields=engine.FIELDS,
-                    reports=engine.report_list(), default_start=today - timedelta(days=180),
-                    default_end=today)
+    latest = _latest()
+    classic_rules = engine.definitions()
+    catalog = _unified_catalog(classic_rules)
+    summaries = multi_year.summary_by_id()
+    return kit.page(
+        request,
+        "rules_center.html",
+        account,
+        rules=classic_rules,
+        catalog=catalog,
+        five_core=summaries.get("five_core_combo"),
+        masters=engine.MASTERS,
+        labels=engine.PARAM_NAMES,
+        fields=engine.FIELDS,
+        reports=engine.report_list(),
+        default_start=latest - timedelta(days=365),
+        default_end=latest,
+        latest_day=latest,
+    )
 
 
 @router.get("/rules/data")

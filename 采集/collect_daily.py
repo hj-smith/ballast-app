@@ -39,11 +39,13 @@ BJ = timezone(timedelta(hours=8))
 DEFAULT_CONFIG = {
     "raw_base": r"G:/Claude/投资系统/数据/raw",
     "runlog_dir": r"G:/Claude/投资系统/数据/runlog",
+    "std_root": r"N:/投资系统/数据/std",
     "interval_sec": 1.5,
     "em_interval_sec": 3.0,
     "timeout_sec": 60,
     "hs300_index": "000300",
     "extra_indexes": ["000905", "000016"],
+    "index_daily_codes": ["000300", "000905", "000852", "000016", "399006"],
     "etfs": ["510300", "510500"],
     "symbol_limit": 20,
     "minute_periods": ["1", "5"],
@@ -53,6 +55,8 @@ DEFAULT_CONFIG = {
     "industry_limit": 8,
     "tasks": {
         "index_cons": True,
+        "index_daily": True,
+        "other_assets": True,
         "concept_cons": True,
         "industry_cons": True,
         "sw_level_info": True,
@@ -69,7 +73,11 @@ DEFAULT_CONFIG = {
 def load_config() -> dict:
     cfg = json.loads(json.dumps(DEFAULT_CONFIG))
     if CONFIG_PATH.exists():
-        cfg.update(json.loads(CONFIG_PATH.read_text(encoding="utf-8")))
+        file_cfg = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
+        file_tasks = file_cfg.pop("tasks", None)
+        cfg.update(file_cfg)
+        if isinstance(file_tasks, dict):
+            cfg["tasks"].update(file_tasks)
     return cfg
 
 
@@ -162,9 +170,14 @@ def task_sw_level_info(cfg: dict) -> Iterator[Item]:
     """申万一级/二级/三级 板块清单（含成分个数/PE/PB）。成分本身在 sw_cons 任务里。"""
     import akshare as ak
 
+    fns = {
+        "一级": (ak.index_first_info_sw, "sw.index_first_info_sw"),
+        "二级": (ak.index_second_info_sw, "sw.index_second_info_sw"),
+        "三级": (ak.index_third_info_sw, "sw.index_third_info_sw"),
+    }
     for lv in cfg["sw_levels"]:
-        fn = {"一级": ak.index_first_info_sw, "二级": ak.index_second_info_sw, "三级": ak.index_third_info_sw}[lv]
-        yield Item(f"sw_info:{lv}", fn, {"level": lv}, f"sw.index_{lv}_info_sw")
+        fn, src = fns[lv]
+        yield Item(f"sw_info:{lv}", fn, {"level": lv}, src)
 
 
 def task_sw_cons(cfg: dict) -> Iterator[Item]:
@@ -222,52 +235,32 @@ def _symbols(cfg: dict) -> list[str]:
 
 
 def task_minute(cfg: dict) -> Iterator[Item]:
-    """1 分钟 / 5 分钟 K 线：新浪只留最近约 1970 根，东财也只给滚动窗口，过期就没了。"""
-    import akshare as ak
+    """1 分钟 / 5 分钟 K 线。实测：新浪只留 1970 根（1m≈8 天、5m≈47 天），
+    东财 kline 每单次 1m=当日 240 根、5m=31 个交易日。过期就永久没了。"""
+    from em_direct import fetch_min_kline
 
-    syms = _symbols(cfg)
+    syms = [*_symbols(cfg), *cfg.get("etfs", [])]
     for p in cfg["minute_periods"]:
         for s in syms:
             yield Item(
-                key=f"min_em:{s}:{p}",
-                func=lambda sy=s, pp=p: ak.stock_zh_a_hist_min_em(
-                    symbol=sy,
-                    start_date=(_bj_now() - timedelta(days=40)).strftime("%Y-%m-%d 09:30:00"),
-                    end_date=_bj_now().strftime("%Y-%m-%d 15:00:00"),
-                    period=pp,
-                    adjust="",
-                ),
-                params={"symbol": s, "period": p},
-                source="eastmoney.stock_zh_a_hist_min_em",
-                sleep=cfg["em_interval_sec"],
-            )
-        for e in cfg.get("etfs", []):
-            yield Item(
-                key=f"min_etf:{e}:{p}",
-                func=lambda ee=e, pp=p: ak.fund_etf_hist_min_em(
-                    symbol=ee,
-                    start_date=(_bj_now() - timedelta(days=40)).strftime("%Y-%m-%d 09:30:00"),
-                    end_date=_bj_now().strftime("%Y-%m-%d 15:00:00"),
-                    period=pp,
-                    adjust="",
-                ),
-                params={"symbol": e, "period": p},
-                source="eastmoney.fund_etf_hist_min_em",
+                key=f"min:{s}:{p}",
+                func=lambda sy=s, pp=p: fetch_min_kline(sy, period=pp),
+                params={"code": s, "period": p, "api": "push2his kline/trends2"},
+                source="eastmoney.min_kline",
                 sleep=cfg["em_interval_sec"],
             )
 
 
 def task_fund_flow(cfg: dict) -> Iterator[Item]:
-    """个股资金流（东财）：只有最近一段，历史不补。"""
-    import akshare as ak
+    """个股资金流（东财）：lmt=0 一次回约半年，更早的不给。"""
+    from em_direct import fetch_fund_flow
 
     for s in _symbols(cfg):
-        mk = "sh" if s.startswith(("6", "5", "9")) else "sz"
         yield Item(
             key=f"fund_flow:{s}",
-            func=lambda sy=s, m=mk: ak.stock_fund_flow_individual_hist_em(stock=sy, market=m),
-            params={"stock": s, "market": mk},
-            source="eastmoney.stock_fund_flow_individual_hist_em",
+            func=lambda sy=s: fetch_fund_flow(sy),
+            params={"code": s, "api": "push2his fflow/daykline"},
+            source="eastmoney.fund_flow_individual",
             sleep=cfg["em_interval_sec"],
         )
 
@@ -286,8 +279,535 @@ def task_news(cfg: dict) -> Iterator[Item]:
         )
 
 
+# --------------------------------------------------------------- 指数日线（含免费兜底源）
+INDEX_DAILY_COLUMNS = [
+    "trading_date", "code", "open", "high", "low", "close", "volume", "amount",
+    "pe_ttm", "volume_unit", "amount_unit", "source", "available_at", "raw_ref",
+]
+
+OTHER_LOFS = [
+    ("161226", 0, "国投白银LOF", "贵金属"),
+    ("501018", 1, "南方原油LOF", "能源原油"),
+    ("160723", 0, "嘉实原油LOF", "能源原油"),
+    ("160216", 0, "国泰大宗商品LOF", "综合商品"),
+    ("162411", 0, "华宝油气LOF", "美股油气"),
+    ("161129", 0, "易方达原油LOF", "能源原油"),
+    ("164701", 0, "汇添富黄金贵金属LOF", "贵金属"),
+    ("164824", 0, "工银印度基金LOF", "新兴市场印度"),
+    ("160717", 0, "嘉实恒生港股通新经济LOF", "港股"),
+]
+
+FALLBACK_REITS = [
+    ("508000", 1, "华安张江REIT"), ("508001", 1, "浙商沪杭甬REIT"), ("508006", 1, "富国首创水务REIT"),
+    ("508008", 1, "国金中国铁建REIT"), ("508018", 1, "华夏中国交建REIT"), ("508027", 1, "东吴苏园产业REIT"),
+    ("508056", 1, "中金普洛斯REIT"), ("508058", 1, "中金厦门安居REIT"), ("508066", 1, "华泰江苏交控REIT"),
+    ("508068", 1, "华夏北京保障房REIT"), ("508088", 1, "中信建投国家电投新能源REIT"), ("508099", 1, "建信中关村REIT"),
+    ("180101", 0, "博时蛇口产园REIT"), ("180201", 0, "平安广州广河REIT"), ("180202", 0, "华夏越秀高速REIT"),
+    ("180301", 0, "红土盐田港REIT"), ("180401", 0, "鹏华深圳能源REIT"), ("180501", 0, "红土深圳安居REIT"),
+    ("180801", 0, "中航首钢绿能REIT"),
+]
+
+FUTURES_MAIN_CONTRACTS = [
+    ("AU0", "沪金主连", "贵金属"), ("AG0", "沪银主连", "贵金属"),
+    ("CU0", "沪铜主连", "有色金属"), ("AL0", "沪铝主连", "有色金属"), ("ZN0", "沪锌主连", "有色金属"),
+    ("SC0", "原油主连", "能源"), ("FU0", "燃油主连", "能源"),
+    ("TA0", "PTA主连", "化工"), ("MA0", "甲醇主连", "化工"),
+    ("RU0", "橡胶主连", "工业品"),
+    ("RB0", "螺纹钢主连", "黑色"), ("I0", "铁矿石主连", "黑色"), ("JM0", "焦煤主连", "黑色"),
+    ("M0", "豆粕主连", "农产品"), ("Y0", "豆油主连", "农产品"), ("C0", "玉米主连", "农产品"), ("SR0", "白糖主连", "农产品"),
+    ("T0", "十年国债期货", "利率债"), ("TF0", "五年国债期货", "利率债"),
+    ("IF0", "沪深300股指期货", "股指"), ("IC0", "中证500股指期货", "股指"),
+]
+
+
+def _atomic_write_parquet(df: pd.DataFrame, path: Path, schema=None) -> None:
+    import os
+    import pyarrow as pa
+    import pyarrow.parquet as pq
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    if schema is not None:
+        table = pa.Table.from_pandas(df, schema=schema, preserve_index=False, safe=False)
+    else:
+        table = pa.Table.from_pandas(df, preserve_index=False)
+    pq.write_table(table, tmp)
+    os.replace(tmp, path)
+
+
+def _cn_trading_days(std_root: Path) -> list:
+    cal_path = std_root / "calendar" / "exchange=CN" / "calendar.parquet"
+    cal = pd.read_parquet(cal_path, columns=["trading_date"])
+    return sorted(cal["trading_date"].tolist())
+
+
+def _session_close_utc(d) -> datetime:
+    return datetime(d.year, d.month, d.day, 15, 0, tzinfo=BJ).astimezone(timezone.utc)
+
+
+def _fetch_index_primary(code: str, start_day, end_day) -> tuple[pd.DataFrame, str]:
+    """官方主源：399 开头走国证 cnindex，其余走中证 csindex。"""
+    import requests
+
+    if code.startswith("399"):
+        r = requests.get(
+            "https://hq.cnindex.com.cn/market/market/getIndexDailyDataWithDataFormat",
+            params={
+                "indexCode": code,
+                "startDate": start_day.isoformat(),
+                "endDate": end_day.isoformat(),
+                "frequency": "day",
+            },
+            timeout=30,
+        )
+        r.raise_for_status()
+        payload = (r.json() or {}).get("data") or {}
+        rows = payload.get("data") or []
+        if not rows:
+            return pd.DataFrame(), "cnindex"
+        tbl = pd.DataFrame(rows, columns=payload["item"]).rename(columns={"timestamp": "trading_date"})
+        tbl["trading_date"] = pd.to_datetime(tbl["trading_date"]).dt.date
+        tbl["pe_ttm"] = pd.NA
+        tbl["volume_unit"] = "SOURCE_UNIT_PENDING"
+        tbl["amount_unit"] = "SOURCE_UNIT_PENDING"
+        return tbl, "cnindex"
+
+    r = requests.get(
+        "https://www.csindex.com.cn/csindex-home/perf/index-perf",
+        params={
+            "indexCode": code,
+            "startDate": start_day.strftime("%Y%m%d"),
+            "endDate": end_day.strftime("%Y%m%d"),
+        },
+        timeout=30,
+    )
+    r.raise_for_status()
+    rows = (r.json() or {}).get("data") or []
+    if not rows:
+        return pd.DataFrame(), "csindex"
+    tbl = pd.DataFrame(rows).rename(columns={
+        "tradeDate": "trading_date",
+        "peg": "pe_ttm",
+        "tradingVol": "volume",
+        "tradingValue": "amount",
+    })
+    tbl["trading_date"] = pd.to_datetime(tbl["trading_date"]).dt.date
+    tbl["volume_unit"] = "SOURCE_UNIT_PENDING"
+    tbl["amount_unit"] = "SOURCE_UNIT_PENDING"
+    return tbl, "csindex"
+
+
+def _fetch_index_fallback_em(code: str, start_day, end_day) -> pd.DataFrame:
+    """东财 push2his 指数日线兜底（盘后即刻可取，不依赖中证/国证晚间批处理）。"""
+    from em_direct import fetch_index_daily
+
+    df = fetch_index_daily(code, beg=start_day.strftime("%Y%m%d"), end=end_day.strftime("%Y%m%d"))
+    if df.empty:
+        return pd.DataFrame()
+    out = pd.DataFrame({
+        "trading_date": pd.to_datetime(df["bar_time"]).dt.date,
+        "open": pd.to_numeric(df["open"], errors="coerce"),
+        "high": pd.to_numeric(df["high"], errors="coerce"),
+        "low": pd.to_numeric(df["low"], errors="coerce"),
+        "close": pd.to_numeric(df["close"], errors="coerce"),
+        # 东财 volume 为手、amount 为元；换算为与 csindex/cnindex 一致的股与亿元
+        "volume": pd.to_numeric(df["volume"], errors="coerce") * 100.0,
+        "amount": pd.to_numeric(df["amount"], errors="coerce") / 1e8,
+        "pe_ttm": float("nan"),
+        "volume_unit": "shares",
+        "amount_unit": "1e8_cny",
+        "source": "eastmoney",
+    })
+    return out
+
+
+def _fetch_index_fallback_sina(code: str, datalen: int = 60) -> pd.DataFrame:
+    """新浪指数日 K 兜底。"""
+    import requests
+
+    sym = ("sz" if code.startswith("399") else "sh") + code
+    r = requests.get(
+        "https://quotes.sina.cn/cn/api/json_v2.php/CN_MarketDataService.getKLineData",
+        params={"symbol": sym, "scale": 240, "ma": "no", "datalen": datalen},
+        timeout=30,
+    )
+    r.raise_for_status()
+    rows = r.json() or []
+    if not rows:
+        return pd.DataFrame()
+    df = pd.DataFrame(rows)
+    return pd.DataFrame({
+        "trading_date": pd.to_datetime(df["day"]).dt.date,
+        "open": pd.to_numeric(df["open"], errors="coerce"),
+        "high": pd.to_numeric(df["high"], errors="coerce"),
+        "low": pd.to_numeric(df["low"], errors="coerce"),
+        "close": pd.to_numeric(df["close"], errors="coerce"),
+        "volume": pd.to_numeric(df["volume"], errors="coerce"),
+        "amount": float("nan"),
+        "pe_ttm": float("nan"),
+        "volume_unit": "shares",
+        "amount_unit": "SOURCE_UNIT_PENDING",
+        "source": "sina",
+    })
+
+
+def update_index_daily(
+    std_root: Path,
+    codes: list[str],
+    end_day=None,
+    clean_non_trading: bool = True,
+) -> pd.DataFrame:
+    """补齐核心宽基指数日线至最新交易日：官方源优先，缺失/空数组自动切东财/新浪兜底。"""
+    import pyarrow as pa
+
+    cal_days = _cn_trading_days(std_root)
+    cal_set = set(cal_days)
+    now_bj = _bj_now()
+    if end_day is None:
+        cutoff = now_bj.date() if (now_bj.hour, now_bj.minute) >= (15, 5) else (now_bj.date() - timedelta(days=1))
+        valid = [d for d in cal_days if d <= cutoff]
+        end_day = valid[-1]
+    idx_root = std_root / "index_daily"
+    idx_schema = pa.schema([
+        ("trading_date", pa.date32()),
+        ("code", pa.large_string()),
+        ("open", pa.float64()),
+        ("high", pa.float64()),
+        ("low", pa.float64()),
+        ("close", pa.float64()),
+        ("volume", pa.float64()),
+        ("amount", pa.float64()),
+        ("pe_ttm", pa.float64()),
+        ("volume_unit", pa.large_string()),
+        ("amount_unit", pa.large_string()),
+        ("source", pa.large_string()),
+        ("available_at", pa.timestamp("us", tz="UTC")),
+        ("raw_ref", pa.large_string()),
+    ])
+
+    summary_rows = []
+    # 只检查最近两年（及按需跨年）的缺口
+    for code in codes:
+        yr_path = idx_root / f"year={end_day.year}" / "part-000.parquet"
+        existing_all = pd.read_parquet(yr_path) if yr_path.exists() else pd.DataFrame(columns=INDEX_DAILY_COLUMNS)
+        removed_non_trading = 0
+        if clean_non_trading and not existing_all.empty:
+            mask_bad = (existing_all["code"] == code) & (~existing_all["trading_date"].isin(cal_set))
+            removed_non_trading = int(mask_bad.sum())
+            if removed_non_trading:
+                existing_all = existing_all.loc[~mask_bad].copy()
+                _atomic_write_parquet(
+                    existing_all.sort_values(["code", "trading_date"]).reset_index(drop=True),
+                    yr_path,
+                    schema=idx_schema,
+                )
+
+        existing_code = existing_all[existing_all["code"] == code]
+        existing_dates = set(existing_code["trading_date"])
+        year_start = max(cal_days[0], datetime(end_day.year, 1, 1).date())
+        expected = [d for d in cal_days if year_start <= d <= end_day]
+        missing = sorted(set(expected) - existing_dates)
+
+        added_frames = []
+        sources_used = []
+        if missing:
+            gap_start, gap_end = missing[0], missing[-1]
+            remaining = set(missing)
+            # 1) 官方主源（csindex / cnindex）
+            try:
+                pri_df, pri_src = _fetch_index_primary(code, gap_start, gap_end)
+                if not pri_df.empty:
+                    pri_df = pri_df[pri_df["trading_date"].isin(remaining)].copy()
+                    if not pri_df.empty:
+                        pri_df["source"] = pri_src
+                        pri_df["raw_ref"] = f"collect_daily:{pri_src}:{code}:{gap_start}_{gap_end}"
+                        added_frames.append(pri_df)
+                        sources_used.append(f"{pri_src}({len(pri_df)})")
+                        remaining -= set(pri_df["trading_date"])
+            except Exception as exc:
+                sources_used.append(f"primary_err:{type(exc).__name__}")
+
+            # 2) 东财 push2his 兜底
+            if remaining:
+                try:
+                    em_df = _fetch_index_fallback_em(code, min(remaining), max(remaining))
+                    if not em_df.empty:
+                        em_df = em_df[em_df["trading_date"].isin(remaining)].copy()
+                        if not em_df.empty:
+                            em_df["raw_ref"] = f"collect_daily:eastmoney:{code}:{min(remaining)}_{max(remaining)}"
+                            added_frames.append(em_df)
+                            sources_used.append(f"eastmoney({len(em_df)})")
+                            remaining -= set(em_df["trading_date"])
+                except Exception as exc:
+                    sources_used.append(f"em_err:{type(exc).__name__}")
+
+            # 3) 新浪 K 线兜底
+            if remaining:
+                try:
+                    sn_df = _fetch_index_fallback_sina(code, datalen=max(60, len(expected)))
+                    if not sn_df.empty:
+                        sn_df = sn_df[sn_df["trading_date"].isin(remaining)].copy()
+                        if not sn_df.empty:
+                            sn_df["raw_ref"] = f"collect_daily:sina:{code}:{min(remaining)}_{max(remaining)}"
+                            added_frames.append(sn_df)
+                            sources_used.append(f"sina({len(sn_df)})")
+                            remaining -= set(sn_df["trading_date"])
+                except Exception as exc:
+                    sources_used.append(f"sina_err:{type(exc).__name__}")
+
+            if added_frames:
+                new_df = pd.concat(added_frames, ignore_index=True)
+                new_df["code"] = code
+                new_df["available_at"] = new_df["trading_date"].map(_session_close_utc)
+                for field in ("open", "high", "low", "close", "volume", "amount", "pe_ttm"):
+                    new_df[field] = pd.to_numeric(new_df[field], errors="coerce")
+                new_df = new_df[INDEX_DAILY_COLUMNS]
+                merged = pd.concat([existing_all, new_df], ignore_index=True) if not existing_all.empty else new_df
+                merged = merged.drop_duplicates(["code", "trading_date"], keep="last")
+                merged = merged.sort_values(["code", "trading_date"]).reset_index(drop=True)
+                _atomic_write_parquet(merged, yr_path, schema=idx_schema)
+                existing_all = merged
+
+            if remaining:
+                raise RuntimeError(
+                    f"指数 {code} 补齐后仍缺失 {len(remaining)} 个交易日: "
+                    f"{sorted(str(d) for d in remaining)[:5]} (尝试源: {sources_used})"
+                )
+
+        final_code = existing_all[existing_all["code"] == code]
+        summary_rows.append({
+            "code": code,
+            "missing_before": len(missing),
+            "added": sum(len(f) for f in added_frames),
+            "removed_non_trading": removed_non_trading,
+            "max_date": str(final_code["trading_date"].max()) if not final_code.empty else None,
+            "sources": ",".join(sources_used) if sources_used else "up_to_date",
+        })
+    return pd.DataFrame(summary_rows)
+
+
+def task_index_daily(cfg: dict) -> Iterator[Item]:
+    """核心宽基指数日线增量补齐（官方主源 + 东财/新浪兜底），直接落 std/index_daily。"""
+    std_root = Path(cfg.get("std_root", r"N:/投资系统/数据/std"))
+    codes = list(cfg.get("index_daily_codes", ["000300", "000905", "000852", "000016", "399006"]))
+    yield Item(
+        key=f"index_daily:{','.join(codes)}",
+        func=lambda: update_index_daily(std_root, codes),
+        params={"codes": codes, "std_root": str(std_root)},
+        source="std.index_daily",
+        sleep=0.5,
+    )
+
+
+# --------------------------------------------------------------- 跨资产日更（REITs / 商品LOF / 国内期货主连）
+def _fetch_tdx_bars_since(q, mkt: int, code: str, min_day) -> pd.DataFrame:
+    parts = []
+    offset = 0
+    while True:
+        part = pd.DataFrame(q.get_security_bars(9, mkt, code, offset, 800))
+        if part.empty:
+            break
+        parts.append(part)
+        earliest = pd.to_datetime(part["datetime"]).min().date()
+        if earliest <= min_day or len(part) < 800:
+            break
+        offset += 800
+        time.sleep(0.05)
+    if not parts:
+        return pd.DataFrame()
+    raw = pd.concat(parts, ignore_index=True)
+    raw["trading_date"] = pd.to_datetime(raw["datetime"]).dt.date
+    raw = raw[raw["trading_date"] >= min_day].drop_duplicates("trading_date").sort_values("trading_date")
+    return pd.DataFrame({
+        "code": code,
+        "trading_date": raw["trading_date"],
+        "open": raw["open"].astype(float),
+        "high": raw["high"].astype(float),
+        "low": raw["low"].astype(float),
+        "close": raw["close"].astype(float),
+        "volume": (raw["vol"].astype(float) * 100).astype("int64"),
+        "amount": raw["amount"].astype(float),
+        "source": "tdx",
+        "fetched_at": datetime.now(timezone.utc),
+    })
+
+
+def update_other_assets(std_root: Path, end_day=None) -> pd.DataFrame:
+    """每日增量更新 std/other_assets（REITs / 商品与跨境 LOF / 21 个国内期货主连 + manifest.json）。"""
+    import akshare as ak
+    import pyarrow as pa
+    from datetime import date
+
+    sys_root = HERE.parent
+    if str(sys_root) not in sys.path:
+        sys.path.insert(0, str(sys_root))
+    from invest.platform.marketdata import tdx  # noqa: E402
+
+    out_root = std_root / "other_assets"
+    out_root.mkdir(parents=True, exist_ok=True)
+    now_bj = _bj_now()
+    today_bj = end_day or (now_bj.date() if (now_bj.hour, now_bj.minute) >= (15, 5) else (now_bj.date() - timedelta(days=1)))
+    summary_rows = []
+    manifest = {}
+    manifest_path = out_root / "manifest.json"
+    if manifest_path.exists():
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+
+    lof_schema = pa.schema([
+        ("code", pa.large_string()), ("trading_date", pa.date32()),
+        ("open", pa.float64()), ("high", pa.float64()), ("low", pa.float64()), ("close", pa.float64()),
+        ("volume", pa.int64()), ("amount", pa.float64()),
+        ("source", pa.large_string()), ("fetched_at", pa.timestamp("us", tz="UTC")),
+        ("name", pa.large_string()), ("category", pa.large_string()),
+    ])
+    reit_schema = pa.schema([
+        ("code", pa.large_string()), ("trading_date", pa.date32()),
+        ("open", pa.float64()), ("high", pa.float64()), ("low", pa.float64()), ("close", pa.float64()),
+        ("volume", pa.int64()), ("amount", pa.float64()),
+        ("source", pa.large_string()), ("fetched_at", pa.timestamp("us", tz="UTC")),
+        ("name", pa.large_string()),
+    ])
+    fut_schema = pa.schema([
+        ("symbol", pa.large_string()), ("name", pa.large_string()), ("category", pa.large_string()),
+        ("trading_date", pa.date32()),
+        ("open", pa.float64()), ("high", pa.float64()), ("low", pa.float64()), ("close", pa.float64()),
+        ("volume", pa.int64()), ("open_interest", pa.int64()),
+    ])
+
+    # 1) REITs 与商品/跨境 LOF（通达信增量）
+    lof_path = out_root / "commodity_lofs.parquet"
+    reit_path = out_root / "reits.parquet"
+    old_lof = pd.read_parquet(lof_path) if lof_path.exists() else pd.DataFrame()
+    old_reit = pd.read_parquet(reit_path) if reit_path.exists() else pd.DataFrame()
+
+    reit_map = {c: (mkt, nm) for c, mkt, nm in FALLBACK_REITS}
+    if not old_reit.empty:
+        for r in old_reit[["code", "name"]].drop_duplicates().itertuples(index=False):
+            c = str(r.code).zfill(6)
+            reit_map.setdefault(c, (1 if c.startswith("508") else 0, str(r.name)))
+    try:
+        rdf = ak.reits_realtime_em()
+        for r in rdf.itertuples():
+            c = str(getattr(r, "代码", "")).zfill(6)
+            n = str(getattr(r, "名称", ""))
+            if c.startswith("508"):
+                reit_map[c] = (1, n)
+            elif c.startswith("180"):
+                reit_map[c] = (0, n)
+    except Exception:
+        pass
+
+    q = tdx.open_client()
+    new_lofs, new_reits = [], []
+    try:
+        lof_last = old_lof.groupby("code")["trading_date"].max().to_dict() if not old_lof.empty else {}
+        for code, mkt, name, cat in OTHER_LOFS:
+            last_d = lof_last.get(code)
+            min_d = (last_d - timedelta(days=5)) if last_d else date(2012, 1, 1)
+            df = _fetch_tdx_bars_since(q, mkt, code, min_d)
+            if not df.empty:
+                df = df[df["trading_date"] <= today_bj].copy()
+                df["name"] = name
+                df["category"] = cat
+                new_lofs.append(df)
+
+        reit_last = old_reit.groupby("code")["trading_date"].max().to_dict() if not old_reit.empty else {}
+        for code, (mkt, name) in sorted(reit_map.items()):
+            last_d = reit_last.get(code)
+            min_d = (last_d - timedelta(days=5)) if last_d else date(2021, 1, 1)
+            df = _fetch_tdx_bars_since(q, mkt, code, min_d)
+            if not df.empty:
+                df = df[df["trading_date"] <= today_bj].copy()
+                df["name"] = name
+                new_reits.append(df)
+    finally:
+        q.disconnect()
+
+    if new_lofs:
+        merged_lof = pd.concat([old_lof, *new_lofs], ignore_index=True) if not old_lof.empty else pd.concat(new_lofs, ignore_index=True)
+        merged_lof = merged_lof.drop_duplicates(["code", "trading_date"], keep="last").sort_values(["code", "trading_date"]).reset_index(drop=True)
+        _atomic_write_parquet(merged_lof, lof_path, schema=lof_schema)
+        manifest["commodity_lofs"] = {
+            "assets": int(merged_lof["code"].nunique()),
+            "rows": len(merged_lof),
+            "min": str(merged_lof["trading_date"].min()),
+            "max": str(merged_lof["trading_date"].max()),
+        }
+        summary_rows.append({"dataset": "commodity_lofs", **manifest["commodity_lofs"], "added": len(merged_lof) - len(old_lof)})
+
+    if new_reits:
+        merged_reit = pd.concat([old_reit, *new_reits], ignore_index=True) if not old_reit.empty else pd.concat(new_reits, ignore_index=True)
+        merged_reit = merged_reit.drop_duplicates(["code", "trading_date"], keep="last").sort_values(["code", "trading_date"]).reset_index(drop=True)
+        _atomic_write_parquet(merged_reit, reit_path, schema=reit_schema)
+        manifest["reits"] = {
+            "assets": int(merged_reit["code"].nunique()),
+            "rows": len(merged_reit),
+            "min": str(merged_reit["trading_date"].min()),
+            "max": str(merged_reit["trading_date"].max()),
+        }
+        summary_rows.append({"dataset": "reits", **manifest["reits"], "added": len(merged_reit) - len(old_reit)})
+
+    # 2) 国内 21 个期货主连（新浪增量）
+    fut_path = out_root / "futures_main.parquet"
+    old_fut = pd.read_parquet(fut_path) if fut_path.exists() else pd.DataFrame()
+    fut_last = old_fut.groupby("symbol")["trading_date"].max().to_dict() if not old_fut.empty else {}
+    new_futs = []
+    end_str = today_bj.strftime("%Y%m%d")
+    for sym, name, cat in FUTURES_MAIN_CONTRACTS:
+        last_d = fut_last.get(sym)
+        start_d = (last_d - timedelta(days=7)) if last_d else date(2010, 1, 1)
+        df = ak.futures_main_sina(symbol=sym, start_date=start_d.strftime("%Y%m%d"), end_date=end_str)
+        if df is not None and not df.empty:
+            df = df.rename(columns={
+                "日期": "trading_date", "开盘价": "open", "最高价": "high",
+                "最低价": "low", "收盘价": "close", "成交量": "volume", "持仓量": "open_interest",
+            })
+            df["trading_date"] = pd.to_datetime(df["trading_date"]).dt.date
+            df = df[df["trading_date"] <= today_bj].copy()
+            df["symbol"] = sym
+            df["name"] = name
+            df["category"] = cat
+            for col in ("open", "high", "low", "close"):
+                df[col] = pd.to_numeric(df[col], errors="coerce").astype("float64")
+            for col in ("volume", "open_interest"):
+                df[col] = pd.to_numeric(df[col], errors="coerce").fillna(0).astype("int64")
+            new_futs.append(df[["symbol", "name", "category", "trading_date", "open", "high", "low", "close", "volume", "open_interest"]])
+        time.sleep(0.15)
+
+    if new_futs:
+        merged_fut = pd.concat([old_fut, *new_futs], ignore_index=True) if not old_fut.empty else pd.concat(new_futs, ignore_index=True)
+        merged_fut = merged_fut.drop_duplicates(["symbol", "trading_date"], keep="last").sort_values(["symbol", "trading_date"]).reset_index(drop=True)
+        _atomic_write_parquet(merged_fut, fut_path, schema=fut_schema)
+        manifest["futures_main"] = {
+            "assets": int(merged_fut["symbol"].nunique()),
+            "rows": len(merged_fut),
+            "min": str(merged_fut["trading_date"].min()),
+            "max": str(merged_fut["trading_date"].max()),
+        }
+        summary_rows.append({"dataset": "futures_main", **manifest["futures_main"], "added": len(merged_fut) - len(old_fut)})
+
+    manifest.setdefault("global_indices", {})
+    manifest["updated_at_bj"] = _bj_now().strftime("%Y-%m-%d %H:%M:%S")
+    manifest_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8")
+    return pd.DataFrame(summary_rows)
+
+
+def task_other_assets(cfg: dict) -> Iterator[Item]:
+    """跨资产日线增量更新（REITs / 商品与跨境 LOF / 21 国内期货主连），直接落 std/other_assets。"""
+    std_root = Path(cfg.get("std_root", r"N:/投资系统/数据/std"))
+    yield Item(
+        key="other_assets:reits+lofs+futures",
+        func=lambda: update_other_assets(std_root),
+        params={"std_root": str(std_root)},
+        source="std.other_assets",
+        sleep=0.5,
+    )
+
+
 TASKS: dict[str, Callable[[dict], Iterator[Item]]] = {
     "index_cons": task_index_cons,
+    "index_daily": task_index_daily,
+    "other_assets": task_other_assets,
     "concept_cons": task_concept_cons,
     "industry_cons": task_industry_cons,
     "sw_level_info": task_sw_level_info,

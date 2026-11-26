@@ -11,7 +11,9 @@ from fastapi.responses import HTMLResponse, Response
 from pydantic import BaseModel, Field, model_validator
 
 from invest.app import kit
+from invest.modules.reporting import open_tools
 from invest.modules.simulation import execution as engine
+from invest.modules.simulation import portfolio_paper
 from invest.modules.simulation.paper import paper_accounts
 from invest.platform import calendar as exchange_calendar
 
@@ -211,7 +213,51 @@ class AlertScan(BaseModel):
 
 @router.get("/execution", response_class=HTMLResponse)
 def page(request: Request, account: str = ""):
-    return kit.page(request, "execution.html", account, paper=paper_accounts(), today=kit.today(), asof=_asof())
+    return kit.page(request, "execution.html", account, paper=paper_accounts(), ports=portfolio_paper.list_portfolios(),
+                    today=kit.today(), asof=_asof())
+
+
+def _port_manual(body, sec, day, bars):
+    """组合模拟盘（PORT:*）的单笔试算：用该盘现金与持仓判断能否在当日成交区间成交，不写入账本。"""
+    detail = portfolio_paper.portfolio_detail(body.account_id)
+    if detail is None:
+        raise HTTPException(404, f"未找到组合模拟盘 {body.account_id}")
+
+    def reject(reason):
+        return {"status": "REJECTED", "reason": reason, "trading_date": day}
+
+    if body.qty % 100:
+        return reject("组合模拟盘每笔须为 100 股或 100 份的整数倍")
+    if bars.empty or bars.iloc[-1].trading_date != day or bars.iloc[-1].volume <= 0:
+        return reject("当日没有可交易日线")
+    bar = bars.iloc[-1]
+    if not Decimal(str(bar.low)) <= body.price <= Decimal(str(bar.high)):
+        return reject("委托价未进入当日成交价格区间")
+    amount = float(body.price) * body.qty
+    fee = portfolio_paper.calc_fee(portfolio_paper._instrument_type_of(sec["code"]), body.side, amount)
+    cash = detail["cash"]
+    if body.side == "BUY":
+        if cash < amount + fee:
+            return reject(f"现金不足：需 {amount + fee:,.2f} 元，该盘现金 {cash:,.2f} 元")
+        cash_after = cash - amount - fee
+    else:
+        held = next((row["qty"] for row in detail["holdings"] if row["code"] == sec["code"]), 0)
+        if held < body.qty:
+            return reject(f"持仓不足：该盘持有 {held}，欲卖 {body.qty}")
+        cash_after = cash + amount - fee
+    return {"status": "FILLED", "trading_date": day, "price": body.price, "qty": body.qty, "fees": round(fee, 2),
+            "cash_after": round(cash_after, 2),
+            "reason": f"{detail['account']['name']}：委托价在 {day} 成交区间内可成交（试算，未写入模拟盘账本）"}
+
+
+def _pool_security_ids(alert):
+    pool, account = alert["pool"], alert["account_id"]
+    if pool == "watch":
+        linked = open_tools.linked_watch(account or open_tools.GLOBAL_ACCOUNT)
+        return list(dict.fromkeys([*engine.pool_ids(pool, account), *(row["security_id"] for row in linked)]))
+    if pool == "holding" and account.startswith("PORT:"):
+        return [_sec(row["code"])["security_id"] for row in portfolio_paper.portfolio_detail(account)["holdings"]]
+    return engine.pool_ids(pool, account)
 
 
 @router.post(API + "/accounts")
@@ -228,14 +274,17 @@ def manual(body: Manual):
     bars = _bars(sec, day, day, 32)
     if body.day is None and not bars.empty:
         day = bars.trading_date.iloc[-1]
+    if body.account_id.startswith("PORT:"):
+        return _port_manual(body, sec, day, bars)
     return engine.sandbox_order(body.account_id, sec, body.side, body.price, body.qty, day, bars)
 
 
 @router.post(API + "/conditions")
 def condition_create(body: Condition):
     sec = _sec(body.code)
-    if body.account_id and not any(row["account_id"] == body.account_id for row in paper_accounts()):
-        raise HTTPException(422, "条件单只能关联模拟账户或观察池")
+    if body.account_id and not any(row["account_id"] == body.account_id
+                                   for row in [*paper_accounts(), *portfolio_paper.list_portfolios()]):
+        raise HTTPException(422, "条件单只能关联模拟账户（含组合模拟盘）或观察池")
     return engine.save("conditions", {**body.model_dump(), "code": sec["code"], "name": sec["name"]})
 
 
@@ -370,7 +419,7 @@ def alert_scan(body: AlertScan):
     if day > _asof():
         raise HTTPException(422, "只能使用已收盘日线")
     securities = ([_sec(code) for code in alert["codes"]] if alert["pool"] == "custom" else
-                  [kit.security_by_id(sid) for sid in engine.pool_ids(alert["pool"], alert["account_id"])])
+                  [kit.security_by_id(sid) for sid in _pool_security_ids(alert)])
     warmup = max((check["window"] + 2) * (14 if check["period"] == "W" else 5) for check in alert["conditions"])
     results = [{"security_id": sec["security_id"], "code": sec["code"], "name": sec["name"],
                 **engine.alert_result(sec, _bars(sec, day, day, warmup), day, alert)} for sec in securities]

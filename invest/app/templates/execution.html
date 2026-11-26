@@ -12,8 +12,9 @@
 {% macro choice(label, name, options) -%}
 <label>{{ label }}<select name="{{ name }}">{% for value, title in options %}<option value="{{ value }}">{{ title }}</option>{% endfor %}</select></label>
 {%- endmacro %}
+{% macro port_options() -%}{% if ports %}<optgroup label="组合模拟盘（{{ ports|length }} 套，100 万本金）">{% for row in ports %}<option value="{{ row.account_id }}">{{ row.name }}</option>{% endfor %}</optgroup>{% endif %}{%- endmacro %}
 {% macro paper_select(blank='请选择模拟账户') -%}
-<label>模拟账户<select name="account_id" data-paper><option value="">{{ blank }}</option>{% for row in paper %}<option value="{{ row.account_id }}">{{ row.name }}</option>{% endfor %}</select></label>
+<label>模拟账户<select name="account_id" data-paper><option value="">{{ blank }}</option>{% for row in paper %}<option value="{{ row.account_id }}">{{ row.name }}</option>{% endfor %}{{ port_options() }}</select></label>
 {%- endmacro %}
 {% macro span(start='2024-01-02', end='2024-12-31', code='600036') -%}
 {{ field('证券代码', 'code', code, 'text') }}{{ field('起始日', 'start', start, 'date') }}{{ field('结束日', 'end', end, 'date') }}
@@ -28,7 +29,7 @@
 </nav>
 <section class="panel exec-panel" id="exec-manual">
 <h2>模拟账户与手工下单</h2>
-<ul id="exec-paper" class="exec-list exec-tags">{% for row in paper %}<li><a href="{{ url('/paper', account=account, book=row.account_id) }}">{{ row.name }}</a> · {{ row.rule_ids|length }} 条规则{% if row.current_day %} · {{ row.current_day }}{% endif %}</li>{% else %}<li class="muted">暂无模拟账户</li>{% endfor %}</ul>
+<ul id="exec-paper" class="exec-list exec-tags">{% for row in paper %}<li><a href="{{ url('/paper', account=account, book=row.account_id) }}">{{ row.name }}</a> · {{ row.rule_ids|length }} 条规则{% if row.current_day %} · {{ row.current_day }}{% endif %}</li>{% else %}{% endfor %}{% for row in ports %}<li><a href="{{ url('/paper', account=account, port=row.account_id) }}#port-detail">{{ row.name }}</a> · 净值 {{ '%.0f'|format(row.ending_nav) }} · 持仓 {{ row.position_count }} · 待执行 {{ row.pending_count }}</li>{% endfor %}{% if not paper and not ports %}<li class="muted">暂无模拟账户</li>{% endif %}</ul>
 <form class="exec-form" data-api="accounts">{{ field('新账户名称', 'name', '八规则模拟账户', 'text') }}{{ field('初始资金（元）', 'cash', 1000000) }}{{ field('起始日', 'day', today, 'date') }}{{ actions('按 8 条规则新建账户') }}</form>
 <div id="exec-out-accounts" class="exec-results" aria-live="polite"></div>
 <form class="exec-form" data-api="manual">{{ paper_select() }}{{ field('证券代码','code','600036','text') }}{{ choice('方向','side',[('BUY','买入'),('SELL','卖出')]) }}{{ field('委托价（元）','price') }}{{ field('股数或份额','qty',100,step=100) }}{{ field('交易日（留空用最新）','day','','date',false) }}{{ actions('测算手工委托') }}</form>
@@ -100,7 +101,7 @@
 <h2>跨周期组合预警</h2>
 <form class="exec-form" data-api="alerts">
 {{ field('预警名称','name','跨周期趋势预警','text') }}{{ choice('标的池','pool',[('custom','自定义'),('holding','账户持仓'),('watch','账户自选')]) }}{{ field('代码列表（空格或逗号分隔）','codes','600036, 510300','text',false) }}
-<label>持仓或自选账户<select name="account_id" data-paper><option value="">默认自选池</option>{% for row in accounts %}<option value="{{ row.account_id }}" {% if row.account_id == account %}selected{% endif %}>{{ row.account_id }}</option>{% endfor %}{% for row in paper %}<option value="{{ row.account_id }}">{{ row.name }}</option>{% endfor %}</select></label>
+<label>持仓或自选账户<select name="account_id" data-paper><option value="">默认自选池</option>{% for row in accounts %}<option value="{{ row.account_id }}" {% if row.account_id == account %}selected{% endif %}>{{ row.account_id }}</option>{% endfor %}{% for row in paper %}<option value="{{ row.account_id }}">{{ row.name }}</option>{% endfor %}{{ port_options() }}</select></label>
 {{ choice('组合方式','logic',[('AND','全部满足（AND）'),('OR','任一满足（OR）')]) }}
 <div id="exec-checks" class="exec-wide"></div><template id="exec-check-row"><div class="exec-check">
 {{ choice('周期','period',[('D','日线'),('W','周线')]) }}{{ choice('比较指标','kind',[('close_ma','收盘与均线'),('volume_ma','成交量与过去均量'),('rsi','RSI'),('close_price','收盘与固定价')]) }}{{ choice('关系','operator',[('>','>'),('>=','≥'),('<','<'),('<=','≤')]) }}{{ field('回看周期数','window',20,step=1) }}{{ field('倍数、RSI 值或价格','value',1) }}<button type="button" data-remove>移除</button></div></template>

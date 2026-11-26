@@ -2,32 +2,41 @@
 {% block title %}数据状态{% endblock %}
 {% block main %}
 {% set s = status %}
+{% set alerts = s.health_alerts|default([]) %}
 <div class="head">
   <div>
     <h1>数据状态</h1>
-    <div class="sub">每天北京时间 16:00 自动采集，历史数据回补进度见下方作业日志。</div>
+    <div class="sub">每个交易日北京时间 15:30 起自动采集收盘行情与基础数据，16:10 起执行选股与模拟盘推演。</div>
   </div>
 </div>
+
+{% if alerts %}
+<div class="note err" role="alert">
+  <strong>当前检测到 {{ alerts|length }} 项数据滞后或采集失败：</strong>{{ alerts[:4]|join('；') }}{% if alerts|length > 4 %} 等，详见下方水位表。{% endif %}
+</div>
+{% endif %}
+
 <div class="kpis">
   <div class="kpi lead"><div class="k">日线到</div><div class="v">{{ s.bars_last }}</div><div class="n">全市场原价日线（新浪 / 腾讯 / 通达信三源）</div></div>
-  <div class="kpi"><div class="k">扫描到</div><div class="v">{{ s.scan_last }}</div><div class="n">线 2 规则扫描</div></div>
-  <div class="kpi"><div class="k">财报入库</div><div class="v">{{ s.fin_count }} 只</div><div class="n">回补完成后约 5400 只</div></div>
-  <div class="kpi"><div class="k">分红送转</div><div class="v">{{ s.actions_count }} 只</div><div class="n">含 ETF 分红</div></div>
+  <div class="kpi"><div class="k">扫描到</div><div class="v">{{ s.scan_last }}</div><div class="n">选股规则全市场扫描</div></div>
+  <div class="kpi"><div class="k">财报入库</div><div class="v">{{ s.fin_count }} 只</div><div class="n">全市场公司财报已入库（含历史退市样本）</div></div>
+  <div class="kpi"><div class="k">分红送转</div><div class="v">{{ s.actions_count }} 只</div><div class="n">含 A 股与 ETF 分红除权</div></div>
 </div>
 
-<h2>今日采集 <span class="hint">{{ s.job_file }} · {{ JOB_STATUS_LABELS.get(s.job.status, s.job.status) if s.job else '没有日志' }}</span></h2>
-{% if s.job %}
+{% if s.watermarks is defined and s.watermarks %}
+<h2>全库数据集与核心指数新鲜度水位表 <span class="hint">期望闭市交易日 {{ s.expected_day }}</span></h2>
 <div class="tablewrap">
 <table>
-  <thead><tr><th class="l">作业</th><th>成功</th><th>失败</th><th>耗时</th><th class="l">说明</th></tr></thead>
+  <thead><tr><th class="l">数据集 / 核心指数</th><th>最新日期</th><th>期望日期</th><th class="l">状态</th><th class="l">失败原因摘要</th><th class="l">受影响页面</th></tr></thead>
   <tbody>
-  {% for j in s.job.jobs %}
+  {% for w in s.watermarks %}
   <tr>
-    <td class="l">{{ j.job }}</td>
-    <td class="num">{{ j.ok }}</td>
-    <td class="num {{ 'up' if j.failed else '' }}">{{ j.failed }}</td>
-    <td class="num">{{ '%.0f'|format(j.seconds or 0) }} 秒</td>
-    <td class="l wrap"><span class="s">{{ (j.errors or j.message or '')|string|truncate(160) }}</span></td>
+    <td class="l">{{ w.name }}</td>
+    <td class="num {{ 'up' if w.alert else '' }}">{{ w.latest }}</td>
+    <td class="num">{{ w.expected }}</td>
+    <td class="l">{% if w.alert %}<span class="verdict dear">{{ w.status }}</span>{% else %}<span class="verdict cheap">{{ w.status }}</span>{% endif %}</td>
+    <td class="l wrap"><span class="s">{{ w.reason }}</span></td>
+    <td class="l wrap"><span class="s">{{ w.affected }}</span></td>
   </tr>
   {% endfor %}
   </tbody>
@@ -35,18 +44,70 @@
 </div>
 {% endif %}
 
-<h2>每日研究作业 <span class="hint">{% if s.research %}{{ s.research.day }} · 每天 16:10 起、等采集结束后跑 · 模型 token 入 {{ s.research.输入token }} / 出 {{ s.research.输出token }}{% else %}还没有运行记录{% endif %}</span></h2>
-{% if s.research %}
+<h2>今日采集 <span class="hint">{{ s.job_date|default('') }} · {{ s.job_status_label|default(JOB_STATUS_LABELS.get(s.job.status, s.job.status) if s.job else '没有日志') }}</span></h2>
+{% if s.job_rows is defined and s.job_rows %}
 <div class="tablewrap">
 <table>
-  <thead><tr><th class="l">步骤</th><th class="l">结果</th><th>耗时</th><th class="l">要点</th></tr></thead>
+  <thead><tr><th class="l">采集项目</th><th>成功</th><th>失败</th><th>耗时</th><th class="l">状态说明</th></tr></thead>
+  <tbody>
+  {% for j in s.job_rows %}
+  <tr>
+    <td class="l">{{ j.name }}</td>
+    <td class="num">{{ j.ok }}</td>
+    <td class="num {{ 'up' if j.failed else '' }}">{{ j.failed }}</td>
+    <td class="num">{{ '%.0f'|format(j.seconds or 0) }} 秒</td>
+    <td class="l wrap"><span class="s">{{ j.summary }}</span></td>
+  </tr>
+  {% endfor %}
+  </tbody>
+</table>
+</div>
+{% elif s.job %}
+<div class="tablewrap">
+<table>
+  <thead><tr><th class="l">采集项目</th><th>成功</th><th>失败</th><th>耗时</th><th class="l">状态说明</th></tr></thead>
+  <tbody>
+  {% for j in s.job.jobs %}
+  <tr>
+    <td class="l">{{ JOB_NAME_LABELS.get(j.job, j.job) }}</td>
+    <td class="num">{{ j.ok }}</td>
+    <td class="num {{ 'up' if j.failed else '' }}">{{ j.failed }}</td>
+    <td class="num">{{ '%.0f'|format(j.seconds or 0) }} 秒</td>
+    <td class="l wrap"><span class="s">{{ '正常' if not j.failed else '部分失败' }}</span></td>
+  </tr>
+  {% endfor %}
+  </tbody>
+</table>
+</div>
+{% endif %}
+
+<h2>每日研究作业 <span class="hint">{% if s.research %}{{ s.research.day }} · 每天 16:10 起 · 模型 token 入 {{ s.research.输入token }} / 出 {{ s.research.输出token }}{% else %}还没有运行记录{% endif %}</span></h2>
+{% if s.research_steps is defined and s.research_steps %}
+<div class="tablewrap">
+<table>
+  <thead><tr><th class="l">步骤</th><th class="l">结果</th><th>耗时</th><th class="l">执行摘要</th></tr></thead>
+  <tbody>
+  {% for st in s.research_steps %}
+  <tr>
+    <td class="l">{{ st.name }}</td>
+    <td class="l {{ 'up' if st.is_error }}">{{ st.status_label }}</td>
+    <td class="num">{{ '%.0f'|format(st.seconds or 0) }} 秒</td>
+    <td class="l wrap"><span class="s">{{ st.summary }}</span></td>
+  </tr>
+  {% endfor %}
+  </tbody>
+</table>
+</div>
+{% elif s.research %}
+<div class="tablewrap">
+<table>
+  <thead><tr><th class="l">步骤</th><th class="l">结果</th><th>耗时</th></tr></thead>
   <tbody>
   {% for st in s.research.steps %}
   <tr>
     <td class="l">{{ st.名称 }}</td>
     <td class="l {{ 'up' if st.status in ('失败', 'failed') }}">{{ JOB_STATUS_LABELS.get(st.status, st.status) }}</td>
     <td class="num">{{ '%.0f'|format(st.seconds or 0) }} 秒</td>
-    <td class="l wrap"><span class="s">{% if st.error %}{{ st.error|string|truncate(200) }}{% else %}{{ st.detail|string|truncate(220) }}{% endif %}</span></td>
   </tr>
   {% endfor %}
   </tbody>
@@ -54,6 +115,6 @@
 </div>
 {% endif %}
 
-<h2>夜间回补 <span class="hint">日志最后几行</span></h2>
-<div class="panel"><pre style="white-space: pre-wrap; margin: 0; font-size: 12.5px">{{ s.night_tail|join('\n') or '还没开始' }}</pre></div>
+<h2>历史回补进展 <span class="hint">最近记录</span></h2>
+<div class="panel"><pre style="white-space: pre-wrap; margin: 0; font-size: 12.5px">{{ s.night_tail|join('\n') or '已全部完成，当前由每日增量采集维持更新。' }}</pre></div>
 {% endblock %}

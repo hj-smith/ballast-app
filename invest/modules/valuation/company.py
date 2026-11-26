@@ -263,7 +263,12 @@ def _assemble(security_id, instant, settings, classification):
     discount = discount_inputs(security_id, instant, settings["beta_choice"], settings)
     regression = discount.intermediates["regression"]
     notes = "回归 β 解释力弱" if regression.intermediates.get("r_squared", 1) < 0.1 else regression.reason
-    book.record("discount", {"value": discount.value, "source": "VAL-3 discount_inputs",
+    coe_value = discount.value
+    if classification["asset_class"] == "BANK" and coe_value is not None and coe_value < settings["bank_coe_floor"]:
+        coe_value = settings["bank_coe_floor"]
+        floor_note = f"A股银行股权折现率下限 {settings['bank_coe_floor'] * 100:.2f}%（替代偏低国债+美元ERP口径）"
+        notes = f"{notes}；{floor_note}" if notes else floor_note
+    book.record("discount", {"value": coe_value, "source": "VAL-3 discount_inputs",
         "available_at": None, "pit_evidence": "MARKET_INPUTS", "std_item": "coe",
         "report_date": book.on_date, "operator": discount, "notes": notes})
     if classification["asset_class"] in ("GENERIC", "CYCLICAL"):
@@ -425,6 +430,7 @@ DEFAULT_PARAMS = {
     "non_operating_assets": Decimal("0"),
     "terminal_roe": None,
     "shares_future_days": 5,
+    "bank_coe_floor": Decimal("0.11"),
 }
 
 

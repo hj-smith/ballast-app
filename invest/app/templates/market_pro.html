@@ -118,6 +118,41 @@
 {% for a in result.comparison %}<div class="mp-section"><h3>{{ a.title }}</h3><p>字段记录 {{ a.rows }} · 零差异 {{ a.exact }} · 容差内一致 {{ a.agree }} · 来源不齐 {{ a.missing }}</p><p class="muted">缺口按来源归集：{% for source,n in a.missing_source.items() %}{{ source }} {{ n }}{% if not loop.last %} / {% endif %}{% endfor %}</p>
 <details open><summary>单源缺口清单（最多 100 条）</summary>{{ rows_compare(a.gaps,a.sources) }}</details><details><summary>有差异详情（最多 100 条）</summary>{{ rows_compare(a.differences,a.sources) }}</details><details><summary>全部对账详情（最近 100 条）</summary>{{ rows_compare(a.page,a.sources) }}</details></div>{% endfor %}
 <p class="muted">指数只比较开、高、低、收。两个来源的量额单位未对齐。</p></section>
-<section class="card mp-section"><h2>标准表新鲜度</h2><div class="mp-scroll"><table><thead><tr><th>数据表</th><th>业务日期</th><th>日期字段</th><th>行数</th><th>分区数</th><th>最新分区</th><th>最近写入（北京）</th></tr></thead><tbody>{% for row in result.freshness %}<tr><td>{{ row.table }}</td><td>{{ row.date or '—' }}</td><td>{{ row.field or '—' }}</td><td>{{ row.rows }}</td><td>{{ row.parts }}</td><td>{{ row.last_part or '—' }}</td><td>{{ row.written or '—' }}</td></tr>{% endfor %}</tbody></table></div><h3>最近采集与研究运行记录</h3>{% for log in result.logs %}<details><summary>{{ log.file }} · {{ log.stamp }}</summary><pre class="mp-log">{{ log.summary }}</pre></details>{% endfor %}</section>
+<section class="card mp-section"><h2>标准表新鲜度</h2><div class="mp-scroll"><table><thead><tr><th>数据表</th><th>业务日期</th><th>日期字段</th><th>行数</th><th>分区数</th><th>最新分区</th><th>最近写入（北京）</th></tr></thead><tbody>{% for row in result.freshness %}<tr><td>{{ row.table }}</td><td>{{ row.date or '—' }}</td><td>{{ row.field or '—' }}</td><td>{{ row.rows }}</td><td>{{ row.parts }}</td><td>{{ row.last_part or '—' }}</td><td>{{ row.written or '—' }}</td></tr>{% endfor %}</tbody></table></div><h3>最近采集与研究运行记录</h3><p class="muted">首屏只放各次运行的汇总；点开某次运行，再按层级和页码向服务器取明细（每页 50 条，可查全）。</p>
+{% for log in result.logs %}<details class="mp-run" data-run="{{ log.run_id }}"><summary><b>{{ log.run_id }}</b> · {{ log.stamp }} · {{ log.size_kb }} KB · {{ log.headline }}</summary>
+<div class="mp-tree" role="region" aria-label="{{ log.run_id }} 明细"></div></details>{% endfor %}</section>
+<script>
+(() => {
+  const el = (tag, text, cls) => { const n = document.createElement(tag); if (text != null) n.textContent = text; if (cls) n.className = cls; return n; };
+  const load = async (run, path, page, box) => {
+    box.replaceChildren(el('p', '正在读取…', 'muted'));
+    const res = await fetch(`/market/api/audit-run/${encodeURIComponent(run)}?` + new URLSearchParams({path, page}));
+    if (!res.ok) { box.replaceChildren(el('p', `读取失败（HTTP ${res.status}）`, 'muted')); return; }
+    const data = await res.json(), list = el('ul', null, 'mp-tree-list');
+    for (const row of data.rows) {
+      const item = el('li');
+      if (row.kind === 'value') { item.append(el('b', row.key + '：'), el('span', row.value === null ? '—' : String(row.value))); }
+      else {
+        const open = el('button', `${row.key}（${row.size} ${row.kind === 'list' ? '项' : '个字段'}）${row.preview ? ' · ' + row.preview : ''}`);
+        open.type = 'button'; open.className = 'btn small';
+        const child = el('div', null, 'mp-tree-child');
+        open.addEventListener('click', () => { if (child.childElementCount) { child.replaceChildren(); return; } load(run, row.path, 1, child); });
+        item.append(open, child);
+      }
+      list.append(item);
+    }
+    const bar = el('div', `第 ${data.page} / ${data.pages} 页 · 共 ${data.total} 条`, 'muted');
+    for (const [text, target] of [['上一页', data.page - 1], ['下一页', data.page + 1]]) {
+      if (target < 1 || target > data.pages) continue;
+      const b = el('button', text); b.type = 'button'; b.className = 'btn small'; b.addEventListener('click', () => load(run, path, target, box)); bar.append(' ', b);
+    }
+    box.replaceChildren(bar, list);
+  };
+  document.querySelectorAll('details.mp-run').forEach(d => d.addEventListener('toggle', () => {
+    const box = d.querySelector('.mp-tree');
+    if (d.open && !box.childElementCount) load(d.dataset.run, '', 1, box);
+  }));
+})();
+</script>
 {% endif %}
 {% endblock %}

@@ -13,13 +13,14 @@ from fastapi.responses import HTMLResponse, RedirectResponse
 
 from invest.app import kit
 from invest.modules.reporting import calendar_radar as radar
-from invest.modules.reporting import store
+from invest.modules.reporting import open_tools, store
 
 router = APIRouter()
 NAV = [dict(group="线 1 · 持仓", title="日历与雷达", path="/calendar", section="calendar_radar", order=60,
             icon='<path d="M3 3.5h10v9H3zM3 6.5h10M5.5 2v3M10.5 2v3"/>')]
 WINDOW_DAYS = 30
 RADAR_LIMIT = 80
+PERIODIC_TITLE = ("年度报告", "半年度报告", "季度报告", "年报", "半年报", "季报")
 GROUP_ORDER = {"持仓": 0, "关注池": 1, "其他": 2}
 ZERO = Decimal("0")
 
@@ -47,7 +48,12 @@ def calendar_page(request: Request, account: str = "", month: str = "", done: st
     snapshot = _snapshot(account, day)
     names = kit.securities().set_index("security_id")[["code", "name"]].to_dict("index")
     held = [item["security_id"] for item in snapshot["holdings"]]
-    watch = store.watchlist(account) if account else []
+    own = store.watchlist(account) if account else []
+    # 关注池 = 账户自己的 + 账户/全局关联的开放接口导入池（同一证券只留账户自己的那条）
+    own_ids = {item["security_id"] for item in own}
+    shared = [{"security_id": row["security_id"], "note": f"导入池「{row['pool']}」", "created_at": None, "shared": True}
+              for row in open_tools.linked_watch(account or open_tools.GLOBAL_ACCOUNT) if row["security_id"] not in own_ids]
+    watch = own + shared
     watch_ids = [item["security_id"] for item in watch]
     year, month_number = (int(month[:4]), int(month[5:7])) if len(month) == 7 else (day.year, day.month)
 
@@ -68,7 +74,8 @@ def calendar_page(request: Request, account: str = "", month: str = "", done: st
     marks = store.radar_marks(account) if account else {}
     held_ids, watch_set = set(held), set(watch_ids)
     notices = []
-    for row in found["rows"]:
+    # ST 公司发的定期报告标题里都带 ST，只命中“ST”一词且是定期报告的不算负面公告
+    for row in (r for r in found["rows"] if r["keywords"] != ["ST"] or not any(w in r["title"] for w in PERIODIC_TITLE)):
         group = "持仓" if row["security_id"] in held_ids else "关注池" if row["security_id"] in watch_set else "其他"
         key = store.notice_key(row["source"], row["security_id"], row["published_at"], row["title"])
         notices.append({**row, "group": group, "notice_key": key, "mark": marks.get(key)})
@@ -92,7 +99,7 @@ def calendar_page(request: Request, account: str = "", month: str = "", done: st
                     next_month="%04d-%02d" % radar.shift_month(year, month_number, 1),
                     month_label=f"{year} 年 {month_number} 月", grid=radar.month_grid(year, month_number, by_day),
                     timeline=timeline, window_end=window_end, names=names,
-                    watch=watch, held=held, snapshot=snapshot,
+                    watch=watch, held=held, snapshot=snapshot, pools=open_tools.pool_summaries(),
                     notices=notices[:RADAR_LIMIT], notice_total=len(notices),
                     radar_limit=RADAR_LIMIT, keywords=keywords, latest_reports=latest_reports,
                     default_keywords=radar.DEFAULT_KEYWORDS,
@@ -133,6 +140,19 @@ def calendar_watch_add(account: str = Form(...), code: str = Form(...), note: st
 def calendar_watch_delete(account: str = Form(...), security_id: str = Form(...)):
     store.drop_watch(account, security_id)
     return _back(account, done="已移出关注池")
+
+
+@router.post("/calendar/watch/pool")
+def watch_pool(account: str = Form(...), pool: str = Form(...), op: str = Form(...)):
+    """导入池与关注池的共用：关联给本账户 / 设为全局 / 取消关联 / 一键同步进账户关注池。"""
+    if op == "sync":
+        added = open_tools.sync_pool_to_watch(account, pool, store.add_watch,
+                                              {item["security_id"] for item in store.watchlist(account)})
+        return _back(account, done=f"已把导入池「{pool}」新增 {added} 只证券同步进关注池")
+    scope = open_tools.GLOBAL_ACCOUNT if op.endswith("global") else account
+    open_tools.link_pool(scope, pool, linked=op.startswith("link"))
+    label = "全局（所有账户）" if scope == open_tools.GLOBAL_ACCOUNT else f"账户 {account}"
+    return _back(account, done=f"导入池「{pool}」" + ("已关联到" if op.startswith("link") else "已取消关联：") + label)
 
 
 @router.post("/calendar/radar/mark")

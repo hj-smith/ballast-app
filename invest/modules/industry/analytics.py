@@ -488,14 +488,26 @@ def chain_view(industry_id: str) -> dict:
                 if edge["dst"] in values:
                     values[edge["src"]] = values.get(edge["src"], 0.0) + values[edge["dst"]] * edge["cost_share"]
 
-        # 2) 利润池：公司按主环节汇总真实财报
+        # 2) 利润池与实时行情估值：公司按主环节汇总真实财报 + 挂接本地实时收盘价/60D涨跌/ROE/PE/PB
         income = _income_latest([row["code"] for row in companies])
+        from invest.modules.industry import macro_radar
+        live_map = macro_radar.stock_metrics_map()
         periods = [item["report_date"] for item in income.values()]
         period = max(set(periods), key=periods.count) if periods else None
         by_node: dict[str, list[dict]] = {}
         for row in companies:
             item = income.get(row["code"])
+            live = live_map.get(row["code"], {})
             funding = dict(row)
+            funding["name"] = live.get("name") or row["code"]
+            funding["close"] = live.get("close")
+            funding["r20"] = live.get("r20")
+            funding["r60"] = live.get("r60")
+            funding["pe"] = live.get("pe")
+            funding["pb"] = live.get("pb")
+            funding["roe"] = live.get("roe")
+            funding["div_yield"] = live.get("div_yield")
+            funding["mkt_cap_bn"] = live.get("mkt_cap_bn")
             funding["report_date"] = item["report_date"] if item else None
             funding["revenue"] = item["revenue"] if item and item["report_date"] == period else None
             funding["cogs"] = item["cogs"] if item and item["report_date"] == period else None
@@ -506,7 +518,7 @@ def chain_view(industry_id: str) -> dict:
                 funding["gross_margin"] = funding["gross_profit"] / item["revenue"]
             else:
                 funding["gross_profit"] = None
-                funding["gross_margin"] = None
+                funding["gross_margin"] = live.get("gross_margin")
             by_node.setdefault(row["node_id"], []).append(funding)
 
         total_op = sum(sum((c["operating_income"] or 0) for c in rows) for rows in by_node.values())
@@ -518,6 +530,10 @@ def chain_view(industry_id: str) -> dict:
             operating = sum((c["operating_income"] or 0) for c in funding if c["operating_income"] is not None)
             has_money = any(c["revenue"] for c in funding)
             score = score_table.get(row["node_id"], {"value": None, "parts": {}, "missing": []})
+            # 节点内个股按总市值排序，方便直接看龙头
+            funding.sort(key=lambda c: -(c["mkt_cap_bn"] or -1.0))
+            roes = [c["roe"] for c in funding if c.get("roe") is not None]
+            r60s = [c["r60"] for c in funding if c.get("r60") is not None]
             result_nodes.append({
                 **row,
                 "value_share": values.get(row["node_id"]),
@@ -527,13 +543,24 @@ def chain_view(industry_id: str) -> dict:
                 "gross_margin": (gross / revenue) if has_money and revenue else None,
                 "operating_margin": (operating / revenue) if has_money and revenue else None,
                 "profit_share": (operating / total_op) if has_money and total_op else None,
+                "median_roe": float(np.median(roes)) if roes else None,
+                "avg_r60": float(np.mean(r60s)) if r60s else None,
                 "choke": score["value"], "choke_parts": score["parts"], "choke_missing": score["missing"],
                 "companies": funding,
             })
-        result_nodes.sort(key=lambda item: (item["depth"], -(item["value_share"] or -1)))
+        result_nodes.sort(key=lambda item: (-item["depth"], -(item["choke"] or -1)))
+        # 自动识别利润分配重心与最高卡脖子环节
+        by_profit = [n for n in result_nodes if n.get("profit_share") is not None]
+        by_margin = [n for n in result_nodes if n.get("gross_margin") is not None]
+        by_choke = [n for n in result_nodes if n.get("choke") is not None]
+        profit_leader = max(by_profit, key=lambda n: n["profit_share"])["name"] if by_profit else None
+        margin_leader = max(by_margin, key=lambda n: n["gross_margin"])["name"] if by_margin else None
+        choke_leaders = [n["name"] for n in sorted(by_choke, key=lambda n: -n["choke"])[:2]]
         return {"industry": store.industry(industry_id), "nodes": result_nodes, "edges": edges,
                 "period": period, "weights": CHOKE_WEIGHTS, "dim_names": DIM_NAMES,
                 "edge_gaps": sorted(set(gaps_edge)), "gaps": [],
+                "profit_leader": profit_leader, "margin_leader": margin_leader,
+                "choke_leaders": choke_leaders,
                 "value_available": any(item["value_share"] is not None
                                          for item in result_nodes if item["depth"] > 0)}
     return _cached(f"chain:{industry_id}", 600, build)

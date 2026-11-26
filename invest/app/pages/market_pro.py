@@ -455,14 +455,83 @@ def _freshness():
                            rows=rows, parts=len(files), last_part=str(files[-1].relative_to(root)) if files else None,
                            written=datetime.fromtimestamp(stamp, kit.BJ).strftime("%Y-%m-%d %H:%M") if stamp else None))
     logs = []
-    for pattern in ("daily_*.json", "research_*.json", "run_*.json", "run_log.jsonl"):
-        for path in sorted((DATA_ROOT / "runlog").glob(pattern), reverse=True)[:2]:
-            text = path.read_text("utf-8").strip()
-            if text:
-                item = json.loads(text.splitlines()[-1] if path.suffix == ".jsonl" else text)
-                logs.append(dict(file=path.name, stamp=datetime.fromtimestamp(path.stat().st_mtime, kit.BJ).strftime("%Y-%m-%d %H:%M"),
-                                 summary=json.dumps(item, ensure_ascii=False, indent=2)))
+    for path in _run_logs():
+        doc = _run_doc(path)
+        logs.append(dict(run_id=path.name, size_kb=round(path.stat().st_size / 1024),
+                         stamp=datetime.fromtimestamp(path.stat().st_mtime, kit.BJ).strftime("%Y-%m-%d %H:%M"),
+                         headline=" · ".join(f"{k} {v}" for k, v in _digest(doc).items()
+                                             if v is not None and not str(v).endswith(("项", "个字段")) and len(str(v)) < 40),
+                         sections=[(key, len(value)) for key, value in doc.items() if isinstance(value, (list, dict)) and value]))
     return result, logs
+
+
+def _run_logs():
+    root = DATA_ROOT / "runlog"
+    return [path for pattern in ("daily_*.json", "research_*.json", "run_*.json", "run_log.jsonl")
+            for path in sorted(root.glob(pattern), reverse=True)[:2] if path.stat().st_size]
+
+
+def _last_line(path):
+    """jsonl 只取末行：从文件尾部回读，不把几十 MB 整个读进内存。"""
+    with open(path, "rb") as stream:
+        stream.seek(0, 2)
+        end, block, data = stream.tell(), 1 << 20, b""
+        while end > 0:
+            start = max(0, end - block)
+            stream.seek(start)
+            data = stream.read(end - start) + data
+            end = start
+            lines = data.rstrip().splitlines()
+            if len(lines) > 1 or end == 0:
+                return lines[-1].decode("utf-8")
+
+
+def _run_doc(path):
+    def load():
+        text = _last_line(path) if path.suffix == ".jsonl" else path.read_text("utf-8")
+        return json.loads(text)
+    return kit.cached(("market-run-doc", path.name, path.stat().st_mtime_ns), 300, load)
+
+
+def _digest(node):
+    """标量原样保留，容器只给条数：首屏和分页接口都用它，不直出整份日志。"""
+    items = node.items() if isinstance(node, dict) else enumerate(node)
+    return {str(key): value if not isinstance(value, (list, dict)) else (f"{len(value)} 项" if isinstance(value, list) else f"{len(value)} 个字段")
+            for key, value in items}
+
+
+def _node(doc, path):
+    for step in [s for s in path.split(".") if s]:
+        doc = doc[int(step)] if isinstance(doc, list) else doc[step]
+    return doc
+
+
+@router.get("/market/api/audit-run/{run_id}")
+def audit_run(run_id: str, path: str = "", page: int = 1, size: int = 50):
+    """采集/研究运行记录的按需分页明细：path 用点号逐层下钻（如 jobs.3.items），列表分页，字典给全部字段。"""
+    found = next((p for p in _run_logs() if p.name == run_id), None)
+    if found is None:
+        return JSONResponse({"detail": f"没有这份运行记录：{run_id}"}, status_code=404)
+    try:
+        node = _node(_run_doc(found), path)
+    except (KeyError, IndexError, ValueError):
+        return JSONResponse({"detail": f"记录里没有这个位置：{path}"}, status_code=404)
+    if not isinstance(node, (list, dict)):
+        return JSONResponse(dict(run_id=run_id, path=path, kind="value", value=node))
+    size = max(1, min(size, 200))
+    entries = list(node.items()) if isinstance(node, dict) else list(enumerate(node))
+    pages = max(1, -(-len(entries) // size))
+    page = max(1, min(page, pages))
+    rows = []
+    for key, value in entries[(page - 1) * size:page * size]:
+        child = f"{path}.{key}" if path else str(key)
+        if isinstance(value, (list, dict)):
+            preview = " · ".join(f"{k}={v}" for k, v in list(_digest(value).items())[:4] if not str(v).endswith(("项", "个字段"))) if isinstance(value, dict) else ""
+            rows.append(dict(key=str(key), path=child, kind="list" if isinstance(value, list) else "dict", size=len(value), preview=preview))
+        else:
+            rows.append(dict(key=str(key), path=child, kind="value", value=value))
+    return JSONResponse(dict(run_id=run_id, path=path, kind="list" if isinstance(node, list) else "dict",
+                             total=len(entries), page=page, pages=pages, size=size, rows=rows))
 
 
 def _compare(day, code):

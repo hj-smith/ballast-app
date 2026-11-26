@@ -1,4 +1,4 @@
-"""三年实证规则、收盘特征快照和参数方案。"""
+"""十一年实证选股规则、收盘特征快照和参数方案。"""
 from __future__ import annotations
 
 from collections import Counter
@@ -7,6 +7,7 @@ from datetime import date, datetime, timezone
 from hashlib import sha256
 import json
 from pathlib import Path
+import re
 import sqlite3
 
 import duckdb
@@ -24,6 +25,14 @@ FIN = 'CURRENT_TABLE + available_at ≤ T'
 DIV = '100% 零财报重述 PIT'
 PV = '100% 纯量价零财报'
 BASE = dict(min_amt20=30_000_000, min_listed=120)
+FINANCIAL_INDUSTRIES = frozenset({'银行', '非银金融', '证券', '保险'})
+INDUSTRIAL_CF_RULES = frozenset({
+    'lowvol_cash_large',
+    'lowvol_cash_sectorcap',
+    'lowturn_fcf_dividend',
+    'gross_quality_accrual',
+    'fscore_deep_value',
+})
 
 
 def _rule(name, short, source, evidence, risk, formula, **params):
@@ -34,12 +43,12 @@ def _rule(name, short, source, evidence, risk, formula, **params):
 ALPHA_RULES = {
     'lowvol_cash_large@1': _rule(
         '中大盘低波现金流', '中大盘低波', 'ALPHA-4 B7', FIN,
-        '历史财报可能追溯重述，银行和非银金融约占 47%。',
+        '历史财报可能追溯重述；已排除银行及非银金融等金融股（工业现金流口径不适用）。',
         '0.6·R(−vol20) + 0.2·R(经营现金流/净利润) + 0.2·R(ROE)',
         top_k=8, buffer=3, hold=10, min_price=2., trim=.4),
     'lowvol_cash_sectorcap@1': _rule(
         '行业分散低波现金流', '行业分散低波', 'ALPHA-4 D8', FIN,
-        '历史财报可能追溯重述，采用申万一级行业上限，金融占比约 27%。',
+        '历史财报可能追溯重述，采用申万一级行业上限；已排除金融股（工业现金流口径不适用）。',
         '0.6·R(−vol20) + 0.2·R(经营现金流/净利润) + 0.2·R(ROE)',
         top_k=8, buffer=3, hold=10, min_price=2., trim=0., sector_cap=3),
     'dividend_lowvol_smooth@1': _rule(
@@ -123,20 +132,55 @@ def _action_fields(actions):
                           paid=(ratio * actions.rights_price).where(kind.eq('RIGHTS'), 0).fillna(0))
 
 
+def _tencent_shares(end_day: date) -> dict[str, float]:
+    """读取截至 end_day 最新腾讯行情快照的真实总股数（单位：股），避免非 1 元面值 10 倍错算。"""
+    def load():
+        root = paths.RAW_ROOT / 'tencent' / 'spot_quotes_http'
+        if not root.exists():
+            return {}
+        limit = f'dt={end_day.isoformat()}'
+        folders = sorted(p for p in root.glob('dt=*') if p.is_dir() and p.name <= limit)
+        if not folders:
+            return {}
+        out: dict[str, float] = {}
+        for path in sorted(folders[-1].glob('*.bin')):
+            text = path.read_bytes().decode('gb18030', errors='ignore')
+            for match in re.finditer(r'v_(?:sh|sz|bj)(\d{6})="([^"]*)"', text):
+                fields = match.group(2).split('~')
+                if len(fields) > 73 and fields[73]:
+                    val = float(fields[73])
+                    if val > 0:
+                        out[match.group(1)] = val
+        return out
+
+    return cached(('alpha-tq-shares', end_day), 300, load)
+
+
 def _financials(db, end):
     cutoff = end.tz_localize(BJ) + pd.Timedelta(hours=15)
-    # 季报累计数转 TTM。逐科目选首个已披露版本，再选最近一期报表。
+    start_fin = end - pd.DateOffset(years=4)
+    # 季报累计数转 TTM：同一截面按 available_at <= cutoff 取当时已知的最新更正版本。
     fin_items = ('net_income_parent', 'operating_cash_flow', 'equity_parent', 'revenue',
                  'cost_of_goods_sold', 'capital_expenditure', 'total_assets', 'total_liabilities',
-                 'share_capital_amount')
-    rows = db.execute(f'''SELECT security_id, report_date, std_item, value::DOUBLE AS val
-        FROM read_parquet(?) WHERE report_date BETWEEN ? AND ? AND available_at <= ?
-          AND scope = '合并' AND value IS NOT NULL
+                 'share_capital_amount', 'eps_basic')
+    rows = db.execute(f'''SELECT security_id, report_date, std_item, value::DOUBLE AS val, asset_class
+        FROM read_parquet(?)
+        WHERE report_date BETWEEN ? AND ?
+          AND available_at IS NOT NULL
+          AND available_at <= ?
+          AND (pit_evidence = 'CURRENT_TABLE' OR version_seen_at <= ?)
+          AND scope = '合并'
+          AND value IS NOT NULL
           AND std_item IN {fin_items}
-        QUALIFY row_number() OVER (PARTITION BY security_id, report_date, std_item
-            ORDER BY available_at, source) = 1''',
-        [_parquets('financials', end - pd.DateOffset(years=3), end),
-         end - pd.DateOffset(years=3), end, cutoff]).df()
+        QUALIFY row_number() OVER (
+            PARTITION BY security_id, report_date, std_item
+            ORDER BY available_at DESC, version_seen_at DESC,
+                     CASE WHEN source = 'sina' THEN 0 ELSE 1 END
+        ) = 1''',
+        [_parquets('financials', start_fin, end), start_fin, end, cutoff, cutoff]).df()
+    asset_cls = (rows.sort_values('report_date')
+                     .drop_duplicates('security_id', keep='last')
+                     .set_index('security_id')['asset_class'])
     wide = rows.pivot(index=['security_id', 'report_date'], columns='std_item', values='val')
     wide = wide.reindex(columns=list(fin_items))
     last = wide.groupby(level=0).tail(1).copy()
@@ -144,21 +188,40 @@ def _financials(db, end):
     report = last.index.get_level_values(1)
     prior = pd.MultiIndex.from_arrays([security, report - pd.DateOffset(years=1)])
     annual = pd.MultiIndex.from_arrays([security, pd.to_datetime((report.year - 1).astype(str) + '-12-31')])
-    flows = ['net_income_parent', 'operating_cash_flow', 'revenue', 'cost_of_goods_sold', 'capital_expenditure']
+    prior2 = pd.MultiIndex.from_arrays([security, report - pd.DateOffset(years=2)])
+    annual2 = pd.MultiIndex.from_arrays([security, pd.to_datetime((report.year - 2).astype(str) + '-12-31')])
+    is_annual = np.asarray(report.month) == 12
+    flows = ['net_income_parent', 'operating_cash_flow', 'revenue', 'cost_of_goods_sold',
+             'capital_expenditure', 'eps_basic']
     ttm = last[flows].to_numpy() + wide[flows].reindex(annual).to_numpy() - wide[flows].reindex(prior).to_numpy()
-    last[flows] = np.where((np.asarray(report.month) == 12)[:, None], last[flows].to_numpy(), ttm)
+    last[flows] = np.where(is_annual[:, None], last[flows].to_numpy(), ttm)
+    # 上年同期 TTM 净利润：与当期严格同为 12 个月 TTM 口径，缺失跨期分量时保持 NaN。
+    ni_col = wide['net_income_parent']
+    ni_prev_ttm = np.where(
+        is_annual,
+        ni_col.reindex(prior).to_numpy(),
+        ni_col.reindex(prior).to_numpy() + ni_col.reindex(annual2).to_numpy() - ni_col.reindex(prior2).to_numpy(),
+    )
     income = last.net_income_parent
     ta = last.total_assets
     eq = last.equity_parent
     ocf = last.operating_cash_flow
-    capex = last.capital_expenditure.fillna(0.0).abs()
+    # 缺失 CapEx 绝不填 0，保留 NaN；真实 0 与有值流出各自精确参与计算。
+    capex = last.capital_expenditure.abs()
     fcf = ocf - capex
     ta_prev = wide['total_assets'].reindex(prior).to_numpy()
-    # 上年同期 ROE
-    p_ni = wide['net_income_parent'].reindex(prior)
-    p_eq = wide['equity_parent'].reindex(prior)
-    roe_now = income.div(eq.where(eq.gt(0))).to_numpy()
-    roe_prev = (p_ni / p_eq.where(p_eq.gt(0))).to_numpy()
+    p_eq = wide['equity_parent'].reindex(prior).to_numpy()
+    roe_now = np.where(eq.to_numpy() > 0, income.to_numpy() / eq.to_numpy(), np.nan)
+    roe_prev = np.where(p_eq > 0, ni_prev_ttm / p_eq, np.nan)
+    share_cap = last.share_capital_amount.to_numpy()
+    eps_ttm = last.eps_basic.to_numpy()
+    ni_arr = income.to_numpy()
+    with np.errstate(invalid='ignore', divide='ignore'):
+        implied_shares = np.abs(ni_arr / eps_ttm)
+        par_ratio = implied_shares / share_cap
+        use_implied = (np.isfinite(par_ratio) & (np.abs(ni_arr) > 5e7)
+                       & (np.abs(eps_ttm) >= 0.20) & ((par_ratio > 1.8) | (par_ratio < 0.5)))
+        shares_est = np.where(use_implied, implied_shares, share_cap)
     return pd.DataFrame({
         'ocf_ni': ocf.div(income.where(income.gt(0))).to_numpy(),
         'roe': roe_now,
@@ -169,10 +232,11 @@ def _financials(db, end):
         'leverage': last.total_liabilities.div(ta.where(ta.gt(0))).to_numpy(),
         'asset_growth': np.where(ta_prev > 0, ta.to_numpy() / ta_prev - 1.0, np.nan),
         'delta_roe': roe_now - roe_prev,
-        'ni_ttm': income.to_numpy(),
+        'ni_ttm': ni_arr,
         'eq_parent': eq.to_numpy(),
         'fcf_ttm': fcf.to_numpy(),
-        'shares': last.share_capital_amount.to_numpy(),
+        'shares': shares_est,
+        'asset_class': asset_cls.reindex(security).to_numpy(),
     }, index=security)
 
 
@@ -287,6 +351,10 @@ def _features(day):
     benchmark = indexes.reindex(index=days[-21:], columns=['000300', '000905'])
     index_return = (benchmark.iloc[-1] / benchmark.iloc[0] - 1).mean(skipna=False)
     prior_high = (high[-61:-1] / raw[-61:-1]) * adjusted[-61:-1]
+    tq_shares = _tencent_shares(end.date())
+    tq_arr = meta.code.map(tq_shares).to_numpy(dtype=float)
+    shares = np.where(np.isfinite(tq_arr) & (tq_arr > 0), tq_arr, financial.shares.to_numpy(dtype=float))
+    mkt_cap = raw[-1] * shares
     cash_sample = pd.DataFrame(cash_ret[-20:])
     with np.errstate(invalid='ignore', divide='ignore'):
         data = pd.DataFrame(dict(code=meta.code, name=names, close=raw[-1],
@@ -310,12 +378,17 @@ def _features(day):
             ocf_ni=financial.ocf_ni, roe=financial.roe, roa=financial.roa, gpa=financial.gpa,
             accruals=financial.accruals, fcf_a=financial.fcf_a, leverage=financial.leverage,
             asset_growth=financial.asset_growth, delta_roe=financial.delta_roe,
-            ep=np.where(raw[-1] * financial.shares > 0, financial.ni_ttm / (raw[-1] * financial.shares), np.nan),
-            bp=np.where(raw[-1] * financial.shares > 0, financial.eq_parent / (raw[-1] * financial.shares), np.nan),
-            fcf_yield=np.where(raw[-1] * financial.shares > 0, financial.fcf_ttm / (raw[-1] * financial.shares), np.nan),
-            turn20=np.where(financial.shares > 0, np.nanmean(volume[-20:], axis=0) / financial.shares, np.nan)))
+            ep=np.where(mkt_cap > 0, financial.ni_ttm / mkt_cap, np.nan),
+            bp=np.where(mkt_cap > 0, financial.eq_parent / mkt_cap, np.nan),
+            fcf_yield=np.where(mkt_cap > 0, financial.fcf_ttm / mkt_cap, np.nan),
+            turn20=np.where(shares > 0, np.nanmean(volume[-20:], axis=0) / shares, np.nan)))
     industries = cached('alpha-industry', 3600, lambda: pd.read_csv(INDUSTRY, dtype=str).set_index('证券代码').industry)
     data['industry'] = data.code.map(industries).fillna('未知')
+    is_financial = (data['industry'].isin(FINANCIAL_INDUSTRIES)
+                    | financial['asset_class'].isin(['BANK', 'INSURER']).fillna(False))
+    data['is_financial'] = is_financial
+    for col in ('ocf_ni', 'gpa', 'accruals', 'fcf_a', 'fcf_yield'):
+        data.loc[is_financial, col] = np.nan
     return dict(day=end.date().isoformat(), data=data, b20=float(b20[-1]), b60=float(b60[-1]),
                 b20_ma5=float(b20.mean()), b60_ma5=float(dividend_b60.mean()),
                 prior_high=prior_high, benchmark_ready=bool(np.isfinite(index_return)))
@@ -359,6 +432,8 @@ def _select(rule_id, panel, p):
     if cash:
         valid &= data.cash_age_bar.ge(p['min_listed']) & data.close.ge(p['min_price'])
     values = data.loc[valid].copy()
+    if key in INDUSTRIAL_CF_RULES:
+        values = values[~values['is_financial'] & ~values['industry'].isin(FINANCIAL_INDUSTRIES)]
     count, w, message = len(values), 1., ''
     if p.get('trim') and count:
         if cash:

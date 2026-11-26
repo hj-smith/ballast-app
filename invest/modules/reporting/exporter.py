@@ -6,6 +6,7 @@
 """
 from __future__ import annotations
 
+from contextlib import closing
 import json
 import sqlite3
 from datetime import date, datetime
@@ -18,6 +19,7 @@ from fastapi.responses import Response
 
 from invest.modules.data.securities import universe
 from invest.modules.research.store import load_candidate_reviews
+from invest.modules.screening.alpha_rules import ALPHA_RULES
 from invest.platform.runtime.paths import BUSINESS_DB
 
 XLSX_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
@@ -195,60 +197,121 @@ def report_html(title: str, subtitle: str, sections: list[dict], notes: list[str
 
 # ---------------------------------------------------------------- 候选与规则名
 
+ALPHA_RULE_ORDER = (
+    "lowturn_fcf_dividend@1", "gross_quality_accrual@1", "fscore_deep_value@1",
+    "lowvol_cash_large@1", "lowvol_cash_sectorcap@1", "dividend_lowvol_smooth@1",
+    "dividend_lowvol_hold@1", "pv_lowvol_steady@1", "vcp_breadth_breakout@1",
+)
+CLASSIC_RULE_LABELS = {
+    "trend_breakout@1": "趋势突破", "support_pullback@1": "缩量回踩", "turtle_breakout@1": "海龟通道",
+    "main_wave@1": "主升浪", "bottom_first_limit@1": "底部首板", "dragon_pullback@1": "龙回头",
+    "oversold_reversal@1": "超跌反转", "value_dip@1": "价值低吸",
+}
+CANONICAL_RULE_ORDER = [*ALPHA_RULE_ORDER, *CLASSIC_RULE_LABELS]
+RATING_ORDER = {"值得买": 0, "观望": 1, "剔除": 2, "评级失败": 3, "未评": 4}
+
+
 def rule_labels() -> dict[str, str]:
-    """规则短名：取 rule_def 描述里冒号前那一段（描述是规则的正式说明）。"""
-    with sqlite3.connect(BUSINESS_DB) as conn:
+    """统一映射全部 17 条规则（9 实证 + 8 经典）中文名，与 /candidates 一致。"""
+    labels = {}
+    with closing(sqlite3.connect(BUSINESS_DB)) as conn:
         rows = conn.execute("SELECT rule_id, description FROM rule_def").fetchall()
-    return {rule_id: description.split("：")[0].split(":")[0] for rule_id, description in rows}
+    for rule_id, description in rows:
+        labels[rule_id] = description.split("｜")[0].split("：")[0].split(":")[0]
+    for rule_id in ALPHA_RULE_ORDER:
+        if rule_id in ALPHA_RULES:
+            labels[rule_id] = ALPHA_RULES[rule_id]["name"]
+    labels.update(CLASSIC_RULE_LABELS)
+    return labels
 
 
 def latest_scan_day() -> date | None:
     """最近一次有命中的扫描交易日。"""
-    with sqlite3.connect(BUSINESS_DB) as conn:
+    with closing(sqlite3.connect(BUSINESS_DB)) as conn:
         day = conn.execute("SELECT MAX(trading_date) FROM scan_run WHERE status IN ('成功', '零命中') "
                            "AND hit_count > 0").fetchone()[0]
     return None if day is None else date.fromisoformat(day)
 
 
-def candidate_groups(day: date | None = None) -> dict:
-    """最近一次（或指定日期）成功扫描的候选，按规则分组，口径与「今日候选」页一致。
+def _same_batch_review(review: dict | None, run_id: str, run_started_at: str) -> dict | None:
+    if review is None or review.get("scan_run_id") != run_id:
+        return None
+    if review.get("created_at") and run_started_at:
+        if datetime.fromisoformat(review["created_at"]) < datetime.fromisoformat(run_started_at):
+            return None
+    return review
 
-    候选按 run_id 逐次取：scan_candidate 有几十万行且 trading_date 上没有索引，
-    按日期 group by 要近一秒，按 run_id 取是毫秒级。
-    """
+
+def candidate_groups(day: date | None = None) -> dict:
+    """最近一次（或指定日期）扫描的候选，按 17 组（9 实证 + 8 经典）顺序与同批次评级对齐 /candidates。"""
     labels = rule_labels()
-    with sqlite3.connect(BUSINESS_DB) as conn:
+    with closing(sqlite3.connect(BUSINESS_DB)) as conn:
         day = day or latest_scan_day()
         if day is None:
             return {"day": None, "groups": []}
-        runs = conn.execute("SELECT run_id, rule_ids FROM scan_run WHERE trading_date=? AND "
-                            "status IN ('成功', '零命中') ORDER BY finished_at DESC",
-                            (str(day),)).fetchall()
-        chosen: dict[str, str] = {}
-        for run_id, rule_ids in runs:
+        runs = conn.execute(
+            "SELECT run_id, rule_ids, started_at FROM scan_run WHERE trading_date=? AND "
+            "status IN ('成功', '零命中') ORDER BY CASE WHEN mode='ALPHA' THEN 0 ELSE 1 END, finished_at DESC",
+            (str(day),),
+        ).fetchall()
+        chosen: dict[str, tuple[str, str]] = {}
+        for run_id, rule_ids, started_at in runs:
             for rule_id in json.loads(rule_ids):
-                chosen.setdefault(rule_id, run_id)
+                chosen.setdefault(rule_id, (run_id, started_at))
         if not chosen:
             return {"day": day, "groups": []}
         reviews = {row["candidate_id"]: row for row in load_candidate_reviews(str(day))}
         names = universe(day, ("STOCK",)).set_index("security_id")[["code", "name"]].to_dict("index")
         groups = []
-        for rule_id, run_id in sorted(chosen.items()):
+        ordered = sorted(
+            chosen.items(),
+            key=lambda kv: (
+                0 if kv[0] in ALPHA_RULES else 1,
+                CANONICAL_RULE_ORDER.index(kv[0]) if kv[0] in CANONICAL_RULE_ORDER else 99,
+                kv[0],
+            ),
+        )
+        for rule_id, (run_id, started_at) in ordered:
+            tier = "alpha" if rule_id in ALPHA_RULES else "classic"
             rows = []
             for security_id, hit, snapshot in conn.execute(
                     "SELECT security_id, hit_reason, feature_snapshot FROM scan_candidate "
                     "WHERE run_id=? AND rule_id=?", (run_id, rule_id)):
                 features = json.loads(snapshot)["features"]
                 entry = names.get(security_id, {"code": security_id, "name": security_id})
-                review = reviews.get(f"{run_id}-{security_id}-{rule_id}")
-                rows.append({"security_id": security_id, "code": entry["code"], "name": entry["name"],
-                             "close": features["close"]["value"],
-                             "chg": features.get("chg1", {}).get("value"),
-                             "amount": features.get("amount", {}).get("value"),
-                             "hits": [f"{item['condition']} {item['actual']}" for item in json.loads(hit)],
-                             "rating": (review["output"].get("rating") or "未评") if review else "未评"})
-            rows.sort(key=lambda row: -(row["amount"] or 0))
-            groups.append({"rule": rule_id, "label": labels.get(rule_id, rule_id), "rows": rows})
+                review = _same_batch_review(reviews.get(f"{run_id}-{security_id}-{rule_id}"), run_id, started_at)
+                if review is None:
+                    rating = "未评"
+                elif review["output"].get("status") == "FAILED":
+                    rating = "评级失败"
+                else:
+                    rating = review["output"].get("rating") or "未评"
+                raw_hits = json.loads(hit)
+                hits = [f"{item['condition']} {item['actual']}".strip() if isinstance(item, dict) else str(item)
+                        for item in raw_hits]
+                rows.append({
+                    "security_id": security_id,
+                    "code": entry["code"],
+                    "name": entry["name"],
+                    "close": features["close"]["value"],
+                    "chg": features.get("chg1", {}).get("value"),
+                    "amount": features.get("amount", {}).get("value"),
+                    "rank": features.get("rank", {}).get("value"),
+                    "score": features.get("score", {}).get("value"),
+                    "industry": features.get("industry", {}).get("value"),
+                    "hits": hits,
+                    "rating": rating,
+                })
+            if tier == "alpha":
+                rows.sort(key=lambda row: (
+                    RATING_ORDER.get(row["rating"], 4),
+                    row["rank"] if row["rank"] is not None else 9999,
+                    -(row["amount"] or 0),
+                ))
+            else:
+                rows.sort(key=lambda row: (RATING_ORDER.get(row["rating"], 4), -(row["amount"] or 0)))
+            groups.append({"rule": rule_id, "label": labels.get(rule_id, rule_id),
+                           "group_tier": tier, "run_id": run_id, "rows": rows})
     return {"day": day, "groups": groups}
 
 

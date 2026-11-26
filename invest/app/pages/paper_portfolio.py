@@ -80,6 +80,8 @@ def _rebal_label(acct: dict) -> str:
     days = int(acct.get("rebalance_days") or 0)
     band = acct.get("band_threshold")
     if band is not None and float(band) > 0 and days > 0:
+        if acct.get("strategy_ref") == "core_band_rebal":
+            return f"大类 ±{float(band) * 100:.0f}% 偏离带 · 股票每 {days} 日轮动"
         return f"每 {days} 交易日或偏离 ±{float(band) * 100:.0f}%"
     if band is not None and float(band) > 0:
         return f"±{float(band) * 100:.0f}% 偏离带触发"
@@ -207,6 +209,30 @@ def _render_fragment_html(ctx: dict) -> str:
                     f"<td class='l'>{escape(o['exec_day'])}</td><td class='l wrap'>{escape(o['reason'])}</td></tr>"
                 )
             parts.append("</tbody></table>")
+        if detail["partial_orders"]:
+            parts.append("<p class='muted' style='margin-top:12px'>部分成交（余量已撤）</p><table><thead><tr>"
+                         "<th class='l'>方向</th><th class='l'>代码</th><th>委托</th><th>已成</th><th>余量</th>"
+                         "<th class='l'>执行日</th><th class='l'>原因</th></tr></thead><tbody>")
+            for o in detail["partial_orders"]:
+                side_cn = "买入" if o["side"] == "BUY" else "卖出"
+                parts.append(
+                    f"<tr><td class='l'>{side_cn}</td><td class='l'>{escape(o['code'])}</td>"
+                    f"<td class='num'>{int(o['qty']):,}</td><td class='num'>{int(o['filled_qty']):,}</td>"
+                    f"<td class='num'>{int(o['qty']) - int(o['filled_qty']):,}</td>"
+                    f"<td class='l'>{escape(o['exec_day'])}</td><td class='l wrap'>{escape(o['reason'])}</td></tr>"
+                )
+            parts.append("</tbody></table>")
+        if detail["corp_actions"]:
+            parts.append("<p class='muted' style='margin-top:12px'>除权除息入账</p><table><thead><tr>"
+                         "<th class='l'>除权日</th><th class='l'>代码</th><th>持股</th><th>每股现金</th>"
+                         "<th>入账现金</th><th>送转股</th></tr></thead><tbody>")
+            for a in detail["corp_actions"]:
+                parts.append(
+                    f"<tr><td class='l'>{escape(a['ex_date'])}</td><td class='l'>{escape(a['code'])}</td>"
+                    f"<td class='num'>{int(a['qty_before']):,}</td><td class='num'>{a['cash_per_share']:.4f}</td>"
+                    f"<td class='num'>{a['cash_amount']:,.2f}</td><td class='num'>{int(a['shares_added']):,}</td></tr>"
+                )
+            parts.append("</tbody></table>")
         parts.append("</div>")
     parts.append("</div>")
     return "".join(parts)
@@ -268,19 +294,32 @@ def paper_portfolio_step(
     target_day = date.fromisoformat(day) if day.strip() else pp.latest_bar_date()
     if account_id == "ALL":
         results = pp.step_all_portfolios(target_day)
-        ok_cnt = sum(1 for r in results if r.get("status") == "OK")
-        already_cnt = sum(1 for r in results if r.get("status") == "ALREADY_STEPPED")
-        msg = f"全部模拟盘已核验至 {target_day.isoformat()}（本次新推进 {ok_cnt} 个，已推进跳过 {already_cnt} 个）。"
+        counts: dict[str, int] = {}
+        for r in results:
+            counts[r.get("status")] = counts.get(r.get("status"), 0) + 1
+        if counts.get("NO_MARKET_DATA"):
+            blocked_day = next(r["trading_date"] for r in results if r.get("status") == "NO_MARKET_DATA")
+            msg = (f"{blocked_day} 全市场日线尚未落盘，{counts['NO_MARKET_DATA']} 个模拟盘未推进"
+                   f"（未撮合、未写净值，委托仍按原执行日等待）；本次已推进 {counts.get('OK', 0)} 个。")
+        else:
+            msg = (f"全部模拟盘已核验至 {target_day.isoformat()}（本次新推进 {counts.get('OK', 0)} 个，"
+                   f"已推进跳过 {counts.get('ALREADY_STEPPED', 0)} 个）。")
         return _redirect_paper(account=account, msg=msg)
     res = pp.step_portfolio(account_id, target_day)
     status = res.get("status")
     if status == "OK":
+        days = res["stepped_days"]
+        span = f"{days[0]} 至 {days[-1]}（补算 {len(days)} 个交易日）" if len(days) > 1 else target_day.isoformat()
+        extra = f"、部分成交 {res['partial']} 笔" if res["partial"] else ""
+        extra += f"、除息入账 {res['dividend_cash']:,.2f} 元" if res["dividend_cash"] else ""
         msg = (
-            f"{account_id} 已推进至 {target_day.isoformat()}：买成 {res['filled_buys']} 笔、"
-            f"卖成 {res['filled_sells']} 笔、净值 {res['nav']:,.2f} 元。"
+            f"{account_id} 已推进至 {span}：买成 {res['filled_buys']} 笔、"
+            f"卖成 {res['filled_sells']} 笔{extra}、净值 {res['nav']:,.2f} 元。"
         )
     elif status == "ALREADY_STEPPED":
         msg = f"{account_id} 已完成 {target_day.isoformat()} 盘后估值（净值 {res['nav']:,.2f} 元），无需重复推进。"
+    elif status == "NO_MARKET_DATA":
+        msg = f"{account_id}：{res['message']}。"
     else:
         msg = f"{account_id} 在 {target_day.isoformat()} 状态：{status}。"
     return _redirect_paper(account=account, port=account_id, msg=msg)

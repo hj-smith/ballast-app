@@ -38,7 +38,10 @@ CREATE TABLE IF NOT EXISTS user_watchlist (
  row_number INTEGER NOT NULL, raw_row TEXT NOT NULL, security_id TEXT, code TEXT, name TEXT);
 CREATE TABLE IF NOT EXISTS excel_refresh_profile (
  id INTEGER PRIMARY KEY, name TEXT NOT NULL UNIQUE, rules TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS user_watchlist_link (
+ account TEXT NOT NULL, pool TEXT NOT NULL, linked_at TEXT NOT NULL, PRIMARY KEY (account, pool));
 '''
+GLOBAL_ACCOUNT = '*'
 METRICS = dict(close='未复权收盘价（元/股或元/份）', pe_ttm='收盘价 / 正的基本每股收益 TTM，缺失时采用已保存估值的普通股 EPS（倍）',
                dividend_yield='近 365 天已除息税前每股现金分红 / 收盘价（小数）')
 DICTIONARY = [
@@ -54,12 +57,31 @@ DICTIONARY = [
      '规则版本及触发时的特征快照，单位见字段', 'trading_date 是信号日，finished_at 是实际产出时间'),
     ('std/disclosures', 'security_id, title, published_at, source, url', '公告原始来源链接', '按披露时刻可见，上交所日期粒度'),
     ('security / security_identifier', 'security_id, exchange, code, valid_from, valid_to', '证券标识及生效区间', '历史查询按当日有效标识关联'),
+    ('scan_run / scan_candidate（mode=ALPHA：9 条实证规则）',
+     'run_id（ALPHA:YYYY-MM-DD）, trading_date, mode, rule_ids, hit_count, excluded_json / candidate_id, rule_id（名称@版本）, security_id, hit_reason, feature_snapshot',
+     'hit_reason 为命中依据 JSON（实证排名、得分、因子实际值）；feature_snapshot 内 rank、score、target_weight 为名次、得分、目标仓位比例',
+     '每个交易日收盘后一次扫描，signal_at 为信号时刻；规则为 0 命中时仍保留 scan_run，原因见 excluded_json'),
+    ('rule_def', 'rule_id, version, rule_hash, params_json, description, status, registered_at',
+     '规则登记表，params_json 为该版本全部参数，比例用小数', '规则改参数即登记新版本，历史候选保留当时版本'),
+    ('port_paper_account', 'account_id（PORT:…）, name, category, strategy_kind, strategy_ref, opening_cash, cash, rebalance_days, band_threshold, status, start_day, current_day, last_rebal_day',
+     '18 套组合模拟盘：跨资产配置 9、实证选股 7、合成与影子 2；金额为元，开盘本金 100 万', 'current_day 为已推进到的交易日，下一交易日开盘撮合挂单'),
+    ('port_paper_nav', 'account_id, trading_date, nav, cash, market_value, unit_nav', 'nav、cash、market_value 为元，unit_nav 为 nav / 开盘本金', '每个已推进交易日收盘后一行，不含未来日'),
+    ('port_paper_position / port_paper_order / port_paper_fill',
+     'account_id, code, qty, avg_cost, last_price, market_value / order_id, signal_day, exec_day, side, qty, status, reason / fill_id, trading_date, side, qty, price, fee',
+     '股数或份额，价格元，fee 为元；order.status 为 PENDING（次日待执行）等', 'signal_day 收盘后生成委托，exec_day 开盘撮合，成交写 fill'),
+    ('allocation.engine.SCHEMES / compute_live_allocation（Python）', 'scheme_id, rows（资产权重）, etf_rows, stock_picks（穿透个股整手）, execution_summary',
+     '权重为小数，金额为元，股数按整手（科创板 200 股起）', 'as_of 为 ETF 行情末日，stock_as_of 为个股篮子日期；9 套方案共用同一入口'),
+    ('screening.alpha_rules.scan_rule / ALPHA_RULES（Python）', 'rule_id, day, params, top（rank, code, name, score, 因子列）, target_weight',
+     '得分为全市场排名分，因子百分比取小数，价格元', 'day 为实际使用的信号日（不晚于本地最新收盘日）'),
+    ('user_watchlist / user_watchlist_link / invest_watchlist', 'pool, security_id, code, name / account, pool / account, security_id, note',
+     '导入池匹配结果、导入池与账户（* 为全局）的关联、账户关注池', '日历与雷达读取账户关注池与已关联导入池的并集'),
 ]
 SDK = '''from datetime import date, datetime
 from invest.app.kit import BJ, daily_bars, find_security
 from invest.modules.data.bars import load_daily
 from invest.modules.data.financials import statement_asof
 from invest.modules.reporting.open_tools import metric_values, query_sql
+from invest.modules.research.tools import get_alpha_rule_picks, get_allocation_plan, get_paper_portfolio_status
 
 sid = find_security('600036')['security_id']
 now = datetime.now(BJ)
@@ -71,6 +93,22 @@ print(statement_asof(sid, 'revenue', date(end.year - 1, 12, 31), now, 'strict'))
 print(metric_values(sid, {'pe_ttm', 'dividend_yield'}, end))
 print(query_sql("SELECT trading_date, rule_id FROM scan_candidate "
                 "WHERE security_id = ? ORDER BY trading_date DESC LIMIT 10", params=(sid,)))
+
+# 9 条实证规则：最近一次扫描每条规则入选只数，以及某条规则当日 Top 与因子
+print(query_sql("SELECT rule_id, COUNT(*) FROM scan_candidate WHERE run_id = "
+                "(SELECT MAX(run_id) FROM scan_run WHERE mode = 'ALPHA') GROUP BY rule_id"))
+print(get_alpha_rule_picks('lowturn_fcf_dividend@1', day='', top_n=5))
+
+# 18 套组合模拟盘：账户、净值、次日待执行挂单
+print(query_sql("SELECT account_id, name, category, current_day FROM port_paper_account ORDER BY rowid"))
+print(query_sql("SELECT trading_date, nav, unit_nav FROM port_paper_nav WHERE account_id = ? "
+                "ORDER BY trading_date DESC LIMIT 5", params=('PORT:core_band_rebal',)))
+print(query_sql("SELECT exec_day, side, code, qty FROM port_paper_order WHERE account_id = ? "
+                "AND status = 'PENDING' ORDER BY exec_day, code", params=('PORT:core_band_rebal',)))
+print(get_paper_portfolio_status('PORT:core_band_rebal'))
+
+# 9 套跨资产配置：配方权重与穿透个股整手目标
+print(get_allocation_plan('core_band_rebal', capital=1_000_000))
 '''
 
 
@@ -146,6 +184,45 @@ def watchlists(pool=''):
         rows = [dict(row) for row in conn.execute('SELECT * FROM user_watchlist WHERE pool=? ORDER BY id DESC', (pool,))]
     matched = {row['security_id']: row for row in reversed(rows) if row['security_id'] is not None}
     return pools, sorted(matched.values(), key=lambda item: item['code']), [row for row in rows if row['security_id'] is None]
+
+
+def pool_summaries():
+    """每个导入池的匹配数、待核对数，以及它被哪些账户（'*' 为全局）关联。"""
+    with closing(_database()) as conn:
+        pools = [dict(row) for row in conn.execute(
+            '''SELECT pool, COUNT(DISTINCT security_id) AS matched, SUM(security_id IS NULL) AS pending
+               FROM user_watchlist GROUP BY pool ORDER BY pool''')]
+        links = conn.execute('SELECT account, pool FROM user_watchlist_link').fetchall()
+    for item in pools:
+        item['linked'] = sorted(account for account, pool in links if pool == item['pool'])
+    return pools
+
+
+def link_pool(account, pool, linked=True):
+    """把导入池关联给某个账户，account 为 '*' 表示所有账户共用。关联是实时的：池子更新后雷达立即用新名单。"""
+    with closing(_database()) as conn, conn:
+        if linked:
+            conn.execute('INSERT OR REPLACE INTO user_watchlist_link(account,pool,linked_at) VALUES(?,?,?)',
+                         (account, pool, datetime.now(kit.BJ).isoformat(timespec='seconds')))
+        else:
+            conn.execute('DELETE FROM user_watchlist_link WHERE account=? AND pool=?', (account, pool))
+
+
+def linked_watch(account):
+    """账户（含全局）关联的导入池里已匹配的证券：[{security_id, pool}]，同一证券只留一条。"""
+    with closing(_database()) as conn:
+        rows = conn.execute('''SELECT w.security_id, w.pool FROM user_watchlist w
+            JOIN user_watchlist_link l ON l.pool = w.pool AND l.account IN (?, ?)
+            WHERE w.security_id IS NOT NULL ORDER BY w.id DESC''', (account, GLOBAL_ACCOUNT)).fetchall()
+    return list({row['security_id']: dict(row) for row in reversed(rows)}.values())
+
+
+def sync_pool_to_watch(account, pool, add_watch, existing_ids):
+    """一键把导入池里已匹配的证券写进账户关注池；已在关注池的不动其备注。返回新增只数。"""
+    new = [row for row in watchlists(pool)[1] if row['security_id'] not in existing_ids]
+    for row in new:
+        add_watch(account, row['security_id'], f'来自导入池「{pool}」')
+    return len(new)
 
 
 PRAGMA = re.compile(r'^PRAGMA\s+table_info\s*\(\s*(?:[\w]+|"[\w]+"|\'[\w]+\')\s*\)\s*;?\s*$', re.I)

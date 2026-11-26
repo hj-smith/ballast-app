@@ -2,13 +2,32 @@
 {% block title %}总览 · 投资工作台{% endblock %}
 {% block main %}
 {% set m = market %}
+{% set ps = paper_summary|default({}) %}
+{% set alerts = status.health_alerts|default([]) %}
+{% set real_accts = real_accounts|default(accounts|default([])) %}
 <div class="head">
   <div>
     <h1>总览</h1>
-    <div class="sub">大盘与利率取最近一个交易日；线 2 候选取最近一次扫描（{{ scan_day }}）</div>
+    <div class="sub">大盘与利率取最近一个闭市交易日（{{ m.date }}）；选股候选取最近一次扫描（{{ scan_day }}）</div>
   </div>
-  <div class="actions"><a class="btn" href="{{ url('/research', account=account) }}">查一只股票的估值</a></div>
+  <div class="actions">
+    <a class="btn" href="{{ url('/research', account=account) }}">查一只股票的估值</a>
+    <a class="btn primary" href="{{ url('/allocation', account=account) }}">跨资产配置（9 套）</a>
+  </div>
 </div>
+
+{% if alerts %}
+<div class="note err" role="alert" style="margin-bottom: 16px;">
+  <div style="display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:8px;">
+    <strong>数据健康异常（{{ alerts|length }} 项需关注）</strong>
+    <a class="btn small" href="{{ url('/data', account=account) }}">查看全库水位与明细</a>
+  </div>
+  <ul style="margin: 6px 0 0 18px; padding: 0; font-size: 12.5px;">
+    {% for item in alerts[:6] %}<li>{{ item }}</li>{% endfor %}
+    {% if alerts|length > 6 %}<li>另有 {{ alerts|length - 6 }} 项异常，请前往「数据状态」查看完整水位表。</li>{% endif %}
+  </ul>
+</div>
+{% endif %}
 
 <div class="kpis">
   <div class="kpi lead">
@@ -33,18 +52,38 @@
   </div>
 </div>
 
-<div class="grid3" style="margin-top: 22px">
+<div class="panel" style="margin-top: 16px; border-left: 4px solid var(--clay); display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 12px;">
+  <div>
+    <h3 style="margin: 0 0 4px;">明日待执行操作摘要 {% if ps.next_exec_day %}<span class="hint">{{ ps.next_exec_day }}</span>{% endif %}</h3>
+    {% if ps.pending_total %}
+      <p style="margin: 0;"><b>{{ ps.pending_total }} 笔</b>模拟盘待执行委托（覆盖 <b>{{ ps.pending_accounts }}</b> 套模拟盘 · 买入 {{ ps.pending_buy }} 笔 / 卖出 {{ ps.pending_sell }} 笔），开盘集合竞价后按成交规则撮合。</p>
+    {% else %}
+      <p style="margin: 0;" class="muted">当前暂无待执行的模拟盘调仓委托，可前往实盘调仓或跨资产配置中心测算目标组合。</p>
+    {% endif %}
+  </div>
+  <div class="actions">
+    <a class="btn primary" href="{{ url('/paper', account=account) }}">18 套模拟盘</a>
+    <a class="btn" href="{{ url('/rebalance', account=account) }}">实盘调仓指令</a>
+    <a class="btn" href="{{ url('/allocation', account=account) }}">跨资产配置（9 套）</a>
+  </div>
+</div>
+
+<div class="grid3" style="margin-top: 16px">
   <div class="panel">
-    <h3>线 1 · 我的持仓</h3>
-    {% if not account %}
-      <p>还没有账户。建一个账户、导入持仓后，这里显示组合今日结论。</p>
-      <a class="btn primary" href="{{ url('/accounts') }}">建账户</a>
+    <h3>线 1 · 账户与持仓</h3>
+    {% if not real_accts %}
+      <p style="margin: 0 0 6px;"><b>真实账户：</b>尚未绑定券商真实账户。</p>
+      <p style="margin: 0 0 10px;" class="muted"><b>模拟账户：</b>已启用 <b>{{ ps.paper_count|default(18) }}</b> 套组合模拟盘{% if ps.sim_accounts %} 与 <b>{{ ps.sim_accounts|length }}</b> 套早期策略盘（{{ ps.sim_accounts|map(attribute='name')|join('、') }}）{% endif %}。</p>
+      <div class="actions">
+        <a class="btn primary" href="{{ url('/accounts') }}">绑定真实账户</a>
+        <a class="btn" href="{{ url('/paper') }}">看模拟盘</a>
+      </div>
     {% elif portfolio_view %}{% set p = portfolio_view.output %}
-      <p><b>仓位：</b>{{ p.position }}</p>
+      <p><b>账户（{{ account|acct_name }}）：</b>{{ p.position }}</p>
       <p><b>集中度：</b>{{ p.concentration }}</p>
       <a class="btn" href="{{ url('/checkup', account=account) }}">看持仓体检与每只结论</a>
     {% else %}
-      <p>{{ account }} 今天还没有生成结论。</p>
+      <p><b>{{ account|acct_name }}</b> 今天还没有生成持仓体检结论。</p>
       <a class="btn" href="{{ url('/checkup', account=account) }}">去持仓体检</a>
     {% endif %}
   </div>
@@ -81,8 +120,8 @@
     <h3>数据 <span class="hint">更新到哪天</span></h3>
     <p>日线到 <b>{{ status.bars_last }}</b> · 扫描到 <b>{{ status.scan_last }}</b></p>
     <p>财报入库 {{ status.fin_count }} 只 · 分红送转 {{ status.actions_count }} 只</p>
-    <p class="muted">{% if status.job %}今日采集：{{ JOB_STATUS_LABELS.get(status.job.status, status.job.status) }}（{{ status.job_file }}）{% endif %}</p>
-    <a class="btn" href="{{ url('/data', account=account) }}">数据状态</a>
+    <p class="muted">{% if status.job %}今日采集（{{ status.job_date|default(status.bars_last) }}）：<span class="{{ 'up' if alerts else '' }}">{{ status.job_status_label|default(JOB_STATUS_LABELS.get(status.job.status, status.job.status)) }}</span>{% if alerts %}（{{ alerts|length }} 项异常）{% endif %}{% endif %}</p>
+    <a class="btn" href="{{ url('/data', account=account) }}">数据状态与水位表</a>
   </div>
 </div>
 
@@ -100,12 +139,12 @@
   </div>
   <div class="panel" style="border-left: 4px solid var(--clay); display: flex; flex-direction: column; justify-content: space-between; gap: 10px;">
     <div>
-      <h3 style="margin-bottom: 6px;"><a href="{{ url('/allocation', account=account) }}" style="color: var(--ink);">跨资产配置中心（5 套方案，核卫平衡 11 年年化 +10.00%、回撤 −10.06%）</a></h3>
-      <p style="margin: 0 0 8px;">提供核卫平衡、四象限永久组合、全球 16 资产风险平价、核卫稳健风险平价、核卫进取 5 套跨资产核卫方案。推荐方案核卫平衡 11 年年化 <b>+10.00%</b>、最大回撤 <b>−10.06%</b>、夏普 <b>0.96</b>（10/12 年正收益），按总资金实时计算今日目标权重与参考手数。</p>
+      <h3 style="margin-bottom: 6px;"><a href="{{ url('/allocation', account=account) }}" style="color: var(--ink);">跨资产配置中心（9 套方案，含实盘主锚偏离带再平衡）</a></h3>
+      <p style="margin: 0 0 8px;">覆盖核卫固定权重 +5% 偏离带实盘主锚、三态高斯混合择态、层次风险平价、静活双核平衡等 9 套跨资产方案。推荐主锚 11 年稳健复利、控制回撤，按总资金实时穿透 ETF 与整手个股或场外基金配比。</p>
     </div>
     <div class="actions">
-      <a class="btn primary" href="{{ url('/allocation', account=account) }}">进入跨资产配置中心</a>
-      <a class="btn" href="{{ url('/allocation', account=account, scheme='core_balanced') }}">查看核卫平衡今日配比</a>
+      <a class="btn primary" href="{{ url('/allocation', account=account) }}">跨资产配置（9 套）</a>
+      <a class="btn" href="{{ url('/allocation', account=account, scheme='core_band_rebal') }}">查看实盘主锚配比</a>
     </div>
   </div>
 </div>

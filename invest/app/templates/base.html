@@ -13,12 +13,20 @@
     <li><a class="{{ 'on' if section == n.section }}" href="{{ url(n.path, account=account) }}">
       <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5">{{ n.icon|safe }}</svg>{{ n.title }}</a></li>{% endfor %}{% endmacro %}
 {% macro group(name) %}{% if EXTRA_NAV|selectattr('group', 'equalto', name)|list %}<li class="group">{{ name }}</li>{{ extras(name) }}{% endif %}{% endmacro %}
-<aside class="rail">
+<aside class="rail" id="rail">
   <div class="brand">投资工作台<small>本地 · 离线可用</small></div>
+  <div class="topbar">
+    <span class="cur" id="cur-title">投资工作台</span>
+    <button type="button" class="menu-btn" id="menu-btn" aria-expanded="false" aria-controls="rail-body" aria-label="打开导航菜单">
+      <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M2 4h12M2 8h12M2 12h12"/></svg><span>菜单</span>
+    </button>
+  </div>
+  <div class="scrim" id="scrim"></div>
+  <div class="rail-body" id="rail-body">
   {% if accounts %}
   <form class="switch" method="get" action="/">
     <label>当前账户</label>
-    <select name="account" onchange="this.form.submit()">
+    <select name="account" data-switch-account>
       {% for a in accounts %}<option value="{{ a.account_id }}" {% if a.account_id == account %}selected{% endif %}>{{ a.account_id }}{% if a.account_type == 'PAPER' %}（模拟）{% endif %}</option>{% endfor %}
     </select>
     <noscript><button class="small">切换</button></noscript>
@@ -78,6 +86,7 @@
     </div>
     <div class="rail-foot">{{ now[5:] if now|length > 10 else now }} · 本地离线</div>
   </div>
+  </div>
 </aside>
 <main>
 {% block main %}{% endblock %}
@@ -127,6 +136,32 @@ function gsearchHint(input) {
     }
   });
 }
+</script>
+<script>
+// 账户切换：留在当前页，只替换 account，其余路径与 query 原样保留。
+document.querySelector('[data-switch-account]')?.addEventListener('change', function () {
+  var u = new URL(location.href);
+  u.searchParams.set('account', this.value);
+  location.href = u;
+});
+// 窄屏导航抽屉：同一份导航，顶栏显示当前页标题，菜单按钮开合，Esc / 遮罩 / 选链接关闭。
+(function () {
+  var rail = document.getElementById('rail'), btn = document.getElementById('menu-btn');
+  var cur = document.querySelector('.nav a.on') || document.querySelector('.rail-dock-grid a.on');
+  document.getElementById('cur-title').textContent = cur ? cur.textContent.trim() : (document.querySelector('main h1')?.textContent.trim() || document.title);
+  function toggle(open) {
+    rail.classList.toggle('open', open);
+    btn.setAttribute('aria-expanded', open);
+    btn.setAttribute('aria-label', open ? '关闭导航菜单' : '打开导航菜单');
+    btn.lastElementChild.textContent = open ? '关闭' : '菜单';
+  }
+  btn.addEventListener('click', function () { toggle(!rail.classList.contains('open')); });
+  document.getElementById('scrim').addEventListener('click', function () { toggle(false); });
+  document.getElementById('rail-body').addEventListener('click', function (e) { if (e.target.closest('a')) toggle(false); });
+  document.addEventListener('keydown', function (e) { if (e.key === 'Escape' && rail.classList.contains('open')) { toggle(false); btn.focus(); } });
+  window.addEventListener('pageshow', function () { toggle(false); });
+  matchMedia('(min-width: 901px)').addEventListener('change', function (e) { if (e.matches) toggle(false); });
+})();
 </script>
 </body>
 </html>

@@ -3,33 +3,40 @@
 跑法：`.venv\\Scripts\\python.exe -X utf8 -B run_daily_research.py --day 2026-11-17`
 
 步骤（每步独立：失败照记原文、继续下一步）：
-① 等采集完成：读 `数据\\runlog\\daily_<day>.json`，`status` 不是 `running` 就算完成，每 60 秒看一次；
+⓪ 收盘门禁：北京时间（UTC+8）15:05 收盘门禁，防止本机非北京时区（如太平洋夏令时）把定时任务提前到北京 15:00 撞上收盘；
+① 等采集完成：读 `数据\\runlog\\daily_<day>.json`，一旦 `snapshot` 作业已结束且当天全市场日线已落盘（≥1000 行）就立即放行，
+   不傻等排在最后的 59 分钟个股新闻（`news`）或分钟线；若整轮采集已非 `running` 但当日日线仍未落盘则记失败；
 ② 国债增量：中债全期限收益率，当天一次请求；
-③ 指数增量：000300 / 000905 / 000852 / 399006 的当天日线，中证 / 国证官网，间隔 ≥5 秒；
-   403 等 HTTP 错误照原文记下跳过，不拿新浪顶替；
-④ 扫描：当天对全部已登记规则扫一次（`scan_range` 单日，mode=RANGE）；WAITING_DATA 的规则由扫描自己跳过
-   并记进 `excluded_json`。用 RANGE 而不是 DAY：模拟账户推进只认 mode=RANGE 的当日扫描（见 SIM-7）；
-⑤ 推进模拟账户：`simulation.paper.step_all(day)`，记每账户的新委托数、成交数、跳过数、净值；
-⑥ 新披露财报：交易所清单 + 当晚三表。三表走新浪，18:00 起夜间回补在用，这一步要 18:00 前跑或 `--skip`；
-⑦ 持仓估值：正式账本里每个真实账户的持仓 `value_many`；
-⑧ 每日结论：每个真实账户 `daily_view`（模型调用，记 token）；正式库没有真实账户时记“无账户”跳过；
+③ 指数增量：000300 / 000905 / 000852 / 399006 / 000016 的当天日线，官方源缺行自动切新浪 / 腾讯 / 东财兜底，
+   从本地最后有效日补齐到当天；目标日仍缺行就记失败并写明缺口，零新增只有在已落盘时才算成功；
+④ 新披露财报：交易所清单 + 当晚三表，排在扫描与模拟之前，当晚披露才进得了当天的扫描。三表走新浪，
+   18:00 起夜间回补在用，这一步要 18:00 前跑或 `--skip`；
+⑤ 扫描：当天对全部已登记规则扫一次（`scan_range` 单日，mode=RANGE）并跑实证规则入库；WAITING_DATA 的规则
+   由扫描自己跳过并记进 `excluded_json`。用 RANGE 而不是 DAY：模拟账户推进只认 mode=RANGE 的当日扫描（见 SIM-7）；
+⑥ 推进模拟账户：旧短线盘 `simulation.paper.step_all(day)` + 18 套组合盘 `portfolio_paper.step_all_portfolios(day)`；
+   组合盘当日行情没落盘（NO_MARKET_DATA）整步记失败，不推进、不写净值；
+⑦ 持仓估值：正式账本里 account_type = 'REAL' 的账户的持仓 `value_many`；
+⑧ 每日结论：每个 REAL 账户 `daily_view`（模型调用，记 token）；没有 REAL 账户记“未建真实户”，有账户无持仓记“无持仓”；
 ⑨ 候选评级：LLM-3 的 `candidate_review.review_candidates` 在就按每规则前 10 只跑一次，不在就记“待 LLM-3”；
-⑩ 写 `数据\\runlog\\research_<day>.json`：每步开始 / 结束时刻、成功与否、关键条数、原文错误。
+⑩ 写 `数据\\runlog\\research_<day>.json`：每步开始 / 结束时刻、成功与否、关键条数、原文错误、步骤指纹。
 
-同一天重跑：runlog 里已成功的步骤跳过，失败的重做；`--skip 步骤名…` 按步骤名跳过，`--wait-minutes` 改等采集的上限。
+同一天重跑：runlog 里已成功且步骤指纹（人工修订号 + 实现源码哈希）和现在一致的步骤跳过；失败的、指纹变了的重做，
+旧版成功日志不会再顶掉新增的 ALPHA 扫描和 18 盘模拟；`--skip 步骤名…` 按步骤名跳过，`--wait-minutes` 改等采集的上限。
 """
 from __future__ import annotations
 
 import argparse
+import hashlib
 import importlib.util
+import inspect
 import json
 import sqlite3
 import time
 import traceback
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, time as dtime, timedelta, timezone
 
 from invest.modules.data.disclosures import fetch_disclosures, ingest_new_disclosures
-from invest.modules.data.index_bars import ingest_index_bars
+from invest.modules.data.index_bars import IndexBarsGap, ingest_index_bars
 from invest.modules.data.rates import ingest_treasury_yield
 from invest.modules.ledger import init_schema, load_seed, load_state
 from invest.modules.research.daily_view import daily_view
@@ -41,17 +48,36 @@ from invest.modules.screening.scan import (
 from invest.modules.simulation import portfolio_paper
 from invest.modules.simulation.paper import step_all
 from invest.modules.valuation import value_many
+from invest.platform.calendar import is_trading_day
 from invest.platform.runtime.paths import BUSINESS_DB, DATA_ROOT, SEED_ROOT
 
 BJ = timezone(timedelta(hours=8))
+MARKET_CLOSE_GATE_BJ = dtime(15, 5)   # 北京时间 15:05 收盘门禁，防太平洋夏令时提前开跑
 RUNLOG_ROOT = DATA_ROOT / "runlog"
-INDEX_CODES = ("000300", "000905", "000852", "399006")
+INDEX_CODES = ("000300", "000905", "000852", "399006", "000016")
 POLL_SECONDS = 60
 STATUS_OK = "成功"
 STATUS_FAILED = "失败"
 STATUS_SKIPPED = "跳过"
 STATUS_CARRIED = "跳过（已成功）"   # 上次运行沿用下来的成功记录
 STATUS_WAITING = "待 LLM-3"
+
+# 步骤实现修订号：步骤依赖的别处实现（扫描规则、模拟盘引擎、评级）改了而本文件函数没变时，手动加一。
+# 步骤指纹 = 修订号 + 步骤函数源码哈希；指纹和 runlog 里记的不同，成功记录就不再沿用。
+STEP_REVISIONS = {
+    "wait_collect": "3", "treasury": "1", "index_bars": "2", "disclosures": "2",
+    "scan": "3",       # 3：实证规则 ALPHA 扫描入库
+    "paper": "4",      # 4：18 套组合盘、行情到账校验、逐日补算、除权除息、部分成交、偏离带剔除现金余款
+    "valuation": "2", "daily_view": "2", "candidate_review": "2",
+}
+
+
+class StepFailed(Exception):
+    """步骤没做成：带着已有的明细进 runlog，原文进 error。"""
+
+    def __init__(self, message, detail):
+        super().__init__(message)
+        self.detail = detail
 
 
 def say(text):
@@ -69,25 +95,64 @@ def failed_jobs(collected):
             for job in (collected["jobs"] if collected else []) if job["failed"]]
 
 
-def step_wait_collect(day, options):
-    """等当天采集记录不再 running；超过 --wait-minutes 就报超时原文。
+def ensure_market_closed_gate(day: date, wait_minutes: int = 0, now_bj: datetime | None = None) -> None:
+    """北京时间（UTC+8）15:05 收盘门禁：防止本机非北京时区（如太平洋夏令时）提前开跑。"""
+    if not is_trading_day("SSE", day):
+        return
+    now = now_bj.astimezone(BJ) if now_bj is not None else datetime.now(BJ)
+    if day > now.date():
+        raise RuntimeError(f"未到交易日 {day}（当前北京时间 {now:%Y-%m-%d %H:%M:%S}），禁止提前执行日结研究")
+    if day == now.date() and now.time() < MARKET_CLOSE_GATE_BJ:
+        gate = datetime.combine(day, MARKET_CLOSE_GATE_BJ, tzinfo=BJ)
+        remain = (gate - now).total_seconds()
+        if remain > wait_minutes * 60:
+            raise RuntimeError(
+                f"未到北京时间 15:05 收盘门禁（当前北京时间 {now:%Y-%m-%d %H:%M:%S}，需等待 {remain / 60:.1f} 分钟 > 上限 {wait_minutes} 分钟）"
+            )
+        say(f"未到北京时间 15:05 收盘门禁（当前 {now:%H:%M:%S}），等待 {remain:.0f} 秒至 {gate:%H:%M:%S}")
+        time.sleep(remain)
 
-    `failed` 也算采集结束：东财限流这类失败不影响本作业往下跑，把失败的作业名记进 runlog。
+
+def _snapshot_finished(collected: dict | None) -> bool:
+    if not collected:
+        return False
+    return any(job.get("job") == "snapshot" and job.get("ok", 0) > 0 for job in collected.get("jobs", []))
+
+
+def step_wait_collect(day, options):
+    """等当天日线快照完成且全市场日线真正落盘（≥1000 行），不傻等排在最后的 59 分钟个股新闻。
+
+    若采集已提前结束（status != running），直接核对日线行数；没落盘则报失败。
     """
+    ensure_market_closed_gate(day, options.wait_minutes)
     path = RUNLOG_ROOT / f"daily_{day.isoformat()}.json"
     deadline = time.monotonic() + options.wait_minutes * 60
     polls = 0
+    is_trade = is_trading_day("SSE", day)
     while True:
         collected = collection_record(day)
         status = collected["status"] if collected else "无记录"
-        if status != "running":
-            return STATUS_OK, {"采集记录": path.name, "采集状态": status,
-                               "采集失败作业": failed_jobs(collected), "轮询次数": polls}
+        if collected and (
+            status != "running"
+            or (is_trade and _snapshot_finished(collected) and portfolio_paper.market_day_rows(day) >= portfolio_paper.MIN_MARKET_ROWS)
+        ):
+            break
         if time.monotonic() >= deadline:
-            raise TimeoutError(f"等满 {options.wait_minutes} 分钟仍未完成：{path} 的 status 仍是 running")
+            raise TimeoutError(f"等满 {options.wait_minutes} 分钟仍未完成：{path} 的 status 是 {status}")
         say(f"采集 status={status}，{POLL_SECONDS} 秒后重看（已轮询 {polls} 次）")
         time.sleep(POLL_SECONDS)
         polls += 1
+    done_jobs = [job["job"] for job in (collected.get("jobs", []) if collected else [])]
+    detail = {"采集记录": path.name, "采集状态": status,
+              "已完成采集作业": done_jobs,
+              "采集失败作业": failed_jobs(collected), "轮询次数": polls}
+    if is_trade:
+        rows = portfolio_paper.market_day_rows(day)
+        detail["当日日线行数"] = rows
+        if rows < portfolio_paper.MIN_MARKET_ROWS:
+            raise StepFailed(f"采集已结束（{status}）但 {day} 全市场日线只有 {rows} 行，未达 "
+                             f"{portfolio_paper.MIN_MARKET_ROWS} 行：行情没有落盘", detail)
+    return STATUS_OK, detail
 
 
 def step_treasury(day, options):
@@ -96,8 +161,13 @@ def step_treasury(day, options):
 
 
 def step_index_bars(day, options):
-    counts = ingest_index_bars(INDEX_CODES, day, day)
-    return STATUS_OK, {"每只新增条数": counts, "合计": sum(counts.values())}
+    """官方源缺行自动兜底，从本地最后有效日补到当天；目标日仍缺行 IndexBarsGap 原文进 runlog。"""
+    try:
+        counts = ingest_index_bars(INDEX_CODES, day, day)
+    except IndexBarsGap as gap:
+        raise StepFailed(str(gap), {"每只新增条数": gap.counts, "缺口": gap.gaps}) from gap
+    return STATUS_OK, {"每只新增条数": counts, "合计": sum(counts.values()),
+                       "说明": "新增为 0 的指数本地目标日已落盘，不是漏采"}
 
 
 def step_scan(day, options):
@@ -133,8 +203,15 @@ def step_paper(day, options):
              "净值": None if row.nav is None else str(row.nav), "说明": row.note}
             for row in results]
     port_results = portfolio_paper.step_all_portfolios(day)
-    return STATUS_OK, {"账户数": len(results), "每账户": rows,
-                       "组合模拟盘数": len(port_results), "组合模拟盘": port_results}
+    detail = {"账户数": len(results), "每账户": rows,
+              "组合模拟盘数": len(port_results), "组合模拟盘": port_results,
+              "组合盘状态计数": {status: sum(1 for r in port_results if r["status"] == status)
+                          for status in sorted({r["status"] for r in port_results})}}
+    no_data = [r for r in port_results if r["status"] == "NO_MARKET_DATA"]
+    if no_data:
+        raise StepFailed(f"{len(no_data)} 个组合模拟盘因 {no_data[0]['trading_date']} 全市场日线未落盘没有推进"
+                         "（未撮合、未写净值）", detail)
+    return STATUS_OK, detail
 
 
 def step_disclosures(day, options):
@@ -148,15 +225,13 @@ def step_disclosures(day, options):
 
 
 def real_accounts():
-    """正式账本里的真实账户；验收例子写的“虚构”账户与线 2 的规则模拟账户（SIM:）都不算。
-
-    SIM: 账户在第 5 步推进，不估值、不出每日结论；口径与工作台 `_accounts()` 一致。
-    """
+    """正式账本里的真实账户：只认 `account_type = 'REAL'`，账户 ID 叫什么都不影响（PAPER 另在第 6 步推进）。"""
     conn = sqlite3.connect(BUSINESS_DB)
     init_schema(conn)
-    rows = conn.execute("SELECT account_id FROM ledger_account ORDER BY account_id").fetchall()
+    rows = conn.execute(
+        "SELECT account_id FROM ledger_account WHERE account_type = 'REAL' ORDER BY account_id").fetchall()
     conn.close()
-    return [row[0] for row in rows if "虚构" not in row[0] and not row[0].startswith("SIM:")]
+    return [row[0] for row in rows]
 
 
 def held_ids(account_id):
@@ -169,10 +244,13 @@ def held_ids(account_id):
 def step_valuation(day, options):
     accounts = real_accounts()
     if not accounts:
-        return STATUS_SKIPPED, {"账户": 0, "说明": "无账户"}
+        return STATUS_SKIPPED, {"账户": 0, "说明": "未建真实户（ledger_account 没有 account_type=REAL）"}
     detail = {"账户": len(accounts), "估值只数": 0, "每账户": []}
     for account in accounts:
         ids = held_ids(account)
+        if not ids:
+            detail["每账户"].append({"account": account, "只数": 0, "说明": "无持仓"})
+            continue
         runs = value_many(ids, day)
         detail["估值只数"] += len(ids)
         detail["每账户"].append({"account": account, "只数": len(ids), "估值运行": len(runs)})
@@ -182,9 +260,12 @@ def step_valuation(day, options):
 def step_daily_view(day, options):
     accounts = real_accounts()
     if not accounts:
-        return STATUS_SKIPPED, {"账户": 0, "说明": "无账户"}
+        return STATUS_SKIPPED, {"账户": 0, "说明": "未建真实户（ledger_account 没有 account_type=REAL）"}
     detail = {"账户": len(accounts), "结论条数": 0, "输入token": 0, "输出token": 0, "每账户": []}
     for account in accounts:
+        if not held_ids(account):
+            detail["每账户"].append({"account": account, "结论条数": 0, "证券": [], "说明": "无持仓"})
+            continue
         rows = daily_view(account, day)
         detail["结论条数"] += len(rows)
         detail["输入token"] += sum(row["input_tokens"] or 0 for row in rows)
@@ -212,18 +293,32 @@ STEPS = (
     ("wait_collect", "等采集完成", step_wait_collect),
     ("treasury", "国债增量", step_treasury),
     ("index_bars", "指数增量", step_index_bars),
+    ("disclosures", "新披露财报", step_disclosures),
     ("scan", "扫描", step_scan),
     ("paper", "推进模拟账户", step_paper),
-    ("disclosures", "新披露财报", step_disclosures),
     ("valuation", "持仓估值", step_valuation),
     ("daily_view", "每日结论", step_daily_view),
     ("candidate_review", "候选评级", step_candidate_review),
 )
 
 
+def step_fingerprint(key, function):
+    """步骤指纹：人工修订号 + 步骤函数源码哈希。"""
+    digest = hashlib.sha1(inspect.getsource(function).encode("utf-8")).hexdigest()[:10]
+    return f"{STEP_REVISIONS[key]}:{digest}"
+
+
 def load_record(day):
     path = RUNLOG_ROOT / f"research_{day.isoformat()}.json"
     return json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+
+
+def reusable_steps(previous_steps):
+    """上次运行里指纹与当前实现一致的成功步骤；旧版日志没有指纹，一律重做。"""
+    fingerprints = {key: step_fingerprint(key, function) for key, _, function in STEPS}
+    return {key for key, step in previous_steps.items()
+            if step["status"] in (STATUS_OK, STATUS_CARRIED) and key in fingerprints
+            and step.get("fingerprint") == fingerprints[key]}
 
 
 def main():
@@ -234,37 +329,43 @@ def main():
     parser.add_argument("--wait-minutes", type=int, default=180, help="等采集完成的上限分钟数")
     options = parser.parse_args()
     day = options.day
+    ensure_market_closed_gate(day, options.wait_minutes)
     began = datetime.now(BJ)
     previous = load_record(day)
     previous_steps = {step["step"]: step for step in previous.get("steps", [])}
-    done = {key for key, step in previous_steps.items()
-            if step["status"] in (STATUS_OK, STATUS_CARRIED)}
+    done = reusable_steps(previous_steps)
+    stale = sorted(key for key, step in previous_steps.items()
+                   if step["status"] in (STATUS_OK, STATUS_CARRIED) and key not in done)
     record = {"day": day.isoformat(), "started_at": began.isoformat(),
               "wait_minutes": options.wait_minutes, "skip": options.skip,
-              "上次记录": bool(previous), "steps": []}
-    say(f"开始：交易日 {day}；--skip {options.skip or '无'}；runlog 里已成功 {sorted(done) or '无'}")
+              "上次记录": bool(previous), "指纹变化重做": stale, "steps": []}
+    say(f"开始：交易日 {day}；--skip {options.skip or '无'}；runlog 里已成功且指纹一致 {sorted(done) or '无'}；"
+        f"旧版成功但指纹变了要重做 {stale or '无'}")
     for key, label, function in STEPS:
         started = datetime.now(BJ)
+        fingerprint = step_fingerprint(key, function)
         say(f"{label}（{key}）开始")
         if key in options.skip:
             record["steps"].append({"step": key, "名称": label, "status": "跳过（--skip）",
+                                    "fingerprint": fingerprint,
                                     "started_at": started.isoformat(),
                                     "finished_at": datetime.now(BJ).isoformat(),
                                     "seconds": 0.0, "detail": {}, "error": None})
             say(f"{label}：--skip，跳过")
             continue
-        if key in done:                     # 今天已经成功过：沿用那次记录，不盖掉条数
+        if key in done:                     # 今天已用同一实现成功过：沿用那次记录，不盖掉条数
             record["steps"].append({**previous_steps[key], "本次": "沿用上次成功记录"})
-            say(f"{label}：runlog 已成功，跳过")
+            say(f"{label}：runlog 已成功且实现未变，跳过")
             continue
         clock = time.perf_counter()
         try:
             status, detail = function(day, options)
             error = error_trace = None
         except Exception as exc:            # 一步失败照原文记下，继续下一步
-            status, detail = STATUS_FAILED, {}
+            status, detail = STATUS_FAILED, getattr(exc, "detail", {})
             error, error_trace = f"{type(exc).__name__}: {exc}", traceback.format_exc()
         record["steps"].append({"step": key, "名称": label, "status": status,
+                                "fingerprint": fingerprint,
                                 "started_at": started.isoformat(),
                                 "finished_at": datetime.now(BJ).isoformat(),
                                 "seconds": round(time.perf_counter() - clock, 3),

@@ -5,7 +5,8 @@
 .set-top-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
 .prov.off { opacity: .68; background: var(--page); }
 .prov-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 4px; }
-.prov-head h3 { margin: 0; }
+.prov-head h3 { margin: 0; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; min-width: 0; max-width: 100%; overflow-wrap: anywhere; }
+.prov-head h3 .chip { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
 .chip.off { background: var(--head); color: var(--ink-3); border-color: var(--line); }
 .chip.warn { background: #f6dcd3; color: var(--clay-deep); border-color: #e2b9aa; }
 .pingout { font-size: 12.5px; margin-left: 4px; }
@@ -19,9 +20,19 @@
 .tool-chk input { width: auto; margin: 0; }
 .fallback-row { margin-top: 12px; padding-top: 12px; border-top: 1px dashed var(--line); display: flex; flex-wrap: wrap; align-items: center; gap: 10px 14px; }
 .fallback-row label { font-weight: 600; font-size: 13.5px; color: var(--ink); }
-.fallback-row select { min-width: 280px; max-width: 100%; }
-.edit-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 8px 10px; align-items: end; padding-top: 6px; }
-.recent-kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 10px; margin-bottom: 12px; }
+.fallback-row select { min-width: min(280px, 100%); width: 100%; max-width: 100%; box-sizing: border-box; }
+.tasktab select { width: 100%; max-width: 100%; min-width: 0; box-sizing: border-box; }
+.prov, .panel, .grid2 > div { min-width: 0; max-width: 100%; }
+.prov .meta { overflow-wrap: anywhere; word-break: break-word; }
+.edit-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(170px, 100%), 1fr)); gap: 8px 10px; align-items: end; padding-top: 6px; }
+.edit-grid .f, .edit-grid input, .edit-grid select, .panel input[type="file"] { min-width: 0; max-width: 100%; box-sizing: border-box; }
+.recent-kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(130px, 100%), 1fr)); gap: 10px; margin-bottom: 12px; }
+@media (max-width: 900px) {
+  .tasktab, .tasktab tbody, .tasktab tr, .tasktab td, .tasktab th { display: block; width: 100%; box-sizing: border-box; }
+  .tasktab thead { display: none; }
+  .tasktab td { padding: 6px 0; border-bottom: 0; }
+  .tasktab tr { padding: 8px 0; border-bottom: 1px solid var(--line-soft); }
+}
 .recent-kpi { background: var(--card); border: 1px solid var(--line); border-radius: 6px; padding: 9px 12px; }
 .recent-kpi .k { font-size: 12px; color: var(--ink-2); }
 .recent-kpi .v { font-size: 18px; font-weight: 600; margin-top: 2px; }
@@ -189,7 +200,7 @@
   </div>
   <form method="post" action="/settings/model/add" class="actions" style="margin-top: 8px">
     <input type="hidden" name="account" value="{{ account or '' }}"><input type="hidden" name="id" value="{{ p.id }}">
-    <input name="model" required placeholder="手动加模型名" style="width: 260px"><button class="small">加模型</button>
+    <input name="model" required placeholder="手动加模型名" style="width: 260px; max-width: 100%; box-sizing: border-box"><button class="small">加模型</button>
   </form>
   <details {% if edit == p.id %}open{% endif %} style="margin-top: 6px"><summary>修改名称 / 地址 / 密钥 / 结构化输出 / 默认超时</summary>
     <form method="post" action="/settings/provider" class="edit-grid">

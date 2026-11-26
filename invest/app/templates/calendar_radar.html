@@ -2,6 +2,7 @@
 {% block title %}日历与雷达 · 投资工作台{% endblock %}
 {% block main %}
 {% macro num(value, digits=2, suffix='') %}{% if value is none %}—{% else %}{{ ('%.' ~ digits ~ 'f')|format(value|float) }}{{ suffix }}{% endif %}{% endmacro %}
+{% macro act(url, label, fields={}) %}<button type="button" class="small" data-post="{{ url }}" data-fields='{{ fields|tojson }}'>{{ label }}</button>{% endmacro %}
 {% macro light(code) %}<span class="lt lt-{{ code|lower }}">{{ LIGHTS.get(code, code) }}</span>{% endmacro %}
 <style>
 .cal-grid { border-collapse: collapse; width: 100%; font-size: 12.5px; }
@@ -61,7 +62,7 @@ table form { margin: 0; display: inline; }
     <div class="n">证伪条件已触发 + 红线越线</div></div>
 </div>
 
-<h2>投资事件日历 <span class="hint">04-06 · 持仓与关注池的除权除息、财报披露日、自定义提醒</span></h2>
+<h2>投资事件日历 <span class="hint">持仓与关注池的除权除息、财报披露日、自定义提醒</span></h2>
 <div class="grid2">
   <div class="panel">
     <table class="cal-grid">
@@ -133,10 +134,7 @@ table form { margin: 0; display: inline; }
       <tbody>{% for e in custom_rows %}
         <tr><td class="l">{{ e.day }}</td><td class="l">{{ e.name or '账户' }}</td><td class="l">{{ e.kind }}</td>
           <td class="l wrap">{{ e.text }}</td>
-          <td><form method="post" action="/calendar/event/delete">
-            <input type="hidden" name="account" value="{{ account or '' }}">
-            <input type="hidden" name="event_id" value="{{ e.event_id }}">
-            <button class="small">删除</button></form></td></tr>
+          <td>{{ act('/calendar/event/delete', '删除', {'event_id': e.event_id}) }}</td></tr>
       {% endfor %}</tbody></table>
     </div>
     {% endif %}
@@ -150,31 +148,38 @@ table form { margin: 0; display: inline; }
       <button class="primary">加入关注池</button>
     </form>
     {% if watch %}
-    <div class="tablewrap" style="margin-top:10px">
-      <table><thead><tr><th class="l">证券</th><th class="l">备注</th><th class="l">加入时间</th><th></th></tr></thead>
+    <div class="tablewrap" style="margin-top:10px;max-height:360px;overflow:auto">
+      <table><thead><tr><th class="l">证券</th><th class="l">备注 / 来源</th><th class="l">加入时间</th><th></th></tr></thead>
       <tbody>{% for w in watch %}
         <tr><td class="l">{{ names.get(w.security_id, {}).get('code', w.security_id)|stock(names.get(w.security_id, {}).get('name')) }}</td>
-          <td class="l wrap">{{ w.note or '—' }}</td><td class="l">{{ w.created_at }}</td>
-          <td><form method="post" action="/calendar/watch/delete">
-            <input type="hidden" name="account" value="{{ account or '' }}">
-            <input type="hidden" name="security_id" value="{{ w.security_id }}">
-            <button class="small">移出</button></form></td></tr>
+          <td class="l wrap">{{ w.note or '—' }}{% if w.shared %} <span class="badge">共用</span>{% endif %}</td><td class="l">{{ w.created_at or '—' }}</td>
+          <td>{% if w.shared %}<span class="muted">取消关联后移出</span>{% else %}{{ act('/calendar/watch/delete', '移出', {'security_id': w.security_id}) }}{% endif %}</td></tr>
       {% endfor %}</tbody></table>
     </div>
     {% else %}<p class="muted">关注池是空的。加入的股票会和持仓一起出现在日历、公告雷达与导出里。</p>{% endif %}
+    {% if pools %}
+    <h3 style="margin-top:14px">开放接口导入的自选池</h3>
+    <p class="muted">关联后雷达与条件预警实时读取该池；也可一键把已匹配的证券复制进本账户关注池。</p>
+    <div class="tablewrap">
+      <table><thead><tr><th class="l">池</th><th>已匹配</th><th>待核对</th><th class="l">已关联</th><th></th></tr></thead>
+      <tbody>{% for p in pools %}{% set mine = account in p.linked %}{% set everyone = '*' in p.linked %}
+        <tr><td class="l">{{ p.pool }}</td><td>{{ p.matched }}</td><td>{{ p.pending or 0 }}</td>
+          <td class="l">{% if mine %}<span class="badge mine">本账户</span> {% endif %}{% if everyone %}<span class="badge mine">全局</span>{% endif %}{% if not mine and not everyone %}—{% endif %}</td>
+          <td class="mark">{% if account %}{{ act('/calendar/watch/pool', '取消关联本账户' if mine else '关联本账户', {'pool': p.pool, 'op': 'unlink' if mine else 'link'}) }}
+            {{ act('/calendar/watch/pool', '同步进关注池', {'pool': p.pool, 'op': 'sync'}) }}{% endif %}
+            {{ act('/calendar/watch/pool', '取消全局' if everyone else '设为全局', {'pool': p.pool, 'op': 'unlink_global' if everyone else 'link_global'}) }}</td></tr>
+      {% endfor %}</tbody></table>
+    </div>
+    {% endif %}
   </div>
 </div>
 
-<h2>持仓股负面公告与黑天鹅雷达 <span class="hint">10-02 · 最近 30 天公告按负面关键词过滤，持仓与关注池置顶</span></h2>
+<h2>持仓股负面公告与黑天鹅雷达 <span class="hint">最近 30 天公告按负面关键词过滤，持仓与关注池置顶</span></h2>
 <div class="panel">
   <div>
     关键词：
     {% for word in keywords %}
-      <span class="kw chip">{{ word }}{% if word not in default_keywords %}
-        <form method="post" action="/calendar/keyword/delete">
-          <input type="hidden" name="account" value="{{ account or '' }}">
-          <input type="hidden" name="word" value="{{ word }}">
-          <button title="移除自定义关键词">×</button></form>{% endif %}</span>
+      <span class="kw chip">{{ word }}{% if word not in default_keywords %}<button type="button" title="移除自定义关键词" data-post="/calendar/keyword/delete" data-fields='{{ {"word": word}|tojson }}'>×</button>{% endif %}</span>
     {% endfor %}
   </div>
   <form class="formrow" method="post" action="/calendar/keyword" style="margin-top:8px">
@@ -199,16 +204,8 @@ table form { margin: 0; display: inline; }
         <td class="l">{{ n.source }}</td>
         <td class="l">{% if n.mark == 'HANDLED' %}<span class="chip APPLIED">已处理</span>{% elif n.mark == 'READ' %}<span class="chip CONFIRMED">已读</span>{% else %}<span class="chip">未读</span>{% endif %}</td>
         <td class="mark">
-          <form method="post" action="/calendar/radar/mark">
-            <input type="hidden" name="account" value="{{ account or '' }}">
-            <input type="hidden" name="notice_key" value="{{ n.notice_key }}">
-            <input type="hidden" name="state" value="{{ 'READ' if n.mark != 'READ' else 'CLEAR' }}">
-            <button class="small">{{ '已读' if n.mark != 'READ' else '取消已读' }}</button></form>
-          <form method="post" action="/calendar/radar/mark">
-            <input type="hidden" name="account" value="{{ account or '' }}">
-            <input type="hidden" name="notice_key" value="{{ n.notice_key }}">
-            <input type="hidden" name="state" value="{{ 'HANDLED' if n.mark != 'HANDLED' else 'CLEAR' }}">
-            <button class="small">{{ '已处理' if n.mark != 'HANDLED' else '取消处理' }}</button></form>
+          {{ act('/calendar/radar/mark', '已读' if n.mark != 'READ' else '取消已读', {'notice_key': n.notice_key, 'state': 'READ' if n.mark != 'READ' else 'CLEAR'}) }}
+          {{ act('/calendar/radar/mark', '已处理' if n.mark != 'HANDLED' else '取消处理', {'notice_key': n.notice_key, 'state': 'HANDLED' if n.mark != 'HANDLED' else 'CLEAR'}) }}
         </td>
       </tr>
       {% endfor %}
@@ -228,7 +225,7 @@ table form { margin: 0; display: inline; }
   </div>
 </div>
 
-<h2>买入论点证伪条件核查 <span class="hint">10-03 · 到期日复核 + 量化阈值实时对照</span></h2>
+<h2>买入论点证伪条件核查 <span class="hint">到期日复核 + 量化阈值实时对照</span></h2>
 <div class="grid2">
   <div class="panel">
     <h3>模型给出的改主意条件{% if llm.day %}（{{ llm.day }}）{% endif %}</h3>
@@ -276,15 +273,12 @@ table form { margin: 0; display: inline; }
         {% if rule.state %}<span class="s">上次：{{ KILL_STATES.get(rule.state, rule.state) }}</span>{% endif %}</td>
       <td class="l">{{ rule.due_date or '—' }}</td>
       <td class="l">{{ rule.checked_at or '—' }}</td>
-      <td><form method="post" action="/calendar/kill/delete">
-        <input type="hidden" name="account" value="{{ account or '' }}">
-        <input type="hidden" name="rule_id" value="{{ rule.id }}">
-        <button class="small">删除</button></form></td></tr>
+      <td>{{ act('/calendar/kill/delete', '删除', {'rule_id': rule.id}) }}</td></tr>
   {% endfor %}</tbody></table>
 </div>
 {% else %}<p class="muted">还没有手工录入的证伪条件。买入时就写下"什么情况下我认错"，比亏了再找理由有用。</p>{% endif %}
 
-<h2>账户总回撤与单票硬止损红线 <span class="hint">10-04 · 绿黄红灯自动报警</span></h2>
+<h2>账户总回撤与单票硬止损红线 <span class="hint">绿黄红灯自动报警</span></h2>
 <div class="grid2">
   <div class="panel">
     <h3>账户层</h3>
@@ -342,4 +336,17 @@ table form { margin: 0; display: inline; }
   <div>财报披露日是公告日的实际落盘，不是预约披露日；预约日期需要另抓交易所披露计划。</div>
   <div>证伪条件里的市盈率、ROE、股息率取最近一次估值运行的快照输入（财报期口径），只有股价与持仓浮动盈亏是实时值。</div>
 </div>
+<form id="cal-act" method="post" hidden></form>
+<script>
+// 每行的“已读/删除/移出”等小操作共用这一个表单：点击时填入参数再提交，页面里不再为每一行放一个 <form>。
+document.addEventListener('click', event => {
+  const button = event.target.closest('[data-post]');
+  if (!button) return;
+  const form = document.getElementById('cal-act');
+  const data = {account: {{ (account or '')|tojson }}, ...JSON.parse(button.dataset.fields)};
+  form.action = button.dataset.post;
+  form.replaceChildren(...Object.entries(data).map(([name, value]) => Object.assign(document.createElement('input'), {type: 'hidden', name, value})));
+  form.requestSubmit();
+});
+</script>
 {% endblock %}

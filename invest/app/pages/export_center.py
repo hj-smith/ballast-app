@@ -1,6 +1,6 @@
 """导出中心：13-01 一键导出干净 CSV / Excel 与正式研报（离线单文件 HTML）。
 
-三件事：把能直接喂给 Excel 的表导干净（UTF-8 BOM、金额与比例保留原始精度）、把 8 条规则的
+三件事：把能直接喂给 Excel 的表导干净（UTF-8 BOM、金额与比例保留原始精度）、把 17 条规则（9 实证 + 8 经典）的
 最新候选与复盘台账一起打包、把一只股票或一个账户出一份脱离服务器也能打开的正式研报。
 """
 from __future__ import annotations
@@ -129,7 +129,7 @@ def candidates_csv():
         for row in group["rows"]:
             rows.append([group["label"], day, row["code"], row["name"], row["close"], row["chg"],
                          row["amount"], "；".join(row["hits"]), row["rating"]])
-    return exporter.csv_response(header, rows, f"八条规则候选_{day}.csv")
+    return exporter.csv_response(header, rows, f"规则候选清单_{day}.csv")
 
 
 @router.get("/export/journal.csv")
@@ -182,7 +182,7 @@ def holdings_xlsx(account: str = ""):
          "rows": [[account, day, snapshot["cash"], snapshot["market_value"], snapshot["nav"],
                    len(snapshot["holdings"]), len(snapshot["unpriced"])]]},
         {"title": "持仓与估值", "header": _holdings_header(), "rows": rows},
-        {"title": "八条规则候选", "header": ["规则", "代码", "名称", "收盘", "当日涨幅", "成交额", "命中条件", "模型评级"],
+        {"title": "规则候选清单", "header": ["规则", "代码", "名称", "收盘", "当日涨幅", "成交额", "命中条件", "模型评级"],
          "rows": candidate_rows},
         {"title": "复盘日记", "header": card_header, "rows": card_rows},
         {"title": "交易标签", "header": tag_header, "rows": tag_rows},
@@ -230,7 +230,7 @@ def account_report(account: str = ""):
                             "仓位", "价值下沿", "价值上沿", "现价位置"],
                    "rows": holds_rows, "left": 2},
          "empty": "这个账户当前没有持仓。"},
-        {"title": f"八条规则最新候选（{scan_day}）",
+        {"title": f"全部规则最新候选（{scan_day}）",
          "intro": "命中条件是规则当时的可解释条件，不代表现在仍然成立",
          "table": {"head": ["规则", "代码", "名称", "收盘", "当日涨幅", "命中条件"],
                    "rows": candidate_rows, "left": 2, "wrap": [5]},
@@ -318,9 +318,10 @@ def _signals(security_id: str, limit: int = 20) -> list[dict]:
         rows = conn.execute("SELECT trading_date, rule_id FROM scan_candidate WHERE security_id=? "
                             "GROUP BY trading_date, rule_id ORDER BY trading_date DESC LIMIT ?",
                             (security_id, limit)).fetchall()
-    return [{"day": day, "rule": _rule_label(rule_id.split("@")[0]), "kind": rule_id}
+    return [{"day": day, "rule": _rule_label(rule_id), "kind": rule_id}
             for day, rule_id in rows]
 
 
 def _rule_label(rule_id: str) -> str:
-    return exporter.rule_labels().get(f"{rule_id}@1", rule_id)
+    labels = exporter.rule_labels()
+    return labels.get(rule_id) or labels.get(f"{rule_id}@1", rule_id)

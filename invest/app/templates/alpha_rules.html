@@ -102,23 +102,27 @@
     </section>
   {% endfor %}
 {% else %}
+{% set clean11 = load_clean_11y_metrics() if load_clean_11y_metrics is defined else none %}
 <div class="head">
   <div>
     <h1>实证选股规则中心</h1>
-    <div class="sub">共 {{ rules|length }} 条在册实证规则 + 2018–2026 机器学习与小神经网络观察引擎 · 全页夏普统一按 rf = 2.0% 计算</div>
+    <div class="sub">共 {{ rules|length }} 条在册实证规则 + 2018–2026 机器学习与小神经网络观察引擎 · 全页夏普统一按 rf = 2.0% 计算{% if clean11 %} · 干净回测截至 {{ clean11.data_cutoff }}（计算于 {{ clean11.computed_at|bj }}）{% endif %}</div>
   </div>
   <div class="actions">
     <a class="btn primary" href="/allocation?scheme=core_band_rebal">跨资产今日执行清单</a>
+    <a class="btn" href="{{ url('/backtest', account=account) }}">11 年滚动对比 / 重算</a>
     <a class="btn" href="/candidates">今日候选总览</a>
     <a class="btn" href="/api/alpha-rules">JSON API</a>
   </div>
 </div>
 
 {% set aud = adaptive_ml.meta.elder_audit_summary %}
+{% set fc11 = clean11.rules.get('five_core_combo') if clean11 else none %}
+{% set cb11 = clean11.schemes.get('core_band_rebal') if clean11 else none %}
 <div class="alpha-grid">
   <div class="card"><span class="sub">在册实证规则</span><strong>{{ rules|length }} 条</strong><span class="sub">7 条 11 年正收益基本面 + 2 条量价对照</span></div>
-  <div class="card"><span class="sub">11 年五项基本面年化</span><strong>+9.20%</strong><span class="sub">夏普(rf=2%) 0.57 · 剔 2020 后 9 年 10.0%</span></div>
-  <div class="card"><span class="sub">实盘主锚（核卫 5% 偏离带）</span><strong>+10.00%</strong><span class="sub">夏普 0.96 · 回撤 −10.06% · 预期 5.5%–6.0%</span></div>
+  <div class="card"><span class="sub">11 年五项基本面年化{% if clean11 %}（干净重算）{% endif %}</span>{% if fc11 %}<strong>{{ '%+.2f%%'|format(fc11.cagr * 100) }}</strong><span class="sub">夏普(rf=2%) {{ '%.2f'|format(fc11.sharpe) }} · 回撤 −{{ '%.2f%%'|format((fc11.max_dd|abs) * 100) }} · 样本外 {{ '%+.2f%%'|format(fc11.oos_cagr * 100) }}</span>{% else %}<strong>—</strong><span class="sub">等待干净重算载入</span>{% endif %}</div>
+  <div class="card"><span class="sub">实盘主锚（核卫 5% 偏离带）</span>{% if cb11 %}<strong>{{ '%+.2f%%'|format(cb11.cagr * 100) }}</strong><span class="sub">夏普 {{ '%.2f'|format(cb11.sharpe) }} · 回撤 −{{ '%.2f%%'|format((cb11.max_dd|abs) * 100) }} · 预期 5.5%–6.0%</span>{% else %}<strong>—</strong><span class="sub">等待干净重算载入</span>{% endif %}</div>
   <div class="card"><span class="sub">小神经网络（3x 费率 · 影子盘）</span><strong>{{ aud.nn4_stress3x_cagr_range }}</strong><span class="sub">夏普 0.53 · 回撤 −40.92% · 暂不推荐实盘</span></div>
 </div>
 
@@ -146,12 +150,26 @@
 <!-- 页签 2：11 年与 3 年历史验真 -->
 <div id="pane-evidence" class="alpha-pane" hidden>
   <section class="panel" style="margin-bottom:14px">
-    <h2 style="margin-top:0">11 年跨牛熊新增三条基本面规则（2015–2026 · 夏普 rf=2.0%）</h2>
-    <p class="sub">2015–2020 样本内定型、2021–2026 样本外检验，含 T+1 涨跌停阻塞；点击规则名可直跳该规则实时扫描。</p>
-    <div class="alpha-table"><table><thead><tr><th class="l">规则</th><th>11年年化</th><th>夏普(rf=2%)</th><th>最大回撤</th><th>样本内(15-20)</th><th>样本外(21-26)</th><th class="l">核心机理与互补定位</th></tr></thead><tbody>
-    <tr><th class="l"><a href="{{ url('/alpha-rules', rule='lowturn_fcf_dividend@1', day=day, account=account) }}#alpha-live">低换手现金流红利</a></th><td class="num">+9.71%</td><td class="num">0.60</td><td class="num">−25.89%</td><td class="num">+2.97%</td><td class="num">+16.45%（6年全正）</td><td class="l alpha-risk">真实换手率沉淀 + 自由现金流覆盖 + 持续分红 ≥ 2 年 + 单行业 ≤ 2 只防全押银行。</td></tr>
-    <tr><th class="l"><a href="{{ url('/alpha-rules', rule='gross_quality_accrual@1', day=day, account=account) }}#alpha-live">毛利质量与低应计</a></th><td class="num">+6.92%</td><td class="num">0.34</td><td class="num">−48.33%</td><td class="num">+11.09%</td><td class="num">+3.06%</td><td class="l alpha-risk">Novy-Marx 毛利效率 + Sloan 低应计排雷 + 自由现金流，在成长牛市与红利低波强互补。</td></tr>
-    <tr><th class="l"><a href="{{ url('/alpha-rules', rule='fscore_deep_value@1', day=day, account=account) }}#alpha-live">财务健康 F 分深度价值</a></th><td class="num">+6.39%</td><td class="num">0.33</td><td class="num">−34.57%</td><td class="num">+5.39%</td><td class="num">+7.33%</td><td class="l alpha-risk">连续财务健康改善（ΔROE + 低资产膨胀）叠加深度估值低波，与持续红利相关性仅 0.52。</td></tr>
+    <h2 style="margin-top:0">11 年跨牛熊实证选股全量干净重算对照表（{{ clean11.start_date if clean11 else '2015-07-01' }} — {{ clean11.data_cutoff if clean11 else '最新' }} · 夏普 rf=2.0%）</h2>
+    <p class="sub">2015–2020 样本内定型、2021–2026 样本外检验，采用干净 PIT 财报（排除金融股工业 FCF、非 1 元股本校准、含退市股）与 T+1 涨跌停阻塞{% if clean11 %} · 计算于 {{ clean11.computed_at|bj }}{% endif %}；点击规则名可直跳该规则实时扫描。</p>
+    <div class="alpha-table"><table><thead><tr><th class="l">规则 / 组合</th><th class="l">分组</th><th>11年年化</th><th>夏普(rf=2%)</th><th>最大回撤</th><th>样本内(15-20)</th><th>样本外(21-26)</th><th>正收益年份</th><th class="l">实证说明</th></tr></thead><tbody>
+    {% if clean11 %}
+      {% for key, st in clean11.rules.items() %}
+      <tr>
+        <th class="l">{% if key in rules %}<a href="{{ url('/alpha-rules', rule=key, day=day, account=account) }}#alpha-live">{{ st.name }}</a>{% elif key == 'five_core_combo' %}<a href="/allocation?scheme=core_band_rebal">{{ st.name }}</a>{% else %}{{ st.name }}{% endif %}</th>
+        <td class="l">{{ '主组合' if key == 'five_core_combo' else ('基本面' if st.group == 'alpha_core' else ('量价对照' if st.group == 'alpha_pv' else '市场基准')) }}</td>
+        <td class="num {{ 'pos' if (st.cagr or 0) > 0 else 'neg' }}">{{ '%+.2f%%'|format((st.cagr or 0) * 100) }}</td>
+        <td class="num">{{ '%.2f'|format(st.sharpe or 0) }}</td>
+        <td class="num">−{{ '%.2f%%'|format(((st.max_dd or 0)|abs) * 100) }}</td>
+        <td class="num">{% if st.is_cagr is not none %}{{ '%+.2f%%'|format(st.is_cagr * 100) }}{% else %}—{% endif %}</td>
+        <td class="num">{% if st.oos_cagr is not none %}{{ '%+.2f%%'|format(st.oos_cagr * 100) }}{% else %}—{% endif %}</td>
+        <td class="num">{{ st.win_years }}</td>
+        <td class="l alpha-risk">{{ rules[key].evidence if key in rules else ('五项基本面净值等权汇总' if key == 'five_core_combo' else '沪深 300 宽基对照') }}</td>
+      </tr>
+      {% endfor %}
+    {% else %}
+      <tr><td colspan="9" class="sub">干净 11 年指标尚未生成，请前往 <a href="{{ url('/backtest', account=account) }}">规则回测</a> 点击「用最新干净数据重算」。</td></tr>
+    {% endif %}
     </tbody></table></div>
   </section>
 

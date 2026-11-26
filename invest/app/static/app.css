@@ -32,6 +32,15 @@ a:hover { text-decoration: underline; }
   flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain;
   padding-right: 2px;
   scrollbar-width: thin; scrollbar-color: #6b675e #26292e;
+  /* 上下边缘的淡出提示：还能继续滚动时边缘出现微光，滚到头自动消失 */
+  background:
+    linear-gradient(var(--rail) 30%, transparent) center top,
+    linear-gradient(transparent, var(--rail) 70%) center bottom,
+    radial-gradient(farthest-side at 50% 0, rgba(255, 255, 255, .16), transparent) center top,
+    radial-gradient(farthest-side at 50% 100%, rgba(255, 255, 255, .16), transparent) center bottom;
+  background-repeat: no-repeat;
+  background-size: 100% 36px, 100% 36px, 100% 14px, 100% 14px;
+  background-attachment: local, local, scroll, scroll;
 }
 .rail-scroll::-webkit-scrollbar { width: 6px; }
 .rail-scroll::-webkit-scrollbar-track { background: #26292e; border-radius: 3px; }
@@ -187,20 +196,31 @@ details summary::before { content: "▸ "; } details[open] summary::before { con
 .manual td { padding: 4px 5px; border-bottom: 0; }
 .manual input { width: 100%; }
 
+/* 抽屉结构：宽屏下 .rail-body 不产生盒子（display: contents），顶栏元素隐藏，外观与原先一致 */
+.rail-body { display: contents; }
+.topbar, .scrim { display: none; }
+
 @media (max-width: 900px) {
   body { flex-direction: column; }
-  .rail { width: auto; height: auto; position: static; overflow: visible; flex-direction: row; flex-wrap: wrap; align-items: center; padding: 10px 12px; gap: 8px; }
-  .rail-scroll { width: 100%; overflow: visible; flex: none; }
-  .nav { display: flex; flex-wrap: nowrap; gap: 2px; width: 100%; overflow-x: auto; }
-  .nav li.group { display: none; }
-  .nav a { white-space: nowrap; margin: 0; padding: 6px 9px; border-left: 0; border-bottom: 2px solid transparent; border-radius: 4px; }
-  .nav a.on { border-bottom-color: var(--rail-active); }
-  .rail-dock { width: 100%; border-top: 1px solid var(--rail-line); padding-top: 6px; }
-  .rail-dock-grid { display: flex; flex-wrap: wrap; gap: 5px; }
+  .rail { width: auto; height: 56px; position: sticky; top: 0; z-index: 60; overflow: visible; flex-direction: row; align-items: center; padding: 0 12px; gap: 0; }
+  .brand { display: none; }
+  .topbar { display: flex; align-items: center; justify-content: space-between; gap: 12px; width: 100%; height: 56px; }
+  .topbar .cur { min-width: 0; font-size: 16px; font-weight: 600; color: #f4f0e8; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .menu-btn { flex-shrink: 0; display: inline-flex; align-items: center; gap: 6px; height: 40px; padding: 0 12px; font: inherit; font-size: 14px; color: #f4f0e8; background: var(--rail-2); border: 1px solid var(--rail-line); border-radius: 8px; cursor: pointer; }
+  .menu-btn svg { width: 18px; height: 18px; }
+  .rail-body {
+    display: flex; flex-direction: column; gap: 12px; position: fixed; top: 56px; left: 0; bottom: 0; z-index: 61;
+    width: min(88vw, 360px); padding: 12px; background: var(--rail); overflow-y: auto; overscroll-behavior: contain;
+    transform: translateX(-100%); visibility: hidden; transition: transform .2s, visibility 0s .2s;
+  }
+  .scrim { display: block; position: fixed; top: 56px; left: 0; right: 0; bottom: 0; z-index: 60; background: rgba(0, 0, 0, .45); opacity: 0; visibility: hidden; transition: opacity .2s, visibility 0s .2s; }
+  .rail.open .rail-body { transform: none; visibility: visible; transition: transform .2s; }
+  .rail.open .scrim { opacity: 1; visibility: visible; transition: opacity .2s; }
+  .rail-scroll { overflow: visible; flex: none; }
+  .nav a { padding: 9px 10px; font-size: 14px; }
+  .rail-dock-grid a { padding: 9px 8px; font-size: 13px; }
   .bars .val { white-space: normal; font-size: 12px; }
   .kpi .v { font-size: 19px; }
-  .rail-foot { display: none; }
-  .switch { flex: 1; min-width: 150px; } .switch label { display: none; }
   main { padding: 18px 16px 48px; }
   .grid2, .grid3 { grid-template-columns: 1fr; }
 }

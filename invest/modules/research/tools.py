@@ -26,6 +26,9 @@ TOOL_LABELS = {
     "search_announcements": "检索本地公告",
     "screen_market": "全市场条件筛选",
     "calculate_metrics": "财务与估值计算",
+    "get_alpha_rule_picks": "查询实证规则入选股",
+    "get_allocation_plan": "查询跨资产配置方案",
+    "get_paper_portfolio_status": "查询组合模拟盘状态",
 }
 
 TOOL_SCHEMAS = [
@@ -132,6 +135,51 @@ TOOL_SCHEMAS = [
                     },
                 },
                 "required": ["expression"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "get_alpha_rule_picks",
+            "description": "查询 9 条实证选股规则（低换手现金流红利、毛利质量低应计、F分深度价值、中大盘低波、行业分散低波、平滑红利低波、低换手红利、量价低波、VCP 缩量突破）"
+                           "当日或指定日的入选 Top 股票、排名得分、因子取值，以及规则公式、验真口径、风险和历史回测参数。rule_id 留空返回全部 9 条。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "rule_id": {"type": "string", "description": "规则编号如 lowturn_fcf_dividend@1（可省略 @1，也可写中文名），留空查全部 9 条"},
+                    "day": {"type": "string", "description": "信号日 YYYY-MM-DD，留空取本地最新交易日"},
+                    "top_n": {"type": "integer", "description": "每条规则返回前 N 只，默认 10，上限 20"},
+                },
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "get_allocation_plan",
+            "description": "查询 9 套跨资产配置方案（核卫固定权重+偏离带、GMM 择态、层次风险平价、双核神经网络、核卫平衡、四象限永久、全球 16 资产风险平价、核卫稳健风险平价、核卫进取）"
+                           "按今日行情算出的配方、各资产目标权重、ETF 与穿透个股的整手目标股数及现金余款，附 11 年验真指标。scheme_id 留空返回全部 9 套的权重对照。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "scheme_id": {"type": "string", "description": "方案编号如 core_band_rebal，留空查全部 9 套"},
+                    "capital": {"type": "number", "description": "配置本金（元），默认 1000000"},
+                },
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "get_paper_portfolio_status",
+            "description": "查询 18 套组合模拟盘（9 套跨资产配置、7 套实证单策略、2 套合成与影子盘，每盘 100 万元前向模拟）的最新净值、累计收益、持仓、次日待执行挂单和最近成交。"
+                           "account_id 留空返回 18 盘总览，可写完整编号 PORT:core_band_rebal 或只写方案/规则编号。",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "account_id": {"type": "string", "description": "模拟盘编号如 PORT:rule:lowturn_fcf_dividend@1，留空查全部 18 盘"},
+                },
             },
         },
     },
@@ -388,6 +436,134 @@ def calculate_metrics(expression: str, variables: dict | None = None) -> dict:
     return {"expression": expr, "variables": variables or {}, "result": result}
 
 
+def _alpha_rule_id(text: str) -> str:
+    from invest.modules.screening.alpha_rules import ALPHA_RULES
+
+    key = (text or "").strip()
+    for candidate in (key, key + "@1"):
+        if candidate in ALPHA_RULES:
+            return candidate
+    for rule_id, rule in ALPHA_RULES.items():
+        if key in (rule["name"], rule["short"]):
+            return rule_id
+    raise ValueError(f"未找到实证规则「{text}」，可用：{'、'.join(ALPHA_RULES)}")
+
+
+def _factor_text(field: str, value) -> str | None:
+    from invest.modules.screening.alpha_rules import FACTOR_SPECS
+
+    if value is None or (isinstance(value, float) and not math.isfinite(value)):
+        return None
+    kind = FACTOR_SPECS[field][1]
+    return f"{value * 100:.2f}%" if kind == "pct" else f"{int(round(value))}年" if kind == "yr" else f"{value:.2f}"
+
+
+def get_alpha_rule_picks(rule_id: str = "", day: str = "", top_n: int = 10) -> dict:
+    from invest.modules.screening import alpha_rules
+
+    top_n = max(1, min(int(top_n or 10), 20))
+    ids = [_alpha_rule_id(rule_id)] if (rule_id or "").strip() and rule_id.strip() != "all" else list(alpha_rules.ALPHA_RULES)
+    evidence = alpha_rules.snapshot()
+    rules = []
+    for rid in ids:
+        rule = alpha_rules.ALPHA_RULES[rid]
+        scan = alpha_rules.scan_rule(rid, (day or "").strip() or None)
+        stats = evidence["rules"].get(rid)
+        picks = [{
+            "rank": int(row["rank"]), "code": row["code"], "name": row["name"], "industry": row["industry"],
+            "close": row["close"], "score": row["score"],
+            "factors": {alpha_rules.FACTOR_SPECS[col][0]: _factor_text(col, row.get(col))
+                        for col in scan["columns"] if col in alpha_rules.FACTOR_SPECS},
+        } for row in scan["top"][:top_n]]
+        rules.append({
+            "rule_id": rid, "name": rule["name"], "source": rule["source"], "formula": rule["formula"],
+            "verification": rule["evidence"], "risk": rule["risk"], "params": scan["params"],
+            "signal_day": scan["day"], "target_weight": scan["target_weight"], "pool_count": scan["pool_count"],
+            "hit_count": scan["hit_count"], "message": scan["message"] or None, "picks": picks,
+            "snapshot_backtest": None if stats is None else {
+                "period": f"{evidence['dates'][0]} 至 {evidence['dates'][-1]}",
+                **{key: stats[key] for key in ("total", "annual", "sharpe", "drawdown", "trades", "trade_win") if key in stats}},
+        })
+    return _plain({"rule_count": len(rules), "requested_day": day or None, "rules": rules})
+
+
+_ALLOCATION_KEYS = ("code", "name", "role", "weight", "target_amount", "close", "shares", "actual_amount", "note")
+
+
+def get_allocation_plan(scheme_id: str = "", capital: float = 1_000_000.0) -> dict:
+    from invest.modules.allocation import engine
+
+    capital = float(capital or 1_000_000.0)
+    if capital <= 0:
+        raise ValueError("配置本金必须大于 0。")
+    key = (scheme_id or "").strip()
+    if key and key != "all":
+        if key not in engine.SCHEMES:
+            raise ValueError(f"未找到配置方案「{scheme_id}」，可用：{'、'.join(engine.SCHEMES)}")
+        plan = engine.compute_live_allocation(key, capital)
+        return _plain({
+            "scheme_id": key, "as_of": plan["as_of"], "stock_as_of": plan["execution_summary"]["stock_as_of"],
+            "capital": capital, "scheme": plan["scheme"],
+            "etf_and_sleeves": [{k: row[k] for k in _ALLOCATION_KEYS} | {"is_stock_sleeve": row["is_stock_sleeve"]}
+                                for row in plan["rows"]],
+            "stock_picks": [{k: row[k] for k in ("code", "name", "industry", "total_weight", "target_amount", "close",
+                                                 "shares", "actual_amount", "sources", "note")}
+                            for row in plan["stock_picks"]],
+            "execution_summary": plan["execution_summary"],
+            "hmm_regime": plan["hmm_regime"] if key == "hmm_regime_adaptive" else None,
+        })
+    schemes = []
+    for sid, scheme in engine.SCHEMES.items():
+        plan = engine.compute_live_allocation(sid, capital)
+        schemes.append({
+            "scheme_id": sid, "name": scheme["name"], "category": scheme["category"],
+            "metrics_11y": scheme["metrics_11y"], "forward_expect": scheme["forward_expect"],
+            "weights": [{"code": row["code"], "name": row["name"], "weight": row["weight"]} for row in plan["rows"]],
+            "stock_pick_count": len(plan["stock_picks"]), "cash_residual": plan["execution_summary"]["cash_residual"],
+        })
+    return _plain({"as_of": plan["as_of"], "capital": capital, "scheme_count": len(schemes), "schemes": schemes})
+
+
+def _portfolio_id(text: str, portfolios: list[dict]) -> str:
+    key = (text or "").strip()
+    ids = [row["account_id"] for row in portfolios]
+    for candidate in (key, "PORT:" + key, f"PORT:rule:{key}", f"PORT:rule:{key}@1"):
+        if candidate in ids:
+            return candidate
+    for row in portfolios:
+        if key and key in (row["name"], row["strategy_ref"]):
+            return row["account_id"]
+    raise ValueError(f"未找到模拟盘「{text}」，可用：{'、'.join(ids)}")
+
+
+def get_paper_portfolio_status(account_id: str = "") -> dict:
+    from invest.modules.simulation import portfolio_paper
+
+    portfolios = portfolio_paper.list_portfolios()
+    if not (account_id or "").strip():
+        return _plain({"portfolio_count": len(portfolios), "portfolios": [
+            {k: row[k] for k in ("account_id", "name", "category", "strategy_kind", "strategy_ref", "start_day", "current_day",
+                                 "ending_nav", "total_return", "cash", "position_count", "pending_count", "fill_count",
+                                 "last_rebal_day", "status")} for row in portfolios]})
+    detail = portfolio_paper.portfolio_detail(_portfolio_id(account_id, portfolios))
+    account = detail["account"]
+    return _plain({
+        "account_id": account["account_id"], "name": account["name"], "category": account["category"],
+        "strategy_kind": account["strategy_kind"], "strategy_ref": account["strategy_ref"],
+        "start_day": account["start_day"], "current_day": account["current_day"], "last_rebal_day": account["last_rebal_day"],
+        "opening_cash": account["opening_cash"], "ending_nav": detail["ending_nav"], "cash": detail["cash"],
+        "market_value": detail["market_value"], "total_return": detail["total_return"],
+        "position_ratio": detail["position_ratio"],
+        "holdings": [{k: row[k] for k in ("code", "name", "qty", "avg_cost", "last_price", "market_value",
+                                          "unrealized_pnl", "unrealized_pct", "weight")} for row in detail["holdings"]],
+        "pending_orders": [{k: row[k] for k in ("signal_day", "exec_day", "code", "name", "side", "qty", "status", "reason")}
+                           for row in detail["pending_orders"]],
+        "recent_fills": [{k: row[k] for k in ("trading_date", "code", "name", "side", "qty", "price", "fee", "reason")}
+                         for row in detail["recent_fills"]],
+        "nav_tail": detail["nav_series"][-5:],
+    })
+
+
 def execute_tool(name: str, arguments: dict | None = None) -> dict:
     """统一工具分发器，返回 {ok, label, summary, data}。"""
     args = arguments or {}
@@ -424,6 +600,20 @@ def execute_tool(name: str, arguments: dict | None = None) -> dict:
             data = calculate_metrics(expression=args.get("expression", ""),
                                      variables=args.get("variables"))
             summary = f"{data['expression']} = {data['result']}"
+        elif name == "get_alpha_rule_picks":
+            data = get_alpha_rule_picks(rule_id=args.get("rule_id", ""), day=args.get("day", ""),
+                                        top_n=args.get("top_n", 10))
+            summary = f"{data['rule_count']} 条规则，信号日 {data['rules'][0]['signal_day']}，" \
+                      f"入选共 {sum(len(r['picks']) for r in data['rules'])} 只"
+        elif name == "get_allocation_plan":
+            data = get_allocation_plan(scheme_id=args.get("scheme_id", ""), capital=args.get("capital", 1_000_000.0))
+            summary = (f"{data['scheme']['short']}（截至 {data['as_of']}）" if "scheme" in data
+                       else f"{data['scheme_count']} 套方案（截至 {data['as_of']}）")
+        elif name == "get_paper_portfolio_status":
+            data = get_paper_portfolio_status(account_id=args.get("account_id", ""))
+            summary = (f"{data['name']}：净值 {data['ending_nav']:.2f}，持仓 {len(data['holdings'])} 只，"
+                       f"待执行 {len(data['pending_orders'])} 单" if "holdings" in data
+                       else f"共 {data['portfolio_count']} 个组合模拟盘")
         else:
             return {"ok": False, "label": label, "summary": f"未知工具：{name}",
                     "data": {"error": f"未知工具：{name}"}}

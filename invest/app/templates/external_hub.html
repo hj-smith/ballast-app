@@ -8,99 +8,195 @@
 .external .table-wrap, .external pre { overflow:auto; }
 .external pre { white-space:pre-wrap; overflow-wrap:anywhere; }
 .external .timeline li { margin-bottom:1rem; }
+.external .meta-bar { background:var(--card); border:1px solid var(--line); border-radius:8px; padding:10px 14px; margin:.75rem 0; font-size:13px; display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:8px; }
+.external .meta-actions { display:flex; flex-wrap:wrap; gap:8px; align-items:center; }
 </style>{% endblock %}
 {% macro account_field() %}<input type="hidden" name="account" value="{{ account or '' }}">{% endmacro %}
-{% macro num(value, digits=2) %}{{ '—' if value is none else ('%.*f'|format(digits,value)) }}{% endmacro %}
-{% macro pct(value) %}{{ '—' if value is none else ('%.2f%%'|format(value*100)) }}{% endmacro %}
+{% macro num(value, digits=2) %}{{ '—' if value is none else ('%.*f'|format(digits, value|float)) }}{% endmacro %}
+{% macro pct(value) %}{{ '—' if value is none else ('%.2f%%'|format((value|float)*100)) }}{% endmacro %}
 {% macro source(url) %}{% if url and url.startswith(('http://', 'https://')) %}<a href="{{ url }}" rel="noreferrer">原文</a>{% endif %}{% endmacro %}
-{% macro record_forms(kind, upload=true) %}
-<details class="card"><summary>手工录入{% if upload %}与批量归档{% endif %}</summary>
+{% macro record_forms(kind, upload=true, open_by_default=false) %}
+<details id="import-box-{{ kind }}" class="panel" style="margin-top:12px" {% if open_by_default %}open{% endif %}>
+<summary>手工录入{% if upload %}与 CSV/JSON 一键导入{% endif %}</summary>
+{% if upload %}
+<form class="row" method="post" action="/external/record/{{ kind }}" enctype="multipart/form-data">{{ account_field() }}
+<label>批量文件导入 <input type="file" name="file" accept=".csv{% if kind == 'qa' %},.json{% endif %}" required></label><button class="primary">一键导入归档</button>
+<a class="btn small" href="/external/template/{{ kind }}.csv">下载 CSV 模板</a></form>
+<p class="muted">支持英文表头（<code>{{ fields[kind].keys()|join(', ') }}</code>）或中文表头。</p>
+{% endif %}
 <form class="row" method="post" action="/external/record/{{ kind }}">{{ account_field() }}
 {% for key, title in fields[kind].items() %}<label>{{ title }}
 {% if key in ['summary','question','answer'] %}<textarea name="{{ key }}" rows="3"></textarea>
 {% else %}<input name="{{ key }}" {% if key == 'code' %}value="{{ code }}" required{% elif key in ['report_date','survey_date','disclosed_at'] %}type="date"{% elif key in ['asked_at','replied_at','observed_at'] %}type="datetime-local"{% endif %} {% if key in ['institution','year','report_date','survey_date','portfolio','period','observed_at'] %}required{% endif %}>
-{% endif %}</label>{% endfor %}<button>归档</button></form>
-{% if kind == 'holding' %}<p>报告期使用 YYYY-MM-DD。持股数用股，市值用元，占流通比用小数。每期应导入完整的公开持仓范围。</p>{% endif %}
-{% if kind == 'consensus' %}<p>EPS 用元/股，营收用元，目标价用元/股。</p>{% endif %}
-{% if upload %}
-<form class="row" method="post" action="/external/record/{{ kind }}" enctype="multipart/form-data">{{ account_field() }}
-<label>批量文件 <input type="file" name="file" accept=".csv{% if kind == 'qa' %},.json{% endif %}" required></label><button>导入</button></form>
-<p>字段：<code>{{ fields[kind].keys()|join(', ') }}</code>。也可使用上方中文字段名。</p>
-{% endif %}</details>
+{% endif %}</label>{% endfor %}<button>单条归档</button></form>
+{% if kind == 'holding' %}<p class="muted">报告期使用 YYYY-MM-DD。持股数用股，市值用元，占流通比用小数。每期应导入完整的公开持仓范围。</p>{% endif %}
+{% if kind == 'consensus' %}<p class="muted">EPS 用元/股，营收用元，目标价用元/股。</p>{% endif %}
+</details>
 {% endmacro %}
 {% block main %}
 <div class="external">
 <h1>外部观点与研报库</h1>
 <nav aria-label="外部观点库功能">{% for key,label in [('consensus','一致预期'),('qa','董秘问答'),('survey','机构调研'),('research','研报与招股书'),('holding','机构重仓'),('crowd','人气与拥挤度')] %}
 <a href="/external?tab={{ key }}&amp;account={{ (account or '')|urlencode }}{% if code is defined and code %}&amp;code={{ code|urlencode }}{% endif %}" {% if tab == key %}aria-current="page"{% endif %}>{{ label }}</a>{% endfor %}</nav>
-{% if done %}<p role="status">{{ done }}</p>{% endif %}
+{% if done %}<p class="note ok" role="status">{{ done }}</p>{% endif %}
+
 {% if tab == 'consensus' %}
-<section class="card"><h2>一致预期与评级变化</h2>
+<div class="meta-bar">
+  <div><strong>来源与覆盖：</strong>券商一致预期（已归档 {{ coverage_stats.ext.consensus if coverage_stats is defined else 0 }} 条）· 自动挂接本地估值主锚（{{ coverage_stats.local.valuation if coverage_stats is defined else 0 }} 份）与 AI 候选评级（{{ coverage_stats.local.review if coverage_stats is defined else 0 }} 条）</div>
+  <div class="meta-actions"><a class="btn small primary" href="#import-box-consensus" onclick="document.getElementById('import-box-consensus').open=true">一键导入预期 CSV</a><a class="btn small" href="/external/template/consensus.csv">下载模板</a></div>
+</div>
+<section class="panel"><h2>一致预期与评级变化</h2>
 <form class="row" method="get" action="/external">{{ account_field() }}<input type="hidden" name="tab" value="consensus">
-<label>证券 <input name="code" value="{{ code }}" required></label><label>预测年份 <input name="year" type="number" value="{{ year or '' }}" placeholder="全部年份"></label><button>查询预期</button></form>
-<p>每个预测年份取各机构最新一份报告，离散度采用总体标准差。评级按机构及报告日去重，近 90 天仅统计可映射且有前次评级的变化。</p>
+<label>证券 <input name="code" value="{{ code }}" placeholder="600036 或 招商银行" required></label><label>预测年份 <input name="year" type="number" value="{{ year or '' }}" placeholder="全部年份"></label><button class="primary">查询预期</button></form>
+<p class="muted">每个预测年份取各机构最新一份报告，离散度采用总体标准差。评级按机构及报告日去重，近 90 天仅统计可映射且有前次评级的变化。</p>
 {% if consensus %}
 <p>{{ consensus.code|stock }} · 近 90 天上调 {{ consensus.up }} 次、下调 {{ consensus.down }} 次 · 最新可用收盘 {{ num(consensus.close) }}{% if close_day %}（{{ close_day }}）{% endif %}</p>
 {% for item in consensus.years %}
 <h3>{{ item.year }} 年预测 · 目标价潜在空间 {{ pct(item.upside) }}</h3>
-<div class="table-wrap"><table><thead><tr><th>指标</th><th>机构数</th><th>均值</th><th>最低</th><th>最高</th><th>标准差</th></tr></thead><tbody>
+<div class="tablewrap"><table><thead><tr><th class="l">指标</th><th>机构数</th><th>均值</th><th>最低</th><th>最高</th><th>标准差</th></tr></thead><tbody>
 {% for key,label in [('eps','EPS（元/股）'),('revenue','营收（元）'),('target_price','目标价（元/股）')] %}{% set s=item.stats[key] %}
-<tr><td>{{ label }}</td><td>{{ s.n if s else '—' }}</td><td>{{ num(s.mean if s else none) }}</td><td>{{ num(s.low if s else none) }}</td><td>{{ num(s.high if s else none) }}</td><td>{{ num(s.dispersion if s else none) }}</td></tr>{% endfor %}
+<tr><td class="l">{{ label }}</td><td>{{ s.n if s else '—' }}</td><td>{{ num(s.mean if s else none) }}</td><td>{{ num(s.low if s else none) }}</td><td>{{ num(s.high if s else none) }}</td><td>{{ num(s.dispersion if s else none) }}</td></tr>{% endfor %}
 </tbody></table></div><details><summary>机构明细</summary><ul>{% for r in item.estimates %}<li>{{ r.institution }} · {{ r.report_date }} · {{ r.rating or '无评级' }} · EPS {{ num(r.eps) }} · 营收 {{ num(r.revenue) }} · 目标价 {{ num(r.target_price) }}</li>{% endfor %}</ul></details>
-{% else %}<p>没有已归档的一致预期。</p>{% endfor %}{% endif %}
+{% else %}<p class="muted">该标的暂无已归档券商一致预期，可点击右上角一键导入 CSV。</p>{% endfor %}
+{% else %}
+  {% if archived_consensus %}
+  <h3>已归档一致预期标的</h3>
+  <div class="tablewrap"><table><thead><tr><th class="l">证券</th><th>记录条数</th><th class="l">最新报告日</th><th class="l">操作</th></tr></thead><tbody>
+  {% for r in archived_consensus %}<tr><td class="l">{{ r.code|stock }}</td><td>{{ r.n }}</td><td class="l">{{ r.latest }}</td><td class="l"><a href="/external?tab=consensus&amp;code={{ r.code }}">查看预测</a></td></tr>{% endfor %}
+  </tbody></table></div>
+  {% endif %}
+  {% if local_refs is defined and (local_refs.valuations or local_refs.reviews) %}
+  <h3>本地真实估值与 AI 研判对照（默认关联）</h3>
+  {% if local_refs.valuations %}
+  <div class="tablewrap"><table><thead><tr><th class="l">证券</th><th class="l">估值基准日</th><th class="l">主锚模型</th><th>每股内在价值</th><th class="l">快捷跳转</th></tr></thead><tbody>
+  {% for r in local_refs.valuations %}<tr><td class="l">{{ r.code|stock(r.name) }}</td><td class="l">{{ r.as_of }}</td><td class="l">{{ r.method }}</td><td>{{ num(r.per_share) }}</td><td class="l"><a href="/valuation?security={{ r.code }}">估值明细</a> · <a href="/external?tab=consensus&amp;code={{ r.code }}">查预期</a></td></tr>{% endfor %}
+  </tbody></table></div>
+  {% endif %}
+  {% if local_refs.reviews %}
+  <h3 style="margin-top:14px">近期候选 AI 评级摘要</h3>
+  <div class="tablewrap"><table><thead><tr><th class="l">证券</th><th class="l">扫描日</th><th class="l">AI 结论</th><th class="l">核心理由</th></tr></thead><tbody>
+  {% for r in local_refs.reviews %}<tr><td class="l">{{ r.code|stock(r.name) }}</td><td class="l">{{ r.day }}</td><td class="l"><span class="chip">{{ r.rating }}</span></td><td class="l wrap">{{ r.summary or '—' }}</td></tr>{% endfor %}
+  </tbody></table></div>
+  {% endif %}
+  {% endif %}
+{% endif %}
 </section>{{ record_forms('consensus') }}
+
 {% elif tab == 'qa' %}
-<section class="card"><h2>互动易／上证 e 互动问答</h2>
+<div class="meta-bar">
+  <div><strong>来源与覆盖：</strong>深交所互动易 / 上证 e 互动问答（已归档 {{ coverage_stats.ext.qa if coverage_stats is defined else 0 }} 条）· 自动关联本地公告互动与业绩说明会线索（全市场公告 {{ coverage_stats.local.announcement if coverage_stats is defined else 0 }} 条）</div>
+  <div class="meta-actions"><a class="btn small primary" href="#import-box-qa" onclick="document.getElementById('import-box-qa').open=true">一键导入 CSV / JSON</a><a class="btn small" href="/external/template/qa.csv">下载模板</a></div>
+</div>
+<section class="panel"><h2>互动易／上证 e 互动问答</h2>
 <form class="row" method="get" action="/external">{{ account_field() }}<input type="hidden" name="tab" value="qa">
-<label>证券 <input name="code" value="{{ code }}"></label><label>问题或回复关键词 <input name="q" value="{{ q }}"></label><label>产品标签 <input name="tag" value="{{ tag }}"></label><button>搜索问答</button></form>
-{% for r in rows %}<article><h3>{{ r.code|stock }} · {{ r.question or '问题未录入' }}</h3><p>{{ r.platform or '—' }} · 提问 {{ r.asked_at or '—' }} · 回复 {{ r.replied_at or '—' }} · {{ r.tags or '—' }} {{ source(r.source_url) }}</p><pre>{{ r.answer or '暂无回复原文' }}</pre></article>
-{% else %}<p>没有匹配的问答。</p>{% endfor %}</section>{{ record_forms('qa') }}
+<label>证券 <input name="code" value="{{ code }}"></label><label>问题或回复关键词 <input name="q" value="{{ q }}"></label><label>产品标签 <input name="tag" value="{{ tag }}"></label><button class="primary">搜索问答</button></form>
+{% if rows %}
+{% for r in rows %}<article><h3>{{ r.code|stock }} · {{ r.question or '问题未录入' }}</h3><p class="muted">{{ r.platform or '—' }} · 提问 {{ r.asked_at or '—' }} · 回复 {{ r.replied_at or '—' }} · {{ r.tags or '—' }} {{ source(r.source_url) }}</p><pre>{{ r.answer or '暂无回复原文' }}</pre></article>{% endfor %}
+{% elif local_notices %}
+<p class="muted">互动易原文表暂无导入记录，以下展示本地最新业绩说明会与投资者互动公告线索（可导入互动易 CSV/JSON 扩充）：</p>
+<div class="tablewrap"><table><thead><tr><th class="l">证券</th><th class="l">日期</th><th class="l">公告 / 互动主题</th><th class="l">来源</th></tr></thead><tbody>
+{% for n in local_notices %}<tr><td class="l">{{ n.code|stock(n.name) }}</td><td class="l">{{ n.survey_date }}</td><td class="l wrap">{{ n.summary }}</td><td class="l">{{ n.source }} {{ source(n.source_url) }}</td></tr>{% endfor %}
+</tbody></table></div>
+{% else %}
+<p class="muted">暂未导入互动易/e 互动问答记录；请点击右上角「一键导入 CSV / JSON」或先运行公告采集。</p>
+{% endif %}
+</section>{{ record_forms('qa') }}
+
 {% elif tab == 'survey' %}
-<section class="card"><h2>机构调研时间线</h2>
-<form class="row" method="get" action="/external">{{ account_field() }}<input type="hidden" name="tab" value="survey"><label>证券 <input name="code" value="{{ code }}" required></label><button>查看调研</button></form>
-{% if code %}<p>已扫描 {{ coverage }} 个本地公告归档文件。时间线同时显示自建纪要及命中标题的公告。</p>
+<div class="meta-bar">
+  <div><strong>来源与覆盖：</strong>自建调研纪要（{{ coverage_stats.ext.survey if coverage_stats is defined else 0 }} 条）+ 本地定期报告/披露归档（{{ coverage }} 个文件）+ 全市场公告库（{{ coverage_stats.local.announcement if coverage_stats is defined else 0 }} 条）</div>
+  <div class="meta-actions"><a class="btn small primary" href="#import-box-survey" onclick="document.getElementById('import-box-survey').open=true">一键导入调研 CSV</a><a class="btn small" href="/external/template/survey.csv">下载模板</a></div>
+</div>
+<section class="panel"><h2>机构调研时间线</h2>
+<form class="row" method="get" action="/external">{{ account_field() }}<input type="hidden" name="tab" value="survey"><label>证券 <input name="code" value="{{ code }}" placeholder="留空显示最近全市场记录"></label><button class="primary">查看调研</button></form>
+{% if code %}
+<p class="muted">已扫描 {{ coverage }} 个本地公告归档文件及全市场公告库。时间线同时显示自建纪要及命中标题的公告。</p>
 <a href="/ai?code={{ code|urlencode }}&amp;account={{ (account or '')|urlencode }}">去 AI 对比管理层口径</a>
 {% if compare_rows|length >= 2 %}
 <form class="row" id="survey-compare" action="/ai/{{ code }}/run" method="post">{{ account_field() }}<input type="hidden" name="action" value="guidance_diff">
 {% for field,label,selected in [('previous','上期资料',2),('text','本期资料',1)] %}<label>{{ label }}<select name="{{ field }}">{% for r in compare_rows %}<option {% if loop.index == selected %}selected{% endif %} value="{{ r.survey_date }} · {{ r.source }}&#10;&#10;{{ r.summary or '' }}{% if r.source_url %}&#10;&#10;来源：{{ r.source_url }}{% endif %}">{{ r.survey_date }} · {{ (r.summary or '未录入摘要')|truncate(48) }}</option>{% endfor %}</select></label>{% endfor %}<button>用选中资料对比管理层口径</button>
 </form>{% endif %}
-<ol class="timeline">{% for r in rows %}<li><strong>{{ r.survey_date or '日期缺失' }} · {{ r.source }}</strong><br>{{ r.summary or '暂无管理层摘要' }}<br>参与机构 {{ r.institution_count if r.institution_count is not none else '—' }} 家 · {{ r.institutions or '—' }} {{ source(r.source_url) }}</li>
-{% else %}<li>本地未找到该证券的相关公告或调研记录。</li>{% endfor %}</ol>{% endif %}</section>{{ record_forms('survey') }}
+{% else %}
+<p class="muted">默认展示本地最新调研、投资者关系与业绩说明会公告时间线（点击股票可进入个股详情或筛选特定标的）。</p>
+{% endif %}
+<ol class="timeline">{% for r in rows %}<li><strong>{{ r.survey_date or '日期缺失' }} · {{ r.code|stock(r.get('name')) }} · {{ r.source }}</strong><br>{{ r.summary or '暂无管理层摘要' }}<br>参与机构 {{ r.institution_count if r.institution_count is not none else '—' }} 家 · {{ r.institutions or '—' }} {{ source(r.source_url) }}</li>
+{% else %}<li>本地未找到相关公告或调研记录。</li>{% endfor %}</ol>
+</section>{{ record_forms('survey') }}
+
 {% elif tab == 'research' %}
+<div class="meta-bar">
+  <div><strong>来源与覆盖：</strong>本地上传研报与招股书库（{{ coverage_stats.ext.research if coverage_stats is defined else 0 }} 份 PDF/MD/TXT）+ 本地多空辩论研报（{{ coverage_stats.local.debate if coverage_stats is defined else 0 }} 份）</div>
+  <div class="meta-actions"><a class="btn small primary" href="#upload-doc-form">上传研报/招股书</a></div>
+</div>
 {% if doc %}
-<section class="card"><h2>{{ doc.title }} · 第 {{ doc.page }} / {{ doc.pages }} 页</h2>
+<section class="panel"><h2>{{ doc.title }} · 第 {{ doc.page }} / {{ doc.pages }} 页</h2>
 <div class="row">{% if doc.page > 1 %}<a href="/external/documents/{{ doc.id }}/{{ doc.page - 1 }}?account={{ (account or '')|urlencode }}">上一页</a>{% endif %}{% if doc.page < doc.pages %}<a href="/external/documents/{{ doc.id }}/{{ doc.page + 1 }}?account={{ (account or '')|urlencode }}">下一页</a>{% endif %}</div>
 <pre>{{ doc.body or '本页没有可提取的文本。' }}</pre>
 {% if doc.code and doc.body.strip() %}<form method="post" action="/ai/{{ doc.code }}/run">{{ account_field() }}<input type="hidden" name="action" value="close_read"><textarea name="text" hidden>{{ ai_text }}</textarea><button>用 AI 精读本页并溯源</button></form>
 {% elif doc.body.strip() %}<form class="row" method="get" action="/external/documents/{{ doc.id }}/{{ doc.page }}">{{ account_field() }}<label>关联证券 <input name="code" required></label><button>选择 AI 精读标的</button></form>{% endif %}</section>
 {% endif %}
-<section class="card"><h2>研报与招股说明书</h2>
-<form class="row" method="get" action="/external">{{ account_field() }}<input type="hidden" name="tab" value="research"><label>标题或正文关键词 <input name="q" value="{{ q|default('') }}" required></label><button>全文检索</button></form>
-{% for r in rows|default([]) %}<article><h3><a href="/external/documents/{{ r.id }}/{{ r.page }}?account={{ (account or '')|urlencode }}">{{ r.title }} · 第 {{ r.page }} 页</a></h3><p>{{ r.snippet }}</p></article>{% else %}{% if q|default('') %}<p>没有匹配的文档页。</p>{% endif %}{% endfor %}
-<form class="row" method="post" action="/external/documents" enctype="multipart/form-data">{{ account_field() }}
-<label>标题 <input name="title" placeholder="留空沿用文件名"></label><label>关联证券 <input name="code" placeholder="个股精读时填写"></label><label>本地文件 <input type="file" name="file" accept=".pdf,.md,.txt" required></label><button>上传归档</button></form>
-<p>PDF 按原页码索引。扫描页如无文本层，将显示为不可检索。Markdown 和 TXT 以换页符分页。</p></section>
+<section class="panel"><h2>研报与招股说明书</h2>
+<form class="row" method="get" action="/external">{{ account_field() }}<input type="hidden" name="tab" value="research"><label>标题或正文关键词 <input name="q" value="{{ q|default('') }}" required></label><button class="primary">全文检索</button></form>
+{% for r in rows|default([]) %}<article><h3><a href="/external/documents/{{ r.id }}/{{ r.page }}?account={{ (account or '')|urlencode }}">{{ r.title }} · 第 {{ r.page }} 页</a></h3><p>{{ r.snippet }}</p></article>{% else %}{% if q|default('') %}<p class="muted">没有匹配的文档页。</p>{% endif %}{% endfor %}
+{% if docs is defined and docs %}
+<h3>已归档研报文档（{{ docs|length }} 份）</h3>
+<div class="tablewrap"><table><thead><tr><th class="l">标题</th><th class="l">关联证券</th><th>页数</th><th class="l">阅读</th></tr></thead><tbody>
+{% for d in docs %}<tr><td class="l">{{ d.title }}</td><td class="l">{{ d.code|stock if d.code else '通用' }}</td><td>{{ d.pages }}</td><td class="l"><a href="/external/documents/{{ d.id }}/1">打开第 1 页</a></td></tr>{% endfor %}
+</tbody></table></div>
+{% endif %}
+{% if local_ai_reports is defined and local_ai_reports %}
+<h3 style="margin-top:14px">本地 AI 多空辩论与深度研判（{{ local_ai_reports|length }} 份）</h3>
+<div class="tablewrap"><table><thead><tr><th class="l">证券</th><th class="l">类型</th><th class="l">时间</th><th class="l">结论</th><th class="l">核心摘要</th></tr></thead><tbody>
+{% for rep in local_ai_reports %}<tr><td class="l">{{ rep.code|stock(rep.name) }}</td><td class="l">{{ rep.kind }}</td><td class="l">{{ rep.created_at }}</td><td class="l"><span class="chip">{{ rep.verdict }}</span></td><td class="l wrap">{{ rep.summary or '—' }}</td></tr>{% endfor %}
+</tbody></table></div>
+{% endif %}
+<form id="upload-doc-form" class="row" style="margin-top:14px" method="post" action="/external/documents" enctype="multipart/form-data">{{ account_field() }}
+<label>标题 <input name="title" placeholder="留空沿用文件名"></label><label>关联证券 <input name="code" placeholder="个股精读时填写"></label><label>本地文件 <input type="file" name="file" accept=".pdf,.md,.txt" required></label><button class="primary">上传归档</button></form>
+<p class="muted">PDF 按原页码索引。扫描页如无文本层，将显示为不可检索。Markdown 和 TXT 以换页符分页。</p></section>
+
 {% elif tab == 'holding' %}
-<section class="card"><h2>机构持仓变动与账户重合</h2>
+<div class="meta-bar">
+  <div><strong>来源与覆盖：</strong>机构重仓导入库（{{ coverage_stats.ext.holding if coverage_stats is defined else 0 }} 条）· 自动关联本地 ETF 持仓快照（{{ coverage_stats.local.etf_snap if coverage_stats is defined else 0 }} 条）与 18 模拟盘关注持仓</div>
+  <div class="meta-actions"><a class="btn small primary" href="#import-box-holding" onclick="document.getElementById('import-box-holding').open=true">一键导入机构重仓 CSV</a><a class="btn small" href="/external/template/holding.csv">下载模板</a></div>
+</div>
+<section class="panel"><h2>机构持仓变动与账户重合</h2>
 <form class="row" method="get" action="/external">{{ account_field() }}<input type="hidden" name="tab" value="holding">
 <label>组合或机构 <input name="portfolio" list="portfolios" value="{{ portfolio }}" required></label><datalist id="portfolios">{% for group,period in periods %}<option value="{{ group }}">{{ period }}</option>{% endfor %}</datalist>
-<label>较早报告期 <input name="old" value="{{ old }}" type="date" required></label><label>较新报告期 <input name="new" value="{{ new }}" type="date" required></label><button>比对调仓</button></form>
-{% if account %}<p>重合标的按当前账户 {{ account }} 的持仓标记。</p>{% else %}<p>通过侧栏选择账户可同时标出重合持仓。</p>{% endif %}
-{% if changes is defined %}{% if changes is none %}<p>请选择同一组合已归档的两个报告期，并按先后填写。</p>{% else %}
-<div class="table-wrap"><table><thead><tr><th>证券</th><th>变动</th><th>较早持股数</th><th>较新持股数</th><th>较新占流通比</th><th>较新市值（元）</th><th>账户重合</th></tr></thead><tbody>
-{% for r in changes %}<tr><td>{{ r.code|stock }}</td><td>{{ r.status }}</td><td>{{ num(r.old.shares if r.old else none,0) }}</td><td>{{ num(r.new.shares if r.new else none,0) }}</td><td>{{ pct(r.new.float_ratio if r.new else none) }}</td><td>{{ num(r.new.market_value if r.new else none) }}</td><td>{{ '重合' if r.overlap else '—' }}</td></tr>{% endfor %}</tbody></table></div>{% endif %}{% endif %}</section>{{ record_forms('holding') }}
+<label>较早报告期 <input name="old" value="{{ old }}" type="date" required></label><label>较新报告期 <input name="new" value="{{ new }}" type="date" required></label><button class="primary">比对调仓</button></form>
+{% if account %}<p class="muted">重合标的按当前账户持仓标记。</p>{% else %}<p class="muted">通过侧栏选择账户可同时标出重合持仓。</p>{% endif %}
+{% if changes is defined %}{% if changes is none %}<p class="muted">请选择同一组合已归档的两个报告期，并按先后填写。</p>{% else %}
+<div class="tablewrap"><table><thead><tr><th class="l">证券</th><th class="l">变动</th><th>较早持股数</th><th>较新持股数</th><th>较新占流通比</th><th>较新市值（元）</th><th class="l">账户重合</th></tr></thead><tbody>
+{% for r in changes %}<tr><td class="l">{{ r.code|stock }}</td><td class="l">{{ r.status }}</td><td>{{ num(r.old.shares if r.old else none,0) }}</td><td>{{ num(r.new.shares if r.new else none,0) }}</td><td>{{ pct(r.new.float_ratio if r.new else none) }}</td><td>{{ num(r.new.market_value if r.new else none) }}</td><td class="l">{{ '重合' if r.overlap else '—' }}</td></tr>{% endfor %}</tbody></table></div>{% endif %}{% endif %}
+{% if local_holdings is defined and local_holdings.etf_holdings %}
+<h3 style="margin-top:14px">本地 ETF 公开重仓快照（来自天天基金）</h3>
+<div class="tablewrap"><table><thead><tr><th class="l">ETF 代码</th><th class="l">重仓股</th><th>持仓权重</th><th class="l">报告期</th><th class="l">数据来源</th></tr></thead><tbody>
+{% for r in local_holdings.etf_holdings %}<tr><td class="l">{{ r.code|stock }}</td><td class="l">{{ r.holding_code|stock(r.holding_name) }}</td><td>{{ num(r.weight) }}%</td><td class="l">{{ r.as_of }}</td><td class="l wrap">{{ r.source }}</td></tr>{% endfor %}
+</tbody></table></div>
+{% endif %}
+{% if local_holdings is defined and local_holdings.port_focus %}
+<h3 style="margin-top:14px">18 套组合模拟盘共振重仓焦点</h3>
+<div class="tablewrap"><table><thead><tr><th class="l">证券</th><th>命中模拟盘数</th><th>合计拟买入股数</th></tr></thead><tbody>
+{% for r in local_holdings.port_focus %}<tr><td class="l">{{ r.code|stock(r.name) }}</td><td>{{ r.port_count }} 套</td><td>{{ num(r.total_qty, 0) }}</td></tr>{% endfor %}
+</tbody></table></div>
+{% endif %}
+</section>{{ record_forms('holding') }}
+
 {% elif tab == 'crowd' %}
-<section class="card"><h2>人气快照与市场拥挤度</h2><p><strong>反向指标有效性须经历史统计检验，不盲信。</strong></p>
+<div class="meta-bar">
+  <div><strong>来源与覆盖：</strong>社区人气快照（{{ coverage_stats.ext.crowd if coverage_stats is defined else 0 }} 条）+ 本地全市场日线成交额分位与高换手拥挤度实时计算</div>
+  <div class="meta-actions"><a class="btn small primary" href="#import-box-crowd" onclick="document.getElementById('import-box-crowd').open=true">一键导入人气 CSV</a><a class="btn small" href="/external/template/crowd.csv">下载模板</a></div>
+</div>
+<section class="panel"><h2>人气快照与市场拥挤度</h2><p class="muted"><strong>反向指标有效性须经历史统计检验，不盲信。</strong></p>
 <form class="row" method="get" action="/external">{{ account_field() }}<input type="hidden" name="tab" value="crowd">
-<label>证券 <input name="code" value="{{ code }}" placeholder="全部证券"></label><button>查看人气快照</button><button name="market" value="true">计算全市场拥挤度</button></form>
-{% if rows %}<div class="table-wrap"><table><thead><tr><th>证券</th><th>平台</th><th>时间</th><th>排名</th><th>热度</th></tr></thead><tbody>{% for r in rows %}
-<tr><td>{{ r.code|stock }}</td><td>{{ r.platform or '—' }}</td><td>{{ r.observed_at or '—' }}</td><td>{{ num(r.rank,0) }}</td><td>{{ num(r.heat) }}</td></tr>{% endfor %}</tbody></table></div>{% else %}<p>暂无匹配的社区人气快照。</p>{% endif %}
-{% if market %}<p>{{ market.day }} · 有行情 {{ market.stocks }} 只，成交额覆盖 {{ market.amount_covered }} 只，同日流通股本覆盖 {{ market.turnover_covered }} 只。</p>
-<p>成交额分位采用同日股票横截面排名。过热榜要求相邻市场交易日未复权收盘涨幅和当日换手率均至少 5%，换手率按成交股数除以同日流通股数。</p>
+<label>证券 <input name="code" value="{{ code }}" placeholder="全部证券"></label><button class="primary">查看人气快照</button><button name="market" value="true">刷新全市场拥挤度</button></form>
+{% if rows %}<div class="tablewrap"><table><thead><tr><th class="l">证券</th><th class="l">平台</th><th class="l">时间</th><th>排名</th><th>热度</th></tr></thead><tbody>{% for r in rows %}
+<tr><td class="l">{{ r.code|stock }}</td><td class="l">{{ r.platform or '—' }}</td><td class="l">{{ r.observed_at or '—' }}</td><td>{{ num(r.rank,0) }}</td><td>{{ num(r.heat) }}</td></tr>{% endfor %}</tbody></table></div>{% endif %}
+{% if market %}<p class="muted">{{ market.day }} · 有行情 {{ market.stocks }} 只，成交额覆盖 {{ market.amount_covered }} 只，同日流通股本覆盖 {{ market.turnover_covered }} 只。</p>
+<p class="muted">成交额分位采用同日股票横截面排名。过热榜要求相邻市场交易日未复权收盘涨幅和当日换手率均至少 5%，换手率按成交股数除以同日流通股数。</p>
 {% for title, records in [('成交额拥挤度前 30',market.amount),('高涨幅、高换手过热榜',market.hot)] %}
-<h3>{{ title }}</h3>{% if records %}<div class="table-wrap"><table><thead><tr><th>证券</th><th>成交额（元）</th><th>成交额分位</th><th>涨幅</th><th>换手率</th></tr></thead><tbody>
-{% for r in records %}<tr><td>{{ r.code|stock(r.name) }}</td><td>{{ num(r.amount,0) }}</td><td>{{ pct(r.amount_pct) }}</td><td>{{ pct(r.change) }}</td><td>{{ pct(r.turnover) }}</td></tr>{% endfor %}</tbody></table></div>{% else %}<p>{{ '没有同日流通股本覆盖。' if not market.turnover_covered else '没有满足条件的证券。' }}</p>{% endif %}{% endfor %}
-{% elif market_requested %}<p>近期没有可计算的本地市场日线。</p>{% endif %}</section>{{ record_forms('crowd',false) }}
+<h3>{{ title }}</h3>{% if records %}<div class="tablewrap"><table><thead><tr><th class="l">证券</th><th>成交额（元）</th><th>成交额分位</th><th>涨幅</th><th>换手率</th></tr></thead><tbody>
+{% for r in records %}<tr><td class="l">{{ r.code|stock(r.name) }}</td><td>{{ num(r.amount,0) }}</td><td>{{ pct(r.amount_pct) }}</td><td>{{ pct(r.change) }}</td><td>{{ pct(r.turnover) }}</td></tr>{% endfor %}</tbody></table></div>{% else %}<p class="muted">{{ '没有同日流通股本覆盖。' if not market.turnover_covered else '没有满足条件的证券。' }}</p>{% endif %}{% endfor %}
+{% elif market_requested %}<p class="muted">近期没有可计算的本地市场日线。</p>{% endif %}</section>{{ record_forms('crowd',false) }}
 {% endif %}
 </div>
 {% endblock %}

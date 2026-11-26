@@ -1,231 +1,1088 @@
 {% extends "base.html" %}
-{% block title %}规则回测{% endblock %}
+{% block title %}多年度滚动规则回测 · 投资工作台{% endblock %}
+{% block headextra %}
+<script src="/static/vendor/echarts.min.js" defer></script>
+<style>
+.bt-shell { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; max-width: 100%; }
+.bt-shell > * { min-width: 0; max-width: 100%; }
+.bt-toolbar {
+  background: var(--paper); border: 1px solid var(--line); border-radius: 10px;
+  padding: 14px 16px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px;
+}
+.bt-toolbar > * { min-width: 0; }
+.bt-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px; min-width: 0; }
+.bt-seg {
+  display: inline-flex; flex-wrap: wrap; gap: 3px; background: var(--card);
+  padding: 3px; border-radius: 8px; border: 1px solid var(--line-soft); max-width: 100%;
+}
+.bt-seg button {
+  border: 0; background: transparent; color: var(--ink-2); padding: 5px 11px;
+  border-radius: 6px; font-size: 13px; font-weight: 500; transition: background .15s, color .15s;
+}
+.bt-seg button:hover { background: var(--paper); color: var(--ink); }
+.bt-seg button.on { background: var(--rail); color: #f6f3ee; font-weight: 600; }
+.bt-dates { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 12.5px; color: var(--ink-2); max-width: 100%; }
+.bt-dates input[type=date] { padding: 4px 7px; font-size: 12.5px; max-width: 140px; }
+.bt-pills { display: flex; flex-wrap: wrap; gap: 6px; padding-top: 8px; border-top: 1px solid var(--line-soft); min-width: 0; }
+.bt-pill {
+  display: inline-flex; align-items: center; gap: 6px; padding: 4px 10px;
+  border-radius: 15px; border: 1px solid var(--line); background: var(--page);
+  color: var(--ink-2); font-size: 12.5px; cursor: pointer; user-select: none;
+  transition: all .14s ease; max-width: 100%;
+}
+.bt-pill:hover { border-color: var(--clay); color: var(--ink); }
+.bt-pill.on { background: var(--paper); border-color: var(--ink); color: var(--ink); font-weight: 600; box-shadow: 0 1px 2px rgba(34,32,29,.06); }
+.bt-dot { width: 9px; height: 9px; border-radius: 50%; flex-shrink: 0; opacity: .35; }
+.bt-pill.on .bt-dot { opacity: 1; }
+.bt-chart-card { background: var(--paper); border: 1px solid var(--line); border-radius: 10px; padding: 16px 18px; min-width: 0; max-width: 100%; overflow: hidden; }
+.bt-chart-card .tablewrap { max-width: 100%; overflow-x: auto; -webkit-overflow-scrolling: touch; }
+.bt-chart-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 14px; margin-bottom: 8px; min-width: 0; }
+.bt-chart-head h2 { margin: 0; flex-wrap: wrap; }
+.bt-chart-main { width: 100%; height: 430px; }
+.bt-chart-roll { width: 100%; height: 350px; }
+.bt-chart-year { width: 100%; height: 320px; }
+.bt-loading { display: flex; align-items: center; justify-content: center; height: 100%; color: var(--ink-3); font-size: 13.5px; }
+.bt-roll-badges { display: flex; flex-wrap: wrap; gap: 8px; margin: 4px 0 10px; }
+.bt-badge {
+  display: inline-flex; align-items: center; gap: 6px; font-size: 12px;
+  background: var(--card); border: 1px solid var(--line-soft); border-radius: 7px; padding: 4px 9px;
+}
+.bt-badge b { font-variant-numeric: tabular-nums; }
+.bt-table th[data-sort] { cursor: pointer; user-select: none; }
+.bt-table th[data-sort]:hover { color: var(--clay-deep); }
+.bt-table th.sort-asc::after { content: " ▲"; font-size: 10px; color: var(--clay); }
+.bt-table th.sort-desc::after { content: " ▼"; font-size: 10px; color: var(--clay); }
+.bt-row-toggle {
+  display: inline-flex; align-items: center; justify-content: center; width: 18px; height: 18px;
+  border-radius: 50%; border: 1.5px solid var(--line); background: var(--paper); cursor: pointer;
+  margin-right: 6px; vertical-align: -3px; padding: 0;
+}
+.bt-row-toggle.on { border-color: transparent; }
+.bt-row-toggle i { display: block; width: 8px; height: 8px; border-radius: 50%; }
+.bt-tr-bench td { background: #f3f6fa; }
+.bt-tr-dim td { opacity: .62; }
+.bt-partial-tag {
+  display: inline-block; font-size: 10.5px; padding: 0 5px; border-radius: 8px;
+  background: #f6ead6; color: #8a5614; margin-left: 4px; vertical-align: 1px;
+}
+.bt-tag {
+  display: inline-block; font-size: 11px; padding: 1px 7px; border-radius: 10px;
+  background: var(--head); color: var(--ink-2); white-space: nowrap;
+}
+.bt-tag.cross_asset { background: var(--clay-soft); color: var(--clay-deep); }
+.bt-tag.alpha_core { background: var(--ok-soft); color: var(--ok); }
+.bt-tag.alpha_pv { background: #ece8df; color: var(--ink-2); }
+.bt-tag.classic { background: #f6ead6; color: #8a5614; }
+.bt-tag.ai_shadow { background: #eee6f5; color: #5b2c6f; }
+.bt-tag.benchmark { background: #e3edf7; color: #22548a; }
+.bt-cost-note {
+  margin-top: 12px; padding: 10px 13px; border-radius: 8px; background: var(--page);
+  border: 1px solid var(--line-soft); font-size: 12.5px; color: var(--ink-2); line-height: 1.65;
+}
+.bt-cost-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 6px 14px; margin-top: 6px; }
+.bt-heat td.hm { text-align: right; font-variant-numeric: tabular-nums; font-size: 12.5px; padding: 7px 8px; }
+.hm-p3 { background: #f5d0c8; color: #7c1f13; font-weight: 600; }
+.hm-p2 { background: #f9e2dc; color: #962b1c; }
+.hm-p1 { background: #fdf1ee; color: #a93b2a; }
+.hm-n1 { background: #edf6f0; color: #266345; }
+.hm-n2 { background: #d6ecde; color: #1c5338; }
+.hm-n3 { background: #b9dfc8; color: #143f2a; font-weight: 600; }
+.hm-na { color: var(--ink-3); background: var(--page); }
+.bt-filter-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; max-width: 100%; }
+.bt-filter-bar button { padding: 4px 10px; font-size: 12.5px; }
+.bt-filter-bar button.on { background: var(--clay); border-color: var(--clay); color: #fff; }
+@media (max-width: 900px) {
+  .bt-toolbar { padding: 12px; }
+  .bt-chart-card { padding: 12px; }
+  .bt-seg button { padding: 4px 8px; font-size: 12px; }
+  .bt-pill { padding: 3px 8px; font-size: 12px; }
+  .bt-chart-main { height: 320px; }
+  .bt-chart-roll, .bt-chart-year { height: 270px; }
+}
+</style>
+{% endblock %}
+
 {% block main %}
+{% if load_multi_year_backtest is defined %}
+{% set my = load_multi_year_backtest() %}
+{% set mm = my.meta %}
+{% set bm = my.strategies | selectattr('id', 'equalto', mm.benchmark_id) | first %}
+
+<div class="head">
+  <div>
+    <h1>多年度滚动规则回测</h1>
+    <div class="sub">{{ mm.start_date }} — {{ mm.end_date }} · {{ mm.trading_days }} 个交易日 · 覆盖 {{ mm.strategy_count }} 条策略 · 基准 {{ mm.benchmark_name }}{% if mm.benchmark_end_date and mm.benchmark_end_date < mm.end_date %}（基准截至 {{ mm.benchmark_end_date[5:] }}）{% endif %} · 夏普统一 rf = {{ '%.1f%%'|format(mm.rf_annual * 100) }}</div>
+    <p class="sub" style="margin-top:4px">{{ mm.execution_note }}（数据截至 {{ mm.data_cutoff|default(mm.end_date) }} · 计算于 {{ mm.generated_at|bj }}）</p>
+  </div>
+  <div class="actions">
+    <button type="button" class="btn" id="bt-recompute-btn">用最新干净数据重算</button>
+    <span id="bt-recompute-status" class="sub" role="status" style="align-self:center"></span>
+    <a class="btn" href="{{ url('/alpha-rules', account=account) }}">实证选股（9 条）</a>
+    <a class="btn" href="{{ url('/allocation', account=account) }}">跨资产配置</a>
+    <a class="btn primary" href="{{ url('/rules', account=account) }}">规则中心 · 调参与扫描</a>
+    <a class="btn" href="/api/backtest/multi-year" target="_blank">JSON API</a>
+  </div>
+</div>
+
+<div class="bt-shell">
+  <!-- 1. 时间窗口 + 策略分组控制栏 -->
+  <section class="bt-toolbar" aria-label="回测区间与策略选择">
+    <div class="bt-row">
+      <div class="bt-seg" id="bt-window-btns" role="group" aria-label="快捷时间窗口">
+        <button type="button" data-win="1y">近 1 年</button>
+        <button type="button" data-win="3y">近 3 年</button>
+        <button type="button" data-win="5y">近 5 年</button>
+        <button type="button" data-win="10y">近 10 年</button>
+        <button type="button" data-win="all" class="on">11 年全周期</button>
+      </div>
+      <div class="bt-dates">
+        <span>自定义区间</span>
+        <input type="date" id="bt-start" value="{{ mm.start_date }}" min="{{ mm.start_date }}" max="{{ mm.end_date }}">
+        <span>至</span>
+        <input type="date" id="bt-end" value="{{ mm.end_date }}" min="{{ mm.start_date }}" max="{{ mm.end_date }}">
+        <button type="button" class="small" id="bt-apply-dates">应用</button>
+      </div>
+      <div class="bt-seg" id="bt-mode-btns" role="group" aria-label="纵轴口径">
+        <button type="button" data-mode="nav" class="on">归一化净值</button>
+        <button type="button" data-mode="pct">累计收益 %</button>
+      </div>
+    </div>
+
+    <div class="bt-row">
+      <div class="bt-filter-bar" id="bt-presets" role="group" aria-label="策略对比预设">
+        <span class="sub" style="margin-right:4px">快捷组合：</span>
+        <button type="button" data-preset="featured" class="on">精选对比</button>
+        <button type="button" data-preset="cross_asset">跨资产配置 (9)</button>
+        <button type="button" data-preset="alpha_all">实证选股 (10)</button>
+        <button type="button" data-preset="classic_vs_alpha">经典短线 vs 基本面</button>
+        <button type="button" data-preset="all">全部 ({{ mm.strategy_count }})</button>
+      </div>
+      <span class="sub" id="bt-sel-hint">拖动下方时间轴或切换窗口，所有指标实时重算</span>
+    </div>
+
+    <div class="bt-pills" id="bt-pills">
+      {% for st in my.strategies %}
+      <button type="button" class="bt-pill{{ ' on' if st.default_visible else '' }}" data-id="{{ st.id }}" data-group="{{ st.group }}" title="{{ st.desc }}">
+        <span class="bt-dot" style="background:{{ st.color }}"></span>{{ st.short }}
+      </button>
+      {% endfor %}
+    </div>
+  </section>
+
+  <!-- 2. 区间动态 KPI 摘要 -->
+  <section class="kpis" id="bt-kpis" aria-label="区间核心指标摘要">
+    <div class="kpi lead">
+      <div class="k">当前分析区间</div>
+      <div class="v" id="kpi-range" style="font-size:17px">{{ mm.start_date }} ~ {{ mm.end_date }}</div>
+      <div class="n" id="kpi-days">共 {{ mm.trading_days }} 个交易日 · 统一 rf = 2.0%</div>
+    </div>
+    <div class="kpi">
+      <div class="k">区间年化领跑（已选）</div>
+      <div class="v up" id="kpi-top-cagr">—</div>
+      <div class="n" id="kpi-top-cagr-name">等待计算…</div>
+    </div>
+    <div class="kpi">
+      <div class="k">区间夏普领跑（rf=2.0%）</div>
+      <div class="v" id="kpi-top-sharpe">—</div>
+      <div class="n" id="kpi-top-sharpe-name">等待计算…</div>
+    </div>
+    <div class="kpi">
+      <div class="k">同期沪深 300 基准</div>
+      <div class="v {{ bm.metrics_full.cagr|signed if bm else '' }}" id="kpi-bench">
+        {{ bm.metrics_full.cagr|pct if bm else '—' }}
+      </div>
+      <div class="n" id="kpi-bench-sub">
+        {% if bm %}累计 {{ bm.metrics_full.total_return|pct }} · 最大回撤 {{ bm.metrics_full.max_dd|pct }}{% else %}—{% endif %}
+      </div>
+    </div>
+  </section>
+
+  <!-- 3. 主图：多策略归一化净值曲线 + dataZoom 自由拖动时间轴 -->
+  <section class="bt-chart-card">
+    <div class="bt-chart-head">
+      <h2>多策略归一化净值曲线 <span class="hint">以当前窗口左端点为 1.000 · 拖动底部滑块实时重算所有绩效</span></h2>
+      <span class="sub" id="bt-chart-range-badge">{{ mm.start_date }} 至 {{ mm.end_date }}</span>
+    </div>
+    <div id="bt-main-chart" class="bt-chart-main"><div class="bt-loading">正在加载 11 年日频净值曲线…</div></div>
+  </section>
+
+  <!-- 4. 全策略动态绩效排行榜（随时间轴实时刷新） -->
+  <section class="bt-chart-card">
+    <div class="bt-chart-head">
+      <h2>区间绩效对比总表 <span class="hint">点击列头排序 · 点击行首圆点在主图开关曲线 · 起始日不同策略已明确标出</span></h2>
+      <div class="bt-filter-bar" id="bt-table-filter">
+        <button type="button" data-tf="all" class="on">全部</button>
+        <button type="button" data-tf="visible">仅主图已选</button>
+        {% for g in my.groups %}
+        <button type="button" data-tf="{{ g.id }}">{{ g.label }}</button>
+        {% endfor %}
+      </div>
+    </div>
+    <div class="tablewrap">
+      <table class="bt-table" id="bt-metrics-table">
+        <thead>
+          <tr>
+            <th class="l" data-sort="name">策略名称</th>
+            <th class="l" data-sort="group">分类</th>
+            <th class="l" data-sort="start_date">起始日</th>
+            <th data-sort="total_return">区间累计</th>
+            <th data-sort="cagr" class="sort-desc">年化收益</th>
+            <th data-sort="sharpe">夏普(rf=2%)</th>
+            <th data-sort="max_dd">最大回撤</th>
+            <th data-sort="calmar">卡玛比率</th>
+            <th data-sort="month_win_rate">正收益月胜率</th>
+            <th data-sort="excess_total">相对沪深300超额</th>
+          </tr>
+        </thead>
+        <tbody id="bt-metrics-body">
+          {% for st in my.strategies %}
+          {% set m = st.metrics_full %}
+          <tr class="{{ 'bt-tr-bench' if st.group == 'benchmark' else '' }}">
+            <td class="l">
+              <button type="button" class="bt-row-toggle{{ ' on' if st.default_visible else '' }}" data-toggle-id="{{ st.id }}" title="在主图切换显示">
+                <i style="background:{{ st.color }}"></i>
+              </button>
+              <a href="{{ url(st.link, account=account) if st.link.startswith('/') and '?' not in st.link else st.link }}"><b>{{ st.name }}</b></a>
+            </td>
+            <td class="l"><span class="bt-tag {{ st.group }}">{{ st.group_label }}</span></td>
+            <td class="l num">{{ st.start_date }}{% if st.start_date and st.start_date > '2016-01-01' %}<span class="bt-partial-tag">非全周期</span>{% endif %}</td>
+            <td class="num {{ m.total_return|signed }}">{{ m.total_return|pct }}</td>
+            <td class="num {{ m.cagr|signed }}">{{ m.cagr|pct }}</td>
+            <td class="num">{{ '%.2f'|format(m.sharpe) if m.sharpe is not none else '—' }}</td>
+            <td class="num">{{ m.max_dd|pct }}</td>
+            <td class="num">{{ '%.2f'|format(m.calmar) if m.calmar is not none else '—' }}</td>
+            <td class="num">{{ '%.1f%%'|format(m.month_win_rate * 100) if m.month_win_rate is not none else '—' }}</td>
+            <td class="num {{ m.excess_total|signed }}">{{ m.excess_total|pct }}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% if my.classic_cost_rows %}
+    <div class="bt-cost-note">
+      <b>经典短线 11 年费前 vs 费后（0.35%/回合）成本拆解</b>：短线高频轮换下，交易摩擦与信号本身共同作用如下（T+1 开盘撮合、最多 5 只）：
+      <div class="bt-cost-grid">
+        {% for c in my.classic_cost_rows %}
+        <div><b>{{ c.short }}</b>：费前年化 <span class="{{ c.gross_cagr|signed }}">{{ '%+.2f%%'|format(c.gross_cagr * 100) }}</span> → 费后年化 <span class="{{ c.net_cagr|signed }}">{{ '%+.2f%%'|format(c.net_cagr * 100) }}</span>（年均换手 {{ '%.1f'|format(c.ann_turnover) }} 倍）</div>
+        {% endfor %}
+      </div>
+    </div>
+    {% endif %}
+  </section>
+
+  <!-- 5. 滚动 1 年与滚动 3 年年化收益曲线 -->
+  <section class="bt-chart-card">
+    <div class="bt-chart-head">
+      <h2>滚动持有期年化收益曲线 <span class="hint">检验任意历史时点买入并持有满 1 年 / 3 年的真实体验</span></h2>
+      <div class="bt-seg" id="bt-roll-tabs" role="group" aria-label="滚动持有窗口">
+        <button type="button" data-roll="252" class="on">滚动 1 年（252 交易日）</button>
+        <button type="button" data-roll="756">滚动 3 年年化（756 交易日）</button>
+      </div>
+    </div>
+    <div class="bt-roll-badges" id="bt-roll-badges"></div>
+    <div id="bt-roll-chart" class="bt-chart-roll"></div>
+  </section>
+
+  <!-- 6. 分年度收益热力矩阵（2015–2026 逐年表 + 柱状图） -->
+  <section class="bt-chart-card">
+    <div class="bt-chart-head">
+      <h2>分年度收益热力矩阵（{{ my.years[0] }}–{{ my.years[-1] }}） <span class="hint">牛市、熊市、震荡市逐年坦诚摊开，绝不藏拙</span></h2>
+      <div class="bt-filter-bar" id="bt-heat-filter">
+        <button type="button" data-hf="all" class="on">全部</button>
+        {% for g in my.groups %}
+        <button type="button" data-hf="{{ g.id }}">{{ g.label }}</button>
+        {% endfor %}
+      </div>
+    </div>
+    <div class="tablewrap">
+      <table class="bt-heat" id="bt-heat-table">
+        <thead>
+          <tr>
+            <th class="l">策略名称</th>
+            {% for yr in my.years %}
+            <th>{{ yr }}</th>
+            {% endfor %}
+            <th>正收益年</th>
+            <th>样本内(15-20)</th>
+            <th>样本外(21-26)</th>
+          </tr>
+        </thead>
+        <tbody id="bt-heat-body">
+          {% for st in my.strategies %}
+          <tr data-hgroup="{{ st.group }}" class="{{ 'bt-tr-bench' if st.group == 'benchmark' else '' }}">
+            <td class="l">
+              <span class="bt-dot" style="display:inline-block;background:{{ st.color }};opacity:1;margin-right:6px;vertical-align:0"></span>
+              <a href="{{ url(st.link, account=account) if st.link.startswith('/') and '?' not in st.link else st.link }}"><b>{{ st.short }}</b></a>
+            </td>
+            {% for yr in my.years %}
+            {% set v = st.yearly[yr|string] %}
+            {% if v is none %}
+              <td class="hm hm-na">—</td>
+            {% else %}
+              {% set cls = 'hm-p3' if v >= 0.20 else ('hm-p2' if v >= 0.08 else ('hm-p1' if v >= 0 else ('hm-n1' if v >= -0.08 else ('hm-n2' if v >= -0.20 else 'hm-n3')))) %}
+              <td class="hm {{ cls }}">{{ '%+.1f%%'|format(v * 100) }}</td>
+            {% endif %}
+            {% endfor %}
+            <td class="num">{{ st.win_years }}</td>
+            <td class="num {{ st.metrics_is.cagr|signed }}">{{ st.metrics_is.cagr|pct }}</td>
+            <td class="num {{ st.metrics_oos.cagr|signed }}">{{ st.metrics_oos.cagr|pct }}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    <h3 style="margin:18px 0 8px">选中策略逐年收益柱状对比（{{ my.years[0] }}–{{ my.years[-1] }}）</h3>
+    <div id="bt-year-chart" class="bt-chart-year"></div>
+  </section>
+
+  <!-- 7. 早期 1 年短线单次信号事件研究存档（默认折叠，保持向后兼容） -->
+  {% if data and data.rules %}
+  {% set m = data.meta %}
+  <details class="panel">
+    <summary style="font-size:14px; font-weight:600; color:var(--ink-2)">
+      附：早期短线规则单次信号事件研究存档（{{ m.start_day }} — {{ m.end_day }} · {{ data.rules|length }} 条规则）
+    </summary>
+    <p class="sub" style="margin:8px 0 12px">以下为 2026-11-17 早期 SIM-3 / SIM-4 单年事件直方图与候选研究归档；长期趋势对比请直接查看上方 11 年多年度工作台。</p>
+    {% for r in data.rules %}
+    <h3 id="{{ r.rule_id }}" style="margin-top:16px">{{ r.name }} <span class="hint">单次信号独立 10 万元</span></h3>
+    <div class="tablewrap">
+      <table>
+        <thead><tr><th class="l">执行 · 退出</th><th>信号</th><th>已入场</th><th>完成</th><th>完成均值</th><th>中位</th><th>胜率</th><th>沪深300同期</th></tr></thead>
+        <tbody>
+        {% for g in r.candidate_research %}
+        <tr>
+          <td class="l">{{ SCENARIO_LABELS.get(g.scenario, g.scenario) }} · {{ EXIT_LABELS.get(g.exit_mode, g.exit_mode) }}{% if g.exit_mode == 'HORIZON' %} {{ g.horizon }} 天{% endif %}</td>
+          <td class="num">{{ g.signals }}</td><td class="num">{{ g.entered }}</td><td class="num">{{ g.closed }}</td>
+          <td class="num {{ g.closed_r.mean|signed }}">{{ g.closed_r.mean|pct }}</td>
+          <td class="num {{ g.closed_r.median|signed }}">{{ g.closed_r.median|pct }}</td>
+          <td class="num">{{ g.closed_r.win_rate|pct }}</td>
+          <td class="num {{ g.benchmark_actual.mean|signed }}">{{ g.benchmark_actual.mean|pct }}</td>
+        </tr>
+        {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    <div class="grid2" style="margin-top:8px">
+      {% for g in r.candidate_research[:2] %}
+      <div class="panel">
+        <h3>收益分布 <span class="hint">{{ SCENARIO_LABELS.get(g.scenario, g.scenario) }} · {{ EXIT_LABELS.get(g.exit_mode, g.exit_mode) }} · {{ g.closed }} 笔</span></h3>
+        {{ g.hist_svg|safe }}
+      </div>
+      {% endfor %}
+    </div>
+    {% endfor %}
+  </details>
+  {% endif %}
+</div>
+
+<script>
+document.addEventListener('DOMContentLoaded', async () => {
+  const ACCOUNT = {{ (account or '')|tojson }};
+  let DATA;
+  try {
+    const resp = await fetch('/api/backtest/multi-year');
+    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+    DATA = await resp.json();
+  } catch (err) {
+    const el = document.getElementById('bt-main-chart');
+    if (el) el.innerHTML = `<div class="bt-loading">多年度净值数据加载失败：${err.message}</div>`;
+    return;
+  }
+  const RF = DATA.meta.rf_annual || 0.02;
+  const DATES = DATA.dates;
+  const YEARS = DATA.meta.years;
+  const N = DATES.length;
+  const BENCH_ID = DATA.meta.benchmark_id;
+  const STRATEGIES = DATA.strategies;
+  const BY_ID = Object.fromEntries(STRATEGIES.map(s => [s.id, s]));
+  const BENCH = BY_ID[BENCH_ID];
+
+  // 状态
+  let loIdx = 0;
+  let hiIdx = N - 1;
+  let displayMode = 'nav';   // 'nav' | 'pct'
+  let rollWindow = 252;      // 252 | 756
+  let sortKey = 'cagr';
+  let sortDir = -1;          // -1 desc, 1 asc
+  let tableFilter = 'all';
+  const visible = new Set(STRATEGIES.filter(s => s.default_visible).map(s => s.id));
+
+  // 解析 URL 聚焦参数：?focus=<rule_id> 或 ?group=<group>
+  const qs = new URLSearchParams(location.search);
+  const focusId = qs.get('focus');
+  const focusGroup = qs.get('group');
+  if (focusId && BY_ID[focusId]) {
+    visible.clear();
+    visible.add(focusId);
+    visible.add(BENCH_ID);
+    if (BY_ID['core_band_rebal']) visible.add('core_band_rebal');
+    if (BY_ID['five_core_combo']) visible.add('five_core_combo');
+  } else if (focusGroup) {
+    visible.clear();
+    STRATEGIES.forEach(s => {
+      if (s.group === focusGroup || s.id === BENCH_ID) visible.add(s.id);
+    });
+  }
+
+  // 工具格式化
+  const fmtPct = (v, d = 2, plus = true) => {
+    if (v == null || !Number.isFinite(v)) return '—';
+    const p = v * 100;
+    const sign = plus && p > 0 ? '+' : '';
+    return `${sign}${p.toFixed(d)}%`;
+  };
+  const fmtNum = (v, d = 2) => (v == null || !Number.isFinite(v)) ? '—' : v.toFixed(d);
+  const signedCls = v => (v == null || !Number.isFinite(v)) ? '' : (v > 0 ? 'up' : v < 0 ? 'down' : '');
+  const withAccount = href => {
+    if (!ACCOUNT || !href.startsWith('/')) return href;
+    const [base, hash] = href.split('#');
+    const sep = base.includes('?') ? '&' : '?';
+    return `${base}${sep}account=${encodeURIComponent(ACCOUNT)}${hash ? '#' + hash : ''}`;
+  };
+
+  // 核心区间绩效实时重算（与后端 multi_year.compute_interval_metrics 完全一致，统一 rf=2.0%）
+  function calcMetrics(st, lo, hi) {
+    const nav = st.nav;
+    const bnav = BENCH ? BENCH.nav : null;
+    let first = -1, last = -1;
+    const vals = [];
+    const idxs = [];
+    for (let i = lo; i <= hi; i++) {
+      const v = nav[i];
+      if (v != null && Number.isFinite(v) && v > 0) {
+        if (first === -1) first = i;
+        last = i;
+        vals.push(v);
+        idxs.push(i);
+      }
+    }
+    if (vals.length < 2) {
+      return {
+        start_date: null, end_date: null, trading_days: 0,
+        total_return: null, cagr: null, sharpe: null, max_dd: null,
+        calmar: null, month_win_rate: null, pos_months: 0, total_months: 0,
+        excess_total: null,
+      };
+    }
+    const v0 = vals[0], v1 = vals[vals.length - 1];
+    const total = v1 / v0 - 1;
+    const d0 = Date.parse(DATES[first]), d1 = Date.parse(DATES[last]);
+    const calDays = (d1 - d0) / 86400000;
+    const years = calDays >= 20 ? calDays / 365.25 : Math.max((vals.length - 1) / 252, 1 / 252);
+    const cagr = Math.pow(v1 / v0, 1 / years) - 1;
+
+    // 日收益均值与样本标准差（ddof=1）
+    const m = vals.length - 1;
+    let sum = 0, sum2 = 0;
+    let peak = vals[0], maxDd = 0;
+    for (let k = 1; k < vals.length; k++) {
+      const r = vals[k] / vals[k - 1] - 1;
+      sum += r;
+      sum2 += r * r;
+      if (vals[k] > peak) peak = vals[k];
+      const dd = vals[k] / peak - 1;
+      if (dd < maxDd) maxDd = dd;
+    }
+    let sharpe = null;
+    if (m >= 2) {
+      const mean = sum / m;
+      const variance = Math.max(0, (sum2 - m * mean * mean) / (m - 1));
+      const annVol = Math.sqrt(variance) * Math.sqrt(252);
+      if (annVol > 1e-8) sharpe = (mean * 252 - RF) / annVol;
+    }
+    const calmar = Math.abs(maxDd) > 1e-6 ? cagr / Math.abs(maxDd) : null;
+
+    // 正收益月胜率
+    const monthLast = [];
+    for (let k = 0; k < idxs.length; k++) {
+      const ym = DATES[idxs[k]].slice(0, 7);
+      const val = vals[k];
+      if (monthLast.length && monthLast[monthLast.length - 1][0] === ym) {
+        monthLast[monthLast.length - 1][1] = val;
+      } else {
+        monthLast.push([ym, val]);
+      }
+    }
+    let posM = 0, totM = 0, prevM = v0;
+    for (let k = 0; k < monthLast.length; k++) {
+      const mv = monthLast[k][1];
+      if (k === 0 && Math.abs(mv - prevM) < 1e-12 && monthLast.length > 1) continue;
+      if (mv / prevM - 1 > 0) posM++;
+      totM++;
+      prevM = mv;
+    }
+    const monthWin = totM > 0 ? posM / totM : null;
+
+    let excessTotal = null;
+    if (bnav && bnav[first] > 0 && bnav[last] > 0) {
+      excessTotal = total - (bnav[last] / bnav[first] - 1);
+    }
+    return {
+      start_date: DATES[first], end_date: DATES[last], trading_days: vals.length,
+      total_return: total, cagr, sharpe, max_dd: maxDd, calmar,
+      month_win_rate: monthWin, pos_months: posM, total_months: totM,
+      excess_total: excessTotal,
+    };
+  }
+
+  // ECharts 实例
+  const mainChart = echarts.init(document.getElementById('bt-main-chart'));
+  const rollChart = echarts.init(document.getElementById('bt-roll-chart'));
+  const yearChart = echarts.init(document.getElementById('bt-year-chart'));
+  window.addEventListener('resize', () => {
+    mainChart.resize(); rollChart.resize(); yearChart.resize();
+  });
+
+  // 归一化某条曲线（基于当前 loIdx 处或窗口内首个有效点 = 1.0）
+  function normSeriesForWindow(st, lo, hi) {
+    let base = null;
+    for (let i = lo; i <= hi; i++) {
+      const v = st.nav[i];
+      if (v != null && v > 0) { base = v; break; }
+    }
+    if (!base) return new Array(N).fill(null);
+    return st.nav.map(v => {
+      if (v == null || v <= 0) return null;
+      const ratio = v / base;
+      return displayMode === 'pct' ? +((ratio - 1) * 100).toFixed(2) : +ratio.toFixed(4);
+    });
+  }
+
+  let suppressZoomEvent = false;
+  function renderMainChart(resetZoom = true) {
+    const activeList = STRATEGIES.filter(s => visible.has(s.id));
+    const series = activeList.map(st => ({
+      id: st.id,
+      name: st.short,
+      type: 'line',
+      showSymbol: false,
+      smooth: false,
+      connectNulls: false,
+      data: normSeriesForWindow(st, loIdx, hiIdx),
+      lineStyle: {
+        width: st.id === BENCH_ID ? 2 : (st.id === 'core_band_rebal' || st.id === 'five_core_combo' ? 2.5 : 1.9),
+        type: st.id === BENCH_ID ? 'dashed' : 'solid',
+        color: st.color,
+      },
+      itemStyle: { color: st.color },
+      emphasis: { focus: 'series' },
+    }));
+
+    const isPct = displayMode === 'pct';
+    const opt = {
+      animation: false,
+      grid: { left: 58, right: 24, top: 28, bottom: 72 },
+      tooltip: {
+        trigger: 'axis',
+        backgroundColor: 'rgba(255,253,248,0.96)',
+        borderColor: '#dcd5c5',
+        textStyle: { color: '#22201d', fontSize: 12.5 },
+        formatter: params => {
+          if (!params || !params.length) return '';
+          const day = params[0].axisValue;
+          const rows = params
+            .filter(p => p.data != null && Number.isFinite(p.data))
+            .sort((a, b) => b.data - a.data);
+          const lines = [`<div style="font-weight:600;margin-bottom:4px">${day}</div>`];
+          rows.forEach(p => {
+            const valStr = isPct
+              ? `${p.data >= 0 ? '+' : ''}${p.data.toFixed(2)}%`
+              : `${p.data.toFixed(3)}（${p.data >= 1 ? '+' : ''}${((p.data - 1) * 100).toFixed(1)}%）`;
+            lines.push(`<div style="display:flex;justify-content:space-between;gap:14px"><span>${p.marker}${p.seriesName}</span><b style="font-variant-numeric:tabular-nums">${valStr}</b></div>`);
+          });
+          return lines.join('');
+        },
+      },
+      xAxis: {
+        type: 'category',
+        data: DATES,
+        boundaryGap: false,
+        axisLine: { lineStyle: { color: '#dcd5c5' } },
+        axisLabel: { color: '#57524a', fontSize: 11.5 },
+      },
+      yAxis: {
+        type: 'value',
+        scale: true,
+        axisLabel: {
+          color: '#57524a',
+          fontSize: 11.5,
+          formatter: v => isPct ? `${v >= 0 ? '+' : ''}${v.toFixed(0)}%` : v.toFixed(2),
+        },
+        splitLine: { lineStyle: { color: '#ece6d8' } },
+      },
+      dataZoom: [
+        { type: 'inside', startValue: loIdx, endValue: hiIdx, filterMode: 'none' },
+        {
+          type: 'slider',
+          startValue: loIdx,
+          endValue: hiIdx,
+          height: 28,
+          bottom: 14,
+          borderColor: '#dcd5c5',
+          fillerColor: 'rgba(181,84,50,0.16)',
+          handleStyle: { color: '#b55432', borderColor: '#8c3b22' },
+          textStyle: { color: '#57524a', fontSize: 11 },
+          filterMode: 'none',
+        },
+      ],
+      series,
+    };
+
+    suppressZoomEvent = true;
+    mainChart.setOption(opt, resetZoom);
+    suppressZoomEvent = false;
+  }
+
+  // 渲染动态 KPI 与全策略排行表
+  function renderMetricsAndKpis() {
+    document.getElementById('bt-start').value = DATES[loIdx];
+    document.getElementById('bt-end').value = DATES[hiIdx];
+    document.getElementById('bt-chart-range-badge').textContent = `${DATES[loIdx]} 至 ${DATES[hiIdx]}（${hiIdx - loIdx + 1} 交易日）`;
+    document.getElementById('kpi-range').textContent = `${DATES[loIdx]} ~ ${DATES[hiIdx]}`;
+    const spanY = ((Date.parse(DATES[hiIdx]) - Date.parse(DATES[loIdx])) / (86400000 * 365.25)).toFixed(1);
+    document.getElementById('kpi-days').textContent = `共 ${hiIdx - loIdx + 1} 个交易日（约 ${spanY} 年）· 夏普统一 rf = 2.0%`;
+
+    const computed = STRATEGIES.map(st => ({ st, m: calcMetrics(st, loIdx, hiIdx) }));
+
+    // 基准 KPI
+    const bmRow = computed.find(x => x.st.id === BENCH_ID);
+    const kpiBench = document.getElementById('kpi-bench');
+    const kpiBenchSub = document.getElementById('kpi-bench-sub');
+    if (bmRow && bmRow.m.cagr != null) {
+      kpiBench.textContent = fmtPct(bmRow.m.cagr);
+      kpiBench.className = `v ${signedCls(bmRow.m.cagr)}`;
+      const bmTail = bmRow.m.end_date && bmRow.m.end_date < DATES[hiIdx] ? ` · 基准截至 ${bmRow.m.end_date.slice(5)}` : '';
+      kpiBenchSub.textContent = `累计 ${fmtPct(bmRow.m.total_return)} · 最大回撤 ${fmtPct(bmRow.m.max_dd, 2, false)}${bmTail}`;
+    } else {
+      kpiBench.textContent = '—';
+      kpiBenchSub.textContent = '区间数据不足';
+    }
+
+    // 已选非基准策略领跑 KPI
+    const visNonBench = computed.filter(x => visible.has(x.st.id) && x.st.id !== BENCH_ID && x.m.cagr != null);
+    const pool = visNonBench.length ? visNonBench : computed.filter(x => x.st.id !== BENCH_ID && x.m.cagr != null);
+    if (pool.length) {
+      const bestC = [...pool].sort((a, b) => (b.m.cagr ?? -99) - (a.m.cagr ?? -99))[0];
+      const bestS = [...pool].sort((a, b) => (b.m.sharpe ?? -99) - (a.m.sharpe ?? -99))[0];
+      const elC = document.getElementById('kpi-top-cagr');
+      elC.textContent = fmtPct(bestC.m.cagr);
+      elC.className = `v ${signedCls(bestC.m.cagr)}`;
+      document.getElementById('kpi-top-cagr-name').textContent = `${bestC.st.short} · 累计 ${fmtPct(bestC.m.total_return)}`;
+
+      const elS = document.getElementById('kpi-top-sharpe');
+      elS.textContent = fmtNum(bestS.m.sharpe, 2);
+      elS.className = `v ${signedCls(bestS.m.sharpe)}`;
+      document.getElementById('kpi-top-sharpe-name').textContent = `${bestS.st.short} · 回撤 ${fmtPct(bestS.m.max_dd, 2, false)}`;
+    }
+
+    // 过滤与排序表格
+    const rows = computed.filter(({ st }) => {
+      if (tableFilter === 'all') return true;
+      if (tableFilter === 'visible') return visible.has(st.id);
+      return st.group === tableFilter || st.id === BENCH_ID;
+    });
+    rows.sort((a, b) => {
+      if (sortKey === 'name') return a.st.name.localeCompare(b.st.name, 'zh') * sortDir;
+      if (sortKey === 'group') return a.st.group_label.localeCompare(b.st.group_label, 'zh') * sortDir;
+      if (sortKey === 'start_date') return (a.m.start_date || '').localeCompare(b.m.start_date || '') * sortDir;
+      const va = a.m[sortKey], vb = b.m[sortKey];
+      if (va == null && vb == null) return 0;
+      if (va == null) return 1;
+      if (vb == null) return -1;
+      return (va - vb) * sortDir;
+    });
+
+    const winStartDate = DATES[loIdx];
+    const tbody = document.getElementById('bt-metrics-body');
+    tbody.innerHTML = rows.map(({ st, m }) => {
+      const isVis = visible.has(st.id);
+      const trCls = st.group === 'benchmark' ? 'bt-tr-bench' : (isVis ? '' : 'bt-tr-dim');
+      const mWinStr = m.month_win_rate == null ? '—' : `${(m.month_win_rate * 100).toFixed(1)}% <span class="s" style="display:inline;margin-left:3px">(${m.pos_months}/${m.total_months})</span>`;
+      const exStr = st.id === BENCH_ID ? '基准' : fmtPct(m.excess_total);
+      const exCls = st.id === BENCH_ID ? '' : signedCls(m.excess_total);
+      const isPartial = m.start_date && (Date.parse(m.start_date) - Date.parse(winStartDate)) > 15 * 86400000;
+      const startCell = m.start_date ? `${m.start_date}${isPartial ? '<span class="bt-partial-tag">晚于起点</span>' : ''}` : '—';
+      return `<tr class="${trCls}">
+        <td class="l">
+          <button type="button" class="bt-row-toggle${isVis ? ' on' : ''}" data-toggle-id="${st.id}" title="在主图开关此曲线">
+            <i style="background:${st.color};opacity:${isVis ? 1 : 0.3}"></i>
+          </button>
+          <a href="${withAccount(st.link)}"><b>${st.name}</b></a>
+        </td>
+        <td class="l"><span class="bt-tag ${st.group}">${st.group_label}</span></td>
+        <td class="l num">${startCell}</td>
+        <td class="num ${signedCls(m.total_return)}">${fmtPct(m.total_return)}</td>
+        <td class="num ${signedCls(m.cagr)}">${fmtPct(m.cagr)}</td>
+        <td class="num">${fmtNum(m.sharpe, 2)}</td>
+        <td class="num">${fmtPct(m.max_dd, 2, false)}</td>
+        <td class="num">${fmtNum(m.calmar, 2)}</td>
+        <td class="num">${mWinStr}</td>
+        <td class="num ${exCls}">${exStr}</td>
+      </tr>`;
+    }).join('');
+  }
+
+  // 渲染滚动 1 年 / 3 年年化收益图
+  function renderRollingChart() {
+    const w = rollWindow;
+    const is3y = w === 756;
+    const activeList = STRATEGIES.filter(s => visible.has(s.id));
+    const badges = [];
+    const series = activeList.map(st => {
+      const nav = st.nav;
+      const arr = new Array(N).fill(null);
+      let pos = 0, tot = 0;
+      for (let i = w; i < N; i++) {
+        const v0 = nav[i - w], v1 = nav[i];
+        if (v0 != null && v1 != null && v0 > 0 && v1 > 0) {
+          const r = is3y ? (Math.pow(v1 / v0, 1 / 3) - 1) : (v1 / v0 - 1);
+          arr[i] = +(r * 100).toFixed(2);
+          tot++;
+          if (r > 0) pos++;
+        }
+      }
+      const winPct = tot > 0 ? `${(pos / tot * 100).toFixed(1)}%` : '—';
+      badges.push(`<span class="bt-badge"><span class="bt-dot" style="background:${st.color};opacity:1"></span>${st.short} · ${is3y ? '滚3Y正胜率' : '滚1Y正胜率'} <b>${winPct}</b></span>`);
+      return {
+        name: st.short,
+        type: 'line',
+        showSymbol: false,
+        data: arr.slice(w),
+        lineStyle: { width: st.id === BENCH_ID ? 1.8 : 2, type: st.id === BENCH_ID ? 'dashed' : 'solid', color: st.color },
+        itemStyle: { color: st.color },
+      };
+    });
+    document.getElementById('bt-roll-badges').innerHTML = badges.join('');
+
+    rollChart.setOption({
+      animation: false,
+      grid: { left: 54, right: 20, top: 24, bottom: 42 },
+      tooltip: {
+        trigger: 'axis',
+        backgroundColor: 'rgba(255,253,248,0.96)',
+        borderColor: '#dcd5c5',
+        textStyle: { color: '#22201d', fontSize: 12.5 },
+        formatter: params => {
+          const day = params[0]?.axisValue || '';
+          const rows = params.filter(p => p.data != null).sort((a, b) => b.data - a.data);
+          return `<div style="font-weight:600;margin-bottom:4px">${day}（${is3y ? '滚动3年年化' : '滚动1年收益'}）</div>` +
+            rows.map(p => `<div style="display:flex;justify-content:space-between;gap:14px"><span>${p.marker}${p.seriesName}</span><b>${p.data >= 0 ? '+' : ''}${p.data.toFixed(2)}%</b></div>`).join('');
+        },
+      },
+      xAxis: {
+        type: 'category',
+        data: DATES.slice(w),
+        axisLine: { lineStyle: { color: '#dcd5c5' } },
+        axisLabel: { color: '#57524a', fontSize: 11.5 },
+      },
+      yAxis: {
+        type: 'value',
+        axisLabel: { color: '#57524a', fontSize: 11.5, formatter: v => `${v >= 0 ? '+' : ''}${v}%` },
+        splitLine: { lineStyle: { color: '#ece6d8' } },
+      },
+      series: [
+        ...series,
+        {
+          name: '0% 零轴',
+          type: 'line',
+          silent: true,
+          symbol: 'none',
+          tooltip: { show: false },
+          lineStyle: { width: 1, type: 'dashed', color: '#8a8478' },
+          data: new Array(N - w).fill(0),
+        },
+      ],
+    }, true);
+  }
+
+  // 渲染逐年柱状对比图
+  function renderYearlyChart() {
+    const activeList = STRATEGIES.filter(s => visible.has(s.id)).slice(0, 8);
+    yearChart.setOption({
+      animation: false,
+      legend: { top: 0, textStyle: { color: '#57524a', fontSize: 12 } },
+      grid: { left: 52, right: 18, top: 38, bottom: 32 },
+      tooltip: {
+        trigger: 'axis',
+        axisPointer: { type: 'shadow' },
+        backgroundColor: 'rgba(255,253,248,0.96)',
+        borderColor: '#dcd5c5',
+        textStyle: { color: '#22201d', fontSize: 12.5 },
+        formatter: params => {
+          const yr = params[0]?.axisValue || '';
+          return `<div style="font-weight:600;margin-bottom:4px">${yr} 年收益率</div>` +
+            params.map(p => `<div style="display:flex;justify-content:space-between;gap:14px"><span>${p.marker}${p.seriesName}</span><b>${p.data == null ? '—' : (p.data >= 0 ? '+' : '') + p.data.toFixed(1) + '%'}</b></div>`).join('');
+        },
+      },
+      xAxis: { type: 'category', data: YEARS.map(String), axisLine: { lineStyle: { color: '#dcd5c5' } }, axisLabel: { color: '#57524a' } },
+      yAxis: { type: 'value', axisLabel: { color: '#57524a', formatter: v => `${v >= 0 ? '+' : ''}${v}%` }, splitLine: { lineStyle: { color: '#ece6d8' } } },
+      series: activeList.map(st => ({
+        name: st.short,
+        type: 'bar',
+        barMaxWidth: 16,
+        itemStyle: { color: st.color, borderRadius: [2, 2, 0, 0] },
+        data: YEARS.map(yr => {
+          const v = st.yearly[String(yr)];
+          return v == null ? null : +(v * 100).toFixed(2);
+        }),
+      })),
+    }, true);
+  }
+
+  // 同步所有按钮高亮
+  function syncPills() {
+    document.querySelectorAll('#bt-pills .bt-pill').forEach(btn => {
+      btn.classList.toggle('on', visible.has(btn.dataset.id));
+    });
+  }
+
+  function refreshAll(resetZoom = true) {
+    syncPills();
+    renderMainChart(resetZoom);
+    renderMetricsAndKpis();
+    renderRollingChart();
+    renderYearlyChart();
+  }
+
+  // 绑定 dataZoom 实时拖动重算（requestAnimationFrame 节流丝滑刷新）
+  let zoomRaf = null;
+  mainChart.on('datazoom', () => {
+    if (suppressZoomEvent) return;
+    if (zoomRaf) cancelAnimationFrame(zoomRaf);
+    zoomRaf = requestAnimationFrame(() => {
+      const opt = mainChart.getOption();
+      const dz = opt.dataZoom && opt.dataZoom[0];
+      if (!dz) return;
+      let sIdx = dz.startValue != null ? Math.round(dz.startValue) : Math.round((dz.start / 100) * (N - 1));
+      let eIdx = dz.endValue != null ? Math.round(dz.endValue) : Math.round((dz.end / 100) * (N - 1));
+      sIdx = Math.max(0, Math.min(N - 2, sIdx));
+      eIdx = Math.max(sIdx + 1, Math.min(N - 1, eIdx));
+      if (sIdx === loIdx && eIdx === hiIdx) return;
+      loIdx = sIdx;
+      hiIdx = eIdx;
+      // 取消快捷时间按钮选中态
+      document.querySelectorAll('#bt-window-btns button').forEach(b => b.classList.remove('on'));
+      // 就地重归一化曲线起点并刷新表格与 KPI（保持滑块位置丝滑不跳动）
+      const activeList = STRATEGIES.filter(s => visible.has(s.id));
+      suppressZoomEvent = true;
+      mainChart.setOption({
+        series: activeList.map(st => ({ id: st.id, data: normSeriesForWindow(st, loIdx, hiIdx) })),
+      });
+      suppressZoomEvent = false;
+      renderMetricsAndKpis();
+    });
+  });
+
+  // 快捷时间窗口
+  function setWindowByYears(yrs) {
+    if (yrs === 'all') {
+      loIdx = 0; hiIdx = N - 1;
+    } else {
+      const endDt = new Date(DATES[N - 1] + 'T00:00:00Z');
+      const startDt = new Date(endDt);
+      startDt.setUTCFullYear(startDt.getUTCFullYear() - yrs);
+      const targetStr = startDt.toISOString().slice(0, 10);
+      loIdx = DATES.findIndex(d => d >= targetStr);
+      if (loIdx < 0) loIdx = 0;
+      hiIdx = N - 1;
+    }
+    renderMainChart(true);
+    renderMetricsAndKpis();
+  }
+  document.querySelectorAll('#bt-window-btns button').forEach(btn => {
+    btn.addEventListener('click', () => {
+      document.querySelectorAll('#bt-window-btns button').forEach(b => b.classList.remove('on'));
+      btn.classList.add('on');
+      const w = btn.dataset.win;
+      setWindowByYears(w === 'all' ? 'all' : parseInt(w, 10));
+    });
+  });
+
+  // 自定义日期
+  document.getElementById('bt-apply-dates').addEventListener('click', () => {
+    const s = document.getElementById('bt-start').value;
+    const e = document.getElementById('bt-end').value;
+    if (!s || !e || s >= e) return;
+    let i0 = DATES.findIndex(d => d >= s);
+    let i1 = N - 1;
+    for (let i = N - 1; i >= 0; i--) { if (DATES[i] <= e) { i1 = i; break; } }
+    if (i0 < 0 || i1 <= i0) return;
+    loIdx = i0; hiIdx = i1;
+    document.querySelectorAll('#bt-window-btns button').forEach(b => b.classList.remove('on'));
+    renderMainChart(true);
+    renderMetricsAndKpis();
+  });
+
+  // 净值 / 收益率模式
+  document.querySelectorAll('#bt-mode-btns button').forEach(btn => {
+    btn.addEventListener('click', () => {
+      document.querySelectorAll('#bt-mode-btns button').forEach(b => b.classList.remove('on'));
+      btn.classList.add('on');
+      displayMode = btn.dataset.mode;
+      renderMainChart(true);
+    });
+  });
+
+  // 预设分组一键切换
+  document.querySelectorAll('#bt-presets button').forEach(btn => {
+    btn.addEventListener('click', () => {
+      document.querySelectorAll('#bt-presets button').forEach(b => b.classList.remove('on'));
+      btn.classList.add('on');
+      const p = btn.dataset.preset;
+      visible.clear();
+      if (p === 'featured') {
+        STRATEGIES.forEach(s => { if (s.default_visible) visible.add(s.id); });
+      } else if (p === 'cross_asset') {
+        STRATEGIES.forEach(s => { if (s.group === 'cross_asset' || s.id === BENCH_ID) visible.add(s.id); });
+      } else if (p === 'alpha_all') {
+        STRATEGIES.forEach(s => { if (s.group === 'alpha_core' || s.group === 'alpha_pv' || s.id === BENCH_ID) visible.add(s.id); });
+      } else if (p === 'classic_vs_alpha') {
+        ['five_core_combo', 'lowturn_fcf_dividend@1', 'trend_breakout@1', 'support_pullback@1', 'turtle_breakout@1', 'main_wave@1', BENCH_ID].forEach(id => {
+          if (BY_ID[id]) visible.add(id);
+        });
+      } else {
+        STRATEGIES.forEach(s => visible.add(s.id));
+      }
+      refreshAll(true);
+    });
+  });
+
+  // 单条策略徽章点击
+  document.getElementById('bt-pills').addEventListener('click', e => {
+    const btn = e.target.closest('.bt-pill');
+    if (!btn) return;
+    const id = btn.dataset.id;
+    if (visible.has(id)) {
+      if (visible.size > 1) visible.delete(id);
+    } else {
+      visible.add(id);
+    }
+    document.querySelectorAll('#bt-presets button').forEach(b => b.classList.remove('on'));
+    refreshAll(true);
+  });
+
+  // 表格行首圆点切换主图显隐
+  document.getElementById('bt-metrics-body').addEventListener('click', e => {
+    const btn = e.target.closest('[data-toggle-id]');
+    if (!btn) return;
+    const id = btn.dataset.toggleId;
+    if (visible.has(id)) {
+      if (visible.size > 1) visible.delete(id);
+    } else {
+      visible.add(id);
+    }
+    document.querySelectorAll('#bt-presets button').forEach(b => b.classList.remove('on'));
+    refreshAll(true);
+  });
+
+  // 表格排序
+  document.querySelectorAll('#bt-metrics-table th[data-sort]').forEach(th => {
+    th.addEventListener('click', () => {
+      const k = th.dataset.sort;
+      if (sortKey === k) sortDir *= -1;
+      else { sortKey = k; sortDir = (k === 'name' || k === 'group') ? 1 : -1; }
+      document.querySelectorAll('#bt-metrics-table th[data-sort]').forEach(h => h.classList.remove('sort-asc', 'sort-desc'));
+      th.classList.add(sortDir === 1 ? 'sort-asc' : 'sort-desc');
+      renderMetricsAndKpis();
+    });
+  });
+
+  // 表格分类筛选
+  document.querySelectorAll('#bt-table-filter button').forEach(btn => {
+    btn.addEventListener('click', () => {
+      document.querySelectorAll('#bt-table-filter button').forEach(b => b.classList.remove('on'));
+      btn.classList.add('on');
+      tableFilter = btn.dataset.tf;
+      renderMetricsAndKpis();
+    });
+  });
+
+  // 滚动窗口 Tab
+  document.querySelectorAll('#bt-roll-tabs button').forEach(btn => {
+    btn.addEventListener('click', () => {
+      document.querySelectorAll('#bt-roll-tabs button').forEach(b => b.classList.remove('on'));
+      btn.classList.add('on');
+      rollWindow = parseInt(btn.dataset.roll, 10);
+      renderRollingChart();
+    });
+  });
+
+  // 热力矩阵分类筛选
+  document.querySelectorAll('#bt-heat-filter button').forEach(btn => {
+    btn.addEventListener('click', () => {
+      document.querySelectorAll('#bt-heat-filter button').forEach(b => b.classList.remove('on'));
+      btn.classList.add('on');
+      const g = btn.dataset.hf;
+      document.querySelectorAll('#bt-heat-body tr').forEach(tr => {
+        const tg = tr.dataset.hgroup;
+        tr.hidden = !(g === 'all' || tg === g || tg === 'benchmark');
+      });
+    });
+  });
+
+  // 首次初始化渲染
+  refreshAll(true);
+});
+
+(function bindRecomputeButton() {
+  const btn = document.getElementById('bt-recompute-btn');
+  const statusEl = document.getElementById('bt-recompute-status');
+  if (!btn) return;
+  btn.addEventListener('click', async () => {
+    btn.disabled = true;
+    const orig = btn.textContent;
+    btn.textContent = '重算中（约 30–60 秒）…';
+    if (statusEl) statusEl.textContent = '正在读取干净财务与复权日线重算全部 25 条策略…';
+    try {
+      const resp = await fetch('/api/backtest/recompute', { method: 'POST' });
+      const data = await resp.json();
+      if (!resp.ok || data.status !== 'ok') {
+        throw new Error(data.detail || ('HTTP ' + resp.status));
+      }
+      if (statusEl) statusEl.textContent = '重算完成（数据截至 ' + (data.data_cutoff || '') + '），正在刷新…';
+      window.location.reload();
+    } catch (err) {
+      if (statusEl) statusEl.textContent = '重算失败：' + (err && err.message ? err.message : String(err));
+      btn.disabled = false;
+      btn.textContent = orig;
+    }
+  });
+})();
+</script>
+{% else %}
 {% set m = data.meta %}
 <div class="head">
   <div>
     <h1>规则回测</h1>
     <div class="sub">{{ m.start_day }} — {{ m.end_day }} · {{ m.execution_assumptions }} · 基准 {{ m.benchmark_name }}</div>
-    <p class="sub">回测缓存生成于 {{ m.generated_at|bj }}（北京时间） · 已覆盖 {{ data.rules|length }} 条规则</p>
+    <p class="sub">多年度滚动回测模块与 11 年全量数据已落盘，服务重载后自动切换至交互式多年度滚动工作台。</p>
   </div>
   <div class="actions">
     <a class="btn" href="{{ url('/alpha-rules', account=account) }}">实证选股（9 条）</a>
-    <a class="btn" href="{{ url('/allocation', account=account) }}">跨资产配置（5 套）</a>
-    <a class="btn primary" href="{{ url('/rules', account=account) }}">规则中心 · 全部 8 条可调参回测</a>
+    <a class="btn" href="{{ url('/allocation', account=account) }}">跨资产配置</a>
+    <a class="btn primary" href="{{ url('/rules', account=account) }}">规则中心</a>
   </div>
 </div>
-
-<details class="panel" open style="border-left: 4px solid var(--clay); margin-bottom: 16px;">
-  <summary style="font-size: 15px; font-weight: 600; color: var(--ink);">十一年全周期实证回测总览（2015–2026，9 条选股规则 + 5 套跨资产核卫方案）</summary>
-  <p class="sub" style="margin: 6px 0 10px;">样本区间 2015-07 至 2026-11（样本内 2015–2020、样本外 2021–2026），<b>纳入 239 只历史退市股</b>、遵循 T+1 与涨跌停真实成交约束，统一按单回合 <b>0.35% 保守费率口径</b>测算。同期沪深 300 指数 11 年年化 −0.59%、夏普 −0.02、最大回撤 −45.60%、年度正收益 5/12。</p>
-  <div class="actions" style="margin-bottom: 12px;">
-    <a class="btn primary" href="{{ url('/alpha-rules', account=account) }}">前往实证选股规则与今日实时扫描</a>
-    <a class="btn" href="{{ url('/allocation', account=account) }}">前往跨资产配置中心与实时配比</a>
-  </div>
-
-  <h3 style="margin: 10px 0 8px;">9 条实证选股规则与五项基本面组合（2015–2026）</h3>
-  <div class="tablewrap" style="margin-bottom: 14px;">
-    <table>
-      <thead>
-        <tr>
-          <th class="l">规则名称</th>
-          <th class="l">定位与口径</th>
-          <th>11年年化</th>
-          <th>夏普</th>
-          <th>最大回撤</th>
-          <th>样本内(15-20)</th>
-          <th>样本外(21-26)</th>
-          <th>年度正收益</th>
-        </tr>
-      </thead>
-      <tbody>
-        <tr>
-          <td class="l"><a href="{{ url('/alpha-rules', rule='lowvol_cash_large@1', account=account) }}#alpha-live"><b>中大盘低波现金流</b></a></td>
-          <td class="l">基本面核心 · 财报+低波</td>
-          <td class="num up">+10.25%</td><td class="num">0.56</td><td class="num">−25.87%</td>
-          <td class="num up">+8.93%</td><td class="num up">+11.71%</td><td class="num">7/12</td>
-        </tr>
-        <tr>
-          <td class="l"><a href="{{ url('/alpha-rules', rule='lowturn_fcf_dividend@1', account=account) }}#alpha-live"><b>低换手现金流红利</b></a> <span class="chip CONFIRMED">新增</span></td>
-          <td class="l">基本面核心 · 夏普与样本外冠军</td>
-          <td class="num up">+9.71%</td><td class="num">0.60</td><td class="num">−25.89%</td>
-          <td class="num up">+2.97%</td><td class="num up">+16.45%（6年全正）</td><td class="num">9/12</td>
-        </tr>
-        <tr>
-          <td class="l"><a href="{{ url('/alpha-rules', rule='dividend_lowvol_hold@1', account=account) }}#alpha-live"><b>持续红利低波·低换手</b></a></td>
-          <td class="l">基本面核心 · 纯分红 PIT</td>
-          <td class="num up">+8.45%</td><td class="num">0.48</td><td class="num">−29.81%</td>
-          <td class="num up">+0.77%</td><td class="num up">+16.21%（6年全正）</td><td class="num">9/12</td>
-        </tr>
-        <tr>
-          <td class="l"><a href="{{ url('/alpha-rules', rule='lowvol_cash_sectorcap@1', account=account) }}#alpha-live"><b>行业分散低波现金流</b></a></td>
-          <td class="l">财报+低波 · 行业上限</td>
-          <td class="num up">+8.03%</td><td class="num">0.44</td><td class="num">−28.94%</td>
-          <td class="num up">+5.01%</td><td class="num up">+11.08%</td><td class="num">8/12</td>
-        </tr>
-        <tr>
-          <td class="l"><a href="{{ url('/alpha-rules', rule='gross_quality_accrual@1', account=account) }}#alpha-live"><b>毛利质量与低应计</b></a> <span class="chip CONFIRMED">新增</span></td>
-          <td class="l">基本面核心 · 成长牛市强互补</td>
-          <td class="num up">+6.92%</td><td class="num">0.34</td><td class="num">−48.33%</td>
-          <td class="num up">+11.09%</td><td class="num up">+3.06%</td><td class="num">8/12</td>
-        </tr>
-        <tr>
-          <td class="l"><a href="{{ url('/alpha-rules', rule='fscore_deep_value@1', account=account) }}#alpha-live"><b>财务健康 F 分深度价值</b></a> <span class="chip CONFIRMED">新增</span></td>
-          <td class="l">基本面核心 · 低相关深度价值</td>
-          <td class="num up">+6.39%</td><td class="num">0.33</td><td class="num">−34.57%</td>
-          <td class="num up">+5.39%</td><td class="num up">+7.33%</td><td class="num">6/12</td>
-        </tr>
-        <tr>
-          <td class="l"><a href="{{ url('/alpha-rules', rule='dividend_lowvol_smooth@1', account=account) }}#alpha-live"><b>纯现金红利低波·平滑风控</b></a></td>
-          <td class="l">纯分红 PIT · 广度控仓</td>
-          <td class="num up">+6.11%</td><td class="num">0.40</td><td class="num">−20.95%</td>
-          <td class="num up">+4.20%</td><td class="num up">+7.97%（6年全正）</td><td class="num">10/12</td>
-        </tr>
-        <tr>
-          <td class="l"><a href="{{ url('/alpha-rules', rule='pv_lowvol_steady@1', account=account) }}#alpha-live">纯量价60日低波稳健轮动</a></td>
-          <td class="l">纯量价参考 · 弱市承压</td>
-          <td class="num down">−0.61%</td><td class="num">−0.07</td><td class="num">−38.99%</td>
-          <td class="num down">−4.02%</td><td class="num up">+2.70%</td><td class="num">7/12</td>
-        </tr>
-        <tr>
-          <td class="l"><a href="{{ url('/alpha-rules', rule='vcp_breadth_breakout@1', account=account) }}#alpha-live">广度门控 VCP 缩量突破</a></td>
-          <td class="l">纯量价右侧 · 仅强趋势辅助</td>
-          <td class="num down">−4.34%</td><td class="num">−0.44</td><td class="num">−49.19%</td>
-          <td class="num up">+0.88%</td><td class="num down">−8.98%</td><td class="num">3/12</td>
-        </tr>
-        <tr style="background: var(--card); font-weight: 600;">
-          <td class="l"><a href="{{ url('/alpha-rules', account=account) }}">五项基本面组合（选股核心引擎）</a></td>
-          <td class="l">历史滚动 3 年正收益比例 100%</td>
-          <td class="num up">+9.20%</td><td class="num">0.57</td><td class="num">−24.46%</td>
-          <td class="num up">+6.91%</td><td class="num up">+11.44%</td><td class="num">9/12</td>
-        </tr>
-        <tr style="color: var(--ink-2);">
-          <td class="l">对照基准：沪深 300 指数</td>
-          <td class="l">同期全周期市场基准</td>
-          <td class="num down">−0.59%</td><td class="num">−0.02</td><td class="num">−45.60%</td>
-          <td class="num up">+3.76%</td><td class="num down">−4.66%</td><td class="num">5/12</td>
-        </tr>
-      </tbody>
-    </table>
-  </div>
-
-  <h3 style="margin: 10px 0 8px;">5 套跨资产核卫配置方案（2015–2026）</h3>
-  <div class="tablewrap">
-    <table>
-      <thead>
-        <tr>
-          <th class="l">方案名称</th>
-          <th class="l">定位</th>
-          <th>11年年化</th>
-          <th>夏普</th>
-          <th>卡玛</th>
-          <th>最大回撤</th>
-          <th>样本内(15-20)</th>
-          <th>样本外(21-26)</th>
-          <th>年度正收益</th>
-        </tr>
-      </thead>
-      <tbody>
-        <tr style="background: var(--card); font-weight: 600;">
-          <td class="l"><a href="{{ url('/allocation', account=account, scheme='core_balanced') }}">核卫平衡</a></td>
-          <td class="l">核心推荐 · 攻守兼备</td>
-          <td class="num up">+10.00%</td><td class="num">0.96</td><td class="num">0.99</td><td class="num">−10.06%</td>
-          <td class="num up">+9.01%</td><td class="num up">+10.94%</td><td class="num">10/12</td>
-        </tr>
-        <tr>
-          <td class="l"><a href="{{ url('/allocation', account=account, scheme='quadrant_permanent') }}"><b>四象限永久组合</b></a></td>
-          <td class="l">纯 ETF 极简零参数</td>
-          <td class="num up">+9.35%</td><td class="num">0.87</td><td class="num">0.86</td><td class="num">−10.84%</td>
-          <td class="num up">+8.49%</td><td class="num up">+10.14%</td><td class="num">9/12</td>
-        </tr>
-        <tr>
-          <td class="l"><a href="{{ url('/allocation', account=account, scheme='global_rp_trend') }}"><b>全球 16 资产风险平价</b></a></td>
-          <td class="l">极致平滑 · 11/12 年正收益</td>
-          <td class="num up">+7.40%</td><td class="num">1.02</td><td class="num">0.74</td><td class="num">−10.06%</td>
-          <td class="num up">+8.32%</td><td class="num up">+6.50%</td><td class="num">11/12</td>
-        </tr>
-        <tr>
-          <td class="l"><a href="{{ url('/allocation', account=account, scheme='core_defensive_rp') }}"><b>核卫稳健风险平价</b></a></td>
-          <td class="l">极低回撤 · 样本外回撤 −5.4%</td>
-          <td class="num up">+7.30%</td><td class="num">0.98</td><td class="num">0.67</td><td class="num">−10.97%</td>
-          <td class="num up">+6.51%</td><td class="num up">+8.07%</td><td class="num">10/12</td>
-        </tr>
-        <tr>
-          <td class="l"><a href="{{ url('/allocation', account=account, scheme='core_aggressive') }}"><b>核卫进取</b></a></td>
-          <td class="l">高弹性 · 55% 选股核心</td>
-          <td class="num up">+10.64%</td><td class="num">0.91</td><td class="num">0.83</td><td class="num">−12.89%</td>
-          <td class="num up">+9.44%</td><td class="num up">+11.79%</td><td class="num">10/12</td>
-        </tr>
-      </tbody>
-    </table>
-  </div>
-</details>
-<div class="note"><b>候选研究</b>看单次信号的胜率和收益分布，每个信号独立用 10 万元。<b>账户回测</b>看组合的费用后净值，初始资金 100 万元、最多同时持有 5 只。</div>
-<div class="legend" style="margin: 12px 0">{% for r in data.rules %}<span><a href="#{{ r.rule_id }}">{{ r.name }}</a></span>{% endfor %}</div>
-
+<div class="note">当前进程尚未重载新插件路由，先展示已缓存的早期短线规则回测结果（服务重启后自动呈现 25 条策略 11 年交互工作台）。</div>
 {% for r in data.rules %}
 <h2 id="{{ r.rule_id }}">{{ r.name }}</h2>
-
-<h3>候选研究 <span class="hint">每个信号独立 10 万元</span></h3>
 <div class="tablewrap">
-<table>
-  <thead><tr><th class="l">执行 · 退出</th><th>信号</th><th>已入场</th><th>完成</th><th>6 次卖不出</th><th>观察期未结束</th><th>完成交易平均</th><th>中位</th><th>胜率</th><th>全部已入场平均</th><th>沪深 300 同期</th></tr></thead>
-  <tbody>
-  {% for g in r.candidate_research %}
-  <tr>
-    <td class="l">{{ SCENARIO_LABELS.get(g.scenario, g.scenario) }} · {{ EXIT_LABELS.get(g.exit_mode, g.exit_mode) }}{% if g.exit_mode == 'HORIZON' %} {{ g.horizon }} 天{% endif %}</td>
-    <td class="num">{{ g.signals }}</td><td class="num">{{ g.entered }}</td><td class="num">{{ g.closed }}</td>
-    <td class="num">{{ g.open_at_end }}</td><td class="num">{{ g.waiting_exit }}</td>
-    <td class="num {{ g.closed_r.mean|signed }}">{{ g.closed_r.mean|pct }}</td>
-    <td class="num {{ g.closed_r.median|signed }}">{{ g.closed_r.median|pct }}</td>
-    <td class="num">{{ g.closed_r.win_rate|pct }}</td>
-    <td class="num {{ g.all_entered_r.mean|signed }}">{{ g.all_entered_r.mean|pct }}</td>
-    <td class="num {{ g.benchmark_actual.mean|signed }}">{{ g.benchmark_actual.mean|pct }}</td>
-  </tr>
-  {% endfor %}
-  </tbody>
-</table>
+  <table>
+    <thead><tr><th class="l">执行 · 退出</th><th>总收益</th><th>年化</th><th>最大回撤</th><th>胜率</th><th>沪深300</th></tr></thead>
+    <tbody>
+    {% for a in r.account_backtest %}
+    <tr>
+      <td class="l">{{ SCENARIO_LABELS.get(a.scenario, a.scenario) }} · {{ EXIT_LABELS.get(a.exit_mode, a.exit_mode) }}</td>
+      <td class="num {{ a.total_return|signed }}">{{ a.total_return|pct }}</td>
+      <td class="num {{ a.annualized|signed }}">{{ a.annualized|pct }}</td>
+      <td class="num">{{ a.max_drawdown|pct }}</td>
+      <td class="num">{{ a.win_rate|pct }}</td>
+      <td class="num {{ a.benchmark|signed }}">{{ a.benchmark|pct }}</td>
+    </tr>
+    {% endfor %}
+    </tbody>
+  </table>
 </div>
-{% set first = r.candidate_research[0] %}
-<div class="grid2" style="margin-top: 10px">
-  {% for g in r.candidate_research[:2] %}
-  <div class="panel">
-    <h3>完成交易的收益分布 <span class="hint">{{ SCENARIO_LABELS.get(g.scenario, g.scenario) }} · {{ EXIT_LABELS.get(g.exit_mode, g.exit_mode) }} · {{ g.closed }} 笔 · 悬停看每档笔数</span></h3>
-    {{ g.hist_svg|safe }}
-  </div>
-  {% endfor %}
-</div>
-
-<h3 style="margin-top: 18px">账户回测 <span class="hint">100 万、最多 5 只、费用后净值</span></h3>
-<div class="tablewrap">
-<table>
-  <thead><tr><th class="l">执行 · 退出</th><th>总收益</th><th>年化</th><th>最大回撤</th><th>年化波动</th><th>换手</th><th>费用</th><th>成交笔数</th><th>胜率</th><th>平均持有</th><th>仓位占用</th><th>沪深 300</th></tr></thead>
-  <tbody>
-  {% for a in r.account_backtest %}
-  <tr>
-    <td class="l">{{ SCENARIO_LABELS.get(a.scenario, a.scenario) }} · {{ EXIT_LABELS.get(a.exit_mode, a.exit_mode) }}</td>
-    <td class="num {{ a.total_return|signed }}">{{ a.total_return|pct }}</td>
-    <td class="num {{ a.annualized|signed }}">{{ a.annualized|pct }}</td>
-    <td class="num">{{ a.max_drawdown|pct }}<span class="s">{{ a.drawdown_interval|join(' — ') if a.drawdown_interval }}</span></td>
-    <td class="num">{{ a.volatility|pct }}</td>
-    <td class="num">{{ '%.1f'|format(a.turnover) }} 倍</td>
-    <td class="num">{{ a.fees|money }}</td>
-    <td class="num">{{ a.fill_count }}</td>
-    <td class="num">{{ a.win_rate|pct }}</td>
-    <td class="num">{{ '%.1f'|format(a.average_holding_days) }} 天</td>
-    <td class="num">{{ a.average_position_occupancy|pct }}</td>
-    <td class="num {{ a.benchmark|signed }}">{{ a.benchmark|pct }}</td>
-  </tr>
-  {% endfor %}
-  </tbody>
-</table>
-</div>
-{% for a in r.account_backtest %}
-<details {% if loop.first %}open{% endif %} style="margin-top: 8px">
-  <summary>净值曲线 · {{ SCENARIO_LABELS.get(a.scenario, a.scenario) }} · {{ EXIT_LABELS.get(a.exit_mode, a.exit_mode) }}　<span class="s"><i class="sw" style="background: {{ STRATEGY_COLOR }}"></i>账户　<i class="sw" style="background: {{ BENCH_COLOR }}"></i>沪深 300（都从 1 起）</span></summary>
-  <div class="panel">{{ a.nav_svg|safe }}</div>
-</details>
 {% endfor %}
-{% endfor %}
-<p class="muted" style="margin-top: 20px">数据：{{ m.source_db }}（SIM-3 候选研究 {{ m.calculation_version.candidate_research if m.calculation_version is mapping else '' }}、SIM-4 账户回测）。</p>
+{% endif %}
 {% endblock %}

@@ -6,6 +6,7 @@
 """
 from __future__ import annotations
 
+from contextlib import closing
 import json
 import sqlite3
 from datetime import date
@@ -15,7 +16,8 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
 
 from invest.app import kit
-from invest.platform.runtime.paths import BUSINESS_DB
+from invest.modules.screening.alpha_rules import ALPHA_RULES
+from invest.platform.runtime.paths import ACCOUNTS_DB, BUSINESS_DB
 
 router = APIRouter()
 NAV = [dict(group="行情", title="个股详情", path="/stock", section="stock", order=10,
@@ -25,14 +27,25 @@ COMMON_CODES = {"600036": "招商银行", "600941": "中国移动", "510300": "�
 BOARD_LABELS = {"MAIN": "主板", "CHINEXT": "创业板", "STAR": "科创板", "BSE": "北交所", "ETF": "场内基金"}
 
 RULE_LABELS = {
+    **{rid.split("@")[0]: meta["name"] for rid, meta in ALPHA_RULES.items()},
     "main_wave": "主升浪", "support_pullback": "缩量回踩", "trend_breakout": "趋势突破",
-    "turtle_breakout": "海龟突破", "bottom_first_limit": "底部首板", "dragon_pullback": "龙回头",
+    "turtle_breakout": "海龟通道", "bottom_first_limit": "底部首板", "dragon_pullback": "龙回头",
     "oversold_reversal": "超跌反转", "value_dip": "价值低吸",
+}
+RULE_SHORT_LABELS = {
+    **{rid.split("@")[0]: meta["short"] for rid, meta in ALPHA_RULES.items()},
+    "main_wave": "主升", "support_pullback": "回踩", "trend_breakout": "突破",
+    "turtle_breakout": "海龟", "bottom_first_limit": "首板", "dragon_pullback": "龙回",
+    "oversold_reversal": "反转", "value_dip": "低吸",
 }
 
 
 def _rule_label(rule_id: str) -> str:
-    return RULE_LABELS.get(rule_id.split("@")[0], rule_id)
+    return RULE_LABELS.get(rule_id) or RULE_LABELS.get(rule_id.split("@")[0], rule_id)
+
+
+def _rule_short_label(rule_id: str) -> str:
+    return RULE_SHORT_LABELS.get(rule_id) or RULE_SHORT_LABELS.get(rule_id.split("@")[0], _rule_label(rule_id))
 
 
 @router.get("/api/search")
@@ -130,12 +143,30 @@ def _signals(security_id):
     return rows
 
 
-def _fills(security_id):
-    conn = sqlite3.connect(BUSINESS_DB)
-    rows = conn.execute("SELECT f.trading_date, f.side, f.qty, f.price, f.account_id, a.account_type "
-                        "FROM ledger_fill f JOIN ledger_account a USING(account_id) WHERE f.security_id=? "
-                        "ORDER BY f.trading_date", (security_id,)).fetchall()
-    conn.close()
+def _fills(security_id, code: str | None = None):
+    """合并展示旧账本 ledger_fill 与 18 套组合模拟盘 port_paper_fill 成交（标明所属组合）。"""
+    rows = []
+    with closing(sqlite3.connect(ACCOUNTS_DB)) as conn:
+        if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='ledger_fill'").fetchone():
+            rows.extend(conn.execute(
+                "SELECT f.trading_date, f.side, f.qty, f.price, f.account_id, a.account_type "
+                "FROM ledger_fill f JOIN ledger_account a USING(account_id) WHERE f.security_id=? "
+                "ORDER BY f.trading_date", (security_id,),
+            ).fetchall())
+    if code is None:
+        sec_rows = kit.securities()
+        hit = sec_rows[sec_rows.security_id == security_id]
+        code = str(hit.iloc[0]["code"]) if not hit.empty else None
+    if code:
+        with closing(sqlite3.connect(BUSINESS_DB)) as conn:
+            if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='port_paper_fill'").fetchone():
+                for day, side, qty, price, acc_id, acc_name in conn.execute(
+                    "SELECT f.trading_date, f.side, f.qty, f.price, f.account_id, COALESCE(a.name, f.account_id) "
+                    "FROM port_paper_fill f LEFT JOIN port_paper_account a USING(account_id) "
+                    "WHERE f.code=? ORDER BY f.trading_date", (code,),
+                ).fetchall():
+                    rows.append((day, side, qty, price, f"{acc_name}（{acc_id}）", "PAPER"))
+    rows.sort(key=lambda r: r[0])
     return rows
 
 
@@ -171,8 +202,19 @@ def api_bars(code: str, period: str = "D", adjust: str = "qfq"):
     for day, rule in _signals(sec["security_id"]):
         t = to_time(day)
         if t:
-            signals.setdefault(t, {})[_rule_label(rule)] = None
-    markers = [{"time": t, "kind": "signal", "text": "+".join(labels)} for t, labels in signals.items()]
+            signals.setdefault(t, {})[_rule_short_label(rule)] = None
+    time_idx = {t: i for i, t in enumerate(times)}
+    markers = []
+    last_label_idx = -99
+    for t in sorted(signals):
+        labels = list(signals[t])
+        idx = time_idx.get(t, -99)
+        if idx - last_label_idx < 8:
+            text = ""
+        else:
+            text = labels[0] if len(labels) == 1 else f"{labels[0]}等{len(labels)}"
+            last_label_idx = idx
+        markers.append({"time": t, "kind": "signal", "text": text})
     for row in kit.actions_of(sec["security_id"]).itertuples():
         t = to_time(row.ex_date)
         if t:
@@ -185,7 +227,7 @@ def api_bars(code: str, period: str = "D", adjust: str = "qfq"):
                 parts.append("配股")
             if parts:
                 markers.append({"time": t, "kind": "exdate", "text": "除权 " + " ".join(parts)})
-    for day, side, qty, price, account, account_type in _fills(sec["security_id"]):
+    for day, side, qty, price, account, account_type in _fills(sec["security_id"], sec["code"]):
         t = to_time(day)
         if t:
             markers.append({"time": t, "kind": "buy" if side == "BUY" else "sell",
@@ -217,4 +259,4 @@ def panel_signals(request: Request, code: str):
         signals.setdefault(_rule_label(rule), []).append(day)
     return kit.fragment(request, "stock_panel_signals.html", sec=sec,
                         signals=sorted(signals.items(), key=lambda kv: kv[1][-1], reverse=True),
-                        fills=_fills(sec["security_id"]))
+                        fills=_fills(sec["security_id"], sec["code"]))

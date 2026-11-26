@@ -19,11 +19,22 @@ from curl_cffi.const import CurlOpt
 from invest.platform.calendar import is_trading_day
 from invest.platform.persistence.raw import write_http_bytes, write_sdk_frame
 from invest.platform.runtime.paths import DATA_ROOT
+from . import announcements, boards, fund_flow, news, sw_cons
 from .config import CollectConfig
 from .jobs import JOBS
 
 BJ = ZoneInfo("Asia/Shanghai")
 RUNLOG_ROOT = DATA_ROOT / "runlog"
+
+# 非 push2 稳健采集器与重试接管表（不修改 jobs.py / config.py）
+ENHANCED_JOBS = {
+    "fund_flow": fund_flow.run,
+    "industry_cons": boards.run_industry,
+    "concept_cons": boards.run_concept,
+    "sw_cons": sw_cons.run,
+    "news": news.run,
+    "announcements": announcements.run,
+}
 
 
 def _now():
@@ -50,6 +61,7 @@ class Context:
         # 同一网站的子域合并，PCF 的多个交易所域名也各自合并。
         website = next((site for site in (
             "eastmoney.com", "qq.com", "gtimg.cn", "sina.com.cn", "sse.com.cn", "szse.cn",
+            "10jqka.com.cn", "cninfo.com.cn",
         ) if host == site or host.endswith("." + site)), host)
         delay = self.config.eastmoney_interval_seconds if website == "eastmoney.com" else self.config.interval_seconds
         pause = self.last_request.get(website, 0) + delay - time.perf_counter()
@@ -64,6 +76,7 @@ class Context:
         for session_cls in (requests.Session, curl_requests.Session):
             original = session_cls.request
             originals.append((session_cls, original))
+
             def limited(session, method, url, _original=original,
                         _curl=session_cls is curl_requests.Session, **kwargs):
                 website = self._wait(url)
@@ -106,6 +119,8 @@ class Context:
                 item.update({"rows": len(result), "raw_path": str(path)})
             elif isinstance(result, dict):
                 item["result"] = result
+            elif isinstance(result, list):
+                item["rows"] = len(result)
             self.stat["ok"] += 1
             item["status"] = "ok"
             print(f"  成功 {self.stat['job']} / {key} {time.monotonic() - t0:.2f} 秒", flush=True)
@@ -123,11 +138,32 @@ class Context:
 
 def _save(record, append=False):
     RUNLOG_ROOT.mkdir(parents=True, exist_ok=True)
-    path = RUNLOG_ROOT / f"daily_{record['trade_date']}.json"
-    path.write_text(json.dumps(record, ensure_ascii=False, indent=2, default=str), encoding="utf-8")
-    if append:
+    suffix = "_sample" if record.get("sample") is not None else ""
+    path = RUNLOG_ROOT / f"daily_{record['trade_date']}{suffix}.json"
+    out = record
+    if not suffix and record.get("partial_jobs") and path.exists():
+        prev = json.loads(path.read_text(encoding="utf-8"))
+        by_job = {j["job"]: j for j in prev.get("jobs", [])}
+        order = [j["job"] for j in prev.get("jobs", [])]
+        for j in record.get("jobs", []):
+            if j["job"] not in by_job:
+                order.append(j["job"])
+            by_job[j["job"]] = j
+        merged_jobs = [by_job[name] for name in order]
+        out = {
+            **prev,
+            "finished_at": record.get("finished_at", prev.get("finished_at")),
+            "jobs": merged_jobs,
+            "ok": sum(s["ok"] for s in merged_jobs),
+            "failed": sum(s["failed"] for s in merged_jobs),
+            "estimated_full_seconds": sum(s.get("estimated_full_seconds") or 0 for s in merged_jobs),
+            "estimate_complete": all(s.get("estimate_valid") for s in merged_jobs),
+        }
+        out["status"] = "running" if record.get("status") == "running" else ("failed" if out["failed"] else "ok")
+    path.write_text(json.dumps(out, ensure_ascii=False, indent=2, default=str), encoding="utf-8")
+    if append and not suffix:
         with (RUNLOG_ROOT / "run_log.jsonl").open("a", encoding="utf-8") as file:
-            file.write(json.dumps(record, ensure_ascii=False, default=str) + "\n")
+            file.write(json.dumps(out, ensure_ascii=False, default=str) + "\n")
     return path
 
 
@@ -149,7 +185,7 @@ def _estimate(stat):
     stat["estimate_valid"] = stat["failed"] == 0 and actual > 0
     stat["estimated_full_seconds"] = (
         stat["seconds"] * expected / actual if stat["estimate_valid"] else None)
-    if stat["job"] == "news" and stat["estimate_valid"]:
+    if stat["job"] == "news" and stat["estimate_valid"] and "http_interval_seconds" in detail:
         # 单只试跑没有等待前序请求，外推不能小于正式串行请求的限速下界。
         stat["estimated_full_seconds"] = max(
             stat["estimated_full_seconds"],
@@ -161,10 +197,16 @@ def run_daily(trade_date: date, jobs: list[str] | None = None, sample: int | Non
     """运行指定交易日；返回并落盘作业摘要。实际时间存 UTC，控制台用北京时间。"""
     config = config or CollectConfig()
     aliases = {"concept": "concept_cons", "industry": "industry_cons"}
-    names = [aliases.get(name, name) for name in (jobs if jobs is not None else config.jobs)]
-    selected = [(name, JOBS[name]) for name in names]
+    if jobs is None:
+        names = [aliases.get(name, name) for name in config.jobs]
+        if "announcements" not in names:
+            names.append("announcements")
+    else:
+        names = [aliases.get(name, name) for name in jobs]
+    selected = [(name, ENHANCED_JOBS.get(name) or JOBS[name]) for name in names]
     record = {"trade_date": trade_date.isoformat(), "started_at": _now(),
-              "config": asdict(config), "sample": sample, "jobs": [], "status": "running"}
+              "config": asdict(config), "sample": sample, "partial_jobs": jobs is not None,
+              "jobs": [], "status": "running"}
     t0 = time.monotonic()
     print(f"北京时间 {datetime.now(BJ):%Y-%m-%d %H:%M:%S}，采集交易日 {trade_date}", flush=True)
     if not is_trading_day("SSE", trade_date):

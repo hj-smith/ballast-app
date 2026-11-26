@@ -3,20 +3,42 @@
 {% block headextra %}
 <script src="/static/vendor/echarts.min.js" defer></script>
 <style>
-.rules-stack {display:grid; gap:14px;}
-.rules-control {display:flex; flex-wrap:wrap; align-items:end; gap:10px; margin:8px 0;}
-.rules-control > label {min-width:110px;}
-.rules-params {display:grid; grid-template-columns:repeat(auto-fit,minmax(175px,1fr)); gap:10px; margin:12px 0;}
-.rules-scroll {overflow-x:auto;}
+.rules-stack {display:grid; grid-template-columns:minmax(0,1fr); gap:14px; max-width:100%;}
+.rules-stack > *, .panel {min-width:0; max-width:100%;}
+.panel .tablewrap, .rules-scroll {max-width:100%; overflow-x:auto; -webkit-overflow-scrolling:touch;}
+.rules-control {display:flex; flex-wrap:wrap; align-items:end; gap:10px; margin:8px 0; max-width:100%;}
+.rules-control > label {min-width:0; flex:1 1 130px; max-width:100%;}
+.rules-control input, .rules-control select {max-width:100%;}
+.rules-params {display:grid; grid-template-columns:repeat(auto-fit,minmax(145px,1fr)); gap:10px; margin:12px 0;}
 .rules-scroll th,.rules-scroll td {white-space:nowrap;}
 .rules-rule {border-top:1px solid var(--line); padding:8px 0;}
-.rules-rule summary {cursor:pointer; font-weight:600;}
+.rules-rule summary {cursor:pointer; font-weight:600; word-break:break-word;}
 .rules-meta {color:var(--ink-3); font-weight:400; margin-left:8px;}
-.rules-chart {height:310px; margin-top:10px;}
-.rules-condition {display:grid; grid-template-columns:minmax(125px,2fr) minmax(64px,.7fr) minmax(90px,1fr) auto; gap:6px; margin:7px 0;}
+.rules-chart {height:310px; margin-top:10px; max-width:100%;}
+.rules-condition {display:grid; grid-template-columns:minmax(0,2fr) minmax(56px,.7fr) minmax(76px,1fr) auto; gap:6px; margin:7px 0; max-width:100%;}
+.rules-condition > * {min-width:0;}
 .rules-status:not(:empty) {padding:.5em 0;}
 .rules-nav {display:flex; flex-wrap:wrap; gap:8px; margin:12px 0;}
 .rules-scope {max-width:30rem; width:100%;}
+.rc-seg {display:inline-flex; flex-wrap:wrap; gap:3px; background:var(--card); padding:3px; border-radius:8px; border:1px solid var(--line-soft); max-width:100%;}
+.rc-seg button {border:0; background:transparent; color:var(--ink-2); padding:4px 10px; border-radius:6px; font-size:12.5px; font-weight:500;}
+.rc-seg button:hover {background:var(--paper); color:var(--ink);}
+.rc-seg button.on {background:var(--rail); color:#f6f3ee; font-weight:600;}
+.rc-tag {display:inline-block; font-size:11px; padding:1px 7px; border-radius:10px; white-space:nowrap;}
+.rc-tag.alpha_core {background:var(--ok-soft); color:var(--ok);}
+.rc-tag.alpha_pv {background:#ece8df; color:var(--ink-2);}
+.rc-tag.classic {background:#f6ead6; color:#8a5614;}
+.rc-win-bar {display:flex; flex-wrap:wrap; align-items:center; gap:5px; margin:4px 0 8px; max-width:100%;}
+.rc-win-bar button {padding:4px 10px; font-size:12.5px;}
+.rc-win-bar button.on {background:var(--clay); border-color:var(--clay); color:#fff;}
+.rc-cat-desc {white-space:normal !important; min-width:200px; max-width:340px; font-size:12.5px; color:var(--ink-2); line-height:1.45;}
+.rc-act-btns {display:inline-flex; gap:5px; flex-wrap:nowrap;}
+.rc-act-btns a, .rc-act-btns button {padding:3px 9px; font-size:12px;}
+.panel h2 {flex-wrap:wrap;}
+@media (max-width: 640px) {
+  .panel {padding:12px;}
+  .rules-condition {grid-template-columns:1fr 72px; gap:6px;}
+}
 </style>
 {% endblock %}
 {% block main %}
@@ -34,26 +56,92 @@
     </td>{% endif %}{% endfor %}</tr>{% endfor %}</tbody></table></div>
   {% else %}<p class="sub">该范围无满足条件且有数据的股票。</p>{% endif %}
 {% else %}
-<h1>规则中心</h1>
-<p class="sub">在同一范围比较信号、可成交的事件收益和账户绩效。</p>
-<section class="panel" style="border-left:4px solid var(--clay);margin:12px 0">
-  <h2 style="margin-top:0"><a href="{{ url('/alpha-rules', account=account) }}" style="color:var(--ink)">十一年全周期实证选股规则 · 9 条（含 3 条新增基本面规则）</a></h2>
-  <p class="sub" style="margin:0 0 10px">2015–2026 年跨两轮牛熊实证验证，纳入 239 只历史退市股，单回合 0.35% 保守费率口径；五项基本面组合 11 年年化 +9.20%，历史滚动 3 年正收益比例 100%。</p>
-  <p style="margin:0 0 6px"><span class="chip CONFIRMED">新增 3 条基本面规则</span> <b>低换手现金流红利</b>（11 年年化 +9.71%，近 6 年样本外 +16.45% 连续全正）、<b>毛利质量与低应计</b>（+6.92%，成长牛市互补）、<b>财务健康 F 分深度价值</b>（+6.39%，与红利低相关性 0.52）。</p>
-  <p style="margin:0 0 12px"><span class="chip">既有 6 条实证规则</span> 中大盘低波现金流、行业分散低波现金流、纯现金红利低波·平滑风控、持续红利低波·低换手、纯量价60日低波稳健轮动、广度门控 VCP 缩量突破。</p>
+<div class="head" style="margin-bottom:14px">
+  <div>
+    <h1>规则中心</h1>
+    <div class="sub">统一收编 9 条 11 年实证选股规则与 8 条经典短线规则 · 支持 1/3/5/10 年在线回测与多年度工作台一键对比</div>
+  </div>
   <div class="actions">
-    <a class="btn primary" href="{{ url('/alpha-rules', account=account) }}">进入实证选股与今日实时扫描</a>
-    <a class="btn" href="{{ url('/allocation', account=account) }}">跨资产配置中心（5 套核卫方案）</a>
+    <a class="btn primary" href="{{ url('/backtest', account=account) }}">多年度滚动回测（11 年）</a>
+    <a class="btn" href="{{ url('/alpha-rules', account=account) }}">实证选股与实时扫描</a>
+    <a class="btn" href="{{ url('/allocation', account=account) }}">跨资产配置</a>
+  </div>
+</div>
+
+<!-- 统一规则目录：9 条实证 + 8 条经典短线 -->
+{% if catalog is defined and catalog %}
+<section class="panel" id="rule-catalog" style="border-left:4px solid var(--clay);margin:0 0 14px">
+  <div style="display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;margin-bottom:10px">
+    <div>
+      <h2 style="margin:0">全量规则统一目录 <span class="hint">共 {{ catalog|length }} 条内置规则（9 条实证 + {{ catalog|length - 9 }} 条经典短线）· 统一 rf=2.0%</span></h2>
+      {% if five_core is defined and five_core %}
+      <p class="sub" style="margin:4px 0 0">五项基本面纯股合成引擎：11 年年化 <b class="up">{{ '%+.2f%%'|format(five_core.metrics.cagr * 100) }}</b> · 夏普 <b>{{ '%.2f'|format(five_core.metrics.sharpe) }}</b> · 最大回撤 <b>{{ '%.2f%%'|format(five_core.metrics.max_dd * 100) }}</b> · 正收益年 <b>{{ five_core.win_years }}</b></p>
+      {% endif %}
+    </div>
+    <div class="rc-seg" id="rc-cat-tabs" role="group" aria-label="规则分类筛选">
+      <button type="button" data-cat="all" class="on">全部 ({{ catalog|length }})</button>
+      <button type="button" data-cat="alpha_core">实证基本面 (7)</button>
+      <button type="button" data-cat="alpha_pv">实证量价对照 (2)</button>
+      <button type="button" data-cat="classic">经典短线 ({{ catalog|length - 9 }})</button>
+    </div>
+  </div>
+  <div class="tablewrap">
+    <table>
+      <thead>
+        <tr>
+          <th class="l">规则名称</th>
+          <th class="l">分类</th>
+          <th class="l">核心公式 / 逻辑</th>
+          <th>11年年化</th>
+          <th>夏普(rf=2%)</th>
+          <th>最大回撤</th>
+          <th>正收益年</th>
+          <th class="l">快捷操作</th>
+        </tr>
+      </thead>
+      <tbody id="rc-cat-body">
+        {% for item in catalog %}
+        {% set m = item.metrics %}
+        <tr data-tier="{{ item.tier }}">
+          <td class="l">
+            <b>{{ item.name }}</b>
+            <span class="s">{{ item.source }}</span>
+          </td>
+          <td class="l"><span class="rc-tag {{ item.tier }}">{{ item.tier_label }}</span></td>
+          <td class="l rc-cat-desc">{{ item.formula }}</td>
+          <td class="num {{ m.cagr|signed if m else '' }}">{{ m.cagr|pct if m else '在线回测' }}</td>
+          <td class="num">{{ '%.2f'|format(m.sharpe) if m and m.sharpe is not none else '—' }}</td>
+          <td class="num">{{ m.max_dd|pct if m else '—' }}</td>
+          <td class="num">{{ item.win_years }}</td>
+          <td class="l">
+            <div class="rc-act-btns">
+              <a class="btn small" href="{{ item.backtest_url }}{% if account %}&account={{ account }}{% endif %}">多年度对比</a>
+              {% if item.is_alpha %}
+              <a class="btn small primary" href="{{ item.tune_url }}">实证调参</a>
+              {% else %}
+              <button type="button" class="small rc-jump-classic" data-classic-id="{{ item.rule_id }}">调参 / 回测</button>
+              {% endif %}
+            </div>
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
   </div>
 </section>
+{% endif %}
+
 <nav class="rules-nav" aria-label="规则中心分区">
-  <a class="btn small" href="#rule-selection">条件选股</a><a class="btn small" href="#rule-definitions">规则与版本</a>
-  <a class="btn small" href="#rule-masters">价值大师</a><a class="btn small" href="#rule-backtest">回测与事件研究</a>
+  <a class="btn small" href="#rule-catalog">全量规则目录</a>
+  <a class="btn small" href="#rule-selection">条件选股</a>
+  <a class="btn small" href="#rule-definitions">经典规则与版本</a>
+  <a class="btn small" href="#rule-masters">价值大师</a>
+  <a class="btn small" href="#rule-backtest">在线多年度回测</a>
   <a class="btn small" href="#rule-grid">参数敏感性与滚动验证</a>
 </nav>
 <div class="rules-stack">
-<section class="card" id="rule-selection">
-  <h2>条件选股</h2>
+<section class="panel" id="rule-selection">
+  <h2 style="margin-top:0">条件选股</h2>
   <div class="rules-control">
     <label class="f rules-scope">股票范围（各功能共用）<input id="rc-codes" placeholder="留空为全市场，或填 600036, 000001"></label>
     <label class="f">扫描日<input type="date" id="rc-day"></label>
@@ -71,11 +159,11 @@
   <div id="rc-list-status" class="rules-status small" role="status"></div>
   <div id="rc-scan-result"></div>
 </section>
-<section class="card" id="rule-definitions">
-  <h2>规则与版本</h2>
-  <p class="small sub">共 {{ rules|length }} 个已登记版本。保存新版本后旧版本仍可独立扫描和回测。</p>
+<section class="panel" id="rule-definitions">
+  <h2 style="margin-top:0">经典规则与自定义版本</h2>
+  <p class="small sub">共 {{ rules|length }} 个可编辑版本（含 8 条经典短线与用户另存副本）。保存新版本后旧版本仍可独立扫描和回测；9 条实证规则调参请点击上方「实证调参」。</p>
   {% for key, rule in rules.items() %}
-  <details class="rules-rule">
+  <details class="rules-rule" id="rule-def-{{ key }}">
     <summary>{{ rule.name }} <span class="mono small rules-meta">{{ key }}</span></summary>
     <p class="sub">{% if key == 'value_dip@1' %}价值低吸：自身 PE/PB 分位达标，价格贴近 60 日低位，近 3 日止跌，量比或换手达标，并出现 RSI 超卖或 MACD 柱回升。{% else %}{{ rule.description }}{% endif %}</p>
     {% if rule.base_id == 'value_dip@1' %}<p class="small sub">规则中心按当时可见的 PE（银行、保险用 PB）计算自身估值分位。估值历史不足时列出覆盖缺口。</p>{% endif %}
@@ -96,8 +184,8 @@
   </details>
   {% endfor %}
 </section>
-<section class="card" id="rule-masters">
-  <h2>价值大师</h2>
+<section class="panel" id="rule-masters">
+  <h2 style="margin-top:0">价值大师</h2>
   <p class="small sub">共用上方扫描日与股票范围。财报使用本地已见版本，市值和 PB 依赖已归档股数。</p>
   <div class="grid2">
   {% for key, model in masters.items() %}
@@ -114,13 +202,21 @@
   </div>
   <div id="rc-master-status" class="rules-status small" role="status"></div><div id="rc-master-result"></div>
 </section>
-<section class="card" id="rule-backtest">
-  <h2>账户回测与事件研究</h2>
-  <p class="small sub">收盘出信号，下一可成交开盘撮合。账户初始 100 万元、最多 5 个持仓，计入交易费用。事件期为实际入场后第 N 个交易日发出平仓信号，再次按可成交开盘执行。未闭合事件单列状态，收益不进入直方图。</p>
+<section class="panel" id="rule-backtest">
+  <h2 style="margin-top:0">在线账户回测与事件研究（支持 1 / 3 / 5 / 10 年）</h2>
+  <p class="small sub">收盘出信号，下一可成交开盘撮合。账户初始 100 万元、最多 5 个持仓，计入交易费用。点击下方快捷窗口可自由拉长至 3 年、5 年、10 年在线现算；如需直接交互拖动对比全部 25 条策略 11 年曲线，可前往 <a href="{{ url('/backtest', account=account) }}">多年度滚动规则回测工作台</a>。</p>
+  <div class="rc-win-bar" id="rc-quick-windows" role="group" aria-label="回测快捷时间窗口">
+    <span class="sub">快捷时间窗口：</span>
+    <button type="button" data-yrs="1" class="on">近 1 年</button>
+    <button type="button" data-yrs="3">近 3 年</button>
+    <button type="button" data-yrs="5">近 5 年</button>
+    <button type="button" data-yrs="10">近 10 年</button>
+    <a class="btn small" href="{{ url('/backtest', account=account) }}" style="margin-left:6px">打开 11 年全周期曲线对比 ↗</a>
+  </div>
   <form id="rc-backtest-form">
     <div class="rules-control"><label class="f">开始日<input id="rc-start" type="date" value="{{ default_start }}" required></label>
       <label class="f">结束日<input id="rc-end" type="date" value="{{ default_end }}" required></label>
-      <label class="f">规则范围<select id="rc-backtest-rule"><option value="">全部规则及版本</option>{% for key, rule in rules.items() %}<option value="{{ key }}">{{ rule.name }} · {{ key }}</option>{% endfor %}</select></label>
+      <label class="f">规则范围<select id="rc-backtest-rule"><option value="">全部经典规则及版本</option>{% for key, rule in rules.items() %}<option value="{{ key }}">{{ rule.name }} · {{ key }}</option>{% endfor %}</select></label>
       <label class="f"><span><input id="rc-refresh" type="checkbox"> 重新计算缓存</span></label>
       <button type="submit" class="primary">运行回测</button>
     </div>
@@ -137,8 +233,8 @@
     <div id="rc-event-table"></div><div id="rc-event-chart" class="rules-chart"></div>
   </div>
 </section>
-<section class="card" id="rule-grid">
-  <h2>参数敏感性与滚动验证</h2>
+<section class="panel" id="rule-grid">
+  <h2 style="margin-top:0">参数敏感性与滚动验证</h2>
   <p class="small sub">复用上方回测日期与股票范围。颜色表示账户总收益。滚动验证使用训练窗口总收益选出参数，下一窗口从现金账户开始，衰减率按年化收益差除以训练年化绝对值。</p>
   <form id="rc-grid-form">
     <div class="rules-control"><label class="f">研究规则<select id="rc-grid-rule">{% for key, rule in rules.items() if rule.params|length > 1 %}<option value="{{ key }}">{{ rule.name }} · {{ key }}</option>{% endfor %}</select></label></div>
@@ -172,6 +268,48 @@ document.addEventListener('DOMContentLoaded', () => {
   const option = (key, label) => new Option(label, key);
   const params = form => Object.fromEntries([...form.querySelectorAll('input[type=number][name]')].map(el => [el.name, el.valueAsNumber]));
   const writeStatus = (id, message) => {byId(id).textContent = message;};
+
+  // 统一目录分类切换
+  document.querySelectorAll('#rc-cat-tabs button').forEach(btn => {
+    btn.addEventListener('click', () => {
+      document.querySelectorAll('#rc-cat-tabs button').forEach(b => b.classList.remove('on'));
+      btn.classList.add('on');
+      const cat = btn.dataset.cat;
+      document.querySelectorAll('#rc-cat-body tr').forEach(tr => {
+        tr.hidden = !(cat === 'all' || tr.dataset.tier === cat);
+      });
+    });
+  });
+
+  // 经典规则目录“调参 / 回测”跳转
+  document.querySelectorAll('.rc-jump-classic').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const rid = btn.dataset.classicId;
+      const det = document.getElementById(`rule-def-${rid}`);
+      if (det) { det.open = true; det.scrollIntoView({behavior:'smooth', block:'center'}); }
+      const sel = byId('backtest-rule');
+      if (sel && [...sel.options].some(o => o.value === rid)) sel.value = rid;
+    });
+  });
+
+  // 在线回测快捷时间窗口（1年 / 3年 / 5年 / 10年）
+  let latestAvailableDay = {{ (latest_day.isoformat() if latest_day is defined and latest_day else default_end.isoformat())|tojson }};
+  function applyQuickYears(yrs) {
+    const endStr = latestAvailableDay || value('end');
+    const endDt = new Date(endStr + 'T00:00:00Z');
+    const startDt = new Date(endDt);
+    startDt.setUTCFullYear(startDt.getUTCFullYear() - yrs);
+    byId('start').value = startDt.toISOString().slice(0, 10);
+    byId('end').value = endStr;
+  }
+  document.querySelectorAll('#rc-quick-windows button[data-yrs]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      document.querySelectorAll('#rc-quick-windows button[data-yrs]').forEach(b => b.classList.remove('on'));
+      btn.classList.add('on');
+      applyQuickYears(parseInt(btn.dataset.yrs, 10));
+    });
+  });
+
   async function request(url, body) {
     const response = await fetch(url, body === undefined ? {} : {
       method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify(body)
@@ -347,6 +485,7 @@ document.addEventListener('DOMContentLoaded', () => {
       'grid-status',kind==='sensitivity' ? heatmap : walk);
   });
   request('/rules/data').then(({latest_day}) => {
+    latestAvailableDay = latest_day;
     byId('day').value = latest_day; byId('day').max = latest_day; byId('end').max = latest_day;
     if (value('end') > latest_day) byId('end').value = latest_day;
   }).catch(error => writeStatus('list-status',error.message));

@@ -39,9 +39,36 @@
 .alloc-subhead h3 { margin: 0; font-size: 15px; }
 .alloc-foot-row td { background: var(--head); font-weight: 600; border-top: 1px solid var(--line); }
 .alloc-aux-link { margin-top: 10px; font-size: 12.5px; color: var(--ink-2); text-align: right; }
+
+/* 场内 vs 场外执行模式切换 */
+.mode-bar {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+  gap: 10px; margin: 0 0 14px; padding: 10px 12px;
+  background: var(--page); border: 1px solid var(--line); border-radius: 8px;
+}
+.mode-switch { display: flex; flex-wrap: wrap; gap: 8px; }
+.mode-btn {
+  display: inline-flex; flex-direction: column; gap: 1px; padding: 8px 14px;
+  border-radius: 7px; border: 1px solid var(--line); background: var(--paper);
+  color: var(--ink); text-decoration: none; transition: border-color .15s, background .15s;
+}
+.mode-btn:hover { border-color: var(--clay); text-decoration: none; }
+.mode-btn .mt { font-size: 13.5px; font-weight: 600; color: var(--ink); }
+.mode-btn .ms { font-size: 11.5px; color: var(--ink-2); }
+.mode-btn.on { background: var(--clay); border-color: var(--clay); color: #fff; }
+.mode-btn.on .mt { color: #fff; }
+.mode-btn.on .ms { color: rgba(255,255,255,.86); }
+.sc-switch { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 12.5px; color: var(--ink-2); }
+.lim-ok { color: #26784e; font-weight: 500; }
+.lim-warn { color: #b55432; background: var(--clay-soft); padding: 1px 7px; border-radius: 10px; font-size: 12px; font-weight: 600; display: inline-block; }
+.lim-stop { color: #9c2b21; background: #f6dcd3; padding: 1px 7px; border-radius: 10px; font-size: 12px; font-weight: 600; display: inline-block; }
+.otc-amt { font-weight: 700; color: var(--clay-deep); }
 </style>
 {% endblock %}
 {% block main %}
+{% set mode = mode|default('etf') %}
+{% set share_class = share_class|default('A') %}
+{% set otc_plan = otc_plan|default(none) %}
 {% set es = data.execution_summary %}
 {% set rg = data.risk_gauge %}
 {% set hm = data.hmm_regime %}
@@ -50,14 +77,20 @@
   <div>
     <h1>跨资产与核卫配置中心</h1>
     <p class="sub">
-      当前方案：<strong>{{ data.scheme.short }}</strong>（{{ data.scheme.category }}） · 行情截至 {{ data.as_of }}（覆盖 {{ data.etf_count }} 只 ETF{% if es.stock_as_of %}，个股穿透截至 {{ es.stock_as_of }}{% endif %}） · 全页夏普统一按 <strong>rf = 2.0%</strong>
+      当前方案：<strong>{{ data.scheme.short }}</strong>（{{ data.scheme.category }}） ·
+      {% if mode == 'otc' %}
+      <strong>场外按金额申购模式（{{ share_class }}类优先，0 碎股浪费）</strong> · 场外净值截至 {{ otc_plan.as_of }}
+      {% else %}
+      行情截至 {{ data.as_of }}（覆盖 {{ data.etf_count }} 只 ETF{% if es.stock_as_of %}，个股穿透截至 {{ es.stock_as_of }}{% endif %}）
+      {% endif %}
+      · 全页夏普统一按 <strong>rf = 2.0%</strong>
     </p>
   </div>
   <div class="actions">
     {% if data.scheme_id != 'core_band_rebal' %}
-    <a class="btn" href="/allocation?scheme=core_band_rebal&capital={{ data.capital|int }}&account={{ account or '' }}">切回实盘主锚</a>
+    <a class="btn" href="/allocation?scheme=core_band_rebal&capital={{ data.capital|int }}&mode={{ mode }}&share_class={{ share_class }}&account={{ account or '' }}">切回实盘主锚</a>
     {% endif %}
-    <a class="btn" download href="/allocation/export.csv?scheme={{ data.scheme_id }}&capital={{ data.capital|int }}">导出今日完整清单 CSV</a>
+    <a class="btn" download href="/allocation/export.csv?scheme={{ data.scheme_id }}&capital={{ data.capital|int }}&mode={{ mode }}&share_class={{ share_class }}">导出今日{{ '场外' if mode == 'otc' else '完整' }}清单 CSV</a>
   </div>
 </div>
 
@@ -83,16 +116,18 @@
       </select>
     </label>
     <label class="f" style="width:170px;">测算总资金（元）
-      <input type="number" name="capital" step="10000" min="10000" max="1000000000" value="{{ data.capital|int }}">
+      <input type="number" name="capital" step="{{ '1000' if mode == 'otc' else '10000' }}" min="{{ '100' if mode == 'otc' else '10000' }}" max="1000000000" value="{{ data.capital|int }}">
     </label>
+    <input type="hidden" name="mode" value="{{ mode }}">
+    <input type="hidden" name="share_class" value="{{ share_class }}">
     <input type="hidden" name="account" value="{{ account or '' }}">
     <button class="primary" type="submit">重算今日清单</button>
-    <a class="btn" download href="/allocation/export.csv?scheme={{ data.scheme_id }}&capital={{ data.capital|int }}">导出 CSV</a>
+    <a class="btn" download href="/allocation/export.csv?scheme={{ data.scheme_id }}&capital={{ data.capital|int }}&mode={{ mode }}&share_class={{ share_class }}">导出 CSV</a>
   </form>
   <div class="alloc-quick">
     <span>常用资金快捷切换：</span>
     {% for amt, label in quick_capitals %}
-    <a class="alloc-pill {% if data.capital|int == amt %}on{% endif %}" href="/allocation?scheme={{ data.scheme_id }}&capital={{ amt }}&account={{ account or '' }}">{{ label }}</a>
+    <a class="alloc-pill {% if data.capital|int == amt %}on{% endif %}" href="/allocation?scheme={{ data.scheme_id }}&capital={{ amt }}&mode={{ mode }}&share_class={{ share_class }}&account={{ account or '' }}">{{ label }}</a>
     {% endfor %}
   </div>
 </div>
@@ -104,8 +139,144 @@
 {% endif %}
 
 <section class="alloc-card" aria-label="今日完整可执行配置清单">
-  <h2>今日完整可执行配置清单<span class="hint">总资金 {{ "{:,.0f}".format(es.total_capital) }} 元 · 整手股数已自动穿透</span></h2>
+  <h2>今日完整可执行配置清单
+    <span class="hint">总资金 {{ "{:,.2f}".format(data.capital) }} 元 · {% if mode == 'otc' %}场外精确到分，0 碎股浪费{% else %}整手股数已自动穿透{% endif %}</span>
+  </h2>
 
+  <!-- 执行模式一键切换：场内 vs 场外 -->
+  <div class="mode-bar">
+    <div class="mode-switch" role="tablist" aria-label="执行模式切换">
+      <a class="mode-btn {% if mode == 'etf' %}on{% endif %}"
+         href="/allocation?scheme={{ data.scheme_id }}&capital={{ data.capital|int }}&mode=etf&account={{ account or '' }}">
+        <span class="mt">场内整手下单（股票账户 ETF+个股）</span>
+        <span class="ms">100 股/份整手，低佣金实时成交</span>
+      </a>
+      <a class="mode-btn {% if mode == 'otc' %}on{% endif %}"
+         href="/allocation?scheme={{ data.scheme_id }}&capital={{ data.capital|int }}&mode=otc&share_class={{ share_class }}&account={{ account or '' }}">
+        <span class="mt">场外按金额申购/定投（支付宝/天天基金等，0 碎股浪费）</span>
+        <span class="ms">精确拆分到每一分钱，无需证券账户</span>
+      </a>
+    </div>
+    {% if mode == 'otc' %}
+    <div class="sc-switch">
+      <span>份额偏好：</span>
+      <a class="alloc-pill {% if share_class == 'A' %}on{% endif %}"
+         href="/allocation?scheme={{ data.scheme_id }}&capital={{ data.capital|int }}&mode=otc&share_class=A&account={{ account or '' }}">A 类（长持省年费）</a>
+      <a class="alloc-pill {% if share_class == 'C' %}on{% endif %}"
+         href="/allocation?scheme={{ data.scheme_id }}&capital={{ data.capital|int }}&mode=otc&share_class=C&account={{ account or '' }}">C 类（0 申购费）</a>
+    </div>
+    {% endif %}
+  </div>
+
+  {% if mode == 'otc' and otc_plan %}
+  <!-- ==================== 场外按金额申购模式 ==================== -->
+  <div class="kpis" style="grid-template-columns:repeat(auto-fit,minmax(200px,1fr));margin-bottom:14px;">
+    <div class="kpi lead">
+      <div class="k">总配置资金（场外模式）</div>
+      <div class="v">{{ "{:,.2f}".format(otc_plan.total_capital) }} 元</div>
+      <div class="n">资金利用率 <strong>100.00%</strong> · 实投 {{ "{:,.2f}".format(otc_plan.total_order_amount) }} 元 · 留存 {{ "{:.2f}".format(otc_plan.cash_residual) }} 元</div>
+    </div>
+    <div class="kpi">
+      <div class="k">映射精选场外基金</div>
+      <div class="v">{{ otc_plan.fund_count }} 只</div>
+      <div class="n">{{ share_class }} 类份额优先 · 净值截至 {{ otc_plan.as_of }}</div>
+    </div>
+    <div class="kpi">
+      <div class="k">预计一次性申购费</div>
+      <div class="v">{{ "{:,.2f}".format(otc_plan.est_buy_fee_total) }} 元</div>
+      <div class="n">按互联网代销 1 折优惠费率估算（占总资金 {{ "%.3f%%"|format(otc_plan.est_buy_fee_total / otc_plan.total_capital * 100) }}）</div>
+    </div>
+    <div class="kpi">
+      <div class="k">QDII / 限购执行提醒</div>
+      <div class="v {% if otc_plan.limited_count + otc_plan.paused_count > 0 %}up{% else %}down{% endif %}">
+        {% if otc_plan.limited_count + otc_plan.paused_count > 0 %}
+        {{ otc_plan.limited_count }} 限额 / {{ otc_plan.paused_count }} 暂停
+        {% else %}
+        全部畅通
+        {% endif %}
+      </div>
+      <div class="n">{% if otc_plan.limited_count + otc_plan.paused_count > 0 %}受限标的建议分批定投或改配对应场内 ETF{% else %}所有标的开放不限额，可一次性申购{% endif %}</div>
+    </div>
+  </div>
+
+  {% if otc_plan.limited_count > 0 or otc_plan.paused_count > 0 %}
+  <div class="alloc-warn-box">
+    <strong>场外限购实操提示</strong>：当前方案中有 <strong>{{ otc_plan.limited_count }}</strong> 只基金超过单日限额、<strong>{{ otc_plan.paused_count }}</strong> 只基金处于暂停申购状态（主要是 QDII 纳指/标普额度紧俏）。实盘可：① 对限额标的开启日定投分批买入；② 将受限 QDII 仓位改用股票账户直接买对应场内 ETF（详见下表对应代码）。
+  </div>
+  {% endif %}
+
+  <div class="alloc-subhead" style="margin-top:4px;">
+    <h3>场外开放式基金今日精确申购清单（共 {{ otc_plan.fund_count }} 只 · 精确到分、0 碎股浪费）</h3>
+    <span class="sub">A股股票核心已映射为红利低波 + 中证红利增强双因子组合 · 净值截至 {{ otc_plan.as_of }}</span>
+  </div>
+  <div class="tablewrap">
+    <table>
+      <thead>
+        <tr>
+          <th class="l">场外代码</th>
+          <th class="l">基金名称</th>
+          <th class="l">对应原配置 / 场内 ETF</th>
+          <th>目标权重</th>
+          <th>精确申购金额（元）</th>
+          <th>最新净值</th>
+          <th>近1年收益</th>
+          <th class="l">申购状态与限额</th>
+          <th class="l">费率（申购 / 年运作 / 赎回）</th>
+          <th class="l">限购与执行提醒</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for r in otc_plan.rows %}
+        <tr {% if r.limit_warning %}class="alloc-short-row"{% endif %}>
+          <td class="l"><strong>{{ r.code }}</strong><span class="s">{{ r.category_label }} · {{ r.share_class }}类</span></td>
+          <td class="l"><strong>{{ r.name }}</strong><span class="s">{{ r.role }}</span></td>
+          <td class="l wrap tiny">{{ r.source_label }}<span class="s">场内平替：{{ r.etf_code|stock(r.etf_name) }}</span></td>
+          <td class="num"><strong>{{ "%.2f%%"|format(r.weight * 100) }}</strong></td>
+          <td class="num"><span class="otc-amt">{{ "{:,.2f}".format(r.order_amount) }}</span></td>
+          <td class="num">
+            {% if r.is_money %}
+            {{ "%.4f"|format(r.unit_nav) }}<span class="s">万份 · 7日 {{ "%.2f%%"|format(r.seven_day_yield * 100) if r.seven_day_yield is not none else '—' }}</span>
+            {% else %}
+            {{ "%.4f"|format(r.unit_nav) }}<span class="s">{{ r.nav_date }}</span>
+            {% endif %}
+          </td>
+          <td class="num {{ r.ret_1y|signed }}">{{ "%+.2f%%"|format(r.ret_1y * 100) if r.ret_1y is not none else '—' }}</td>
+          <td class="l">
+            {% if r.purchase_status == '暂停申购' %}
+            <span class="lim-stop">暂停申购</span>
+            {% elif r.daily_limit is not none %}
+            <span class="lim-warn">{{ r.daily_limit_text }}</span>
+            {% else %}
+            <span class="lim-ok">开放 · 不限额</span>
+            {% endif %}
+          </td>
+          <td class="l wrap tiny">
+            申购 <strong>{{ "%.2f%%"|format(r.buy_fee * 100) }}</strong>（约 {{ "%.2f"|format(r.est_buy_fee) }} 元） · 年运作 {{ "%.2f%%"|format(r.annual_hold_fee * 100) }}
+            <span class="s">赎回：{{ r.redeem_fee_desc }}</span>
+          </td>
+          <td class="l wrap tiny">
+            {% if r.limit_warning %}<strong style="color:var(--clay-deep);">{{ r.limit_warning }}</strong>{% else %}{{ r.note or '可直接按金额申购或设置自动定投' }}{% endif %}
+          </td>
+        </tr>
+        {% endfor %}
+        <tr class="alloc-foot-row">
+          <td class="l" colspan="3">场外申购合计（{{ otc_plan.fund_count }} 只 · 资金守恒 0 碎股浪费）</td>
+          <td class="num">100.00%</td>
+          <td class="num">{{ "{:,.2f}".format(otc_plan.total_order_amount) }}</td>
+          <td class="num">—</td>
+          <td class="num">—</td>
+          <td class="l">留存现金 {{ "{:.2f}".format(otc_plan.cash_residual) }} 元</td>
+          <td class="l" colspan="2">预计申购费合计 {{ "{:,.2f}".format(otc_plan.est_buy_fee_total) }} 元 · 严格等于总资金 {{ "{:,.2f}".format(otc_plan.total_capital) }} 元</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+  <div class="alloc-aux-link">
+    想看全部 36 只场外基金走势与费率？前往 <a href="/etf?tab=otc&account={{ account or '' }}">场外开放式与联接基金库</a> · <a href="/etf?tab=compare&account={{ account or '' }}">场内 vs 场外实操对照</a>
+  </div>
+
+  {% else %}
+  <!-- ==================== 场内整手下单模式（原逻辑完整保留） ==================== -->
   <div class="kpis" style="grid-template-columns:repeat(auto-fit,minmax(200px,1fr));margin-bottom:14px;">
     <div class="kpi lead">
       <div class="k">总配置资金</div>
@@ -160,7 +331,7 @@
           <td class="num"><span class="alloc-shares {% if r.shares == 0 %}zero{% endif %}">{{ "{:,}".format(r.shares) }}</span></td>
           <td class="num">{{ "{:,.2f}".format(r.actual_amount) }}</td>
           <td class="l">{{ r.trend }}</td>
-          <td class="l wrap sub">{{ r.note }}</td>
+          <td class="l wrap sub">{{ r.note }}{% if etf_notes and etf_notes.get(r.code) %}<div style="color:var(--clay-deep);font-weight:600;">{{ etf_notes[r.code] }}</div>{% endif %}</td>
         </tr>
         {% endfor %}
         <tr class="alloc-foot-row">
@@ -209,7 +380,7 @@
           <td class="num">{{ "%.2f"|format(p.close) }}</td>
           <td class="num"><span class="alloc-shares {% if p.shares == 0 %}zero{% endif %}">{{ "{:,}".format(p.shares) }}</span></td>
           <td class="num">{{ "{:,.2f}".format(p.actual_amount) }}</td>
-          <td class="l wrap sub">{% if p.note %}{{ p.note }}{% else %}—{% endif %}</td>
+          <td class="l wrap sub">{% if p.note %}{{ p.note }}{% elif not (stock_notes and stock_notes.get(p.code)) %}—{% endif %}{% if stock_notes and stock_notes.get(p.code) %}<div style="color:var(--clay-deep);font-weight:600;">{{ stock_notes[p.code] }}</div>{% endif %}</td>
         </tr>
         {% endfor %}
         <tr class="alloc-foot-row">
@@ -225,8 +396,10 @@
     </table>
   </div>
   <div class="alloc-aux-link">
-    如需在线调参或查看规则历史回测，可前往 <a href="/alpha-rules">实证选股页</a>{% if data.has_nn_sleeve %} · <a href="/alpha-rules#adaptive-ml">小神经网络研究详情</a>{% endif %}
+    资金较小或不想折腾碎股？点击上方切换到 <a href="/allocation?scheme={{ data.scheme_id }}&capital={{ data.capital|int }}&mode=otc&account={{ account or '' }}">场外按金额申购模式（0 碎股浪费）</a> ·
+    <a href="/alpha-rules">实证选股页</a>{% if data.has_nn_sleeve %} · <a href="/alpha-rules#adaptive-ml">小神经网络研究详情</a>{% endif %}
   </div>
+  {% endif %}
   {% endif %}
 </section>
 
@@ -311,7 +484,7 @@
       {% endif %}
       无状态转移矩阵的对角协方差 GMM；相对固定权重 +0.9%/年增量统计显著性弱（t=1.17）且对月内调仓相位敏感，仅作辅助参考。
       {% if data.scheme_id != 'hmm_regime_adaptive' %}
-      <a href="/allocation?scheme=hmm_regime_adaptive&capital={{ data.capital|int }}&account={{ account or '' }}">查看三态 GMM 方案</a>
+      <a href="/allocation?scheme=hmm_regime_adaptive&capital={{ data.capital|int }}&mode={{ mode }}&share_class={{ share_class }}&account={{ account or '' }}">查看三态 GMM 方案</a>
       {% else %}
       当前已应用该实时状态概率混合权重。
       {% endif %}
@@ -344,7 +517,7 @@
           <td class="num">{{ "%.1f%%"|format(mm.oos_dd * 100) }}</td>
           <td class="num">{{ mm.win_years }}</td>
           <td class="l wrap sub">{{ s.forward_expect }}</td>
-          <td><a href="/allocation?scheme={{ sid }}&capital={{ data.capital|int }}&account={{ account or '' }}">{% if sid == data.scheme_id %}当前方案{% else %}切换查看{% endif %}</a></td>
+          <td><a href="/allocation?scheme={{ sid }}&capital={{ data.capital|int }}&mode={{ mode }}&share_class={{ share_class }}&account={{ account or '' }}">{% if sid == data.scheme_id %}当前方案{% else %}切换查看{% endif %}</a></td>
         </tr>
         {% endfor %}
       </tbody>

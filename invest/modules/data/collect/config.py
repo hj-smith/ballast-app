@@ -38,7 +38,7 @@ class CollectConfig:
         "000922": "csindex", "000015": "sse",
     })
     jobs: tuple[str, ...] = (
-        "calendar", "securities", "snapshot", "minute",
-        "sw_cons", "index_cons", "pcf", "news", "corporate_actions",
-        "fund_flow", "concept_cons", "industry_cons",
+        "calendar", "securities", "snapshot", "other_assets",
+        "corporate_actions", "index_cons", "sw_cons", "minute",
+        "pcf", "fund_flow", "concept_cons", "industry_cons", "news",
     )

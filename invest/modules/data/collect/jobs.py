@@ -1,10 +1,12 @@
 """各类采集作业。请求、原始层、逐项成败由 runner 的 Context 统一处理。"""
 from __future__ import annotations
 
+import json
 import re
 import sqlite3
+import time
 from io import BytesIO
-from datetime import date, datetime, timezone
+from datetime import date, datetime, timedelta, timezone
 
 import akshare as ak
 import pandas as pd
@@ -13,10 +15,10 @@ from akshare.utils import http
 from invest.platform.persistence.files import write_parquet
 from invest.modules.data import DAILY_ROOT, refresh_securities, universe
 from invest.modules.data.corporate_actions import ingest_corporate_actions
-from invest.platform.calendar import refresh_cn_calendar, trading_days_between
+from invest.platform.calendar import refresh_cn_calendar, session_close_utc, trading_days_between
 from invest.platform.marketdata import tdx
 from invest.platform.persistence.raw import write_sdk_frame
-from invest.platform.runtime.paths import ACCOUNTS_DB, BUSINESS_DB
+from invest.platform.runtime.paths import ACCOUNTS_DB, BUSINESS_DB, STD_ROOT
 
 PREFIX = {"SSE": "sh", "SZSE": "sz", "BSE": "bj"}
 DAILY_COLUMNS = [
@@ -324,10 +326,167 @@ def corporate_actions_job(ctx):
             ctx.item(f"{row.security_id}:{source}", source, "corporate_actions", fetch)
 
 
+OTHER_ASSETS_ROOT = STD_ROOT / "other_assets"
+REIT_FIRST_LISTING = date(2021, 1, 1)
+TDX_META = {"reits": ["name"], "commodity_lofs": ["name", "category"]}
+FUTURES_META = ["name", "category"]
+
+
+def _closed_days(table, target):
+    """行情表只收已收盘交易日的行：当日还没收盘时丢掉目标日（盘中的日线是未完成的半根）。"""
+    if datetime.now(timezone.utc) >= session_close_utc("SSE", target):
+        return table
+    return table[table.trading_date < target]
+
+
+def _merge_parquet(path, new, keys):
+    """幂等并表：同一业务键只留一行（新行覆盖旧行），重跑不会重复。"""
+    old = pd.read_parquet(path)
+    merged = (pd.concat([old, new[old.columns]], ignore_index=True)
+              .drop_duplicates(keys, keep="last").sort_values(keys).reset_index(drop=True))
+    write_parquet(merged, path)
+    return len(merged) - len(old)
+
+
+def _tdx_daily(client, market, code, count, since=None):
+    """通达信日线（成交量手→股），最近 `count` 根起往前翻页，直到越过 `since` 或没有更多。"""
+    parts, offset = [], 0
+    while True:
+        part = pd.DataFrame(client.get_security_bars(9, market, code, offset, min(count - offset, 800)))
+        if part.empty:
+            break
+        parts.append(part)
+        offset += len(part)
+        if offset >= count or len(part) < 800 or (
+                since is not None and pd.to_datetime(part["datetime"]).min().date() <= since):
+            break
+    if not parts:
+        return pd.DataFrame()
+    raw = pd.concat(parts, ignore_index=True)
+    raw["trading_date"] = pd.to_datetime(raw["datetime"]).dt.date
+    raw = raw.drop_duplicates("trading_date").sort_values("trading_date")
+    return pd.DataFrame({
+        "code": code, "trading_date": raw["trading_date"],
+        "open": raw["open"].astype(float), "high": raw["high"].astype(float),
+        "low": raw["low"].astype(float), "close": raw["close"].astype(float),
+        "volume": (raw["vol"].astype(float) * 100).astype("int64"), "amount": raw["amount"].astype(float),
+        "source": "tdx", "fetched_at": datetime.now(timezone.utc),
+    })
+
+
+def _discover_reits(client, known):
+    """通达信证券列表里的沪 508xxx / 深 180xxx 公募 REITs，本地没有的新上市代码。"""
+    found = {}
+    for market, prefix in ((1, "508"), (0, "180")):
+        for start in range(0, client.get_security_count(market), 1000):
+            for row in client.get_security_list(market, start):
+                if row["code"].startswith(prefix) and row["code"] not in known:
+                    found[row["code"]] = (market, re.sub(r"^(XD|XR|DR|N)", "", row["name"].replace("\x00", "").strip()))
+    return found
+
+
+def _update_tdx_table(ctx, client, table):
+    """REITs / 商品 LOF 日线增量：每个标的从本地末日之后补到交易日，本地已齐的不请求；REITs 顺带收录新上市代码。"""
+    path = OTHER_ASSETS_ROOT / f"{table}.parquet"
+    old = pd.read_parquet(path)
+    target = ctx.trade_date
+    meta = old.drop_duplicates("code", keep="last").set_index("code")[TDX_META[table]]
+    frames, new_assets = [], []
+    if table == "reits":
+        for code, (market, name) in sorted(_discover_reits(client, set(old.code)).items()):
+            frame = _tdx_daily(client, market, code, 4000, since=REIT_FIRST_LISTING)
+            if frame.empty:
+                continue
+            frame = frame[frame.trading_date >= REIT_FIRST_LISTING]
+            if not frame.empty:
+                frames.append(frame.assign(name=name))
+                new_assets.append(code)
+    for code, last_day in old.groupby("code").trading_date.max().items():
+        if last_day >= target:
+            continue
+        frame = _tdx_daily(client, 1 if code.startswith(("5", "6")) else 0, code, (target - last_day).days + 5)
+        if frame.empty:
+            continue
+        frame = frame[(frame.trading_date > last_day) & (frame.trading_date <= target)]
+        if frame.empty:
+            continue
+        for column in TDX_META[table]:
+            frame[column] = meta.loc[code, column]
+        frames.append(frame)
+        time.sleep(0.05)
+    new = pd.concat(frames, ignore_index=True) if frames else old.iloc[0:0]
+    new = _closed_days(new, target)
+    added = _merge_parquet(path, new, ["code", "trading_date"]) if len(new) else 0
+    final = pd.read_parquet(path).groupby("code").trading_date.max()
+    lagging = {code: str(day) for code, day in final.items() if day < target}
+    result = {"table": table, "assets": len(final), "rows_added": added, "new_assets": new_assets,
+              "target": str(target), "last_date_min": str(final.min()), "last_date_max": str(final.max())}
+    if lagging:
+        raise RuntimeError(f"{table} 目标日 {target} 仍缺行的标的 {len(lagging)} 只：{lagging}；已新增 {added} 行")
+    return result
+
+
+def _update_futures_main(ctx):
+    """国内期货主连日线增量（新浪）：每个主连从本地末日次日补到交易日，重跑按 (symbol, trading_date) 去重。"""
+    path = OTHER_ASSETS_ROOT / "futures_main.parquet"
+    old = pd.read_parquet(path)
+    target = ctx.trade_date
+    meta = old.drop_duplicates("symbol", keep="last").set_index("symbol")[FUTURES_META]
+    frames = []
+    for symbol, last_day in old.groupby("symbol").trading_date.max().items():
+        if last_day >= target:
+            continue
+        frame = ak.futures_main_sina(symbol=symbol, start_date=(last_day + timedelta(days=1)).strftime("%Y%m%d"),
+                                     end_date=target.strftime("%Y%m%d"))
+        if frame is None or frame.empty:
+            continue
+        frame = frame.rename(columns={"日期": "trading_date", "开盘价": "open", "最高价": "high", "最低价": "low",
+                                      "收盘价": "close", "成交量": "volume", "持仓量": "open_interest"})
+        frame["trading_date"] = pd.to_datetime(frame["trading_date"]).dt.date
+        frame = frame[(frame.trading_date > last_day) & (frame.trading_date <= target)].copy()
+        frame["symbol"] = symbol
+        for column in FUTURES_META:
+            frame[column] = meta.loc[symbol, column]
+        for column in ("open", "high", "low", "close"):
+            frame[column] = pd.to_numeric(frame[column], errors="coerce")
+        for column in ("volume", "open_interest"):
+            frame[column] = pd.to_numeric(frame[column], errors="coerce").fillna(0).astype("int64")
+        frames.append(frame[old.columns])
+    new = _closed_days(pd.concat(frames, ignore_index=True), target) if frames else old.iloc[0:0]
+    added = _merge_parquet(path, new, ["symbol", "trading_date"]) if len(new) else 0
+    final = pd.read_parquet(path).groupby("symbol").trading_date.max()
+    lagging = {symbol: str(day) for symbol, day in final.items() if day < target}
+    result = {"table": "futures_main", "assets": len(final), "rows_added": added, "target": str(target),
+              "last_date_min": str(final.min()), "last_date_max": str(final.max())}
+    if lagging:
+        raise RuntimeError(f"futures_main 目标日 {target} 仍缺行的主连 {len(lagging)} 个：{lagging}；已新增 {added} 行")
+    return result
+
+
+def other_assets_job(ctx):
+    """REITs、商品 LOF、国内期货主连的每日增量（`std/other_assets`）；新增行数、末日和缺口逐表进作业明细。"""
+    client = tdx.open_client()
+    try:
+        for table in TDX_META:
+            ctx.item(table, "tdx", f"other_assets_{table}", lambda t=table: _update_tdx_table(ctx, client, t))
+    finally:
+        client.disconnect()
+    ctx.item("futures_main", "sina", "other_assets_futures_main", lambda: _update_futures_main(ctx))
+    manifest = OTHER_ASSETS_ROOT / "manifest.json"
+    summary = json.loads(manifest.read_text(encoding="utf-8"))
+    for name, path, asset in (("reits", "reits", "code"), ("commodity_lofs", "commodity_lofs", "code"),
+                              ("futures_main", "futures_main", "symbol")):
+        data = pd.read_parquet(OTHER_ASSETS_ROOT / f"{path}.parquet", columns=[asset, "trading_date"])
+        summary[name] = {"assets": int(data[asset].nunique()), "rows": len(data),
+                         "min": str(data.trading_date.min()), "max": str(data.trading_date.max())}
+    manifest.write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
 JOBS = {
     "calendar": calendar_job, "securities": securities_job, "snapshot": snapshot_job,
     "minute": minute_job, "fund_flow": fund_flow_job, "concept_cons": concept_job,
     "industry_cons": industry_job, "sw_cons": sw_job, "index_cons": index_job,
     "sw_third_compare": sw_third_compare_job,
     "pcf": pcf_job, "news": news_job, "corporate_actions": corporate_actions_job,
+    "other_assets": other_assets_job,
 }

@@ -45,7 +45,7 @@ from invest.modules.research.store import load_daily_views
 from invest.modules.research.candidate_review import load_candidate_reviews
 from invest.modules.simulation.paper import paper_accounts, paper_overview
 from invest.platform.runtime.paths import ACCOUNTS_DB, BUSINESS_DB, DATA_ROOT, PROJECT_ROOT, SEED_ROOT, STD_ROOT
-from invest.modules.data.rates import treasury_yield
+from invest.modules.data.rates import ROOT as RATE_ROOT, _load as _load_rates, treasury_yield
 from invest.modules.data.erp import equity_risk_premium
 from invest.modules.data.index_bars import load_index_daily
 from invest.modules.data.securities import universe
@@ -53,6 +53,7 @@ from invest.modules.valuation import value_company
 from invest.modules.data.financials import FINANCIALS_ROOT
 from invest.modules.research import llm
 from invest.modules.screening.alpha_rules import ALPHA_RULES
+from invest.platform.calendar import trading_days_between
 import pyarrow.parquet as pq
 
 BJ = timezone(timedelta(hours=8))
@@ -209,6 +210,56 @@ def _state(account_id):
     return state
 
 
+def _account_name_map() -> dict[str, str]:
+    def load():
+        mapping = {}
+        try:
+            conn = sqlite3.connect(BUSINESS_DB)
+            for table in ("strategy_account", "port_paper_account"):
+                try:
+                    for aid, name in conn.execute(f"SELECT account_id, name FROM {table}").fetchall():
+                        if aid and name:
+                            mapping[aid] = name
+                except sqlite3.OperationalError:
+                    pass
+            conn.close()
+        except sqlite3.Error:
+            pass
+        return mapping
+    return kit.cached(("acct_name_map", _today()), 60, load)
+
+
+def _account_label(account_id: str | None) -> str:
+    if not account_id:
+        return ""
+    name = _account_name_map().get(account_id)
+    if name:
+        return name
+    if account_id.startswith("SIM:"):
+        return "早期策略模拟盘"
+    if account_id.startswith("PORT:"):
+        return account_id.removeprefix("PORT:")
+    return account_id
+
+
+templates.env.filters["acct_name"] = _account_label
+templates.env.globals["acct_name"] = _account_label
+
+
+def _resolve_security(raw: str) -> str | None:
+    text = (raw or "").strip()
+    if not text:
+        return None
+    if text.startswith("SEC"):
+        try:
+            get_security(text, _today())
+            return text
+        except LookupError:
+            return None
+    hit = kit.find_security(text)
+    return hit["security_id"] if hit is not None else None
+
+
 def _page(request, template, account, **context):
     accounts = _accounts()
     return templates.TemplateResponse(request, template, {
@@ -236,9 +287,37 @@ RULE_LABELS = {
 }
 
 
-RATING_ORDER = {"值得买": 0, "观望": 1, "剔除": 2, "未评": 4}
-JOB_STATUS_LABELS = {"ok": "成功", "success": "成功", "failed": "部分失败", "running": "运行中"}
+ALPHA_SOURCE_LABELS = {
+    "lowturn_fcf_dividend@1": "核心基本面实证",
+    "gross_quality_accrual@1": "核心基本面实证",
+    "fscore_deep_value@1": "核心基本面实证",
+    "lowvol_cash_large@1": "基本面因子实证",
+    "lowvol_cash_sectorcap@1": "基本面因子实证",
+    "dividend_lowvol_smooth@1": "红利低波实证",
+    "dividend_lowvol_hold@1": "红利低波实证",
+    "pv_lowvol_steady@1": "量价低波实证",
+    "vcp_breadth_breakout@1": "量价形态实证",
+}
+RATING_ORDER = {"值得买": 0, "观望": 1, "剔除": 2, "评级失败": 3, "未评": 4}
+JOB_STATUS_LABELS = {"ok": "成功", "success": "成功", "failed": "部分失败", "running": "运行中",
+                     "成功": "成功", "零命中": "零命中", "跳过": "跳过", "失败": "失败"}
+JOB_NAME_LABELS = {
+    "calendar": "交易日历",
+    "securities": "证券主数据",
+    "snapshot": "全市场日线与行情快照",
+    "minute": "分钟线行情",
+    "sw_cons": "申万行业成分",
+    "index_cons": "核心指数成分",
+    "pcf": "ETF 申赎清单",
+    "news": "个股新闻与公告",
+    "corporate_actions": "分红送转与除权",
+    "fund_flow": "主力资金流向",
+    "concept_cons": "概念板块成分",
+    "industry_cons": "行业板块成分",
+    "other_assets": "REITs 与商品期货日线",
+}
 templates.env.globals["JOB_STATUS_LABELS"] = JOB_STATUS_LABELS
+templates.env.globals["JOB_NAME_LABELS"] = JOB_NAME_LABELS
 
 
 @app.get("/favicon.ico", include_in_schema=False)
@@ -250,11 +329,18 @@ def favicon():
 
 
 def _market():
-    """总览用的大盘与利率：沪深 300、10 年国债、Damodaran 中国 ERP、股债利差。"""
+    """总览用的大盘与利率：沪深 300、10 年国债（与行业页对齐最新闭市日）、Damodaran 中国 ERP、股债利差。"""
     now = datetime.now(BJ)
     idx = load_index_daily("000300", _today() - timedelta(days=380), _today()).sort_values("trading_date")
     last, prev = idx.iloc[-1], idx.iloc[-2]
-    rf, erp = treasury_yield(now), equity_risk_premium(now)
+    rates = _load_rates(RATE_ROOT, date(2015, 1, 1), last["trading_date"])
+    cb_10y = rates[(rates.source == "chinabond") & (rates.tenor == "10Y")].sort_values("trading_date") if not rates.empty else pd.DataFrame()
+    if not cb_10y.empty:
+        rf_row = cb_10y.iloc[-1]
+        rf = {"value": Decimal(str(rf_row["value"])), "trading_date": rf_row["trading_date"]}
+    else:
+        rf = treasury_yield(now)
+    erp = equity_risk_premium(now)
     pe = Decimal(str(last["pe_ttm"]))
     return {"close": last["close"], "date": last["trading_date"], "chg": last["close"] / prev["close"] - 1,
             "chg_1y": last["close"] / idx.iloc[0]["close"] - 1, "pe": pe, "ey": 1 / pe,
@@ -313,31 +399,77 @@ def _scan_candidates(day=None, sort="rating", rating=""):
                          "hits": hits,
                          "review": reviews.get(f"{run_id}-{sid}-{rule}") or reviews_by_pair.get((sid, rule))})
         for row in rows:
-            row["rating"] = (row["review"]["output"].get("rating") or "未评") if row["review"] else "未评"
+            out = row["review"]["output"] if row["review"] else None
+            if out is None:
+                row["rating"] = "未评"
+            elif out.get("status") == "FAILED" or (not out.get("rating") and out.get("error")):
+                row["rating"] = "评级失败"
+            else:
+                row["rating"] = out.get("rating") or "未评"
         hit_count = len(rows)
         if rating:
             rows = [row for row in rows if row["rating"] == rating]
         if sort == "amount":
             rows.sort(key=lambda row: -(row["amount"] or 0))
         elif tier == "alpha":
-            rows.sort(key=lambda row: (RATING_ORDER.get(row["rating"], 3),
+            rows.sort(key=lambda row: (RATING_ORDER.get(row["rating"], 4),
                                        row["rank"] if row["rank"] is not None else 9999,
                                        -(row["amount"] or 0)))
         else:
             rows.sort(key=lambda row: -(row["amount"] or 0))
-            rows.sort(key=lambda row: RATING_ORDER.get(row["rating"], 3))
+            rows.sort(key=lambda row: RATING_ORDER.get(row["rating"], 4))
         groups.append({"rule": rule, "label": RULE_LABELS.get(rule, rule), "run_id": run_id,
-                       "group_tier": tier, "source": meta.get("source", ""), "evidence": meta.get("evidence", ""),
+                       "group_tier": tier, "source": ALPHA_SOURCE_LABELS.get(rule, "") if tier == "alpha" else "",
+                       "evidence": meta.get("evidence", ""),
                        "formula": meta.get("formula", ""), "risk": meta.get("risk", ""),
                        "message": rule_messages.get(rule, ""), "rows": rows, "hit_count": hit_count})
     conn.close()
     return day, groups, recovery_day
 
 
+def _paper_summary() -> dict:
+    """读取 18 套组合模拟盘、早期策略模拟盘及明日待执行委托摘要。"""
+    def load():
+        conn = sqlite3.connect(BUSINESS_DB)
+        paper_count = conn.execute("SELECT COUNT(*) FROM port_paper_account").fetchone()[0]
+        sim_rows = conn.execute(
+            "SELECT account_id, name, current_day, status FROM strategy_account ORDER BY rowid"
+        ).fetchall()
+        order_rows = conn.execute(
+            "SELECT exec_day, side, COUNT(*), COUNT(DISTINCT account_id) "
+            "FROM port_paper_order WHERE status IN ('PENDING', 'PARTIAL') "
+            "GROUP BY exec_day, side ORDER BY exec_day"
+        ).fetchall()
+        conn.close()
+        next_day = order_rows[0][0] if order_rows else None
+        pending_buy = sum(cnt for d, side, cnt, _ in order_rows if d == next_day and side == "BUY")
+        pending_sell = sum(cnt for d, side, cnt, _ in order_rows if d == next_day and side == "SELL")
+        pending_total = pending_buy + pending_sell
+        pending_accts = max((accts for d, _, _, accts in order_rows if d == next_day), default=0)
+        if next_day:
+            # 精确统计跨买卖的去重账户数
+            c2 = sqlite3.connect(BUSINESS_DB)
+            pending_accts = c2.execute(
+                "SELECT COUNT(DISTINCT account_id) FROM port_paper_order "
+                "WHERE status IN ('PENDING', 'PARTIAL') AND exec_day=?", (next_day,)
+            ).fetchone()[0]
+            c2.close()
+        return {
+            "paper_count": paper_count,
+            "sim_accounts": [{"account_id": a, "name": n, "current_day": d, "status": s} for a, n, d, s in sim_rows],
+            "next_exec_day": next_day,
+            "pending_total": pending_total,
+            "pending_buy": pending_buy,
+            "pending_sell": pending_sell,
+            "pending_accounts": pending_accts,
+        }
+    return kit.cached(("home_paper_summary", _today()), 30, load)
+
+
 @app.get("/", response_class=HTMLResponse)
 def home(request: Request, account: str | None = None):
-    accounts = _accounts()
-    account = account or (accounts[0]["account_id"] if accounts else None)
+    real_accounts = _accounts()
+    account = account or (real_accounts[0]["account_id"] if real_accounts else None)
     day, groups, _ = _scan_candidates()
     views = load_daily_views(account, _today()) if account else []
     alpha_counts = [(g["label"], g["hit_count"], g["rule"]) for g in groups if g["group_tier"] == "alpha"]
@@ -346,6 +478,7 @@ def home(request: Request, account: str | None = None):
                  scan_counts=[(g["label"], len(g["rows"])) for g in groups],
                  alpha_counts=alpha_counts, classic_counts=classic_counts,
                  portfolio_view=next((v for v in views if v["security_id"] == "组合"), None),
+                 real_accounts=real_accounts, paper_summary=_paper_summary(),
                  status=_data_status(), VERDICT_KIND=VERDICT_KIND)
 
 
@@ -372,7 +505,7 @@ def candidates_page(request: Request, account: str = "", day: str = "", sort: st
     return _page(request, "candidates.html", account or None, day=day or "", groups=groups,
                  alpha_groups=alpha_groups, classic_groups=classic_groups, latest=latest,
                  message=message, sort=sort, rating=rating, ratings=RATING_ORDER,
-                 RATING_KIND={"值得买": "cheap", "观望": "fair", "剔除": "dear"})
+                 RATING_KIND={"值得买": "cheap", "观望": "fair", "剔除": "dear", "评级失败": "dear"})
 
 
 @app.get("/research", response_class=HTMLResponse)
@@ -421,32 +554,266 @@ def _value_job(security):
 @app.post("/research/value")
 def research_value(account: str = Form(""), security: str = Form(...), back: str = Form("")):
     """在后台估值，页面显示进度并自动刷新。"""
-    if VALUE_JOBS.get(security, {}).get("state") != "running":
-        VALUE_JOBS[security] = _valuation_start(1)
-        threading.Thread(target=_value_job, args=(security,), daemon=True).start()
-    return RedirectResponse(back or _url("/valuation", account=account, security=security), status_code=303)
+    sid = _resolve_security(security) or security.strip()
+    if VALUE_JOBS.get(sid, {}).get("state") != "running":
+        VALUE_JOBS[sid] = _valuation_start(1)
+        threading.Thread(target=_value_job, args=(sid,), daemon=True).start()
+    return RedirectResponse(back or _url("/valuation", account=account, security=sid), status_code=303)
+
+
+def _expected_market_day() -> date:
+    now_bj = datetime.now(BJ)
+    today_bj = now_bj.date()
+    days = trading_days_between("SSE", today_bj - timedelta(days=30), today_bj)
+    if not days:
+        return today_bj
+    if days[-1] == today_bj and (now_bj.hour < 15 or (now_bj.hour == 15 and now_bj.minute < 30)):
+        return days[-2] if len(days) >= 2 else days[-1]
+    return days[-1]
+
+
+def _summarize_job_error(job_entry: dict) -> str:
+    failed = int(job_entry.get("failed") or 0)
+    ok = int(job_entry.get("ok") or 0)
+    if failed <= 0:
+        return f"正常完成（{ok} 项）" if ok else "正常完成"
+    errors = []
+    for item in job_entry.get("items") or ():
+        if isinstance(item, dict) and (item.get("status") == "failed" or item.get("ok") is False):
+            err = str(item.get("error") or "").strip()
+            if err:
+                errors.append(err)
+    sample = errors[0] if errors else str(job_entry.get("errors") or job_entry.get("message") or "")
+    if "Push2RateLimitError" in sample or "限流" in sample:
+        reason = "东财行情接口临时限流或断开"
+    elif "RemoteDisconnected" in sample or "ConnectionError" in sample or "ConnectionReset" in sample:
+        reason = "远程接口连接中断"
+    elif "Timeout" in sample or "timed out" in sample.lower():
+        reason = "接口请求超时"
+    elif sample:
+        reason = sample.splitlines()[0].split(":", 1)[-1].strip()[:80] or sample[:80]
+    else:
+        reason = "采集异常"
+    return f"{reason}（成功 {ok} / 失败 {failed}）"
+
+
+def _format_research_detail(step: dict) -> str:
+    if step.get("error"):
+        err = str(step["error"]).strip().splitlines()[0]
+        return err[:160]
+    detail = step.get("detail")
+    if not isinstance(detail, dict):
+        return str(detail or "")
+    key = step.get("step", "")
+    if key == "wait_collect":
+        failed_jobs = detail.get("采集失败作业") or []
+        if not failed_jobs:
+            return "当日数据采集全部完成"
+        names = "、".join(f"{JOB_NAME_LABELS.get(item.get('job', ''), item.get('job', ''))}（失败 {item.get('失败条数', 0)}）"
+                         for item in failed_jobs if isinstance(item, dict))
+        return f"采集存在异常项：{names}"
+    if key == "treasury":
+        return f"更新 {detail.get('条数', 0)} 条（{detail.get('起', '—')} 至 {detail.get('止', '—')}）"
+    if key == "index_bars":
+        total = detail.get("合计", 0)
+        per = detail.get("每只新增条数") or {}
+        if not total:
+            return "核心指数已为最新或本次无新增（0 条）"
+        parts = "、".join(f"{code} +{cnt}" for code, cnt in per.items())
+        return f"新增 {total} 条（{parts}）"
+    if key == "scan":
+        mode = "全市场范围扫描" if detail.get("运行模式") == "RANGE" else str(detail.get("运行模式") or "标准扫描")
+        return f"{mode} · 候选池 {detail.get('池子', 0)} 只 · 评估 {detail.get('评估', 0)} 只 · 命中 {detail.get('命中', 0)} 次 · 异常 {detail.get('出错', 0)}"
+    if key == "paper":
+        accounts = detail.get("每账户") or []
+        parts = []
+        for item in accounts[:4]:
+            if isinstance(item, dict):
+                label = _account_label(item.get("account"))
+                parts.append(f"{label} 净值 {item.get('净值', '—')}（成交 {item.get('成交数', 0)}）")
+        head = f"推进 {detail.get('账户数', len(accounts))} 个模拟账户"
+        return f"{head}：{'；'.join(parts)}" if parts else head
+    if key == "disclosures":
+        return f"公告清单 {detail.get('清单条数', 0)} 条 · 抓取 {detail.get('抓三表证券数', 0)} 只 · 新增财报 {detail.get('新增行', 0)} 行"
+    if key in ("valuation", "daily_view"):
+        return str(detail.get("说明") or f"已处理 {detail.get('账户', 0)} 个账户")
+    if key == "candidate_review":
+        return (f"AI 评级 {detail.get('评级条数', 0)} 条 · "
+                f"模型用量 入 {detail.get('输入token', 0):,} / 出 {detail.get('输出token', 0):,}")
+    return " · ".join(f"{k} {v}" for k, v in detail.items() if not isinstance(v, (dict, list)))[:180]
+
+
+def _collect_watermarks(expected_day: date, job: dict | None) -> tuple[list[dict], list[str]]:
+    job_map = {j["job"]: j for j in (job.get("jobs") or []) if isinstance(j, dict)} if job else {}
+    rows: list[dict] = []
+
+    def add(name: str, latest: date | str | None, expected: date | str | None, affected: str,
+            job_key: str | None = None, note: str = ""):
+        j = job_map.get(job_key) if job_key else None
+        failed = int(j.get("failed") or 0) if j else 0
+        latest_date = date.fromisoformat(str(latest)[:10]) if latest else None
+        exp_date = date.fromisoformat(str(expected)[:10]) if expected else None
+        is_lag = bool(latest_date is None or (exp_date is not None and latest_date < exp_date))
+        is_fail = failed > 0
+        if is_fail and is_lag:
+            status = "滞后且失败"
+        elif is_fail:
+            status = "采集失败"
+        elif is_lag:
+            status = "滞后"
+        else:
+            status = "正常"
+        reason = _summarize_job_error(j) if is_fail else (note or ("未更新至期望交易日" if is_lag else "正常"))
+        rows.append({
+            "name": name,
+            "latest": str(latest_date) if latest_date else "无数据",
+            "expected": str(exp_date) if exp_date else "随披露更新",
+            "status": status,
+            "alert": is_lag or is_fail,
+            "reason": reason,
+            "affected": affected,
+        })
+
+    # 1. 全市场日线
+    bars_years = sorted((STD_ROOT / "daily_bars").glob("year=*"))
+    bars_last = max(pd.read_parquet(bars_years[-1] / "part-000.parquet", columns=["trading_date"]).trading_date) if bars_years else None
+    add("全市场股票与 ETF 日线", bars_last, expected_day, "总览、个股详情、持仓体检、今日候选、模拟盘", job_key="snapshot")
+
+    # 2. 5 大核心指数
+    idx_years = sorted((STD_ROOT / "index_daily").glob("year=*"))
+    idx_latest: dict[str, date] = {}
+    if idx_years:
+        idx_df = pd.read_parquet(idx_years[-1] / "part-000.parquet", columns=["code", "trading_date"])
+        idx_latest = idx_df.groupby("code")["trading_date"].max().to_dict()
+    for code, cname, aff in (
+        ("000300", "沪深 300 指数（000300）", "总览、行业与宏观、模拟盘基准"),
+        ("000905", "中证 500 指数（000905）", "市场全景、行业与宏观"),
+        ("000852", "中证 1000 指数（000852）", "市场全景、行业与宏观"),
+        ("399006", "创业板指（399006）", "市场全景、行业与宏观"),
+        ("000016", "上证 50 指数（000016）", "市场全景、行业与宏观"),
+    ):
+        add(cname, idx_latest.get(code), expected_day, aff)
+
+    # 3. 中债 10 年国债
+    cb = _load_rates(RATE_ROOT, date(expected_day.year, 1, 1), _today())
+    cb_last = cb.loc[(cb["source"] == "chinabond") & (cb["tenor"] == "10Y"), "trading_date"].max() if not cb.empty else None
+    add("中债国债收益率曲线", cb_last, expected_day, "总览、行业与宏观、估值模型")
+
+    # 4. REITs / 商品 LOF / 期货主连
+    other_dates = []
+    for fname in ("reits.parquet", "commodity_lofs.parquet", "futures_main.parquet"):
+        p = STD_ROOT / "other_assets" / fname
+        if p.exists():
+            col = pd.read_parquet(p, columns=["trading_date"])["trading_date"]
+            if not col.empty:
+                other_dates.append(col.max())
+    add("REITs / 商品 LOF / 期货主连", min(other_dates) if other_dates else None, expected_day, "行业与宏观、跨资产配置")
+
+    # 5. 场外公募基金净值
+    otc_path = STD_ROOT / "otc_funds" / "nav_history.parquet"
+    otc_last = pd.read_parquet(otc_path, columns=["nav_date"])["nav_date"].max() if otc_path.exists() else None
+    add("场外公募基金净值", otc_last, expected_day, "跨资产配置（场外模式）")
+
+    # 6. 每日规则扫描 & 模拟盘推进
+    conn = sqlite3.connect(BUSINESS_DB)
+    scan_last = conn.execute("SELECT MAX(trading_date) FROM scan_run WHERE status IN ('成功', '零命中')").fetchone()[0]
+    paper_last = conn.execute("SELECT MAX(trading_date) FROM port_paper_nav").fetchone()[0]
+    conn.close()
+    add("每日选股规则扫描", scan_last, expected_day, "总览、今日候选、实证选股、模拟盘调仓")
+    add("18 套模拟盘每日净值", paper_last, expected_day, "模拟交易、组合分析、复盘与日记")
+
+    # 7. 采集子模块状态（含易断源：资金流/申万/概念/行业/PCF/新闻）
+    for job_key, cname, aff in (
+        ("fund_flow", "主力资金流向", "市场全景、行业轮动"),
+        ("sw_cons", "申万行业成分", "行业与宏观、个股估值分类"),
+        ("industry_cons", "行业板块成分", "市场全景、行业热度"),
+        ("concept_cons", "概念板块成分", "市场全景、题材轮动"),
+        ("pcf", "ETF 申赎清单（PCF）", "ETF 专题"),
+        ("news", "个股新闻与公告", "个股 AI 面板、事件雷达"),
+    ):
+        j = job_map.get(job_key)
+        latest_val = (job or {}).get("trade_date") if j and int(j.get("failed") or 0) == 0 else (expected_day if j and int(j.get("ok") or 0) > 0 and int(j.get("failed") or 0) == 0 else None)
+        if j and int(j.get("failed") or 0) > 0:
+            latest_val = (job or {}).get("trade_date") if int(j.get("ok") or 0) > 0 else "未更新"
+        rows.append({
+            "name": cname,
+            "latest": str(latest_val or "未更新"),
+            "expected": str(expected_day),
+            "status": "采集失败" if (j and int(j.get("failed") or 0) > 0) else ("正常" if j else "未运行"),
+            "alert": bool(j and int(j.get("failed") or 0) > 0) or (j is None),
+            "reason": _summarize_job_error(j) if j else "最新采集日志无此作业",
+            "affected": aff,
+        })
+
+    # 8. 财报 & 分红送转
+    fin_years = sorted(FINANCIALS_ROOT.glob("year=*/*.parquet"))
+    fin_last = None
+    if fin_years:
+        ft = pd.read_parquet(fin_years[-1], columns=["source_update_date", "report_date"])
+        if "source_update_date" in ft.columns and not ft["source_update_date"].dropna().empty:
+            fin_last = ft["source_update_date"].dropna().max()
+    add("公司财务报表", fin_last, None, "个股估值、三表与排雷、实证选股", note="随财报披露持续增量入库")
+    act_df = pd.read_parquet(STD_ROOT / "corporate_actions" / "corporate_actions.parquet", columns=["announce_date"])
+    act_last = act_df["announce_date"].dropna().max() if not act_df.empty else None
+    add("分红送转与除权", act_last, None, "前/后复权、持仓体检、模拟盘除权", job_key="corporate_actions", note="随公司行动公告持续增量入库")
+
+    alerts = [f"{r['name']}（{r['status']}：{r['reason']}）" for r in rows if r["alert"]]
+    return rows, alerts
 
 
 def _data_status():
-    """数据更新到哪一天：每日作业日志、夜间回补日志、各类数据的最新日期与覆盖。"""
-    runlog = DATA_ROOT / "runlog"
-    daily = sorted(runlog.glob("daily_*.json"))
-    job = json.loads(daily[-1].read_text(encoding="utf-8")) if daily else None
-    night = sorted(runlog.glob("夜间回补_*.log"))
-    night_tail = night[-1].read_text(encoding="utf-8").strip().splitlines()[-3:] if night else []
-    bars_year = sorted((STD_ROOT / "daily_bars").glob("year=*"))[-1]
-    bars_last = max(pd.read_parquet(bars_year / "part-000.parquet", columns=["trading_date"]).trading_date)
-    conn = sqlite3.connect(BUSINESS_DB)
-    scan_last = conn.execute("SELECT MAX(trading_date) FROM scan_run WHERE status='成功'").fetchone()[0]
-    conn.close()
-    fin_ids = {sid for path in FINANCIALS_ROOT.glob("year=*/*.parquet")
-               for sid in pq.read_table(path, columns=["security_id"]).column(0).unique().to_pylist()}
-    actions = pd.read_parquet(STD_ROOT / "corporate_actions" / "corporate_actions.parquet", columns=["security_id"])
-    research_files = sorted(runlog.glob("research_*.json"))
-    research = json.loads(research_files[-1].read_text(encoding="utf-8")) if research_files else None
-    return {"job": job, "job_file": daily[-1].name if daily else None, "night_tail": night_tail, "research": research,
+    """数据更新到哪一天：每日作业日志、夜间回补日志、逐数据集水位与异常提醒。"""
+    def build():
+        runlog = DATA_ROOT / "runlog"
+        daily = sorted(runlog.glob("daily_*.json"))
+        job = json.loads(daily[-1].read_text(encoding="utf-8")) if daily else None
+        night = sorted(runlog.glob("夜间回补_*.log"))
+        night_tail = night[-1].read_text(encoding="utf-8").strip().splitlines()[-3:] if night else []
+        bars_year = sorted((STD_ROOT / "daily_bars").glob("year=*"))[-1]
+        bars_last = max(pd.read_parquet(bars_year / "part-000.parquet", columns=["trading_date"]).trading_date)
+        conn = sqlite3.connect(BUSINESS_DB)
+        scan_last = conn.execute("SELECT MAX(trading_date) FROM scan_run WHERE status IN ('成功', '零命中')").fetchone()[0]
+        conn.close()
+        fin_ids = {sid for path in FINANCIALS_ROOT.glob("year=*/*.parquet")
+                   for sid in pq.read_table(path, columns=["security_id"]).column(0).unique().to_pylist()}
+        actions = pd.read_parquet(STD_ROOT / "corporate_actions" / "corporate_actions.parquet", columns=["security_id"])
+        research_files = sorted(runlog.glob("research_*.json"))
+        research = json.loads(research_files[-1].read_text(encoding="utf-8")) if research_files else None
+
+        expected_day = _expected_market_day()
+        watermarks, health_alerts = _collect_watermarks(expected_day, job)
+        job_rows = [
+            {
+                "name": JOB_NAME_LABELS.get(j.get("job", ""), j.get("job", "")),
+                "ok": j.get("ok", 0),
+                "failed": j.get("failed", 0),
+                "seconds": j.get("seconds") or 0,
+                "summary": _summarize_job_error(j),
+            }
+            for j in (job.get("jobs") or [])
+        ] if job else []
+        research_steps = [
+            {
+                "name": st.get("名称", ""),
+                "status_label": JOB_STATUS_LABELS.get(st.get("status", ""), st.get("status", "")),
+                "is_error": st.get("status") in ("失败", "failed"),
+                "seconds": st.get("seconds") or 0,
+                "summary": _format_research_detail(st),
+            }
+            for st in (research.get("steps") or [])
+        ] if research else []
+        return {
+            "job": job, "job_file": daily[-1].name if daily else None,
+            "job_date": (job or {}).get("trade_date") or (daily[-1].stem.removeprefix("daily_") if daily else None),
+            "job_status_label": JOB_STATUS_LABELS.get((job or {}).get("status", ""), "部分失败" if any(r["failed"] for r in job_rows) else "成功") if job else "无记录",
+            "job_rows": job_rows, "night_tail": night_tail,
+            "research": research, "research_steps": research_steps,
             "bars_last": bars_last, "scan_last": scan_last,
-            "fin_count": len(fin_ids), "actions_count": actions.security_id.nunique()}
+            "expected_day": str(expected_day),
+            "watermarks": watermarks, "health_alerts": health_alerts,
+            "fin_count": len(fin_ids), "actions_count": actions.security_id.nunique(),
+        }
+    return kit.cached(("data_status_v2", _today()), 30, build)
 
 
 BACKTEST_JSON = DATA_ROOT / "报告缓存" / "规则回测.json"
@@ -718,14 +1085,20 @@ def valuation_refresh(account: str = Form(...), on: str = Form("")):
 
 
 @app.get("/valuation", response_class=HTMLResponse)
-def valuation_page(request: Request, security: str, account: str = ""):
-    run = load_latest_valuation(security)
-    security_row = get_security(security, _today())
-    job = _valuation_progress(VALUE_JOBS.get(security))
+def valuation_page(request: Request, security: str = "", account: str = ""):
+    raw = (security or "").strip()
+    if not raw:
+        return RedirectResponse(_url("/research", account=account), status_code=302)
+    sid = _resolve_security(raw)
+    if sid is None:
+        return RedirectResponse(_url("/research", account=account, code=raw), status_code=302)
+    run = load_latest_valuation(sid)
+    security_row = get_security(sid, _today())
+    job = _valuation_progress(VALUE_JOBS.get(sid))
     eta = _valuation_eta(security_row["instrument_type"] if security_row else None)
     if run is None:
         return _page(request, "valuation.html", account or None, run=None, security=security_row, job=job, eta=eta)
-    summary = valuation_summary(security)
+    summary = valuation_summary(sid)
     rows = sorted(run["results"], key=lambda r: (ROLE_ORDER.get(r["role"], 9), r["method"]))
     inputs = [(key, item) for key, item in run["inputs"].items()
               if isinstance(item, dict) and "@" not in key and key not in ("discount", "price", "shares")]

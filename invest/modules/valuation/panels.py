@@ -59,7 +59,11 @@ def chosen(rows):
 def by_period(rows):
     result = {}
     for row in chosen(rows).itertuples():
-        result.setdefault(row.report_date, {})[row.std_item] = row.value
+        value = row.value
+        if row.std_item == "cet1_ratio" and value is not None:
+            dec = Decimal(str(value))
+            value = (dec * Decimal(100) if dec <= ONE else dec).quantize(Decimal("0.01"))
+        result.setdefault(row.report_date, {})[row.std_item] = value
     return result
 
 
@@ -237,8 +241,11 @@ def historical(sec, rows, shares):
 def model_inputs(sec, rows, run, market, shares):
     """已有基准先用已冻结输入；没有基准时从本地同口径科目搭建当前情景。"""
     refs = run["inputs"]
+    bank_floor = company.DEFAULT_PARAMS["bank_coe_floor"]
     if refs:
         values = {k: v.get("value") for k, v in refs.items()}
+        if run["asset_class"] == "BANK" and values.get("discount") is not None and values["discount"] < bank_floor:
+            values["discount"] = bank_floor
         discount = refs.get("discount", {}).get("operator", {})
         values["treasury"] = discount.get("intermediates", {}).get("treasury", {}).get("value")
         return values
@@ -271,6 +278,8 @@ def model_inputs(sec, rows, run, market, shares):
     instant = company._instant(market["date"])
     treasury = treasury_yield(instant)["value"]
     discount = models.cost_of_equity(treasury, ONE, equity_risk_premium(instant)["value"]).value
+    if run["asset_class"] == "BANK" and discount is not None and discount < bank_floor:
+        discount = bank_floor
     values.update(discount=discount, treasury=treasury)
     if run["asset_class"] not in ("GENERIC", "CYCLICAL"):
         return values

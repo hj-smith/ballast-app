@@ -14,7 +14,7 @@ code { background: var(--head); padding: 1px 5px; border-radius: 4px; font-size:
 <div class="head">
   <div>
     <h1>导出中心</h1>
-    <p class="sub">账户 {{ account or '（账本里没有账户）' }}{% if account and account.startswith('SIM:') %}（模拟）{% endif %}
+    <p class="sub">账户 {{ account|acct_name if account else '（账本里暂无真实账户）' }}{% if account and account.startswith('SIM:') %}（模拟）{% endif %}
       · 估值日 {{ day }} · CSV 带 UTF-8 BOM，Excel 双击不乱码</p>
   </div>
   <div class="actions">
@@ -33,7 +33,7 @@ code { background: var(--head); padding: 1px 5px; border-radius: 4px; font-size:
     <div class="n">按标的版本化保存</div></div>
 </div>
 
-<h2>一键导出 <span class="hint">13-01 · 干净 CSV / Excel</span></h2>
+<h2>一键导出 <span class="hint">干净 CSV / Excel 与正式研报</span></h2>
 <div class="tablewrap">
   <table class="exp-table">
     <thead><tr><th class="l">导出内容</th><th class="l">含哪些列 / 表</th><th class="l">格式</th><th class="l">操作</th></tr></thead>
@@ -45,7 +45,7 @@ code { background: var(--head); padding: 1px 5px; border-radius: 4px; font-size:
         <td class="l"><a class="btn small primary" href="{{ url('/export/holdings.csv', account=account) }}" download>下载 CSV</a></td>
       </tr>
       <tr>
-        <td class="l">全部 8 条规则最新候选清单</td>
+        <td class="l">全部 17 条规则最新候选清单</td>
         <td class="l wrap">规则、交易日、代码、名称、收盘、当日涨幅、成交额、命中条件、模型评级</td>
         <td class="l">CSV</td>
         <td class="l"><a class="btn small primary" href="/export/candidates.csv" download>下载 CSV</a></td>
@@ -67,13 +67,13 @@ code { background: var(--head); padding: 1px 5px; border-radius: 4px; font-size:
       </tr>
       <tr>
         <td class="l">整套投资台账</td>
-        <td class="l wrap">工作表：账户汇总、持仓与估值、八条规则候选、复盘日记、交易标签</td>
+        <td class="l wrap">工作表：账户汇总、持仓与估值、全部 17 条规则候选、复盘日记、交易标签</td>
         <td class="l">Excel .xlsx（多工作表）</td>
         <td class="l"><a class="btn small primary" href="{{ url('/export/holdings.xlsx', account=account) }}" download>下载 Excel</a></td>
       </tr>
       <tr>
         <td class="l">账户正式研报</td>
-        <td class="l wrap">账户概览、持仓与估值、八条规则候选、交易标签、最近复盘卡、口径与免责</td>
+        <td class="l wrap">账户概览、持仓与估值、全部 17 条规则候选、交易标签、最近复盘卡、口径与免责</td>
         <td class="l">单文件 HTML（离线可开）</td>
         <td class="l"><a class="btn small" href="{{ url('/export/report.html', account=account) }}" download>下载研报</a></td>
       </tr>

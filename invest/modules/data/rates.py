@@ -52,6 +52,8 @@ def _get(source, dataset, url, params=None, interval=1.0, download_method="reque
 
 
 def _save(root, frame, keys):
+    if frame.empty:
+        return
     for year, part in frame.groupby(frame["trading_date"].map(lambda d: d.year)):
         path = root / f"year={year}" / "part-000.parquet"
         if path.exists():
@@ -119,6 +121,8 @@ def ingest_treasury_check(start: date, end: date) -> pd.DataFrame:
              "st": "SOLAR_DATE", "sr": "-1", "p": page,
              "ps": 500, "filter": f"(SOLAR_DATE>='{start}')(SOLAR_DATE<='{end}')"}, 6.0)
         result = response.json()["result"]
+        if not result or not result.get("data"):
+            break
         rows = []
         fields = {"2Y": "EMM00588704", "5Y": "EMM00166462",
                   "10Y": "EMM00166466", "30Y": "EMM00166469"}
@@ -134,7 +138,7 @@ def ingest_treasury_check(start: date, end: date) -> pd.DataFrame:
         if page >= result["pages"]:
             break
         page += 1
-    frame = pd.concat(blocks, ignore_index=True)
+    frame = pd.concat(blocks, ignore_index=True) if blocks else pd.DataFrame()
     _save(ROOT, frame, ["trading_date", "curve", "tenor", "source"])
     return frame
 

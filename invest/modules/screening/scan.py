@@ -109,6 +109,8 @@ def _day_bounds(security: dict, days_index: pd.DatetimeIndex) -> tuple[int, int]
 
 
 def _execute(rule_ids, days: list[date], universe_ids=None, mode: str = "DAY") -> list[str]:
+    if not days:
+        return []
     requested = [rules_module.get(rule_id) for rule_id in rule_ids]
     rules = [rule for rule in requested if rule.status == RULE_ACTIVE]
     waiting = [rule for rule in requested if rule.status != RULE_ACTIVE]

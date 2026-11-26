@@ -3,14 +3,14 @@
 {% block headextra %}
 <style>
 .pp-bar { display: flex; flex-wrap: wrap; gap: 10px 14px; align-items: flex-end; }
-.pp-summary { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 12px; margin-bottom: 18px; }
+.pp-summary { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(180px, 100%), 1fr)); gap: 12px; margin-bottom: 18px; }
 .pp-group-head { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 8px; margin: 22px 0 10px; }
 .pp-group-head h2 { margin: 0; font-size: 16px; }
-.pp-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); gap: 11px; }
-.pp-card { position: relative; transition: border-color .15s, transform .12s; }
+.pp-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(260px, 100%), 1fr)); gap: 11px; }
+.pp-card { position: relative; transition: border-color .15s, transform .12s; min-width: 0; }
 .pp-card:hover { transform: translateY(-1px); }
 .pp-card-top { display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; margin-bottom: 4px; }
-.pp-card-top .k { font-weight: 600; color: var(--ink); font-size: 13.5px; line-height: 1.4; }
+.pp-card-top .k { font-weight: 600; color: var(--ink); font-size: 13.5px; line-height: 1.4; min-width: 0; overflow-wrap: anywhere; }
 .kpi.lead .pp-card-top .k { color: #f6f2ea; }
 .pp-pill { font-size: 11px; padding: 1px 7px; border-radius: 999px; white-space: nowrap; border: 1px solid var(--line); background: var(--page); color: var(--ink-2); }
 .pp-pill.running { background: var(--ok-soft); border-color: #c5d2b3; color: var(--ok); }
@@ -18,15 +18,23 @@
 .kpi.lead .pp-pill.running { background: rgba(124, 197, 155, .18); border-color: rgba(124, 197, 155, .45); color: #9de0b9; }
 .kpi.lead .pp-pill.paused { background: rgba(240, 138, 110, .18); border-color: rgba(240, 138, 110, .45); color: #f5aa94; }
 .pp-detail-head { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 12px; margin-bottom: 14px; }
-.pp-detail-head h2 { margin: 0; }
+.pp-detail-head > div { min-width: 0; max-width: 100%; }
+.pp-detail-head h2 { margin: 0; overflow-wrap: anywhere; }
 .pp-side { display: inline-block; font-size: 11.5px; font-weight: 600; padding: 1px 8px; border-radius: 4px; }
 .pp-side.buy { background: #f6e5e1; color: var(--up); border: 1px solid #e6c0b8; }
 .pp-side.sell { background: #e7f1ea; color: var(--down); border: 1px solid #b9d6c4; }
 .pp-kind { display: inline-block; font-size: 11px; padding: 1px 6px; border-radius: 4px; background: var(--head); color: var(--ink-2); }
 .pp-section-divider { margin: 36px 0 14px; padding-top: 20px; border-top: 1px solid var(--line); }
-.pp-create-box { background: var(--paper); border: 1px solid var(--line); border-left: 4px solid var(--clay); border-radius: 8px; padding: 14px 18px; margin-bottom: 18px; }
+.pp-create-box { background: var(--paper); border: 1px solid var(--line); border-left: 4px solid var(--clay); border-radius: 8px; padding: 14px 18px; margin-bottom: 18px; max-width: 100%; }
 .pp-create-box summary { font-size: 14px; font-weight: 600; color: var(--ink); padding: 0; }
 .pp-create-form { display: flex; flex-wrap: wrap; gap: 12px; align-items: flex-end; margin-top: 12px; }
+.pp-create-form .f { min-width: 0; max-width: 100%; flex: 1 1 200px; }
+.pp-create-form select, .pp-create-form input { width: 100%; max-width: 100%; min-width: 0; box-sizing: border-box; }
+#port-detail, #port-detail .grid2 > div, .grid2 > .panel { min-width: 0; max-width: 100%; }
+svg.chart { max-width: 100%; height: auto; display: block; }
+@media (max-width: 900px) {
+  .pp-create-form .f { flex: 1 1 100% !important; width: 100% !important; min-width: 0 !important; }
+}
 </style>
 {% endblock %}
 {% block main %}
@@ -306,6 +314,7 @@
   <div class="panel">
     <h3>持仓 <span class="hint">{{ o.holdings|length }} 只</span></h3>
     {% if o.holdings %}
+    <div class="tablewrap">
     <table>
       <thead><tr><th class="l">名称</th><th>数量</th><th>成本</th><th>现价</th><th>浮盈</th><th class="l">买入 · 预计退出</th></tr></thead>
       <tbody>{% for h in o.holdings %}{% set n = N.get(h.security_id, {}) %}
@@ -315,6 +324,7 @@
         <td class="l">{{ h.entry_day }}<span class="s">{{ h.exit_due_day or ('10 日低点退出' if h.exit_mode == 'TURTLE_LOW10' else '—') }}</span></td></tr>
       {% endfor %}</tbody>
     </table>
+    </div>
     {% else %}<p class="muted">空仓</p>{% endif %}
   </div>
   <div class="panel">
