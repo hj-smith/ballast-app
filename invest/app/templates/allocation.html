@@ -5,6 +5,11 @@
 .alloc-card { background: var(--paper); border: 1px solid var(--line); border-radius: 8px; padding: 16px 18px; margin-bottom: 16px; }
 .alloc-card h2 { margin-top: 0; }
 .alloc-card h3 { margin: 0 0 8px; font-size: 15px; display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
+.alloc-controls { display: flex; flex-wrap: wrap; gap: 12px; align-items: flex-end; }
+.alloc-quick { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--line-soft); font-size: 12.5px; color: var(--ink-2); }
+.alloc-pill { display: inline-flex; align-items: center; padding: 3px 11px; border-radius: 999px; border: 1px solid var(--line); background: var(--page); color: var(--ink); font-size: 12.5px; text-decoration: none; transition: border-color .15s, background .15s; }
+.alloc-pill:hover { border-color: var(--clay); color: var(--clay-deep); text-decoration: none; }
+.alloc-pill.on { background: var(--clay); border-color: var(--clay); color: #fff; font-weight: 600; }
 .alloc-badge { display: inline-block; font-size: 12px; font-weight: 600; padding: 2px 10px; border-radius: 12px; border: 1px solid var(--line); }
 .alloc-badge.ok { background: var(--ok-soft); border-color: #c5d2b3; color: var(--ok); }
 .alloc-badge.warn { background: var(--clay-soft); border-color: #e2c3b4; color: var(--clay-deep); }
@@ -21,36 +26,244 @@
 .regime-track b.norm { background: #c28546; }
 .regime-track b.bear { background: #b23a2a; }
 .alloc-active-row td { background: #f7efe4; }
-.alloc-tag { display: inline-block; font-size: 11px; padding: 1px 6px; border-radius: 4px; background: var(--head); color: var(--ink-2); margin-right: 4px; }
+.alloc-tag { display: inline-block; font-size: 11px; padding: 1px 6px; border-radius: 4px; background: var(--head); color: var(--ink-2); margin: 1px 4px 1px 0; white-space: nowrap; }
 .alloc-tag.anchor { background: #e3f0e5; color: #1f5435; font-weight: 600; }
 .alloc-tag.live { background: #e9eff4; color: #2d5575; font-weight: 600; }
 .alloc-tag.shadow { background: var(--clay-soft); color: var(--clay-deep); font-weight: 600; }
+.alloc-tag.multi { background: #e3f0e5; color: #1f5435; }
 .alloc-warn-box { background: #fbf4ec; border: 1px solid #e2c3b4; border-left: 4px solid #b55a3c; border-radius: 6px; padding: 10px 14px; margin: 10px 0; font-size: 13.5px; }
+.alloc-shares { font-weight: 700; color: var(--ink); }
+.alloc-shares.zero { color: var(--clay-deep); font-weight: 600; }
+.alloc-short-row td { background: #fcf7f2; }
+.alloc-subhead { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 8px; margin: 18px 0 8px; }
+.alloc-subhead h3 { margin: 0; font-size: 15px; }
+.alloc-foot-row td { background: var(--head); font-weight: 600; border-top: 1px solid var(--line); }
+.alloc-aux-link { margin-top: 10px; font-size: 12.5px; color: var(--ink-2); text-align: right; }
 </style>
 {% endblock %}
 {% block main %}
-<div class="head">
-  <div>
-    <h1>跨资产与核卫配置中心</h1>
-    <p class="sub">全页夏普统一按无风险利率 <strong>rf = 2.0%</strong> 计算，内置 1 套实盘主锚推荐、3 套活态辅助/影子盘观察方案与 5 套静态经典方案。数据截至 {{ data.as_of }}（已覆盖 {{ data.etf_count }} 只场内跨资产 ETF）。</p>
-  </div>
-  <div class="actions">
-    <a class="btn" href="/alpha-rules#adaptive-ml">小神经网络观察名单</a>
-    <a class="btn" href="/alpha-rules">实证选股规则</a>
-  </div>
-</div>
-
-<div class="note ok" style="margin-bottom:16px;">
-  <strong>实盘主锚推荐：核卫固定权重 + 5% 偏离带再平衡</strong>（45% 五项基本面 + 20% 黄金 518880 + 15% 美股 513100/513500 各 7.5% + 20% 五年国债 511010，仅在任一资产偏离目标超 ±5 个百分点时调仓）。11 年回测年化 +10.00%、夏普(rf=2%) 0.96、回撤 −10.06%；扣除过去十一年黄金/美股超级顺风贝塔后，未来 5–10 年个人实盘最可能预期为 <strong>年化 5.5%–6.0%（范围 4%–7.5%）、最大回撤 −14% 至 −15%</strong>。
-  {% if data.scheme_id != 'core_band_rebal' %}
-  <a href="/allocation?scheme=core_band_rebal&capital={{ data.capital|int }}&account={{ account or '' }}"><strong>立即切换至实盘主锚方案 →</strong></a>
-  {% else %}
-  <span>（当前已选中该实盘主锚方案）</span>
-  {% endif %}
-</div>
-
+{% set es = data.execution_summary %}
 {% set rg = data.risk_gauge %}
 {% set hm = data.hmm_regime %}
+
+<div class="head" style="margin-bottom:14px;">
+  <div>
+    <h1>跨资产与核卫配置中心</h1>
+    <p class="sub">
+      当前方案：<strong>{{ data.scheme.short }}</strong>（{{ data.scheme.category }}） · 行情截至 {{ data.as_of }}（覆盖 {{ data.etf_count }} 只 ETF{% if es.stock_as_of %}，个股穿透截至 {{ es.stock_as_of }}{% endif %}） · 全页夏普统一按 <strong>rf = 2.0%</strong>
+    </p>
+  </div>
+  <div class="actions">
+    {% if data.scheme_id != 'core_band_rebal' %}
+    <a class="btn" href="/allocation?scheme=core_band_rebal&capital={{ data.capital|int }}&account={{ account or '' }}">切回实盘主锚</a>
+    {% endif %}
+    <a class="btn" download href="/allocation/export.csv?scheme={{ data.scheme_id }}&capital={{ data.capital|int }}">导出今日完整清单 CSV</a>
+  </div>
+</div>
+
+<div class="alloc-card" style="padding:14px 18px;">
+  <form method="get" action="/allocation" class="alloc-controls">
+    <label class="f" style="flex:1;min-width:260px;">选择配置方案（共 {{ schemes|length }} 套）
+      <select name="scheme" onchange="this.form.submit()">
+        <optgroup label="实盘主锚推荐（1 套）">
+          {% for sid, s in schemes.items() if s.category == '实盘主锚' %}
+          <option value="{{ sid }}" {% if sid == data.scheme_id %}selected{% endif %}>{{ s.short }}（{{ s.style }}）</option>
+          {% endfor %}
+        </optgroup>
+        <optgroup label="活态辅助与影子盘观察（3 套）">
+          {% for sid, s in schemes.items() if s.category in ('活态辅助', '影子盘观察') %}
+          <option value="{{ sid }}" {% if sid == data.scheme_id %}selected{% endif %}>{{ s.short }}（{{ s.style }}）</option>
+          {% endfor %}
+        </optgroup>
+        <optgroup label="静态经典方案（5 套）">
+          {% for sid, s in schemes.items() if s.category == '静态经典' %}
+          <option value="{{ sid }}" {% if sid == data.scheme_id %}selected{% endif %}>{{ s.short }}（{{ s.style }}）</option>
+          {% endfor %}
+        </optgroup>
+      </select>
+    </label>
+    <label class="f" style="width:170px;">测算总资金（元）
+      <input type="number" name="capital" step="10000" min="10000" max="1000000000" value="{{ data.capital|int }}">
+    </label>
+    <input type="hidden" name="account" value="{{ account or '' }}">
+    <button class="primary" type="submit">重算今日清单</button>
+    <a class="btn" download href="/allocation/export.csv?scheme={{ data.scheme_id }}&capital={{ data.capital|int }}">导出 CSV</a>
+  </form>
+  <div class="alloc-quick">
+    <span>常用资金快捷切换：</span>
+    {% for amt, label in quick_capitals %}
+    <a class="alloc-pill {% if data.capital|int == amt %}on{% endif %}" href="/allocation?scheme={{ data.scheme_id }}&capital={{ amt }}&account={{ account or '' }}">{{ label }}</a>
+    {% endfor %}
+  </div>
+</div>
+
+{% if data.scheme_id == 'dual_core_nn_balanced' %}
+<div class="alloc-warn-box" style="margin-bottom:16px;">
+  <strong>影子盘观察方案，暂不推荐真金白银实盘</strong>：以下已自动穿透合并 22.5% 五项基本面个股与 22.5% 三小神经网络观察名单（Top 25 等权）；小神经存在 2020 集中与微盘暴露、单策略容量约 500 万元，建议先以虚拟影子盘跟踪 12 个月。
+</div>
+{% endif %}
+
+<section class="alloc-card" aria-label="今日完整可执行配置清单">
+  <h2>今日完整可执行配置清单<span class="hint">总资金 {{ "{:,.0f}".format(es.total_capital) }} 元 · 整手股数已自动穿透</span></h2>
+
+  <div class="kpis" style="grid-template-columns:repeat(auto-fit,minmax(200px,1fr));margin-bottom:14px;">
+    <div class="kpi lead">
+      <div class="k">总配置资金</div>
+      <div class="v">{{ "{:,.0f}".format(es.total_capital) }} 元</div>
+      <div class="n">资金利用率 {{ "%.1f%%"|format(es.total_actual_amount / es.total_capital * 100) }} · 实买 {{ "{:,.2f}".format(es.total_actual_amount) }} 元</div>
+    </div>
+    <div class="kpi">
+      <div class="k">ETF 实买金额（{{ es.etf_count_used }} / {{ es.etf_count_total }} 只）</div>
+      <div class="v">{{ "{:,.2f}".format(es.etf_actual_amount) }} 元</div>
+      <div class="n">目标 {{ "{:,.0f}".format(es.etf_target_amount) }} 元（占 {{ "%.1f%%"|format(es.etf_target_amount / es.total_capital * 100) }}）</div>
+    </div>
+    <div class="kpi">
+      <div class="k">个股实买金额（{% if es.stock_count_total %}{{ es.stock_count_used }} / {{ es.stock_count_total }} 只{% else %}0 只{% endif %}）</div>
+      <div class="v">{{ "{:,.2f}".format(es.stock_actual_amount) }} 元</div>
+      <div class="n">
+        {% if es.stock_count_total %}
+        目标 {{ "{:,.0f}".format(es.stock_target_amount) }} 元（占 {{ "%.1f%%"|format(es.stock_target_amount / es.total_capital * 100) }}）{% if es.stock_short_count %} · {{ es.stock_short_count }} 只不足 1 手{% endif %}
+        {% else %}
+        本方案为纯场内 ETF，无需配置个股
+        {% endif %}
+      </div>
+    </div>
+    <div class="kpi">
+      <div class="k">整手余款留存现金</div>
+      <div class="v">{{ "{:,.2f}".format(es.cash_residual) }} 元</div>
+      <div class="n">占总资金 {{ "%.2f%%"|format(es.cash_residual / es.total_capital * 100) }} · 实买 + 留存 = 总资金</div>
+    </div>
+  </div>
+
+  <div class="alloc-subhead" style="margin-top:4px;">
+    <h3>表 1：场内 ETF 今日买入清单（共 {{ es.etf_count_total }} 只，实买 {{ es.etf_count_used }} 只）</h3>
+    <span class="sub">按 100 份整手向下取整 · 行情截至 {{ data.as_of }}</span>
+  </div>
+  <div class="tablewrap">
+    <table>
+      <thead>
+        <tr>
+          <th class="l">代码</th><th class="l">ETF 名称</th><th class="l">角色</th>
+          <th>目标权重</th><th>目标金额（元）</th><th>最新价</th>
+          <th>整手参考股数</th><th>实买金额（元）</th><th class="l">120日趋势</th><th class="l">说明</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for r in data.etf_rows %}
+        <tr {% if r.shares == 0 %}class="alloc-short-row"{% endif %}>
+          <td class="l">{{ r.code|stock }}</td>
+          <td class="l"><strong>{{ r.name }}</strong></td>
+          <td class="l">{{ r.role }}</td>
+          <td class="num"><strong>{{ "%.2f%%"|format(r.weight * 100) }}</strong></td>
+          <td class="num">{{ "{:,.2f}".format(r.amount) }}</td>
+          <td class="num">{{ "%.3f"|format(r.close) }}</td>
+          <td class="num"><span class="alloc-shares {% if r.shares == 0 %}zero{% endif %}">{{ "{:,}".format(r.shares) }}</span></td>
+          <td class="num">{{ "{:,.2f}".format(r.actual_amount) }}</td>
+          <td class="l">{{ r.trend }}</td>
+          <td class="l wrap sub">{{ r.note }}</td>
+        </tr>
+        {% endfor %}
+        <tr class="alloc-foot-row">
+          <td class="l" colspan="3">场内 ETF 合计（{{ es.etf_count_used }} / {{ es.etf_count_total }} 只）</td>
+          <td class="num">{{ "%.2f%%"|format(es.etf_target_amount / es.total_capital * 100) }}</td>
+          <td class="num">{{ "{:,.2f}".format(es.etf_target_amount) }}</td>
+          <td class="num">—</td>
+          <td class="num">—</td>
+          <td class="num">{{ "{:,.2f}".format(es.etf_actual_amount) }}</td>
+          <td class="l" colspan="2">未成交零头自动留存至现金余额</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+
+  {% if data.stock_picks %}
+  <div class="alloc-subhead">
+    <h3>表 2：股票核心今日穿透个股买入清单（占总资金 {{ "%.2f%%"|format(data.stock_weight * 100) }} · 共 {{ es.stock_count_total }} 只，实买 {{ es.stock_count_used }} 只）</h3>
+    <span class="sub">
+      {% if data.has_nn_sleeve %}五项基本面（22.5%）+ 三小神经网络 Top 25（22.5%）合并去重{% else %}五项基本面规则按既有权重自动合并去重{% endif %}
+      · 主板/创业板 100 股整手、科创板 688 开头 200 股起 · 截至 {{ es.stock_as_of }}
+    </span>
+  </div>
+  <div class="tablewrap">
+    <table>
+      <thead>
+        <tr>
+          <th class="l">代码</th><th class="l">名称</th><th class="l">申万行业</th><th class="l">命中规则来源</th>
+          <th>占总资金权重</th><th>目标金额（元）</th><th>最新价</th>
+          <th>整手参考股数</th><th>实买金额（元）</th><th class="l">备注</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for p in data.stock_picks %}
+        <tr {% if p.shares == 0 %}class="alloc-short-row"{% endif %}>
+          <td class="l">{{ p.code|stock }}</td>
+          <td class="l"><strong>{{ p.name }}</strong></td>
+          <td class="l">{{ p.industry }}</td>
+          <td class="l wrap">
+            {% for src in p.sources %}
+            <span class="alloc-tag {% if src == '三小神经网络观察名单' %}shadow{% elif p.sources|length >= 2 %}multi{% endif %}">{{ src }}</span>
+            {% endfor %}
+          </td>
+          <td class="num"><strong>{{ "%.2f%%"|format(p.total_weight * 100) }}</strong></td>
+          <td class="num">{{ "{:,.2f}".format(p.target_amount) }}</td>
+          <td class="num">{{ "%.2f"|format(p.close) }}</td>
+          <td class="num"><span class="alloc-shares {% if p.shares == 0 %}zero{% endif %}">{{ "{:,}".format(p.shares) }}</span></td>
+          <td class="num">{{ "{:,.2f}".format(p.actual_amount) }}</td>
+          <td class="l wrap sub">{% if p.note %}{{ p.note }}{% else %}—{% endif %}</td>
+        </tr>
+        {% endfor %}
+        <tr class="alloc-foot-row">
+          <td class="l" colspan="4">穿透个股合计（实买 {{ es.stock_count_used }} / {{ es.stock_count_total }} 只{% if es.stock_short_count %}，{{ es.stock_short_count }} 只不足 1 手{% endif %}）</td>
+          <td class="num">{{ "%.2f%%"|format(data.stock_weight * 100) }}</td>
+          <td class="num">{{ "{:,.2f}".format(es.stock_target_amount) }}</td>
+          <td class="num">—</td>
+          <td class="num">—</td>
+          <td class="num">{{ "{:,.2f}".format(es.stock_actual_amount) }}</td>
+          <td class="l">不足 1 手余款已并入留存现金（{{ "{:,.2f}".format(es.cash_residual) }} 元）</td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+  <div class="alloc-aux-link">
+    如需在线调参或查看规则历史回测，可前往 <a href="/alpha-rules">实证选股页</a>{% if data.has_nn_sleeve %} · <a href="/alpha-rules#adaptive-ml">小神经网络研究详情</a>{% endif %}
+  </div>
+  {% endif %}
+</section>
+
+<div class="alloc-card">
+  <h2>{{ data.scheme.name }}</h2>
+  <p>{{ data.scheme.desc }}</p>
+  {% if data.scheme_id == 'core_band_rebal' %}
+  <div class="note ok">
+    <strong>执行纪律</strong>：目标锚定 45% 五项基本面 + 20% 黄金 + 15% 美股（纳指/标普各 7.5%）+ 20% 五年国债；仅当任一资产实际权重偏离目标超过 <strong>±5 个百分点</strong>时触发再平衡，免去频繁噪声换手。未来 5–10 年个人实盘最可能预期：<strong>年化 5.5%–6.0%（范围 4%–7.5%）、最大回撤 −14% 至 −15%</strong>。
+  </div>
+  {% elif data.scheme_id == 'hmm_regime_adaptive' %}
+  <div class="note">
+    <strong>核验口径说明</strong>：严格重放九年（基本面 1.5x 费率 + 月内漂移 + 次日收盘执行）年化 <strong>+11.35%</strong> / 夏普(rf=2%) <strong>1.05</strong> / 回撤 <strong>−9.98%</strong>（原 11 年回测 +10.45% / 夏普 1.04）。相对固定权重 +0.9%/年增量统计显著性弱（t=1.17）且对调仓相位敏感，未来实盘最可能年化约 <strong>5.5%</strong>、回撤约 <strong>−15%</strong>。
+  </div>
+  {% elif data.scheme_id == 'hrp_graph_12y' %}
+  <div class="note">
+    <strong>约束与核验说明</strong>：实时 Ward 层次聚类叶序（近 {{ data.hrp_summary.window_days }} 个交易日）：{{ data.hrp_summary.cluster_order|join(' → ') }}；国债与城投债合计权重 {{ "%.1f%%"|format(data.hrp_summary.bond_total * 100) }}（上限 45%）。历史 <strong>100% 月份触发 45% 债券上限约束</strong>（不设上限时债券占约 94%、年化仅 3.62%）；原 11 年 +7.59% / 夏普(rf=2%) 0.92；未来实盘最可能年化约 <strong>4.0%</strong>、回撤约 <strong>−12%</strong>。
+  </div>
+  {% elif data.scheme_id == 'dual_core_nn_balanced' %}
+  <div class="alloc-warn-box">
+    <strong>影子盘观察，暂不推荐实盘</strong>：统一 rf=2% 严格重放（基本面 1.5x / 神经 3x 费率）九年年化 <strong>+11.43%</strong> / 夏普 <strong>0.93</strong> / 回撤 <strong>−12.99%</strong>。小神经网络存在 2020 单年集中（+85%）与 2021 后微盘暴露风险、单策略容量约 500 万元，未来实盘最可能年化约 <strong>5.5%</strong> / 回撤约 <strong>−20%</strong>，建议先用虚拟影子盘观察 12 个月；
+    <a href="/alpha-rules#adaptive-ml">查看小神经网络研究详情 →</a>
+  </div>
+  {% endif %}
+  {% set m = data.scheme.metrics_11y %}
+  {% set pl = data.scheme.period_label %}
+  <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(145px,1fr));gap:10px;margin:12px 0;">
+    <div class="kpi"><div class="k">{{ pl }}年化收益</div><div class="v">{{ "%+.2f%%"|format(m.cagr * 100) }}</div></div>
+    <div class="kpi"><div class="k">{{ pl }}夏普(rf=2%)</div><div class="v">{{ "%.2f"|format(m.sharpe) }}</div></div>
+    <div class="kpi"><div class="k">{{ pl }}最大回撤</div><div class="v">{{ "%.2f%%"|format(m.max_dd * 100) }}</div></div>
+    <div class="kpi"><div class="k">年度正收益</div><div class="v">{{ m.win_years }} 年</div></div>
+    <div class="kpi"><div class="k">近 6 年年化(21–26)</div><div class="v">{{ "%+.2f%%"|format(m.oos_cagr * 100) }}</div></div>
+    <div class="kpi"><div class="k">未来 5–10 年实盘预期</div><div class="v" style="font-size:13.5px;line-height:1.35;">{{ data.scheme.forward_expect }}</div></div>
+  </div>
+  <p class="sub">历史口径注记：{{ data.scheme.raw_note }}。对照基准：沪深 300 价格指数 11 年年化 −0.59%（夏普(rf=2%) −0.02）、最大回撤 −45.60%；9 年（2018–2026）年化 −0.31%（补齐末七日约 −0.54%）、夏普(rf=2%) −0.02。</p>
+</div>
+
 <div class="grid2" style="margin-bottom:16px;">
   <section class="alloc-card" style="margin-bottom:0;" aria-label="随机矩阵吸收率系统风险仪表">
     <h3>
@@ -104,101 +317,6 @@
       {% endif %}
     </p>
   </section>
-</div>
-
-<div class="alloc-card">
-  <form method="get" action="/allocation" style="display:flex;flex-wrap:wrap;gap:12px;align-items:end;">
-    <label class="f">选择配置方案（共 {{ schemes|length }} 套）
-      <select name="scheme">
-        <optgroup label="实盘主锚推荐（1 套）">
-          {% for sid, s in schemes.items() if s.category == '实盘主锚' %}
-          <option value="{{ sid }}" {% if sid == data.scheme_id %}selected{% endif %}>{{ s.short }}（{{ s.style }}）</option>
-          {% endfor %}
-        </optgroup>
-        <optgroup label="活态辅助与影子盘观察（3 套）">
-          {% for sid, s in schemes.items() if s.category in ('活态辅助', '影子盘观察') %}
-          <option value="{{ sid }}" {% if sid == data.scheme_id %}selected{% endif %}>{{ s.short }}（{{ s.style }}）</option>
-          {% endfor %}
-        </optgroup>
-        <optgroup label="静态经典方案（5 套）">
-          {% for sid, s in schemes.items() if s.category == '静态经典' %}
-          <option value="{{ sid }}" {% if sid == data.scheme_id %}selected{% endif %}>{{ s.short }}（{{ s.style }}）</option>
-          {% endfor %}
-        </optgroup>
-      </select>
-    </label>
-    <label class="f">测算总资金（元）
-      <input type="number" name="capital" step="10000" min="10000" value="{{ data.capital|int }}">
-    </label>
-    <input type="hidden" name="account" value="{{ account or '' }}">
-    <button class="primary" type="submit">刷新今日配置清单</button>
-  </form>
-</div>
-
-<div class="alloc-card">
-  <h2>{{ data.scheme.name }}</h2>
-  <p>{{ data.scheme.desc }}</p>
-  {% if data.scheme_id == 'core_band_rebal' %}
-  <div class="note ok">
-    <strong>执行纪律</strong>：目标锚定 45% 五项基本面 + 20% 黄金 + 15% 美股（纳指/标普各 7.5%）+ 20% 五年国债；仅当任一资产实际权重偏离目标超过 <strong>±5 个百分点</strong>时触发再平衡，免去频繁噪声换手。未来 5–10 年个人实盘最可能预期：<strong>年化 5.5%–6.0%（范围 4%–7.5%）、最大回撤 −14% 至 −15%</strong>。
-  </div>
-  {% elif data.scheme_id == 'hmm_regime_adaptive' %}
-  <div class="note">
-    <strong>核验口径说明</strong>：严格重放九年（基本面 1.5x 费率 + 月内漂移 + 次日收盘执行）年化 <strong>+11.35%</strong> / 夏普(rf=2%) <strong>1.05</strong> / 回撤 <strong>−9.98%</strong>（原 11 年回测 +10.45% / 夏普 1.04）。相对固定权重 +0.9%/年增量统计显著性弱（t=1.17）且对调仓相位敏感，未来实盘最可能年化约 <strong>5.5%</strong>、回撤约 <strong>−15%</strong>。
-  </div>
-  {% elif data.scheme_id == 'hrp_graph_12y' %}
-  <div class="note">
-    <strong>约束与核验说明</strong>：实时 Ward 层次聚类叶序（近 {{ data.hrp_summary.window_days }} 个交易日）：{{ data.hrp_summary.cluster_order|join(' → ') }}；国债与城投债合计权重 {{ "%.1f%%"|format(data.hrp_summary.bond_total * 100) }}（上限 45%）。历史 <strong>100% 月份触发 45% 债券上限约束</strong>（不设上限时债券占约 94%、年化仅 3.62%）；原 11 年 +7.59% / 夏普(rf=2%) 0.92；未来实盘最可能年化约 <strong>4.0%</strong>、回撤约 <strong>−12%</strong>。
-  </div>
-  {% elif data.scheme_id == 'dual_core_nn_balanced' %}
-  <div class="alloc-warn-box">
-    <strong>影子盘观察，暂不推荐实盘</strong>：统一 rf=2% 严格重放（基本面 1.5x / 神经 3x 费率）九年年化 <strong>+11.43%</strong> / 夏普 <strong>0.93</strong> / 回撤 <strong>−12.99%</strong>。小神经网络存在 2020 单年集中（+85%）与 2021 后微盘暴露风险、单策略容量约 500 万元，未来实盘最可能年化约 <strong>5.5%</strong> / 回撤约 <strong>−20%</strong>，建议先用虚拟影子盘观察 12 个月；
-    <a href="/alpha-rules#adaptive-ml">前往实证选股页查看小神经网络研究详情与观察名单 →</a>
-  </div>
-  {% endif %}
-  {% set m = data.scheme.metrics_11y %}
-  {% set pl = data.scheme.period_label %}
-  <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(145px,1fr));gap:10px;margin:12px 0;">
-    <div class="kpi"><div class="k">{{ pl }}年化收益</div><div class="v">{{ "%+.2f%%"|format(m.cagr * 100) }}</div></div>
-    <div class="kpi"><div class="k">{{ pl }}夏普(rf=2%)</div><div class="v">{{ "%.2f"|format(m.sharpe) }}</div></div>
-    <div class="kpi"><div class="k">{{ pl }}最大回撤</div><div class="v">{{ "%.2f%%"|format(m.max_dd * 100) }}</div></div>
-    <div class="kpi"><div class="k">年度正收益</div><div class="v">{{ m.win_years }} 年</div></div>
-    <div class="kpi"><div class="k">近 6 年年化(21–26)</div><div class="v">{{ "%+.2f%%"|format(m.oos_cagr * 100) }}</div></div>
-    <div class="kpi"><div class="k">未来 5–10 年实盘预期</div><div class="v" style="font-size:13.5px;line-height:1.35;">{{ data.scheme.forward_expect }}</div></div>
-  </div>
-  <p class="sub">历史口径注记：{{ data.scheme.raw_note }}。对照基准：沪深 300 价格指数 11 年年化 −0.59%（夏普(rf=2%) −0.02）、最大回撤 −45.60%；9 年（2018–2026）年化 −0.31%（补齐末七日约 −0.54%）、夏普(rf=2%) −0.02。</p>
-</div>
-
-<div class="alloc-card">
-  <h2>今日目标配置清单（总资金 {{ "{:,.0f}".format(data.capital) }} 元）</h2>
-  <div class="tablewrap">
-    <table>
-      <thead>
-        <tr>
-          <th class="l">代码 / 模块</th><th class="l">资产名称</th><th class="l">角色</th><th>目标权重</th>
-          <th>配置金额（元）</th><th>最新价</th><th>参考股/份数（整手）</th>
-          <th>60日年化波动</th><th>60日涨跌</th><th class="l">120日趋势 / 入口</th><th class="l">说明</th>
-        </tr>
-      </thead>
-      <tbody>
-        {% for r in data.rows %}
-        <tr>
-          <td class="l">{% if r.is_stock_sleeve %}<a href="{{ r.href or '/alpha-rules' }}"><strong>{{ r.code }}</strong></a>{% else %}{{ r.code|stock(r.name) }}{% endif %}</td>
-          <td class="l">{{ r.name }}</td>
-          <td class="l">{{ r.role }}</td>
-          <td class="num"><strong>{{ "%.1f%%"|format(r.weight * 100) }}</strong></td>
-          <td class="num">{{ "{:,.0f}".format(r.amount) }}</td>
-          <td class="num">{% if r.close is not none %}{{ "%.3f"|format(r.close) }}{% else %}—{% endif %}</td>
-          <td class="num">{% if r.shares is not none %}{{ "{:,}".format(r.shares) }}{% else %}<a href="{{ r.href or '/alpha-rules' }}">去选股页查看</a>{% endif %}</td>
-          <td class="num">{% if r.ann_vol is not none %}{{ "%.1f%%"|format(r.ann_vol * 100) }}{% else %}—{% endif %}</td>
-          <td class="num">{% if r.ret60 is not none %}{{ "%+.1f%%"|format(r.ret60 * 100) }}{% else %}—{% endif %}</td>
-          <td class="l">{% if r.is_stock_sleeve %}<a href="{{ r.href or '/alpha-rules' }}">{{ r.trend }}</a>{% else %}{{ r.trend }}{% endif %}</td>
-          <td class="l wrap sub">{{ r.note }}</td>
-        </tr>
-        {% endfor %}
-      </tbody>
-    </table>
-  </div>
 </div>
 
 <div class="alloc-card">

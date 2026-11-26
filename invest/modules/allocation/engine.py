@@ -12,9 +12,18 @@ from scipy.cluster.hierarchy import leaves_list, linkage
 from scipy.spatial.distance import squareform
 
 from invest.app.kit import cached
+from invest.modules.screening.alpha_rules import scan_rule
 from invest.platform.runtime import paths
 
 ADAPTIVE_SNAPSHOT_PATH = Path(__file__).resolve().parents[1] / "screening" / "adaptive_ml_snapshot.json"
+
+FIVE_CORE_RULES = (
+    ("lowvol_cash_large@1", "中大盘低波", 0.25),
+    ("lowturn_fcf_dividend@1", "低换手现金红利", 0.25),
+    ("dividend_lowvol_hold@1", "持续红利低波", 0.15),
+    ("gross_quality_accrual@1", "毛利质量低应计", 0.20),
+    ("fscore_deep_value@1", "F分深度价值", 0.15),
+)
 
 GLOBAL_ETFS = [
     ("510880", "红利ETF", "A股红利", "CN_EQ"),
@@ -522,8 +531,137 @@ def _load_recent_etfs() -> dict:
     }
 
 
+def _build_five_core_basket() -> dict:
+    """穿透五项基本面组合当日最新入选个股，按规则内等权与规则间固定权重合并去重并归一化。"""
+    merged: dict[str, dict] = {}
+    as_of = ""
+    for rule_id, label, rule_weight in FIVE_CORE_RULES:
+        res = scan_rule(rule_id)
+        day = str(res.get("day") or "")
+        if day > as_of:
+            as_of = day
+        top = res.get("top") or []
+        if not top:
+            continue
+        per_w = rule_weight / len(top)
+        for item in top:
+            code = str(item["code"])
+            entry = merged.get(code)
+            if entry is None:
+                merged[code] = {
+                    "code": code,
+                    "name": str(item["name"]).strip(),
+                    "industry": str(item.get("industry") or "未知"),
+                    "close": float(item["close"]),
+                    "weight": per_w,
+                    "sources": [label],
+                }
+            else:
+                entry["weight"] += per_w
+                if label not in entry["sources"]:
+                    entry["sources"].append(label)
+
+    total_w = sum(item["weight"] for item in merged.values())
+    items = []
+    for item in merged.values():
+        items.append({**item, "weight": item["weight"] / total_w})
+    items.sort(key=lambda x: (-x["weight"], x["code"]))
+    return {"as_of": as_of, "items": items}
+
+
+def _calc_stock_lots(code: str, close: float, target_amount: float) -> tuple[int, float, str]:
+    """按 A 股整手规则计算个股参考股数与实买金额：科创板 688 开头 200 股起（1 股递增），其余 100 股整手。"""
+    if code.startswith("688"):
+        raw_shares = int(target_amount // close)
+        if raw_shares < 200:
+            return (
+                0,
+                0.0,
+                f"当前资金不足 1 手（科创板 200 股起，约需 {close * 200:,.0f} 元），余款并入现金或改配同组标的",
+            )
+        return raw_shares, round(raw_shares * close, 2), "科创板 200 股起（1 股递增）"
+
+    shares = int((target_amount / close) // 100) * 100
+    if shares <= 0:
+        return (
+            0,
+            0.0,
+            f"当前资金不足 1 手（100 股约需 {close * 100:,.0f} 元），余款并入现金或改配同组标的",
+        )
+    return shares, round(shares * close, 2), ""
+
+
+def _penetrate_stock_picks(five_weight: float, nn_weight: float, capital: float) -> tuple[list[dict], str]:
+    """合并穿透五项基本面（及双核小神经观察名单）个股篮子，计算权重与整手执行明细。"""
+    stock_weight = five_weight + nn_weight
+    if stock_weight <= 0:
+        return [], ""
+
+    merged: dict[str, dict] = {}
+    as_of = ""
+    if five_weight > 0:
+        basket = cached("alloc-five-core-basket", 600, _build_five_core_basket)
+        as_of = basket["as_of"]
+        for item in basket["items"]:
+            merged[item["code"]] = {
+                "code": item["code"],
+                "name": item["name"],
+                "industry": item["industry"],
+                "close": item["close"],
+                "total_weight": five_weight * item["weight"],
+                "sources": list(item["sources"]),
+            }
+
+    if nn_weight > 0:
+        snap = _load_adaptive_snapshot()
+        nn_list = snap["latest_picks"]["nn4_all"]
+        if not as_of:
+            as_of = str(snap.get("as_of_close") or snap.get("as_of_rebal") or "")
+        per_nn = nn_weight / len(nn_list)
+        nn_label = "三小神经网络观察名单"
+        for item in nn_list:
+            code = str(item["code"])
+            entry = merged.get(code)
+            if entry is None:
+                merged[code] = {
+                    "code": code,
+                    "name": str(item["name"]).strip(),
+                    "industry": str(item.get("industry") or "未知"),
+                    "close": float(item["latest_close"]),
+                    "total_weight": per_nn,
+                    "sources": [nn_label],
+                }
+            else:
+                entry["total_weight"] += per_nn
+                if nn_label not in entry["sources"]:
+                    entry["sources"].append(nn_label)
+
+    raw_sum = sum(item["total_weight"] for item in merged.values())
+    picks = []
+    for item in merged.values():
+        sleeve_w = item["total_weight"] / raw_sum
+        total_w = sleeve_w * stock_weight
+        target_amt = capital * total_w
+        shares, actual_amt, note = _calc_stock_lots(item["code"], item["close"], target_amt)
+        picks.append({
+            "code": item["code"],
+            "name": item["name"],
+            "industry": item["industry"],
+            "sources": item["sources"],
+            "sleeve_weight": sleeve_w,
+            "total_weight": total_w,
+            "target_amount": target_amt,
+            "close": item["close"],
+            "shares": shares,
+            "actual_amount": actual_amt,
+            "note": note,
+        })
+    picks.sort(key=lambda x: (-x["total_weight"], x["code"]))
+    return picks, as_of
+
+
 def compute_live_allocation(scheme_id: str, capital: float = 1_000_000.0) -> dict:
-    """计算指定方案今日各资产实时目标权重与参考买入金额/手数。"""
+    """计算指定方案今日各资产实时目标权重、穿透个股整手买入清单与资金守恒汇总。"""
     if scheme_id not in SCHEMES:
         scheme_id = "core_band_rebal"
     market = cached("alloc-etf-snap", 300, _load_recent_etfs)
@@ -532,6 +670,8 @@ def compute_live_allocation(scheme_id: str, capital: float = 1_000_000.0) -> dic
     hrp_live = market["hrp_live"]
     risk_gauge = market["risk_gauge"]
     rows = []
+    five_weight = 0.0
+    nn_weight = 0.0
 
     def add_etf(code: str, weight: float, note: str = ""):
         info = etfs.get(code)
@@ -539,12 +679,18 @@ def compute_live_allocation(scheme_id: str, capital: float = 1_000_000.0) -> dic
             return
         amt = capital * weight
         shares = int((amt / info["close"]) // 100) * 100 if info["close"] > 0 else 0
+        actual_amt = round(shares * info["close"], 2)
+        final_note = note
+        if shares == 0 and info["close"] > 0:
+            short_tip = f"当前资金不足 1 手（100 份约需 {info['close'] * 100:,.0f} 元），余款并入现金"
+            final_note = f"{note}；{short_tip}" if note else short_tip
         rows.append({
             "code": code, "name": info["name"], "role": info["role"], "group": info["group"],
-            "weight": weight, "amount": amt, "close": info["close"], "shares": shares,
+            "weight": weight, "amount": amt, "target_amount": amt,
+            "close": info["close"], "shares": shares, "actual_amount": actual_amt,
             "ann_vol": info["ann_vol"], "ret60": info["ret60"],
             "trend": "站上120日线" if info["above_ma120"] else "低于120日线",
-            "note": note, "is_stock_sleeve": False, "href": None,
+            "note": final_note, "is_stock_sleeve": False, "href": None,
         })
 
     def add_stock_sleeve(
@@ -554,11 +700,18 @@ def compute_live_allocation(scheme_id: str, capital: float = 1_000_000.0) -> dic
         name: str = "A股五项基本面组合引擎",
         ann_vol: float = 0.145,
         href: str = "/alpha-rules",
-        trend: str = "前往实证选股页扫描",
+        trend: str = "已自动穿透个股清单",
+        kind: str = "five",
     ):
+        nonlocal five_weight, nn_weight
+        if kind == "nn":
+            nn_weight += weight
+        else:
+            five_weight += weight
         rows.append({
             "code": code, "name": name, "role": "进攻核心", "group": "STOCK_ALPHA",
-            "weight": weight, "amount": capital * weight, "close": None, "shares": None,
+            "weight": weight, "amount": capital * weight, "target_amount": capital * weight,
+            "close": None, "shares": None, "actual_amount": None,
             "ann_vol": ann_vol, "ret60": None, "trend": trend,
             "note": note, "is_stock_sleeve": True, "href": href,
         })
@@ -599,7 +752,8 @@ def compute_live_allocation(scheme_id: str, capital: float = 1_000_000.0) -> dic
             name="A股五项基本面组合（静态半核）",
             ann_vol=0.145,
             href="/alpha-rules#alpha-live",
-            trend="前往实证选股页扫描",
+            trend="已自动穿透个股清单",
+            kind="five",
         )
         add_stock_sleeve(
             0.225,
@@ -608,7 +762,8 @@ def compute_live_allocation(scheme_id: str, capital: float = 1_000_000.0) -> dic
             name="三小神经网络选股引擎（影子盘观察）",
             ann_vol=0.224,
             href="/alpha-rules#adaptive-ml",
-            trend="查看最新 25 只观察名单",
+            trend="已自动穿透 25 只观察名单",
+            kind="nn",
         )
         add_etf("518880", 0.20, "滞胀与信用避险锚")
         add_etf("513100", 0.10, "全球科技出海")
@@ -713,12 +868,43 @@ def compute_live_allocation(scheme_id: str, capital: float = 1_000_000.0) -> dic
             add_etf(c, wt / tot, tag)
 
     rows.sort(key=lambda r: -r["weight"])
+    etf_rows = [r for r in rows if not r["is_stock_sleeve"]]
+    stock_picks, stock_as_of = _penetrate_stock_picks(five_weight, nn_weight, capital)
+
+    etf_target_amount = sum(r["amount"] for r in etf_rows)
+    etf_actual_amount = round(sum(r["actual_amount"] for r in etf_rows), 2)
+    stock_target_amount = sum(p["target_amount"] for p in stock_picks)
+    stock_actual_amount = round(sum(p["actual_amount"] for p in stock_picks), 2)
+    total_actual_amount = round(etf_actual_amount + stock_actual_amount, 2)
+    cash_residual = round(capital - total_actual_amount, 2)
+
+    execution_summary = {
+        "total_capital": capital,
+        "etf_target_amount": etf_target_amount,
+        "etf_actual_amount": etf_actual_amount,
+        "stock_target_amount": stock_target_amount,
+        "stock_actual_amount": stock_actual_amount,
+        "total_actual_amount": total_actual_amount,
+        "cash_residual": cash_residual,
+        "etf_count_used": sum(1 for r in etf_rows if r["shares"] > 0),
+        "etf_count_total": len(etf_rows),
+        "stock_count_used": sum(1 for p in stock_picks if p["shares"] > 0),
+        "stock_count_total": len(stock_picks),
+        "stock_short_count": sum(1 for p in stock_picks if p["shares"] == 0),
+        "stock_as_of": stock_as_of,
+    }
+
     return {
         "scheme_id": scheme_id,
         "scheme": SCHEMES[scheme_id],
         "as_of": market["as_of"],
         "capital": capital,
         "rows": rows,
+        "etf_rows": etf_rows,
+        "stock_picks": stock_picks,
+        "stock_weight": five_weight + nn_weight,
+        "has_nn_sleeve": nn_weight > 0,
+        "execution_summary": execution_summary,
         "all_schemes": SCHEMES,
         "etf_count": len(etfs),
         "risk_gauge": risk_gauge,
