@@ -734,13 +734,20 @@ def _build_clean_financial_panels(
         ok = sc_idx >= 0
         np.multiply.at(split_mult_ext, (sr[ok], sc_idx[ok]), 1.0 + share_actions["shares"].to_numpy()[ok])
     cum_split_ext = np.cumprod(split_mult_ext, axis=0)
-    cum_split_days = cum_split_ext[ext_days.searchsorted(days)]  # shape (n_days, n_sec)
+    if len(ext_days) > 0 and len(days) > 0:
+        cum_split_days = cum_split_ext[np.clip(ext_days.searchsorted(days), 0, len(ext_days) - 1)]  # shape (n_days, n_sec)
+    else:
+        cum_split_days = np.ones(shape, dtype=np.float64)
 
     share_cap = piv_df["share_capital_amount"].to_numpy(dtype=np.float64)
     eps_ttm = piv_df["eps_basic_ttm"].to_numpy(dtype=np.float64)
     sec_num_arr = piv_df["_sec_num"].to_numpy()
-    rep_ext_pos_all = np.clip(ext_days.searchsorted(rep_idx), 0, len(ext_days) - 1)
-    avail_ext_pos_all = np.clip(ext_days.searchsorted(pd.DatetimeIndex(piv_df["avail_day"])), 0, len(ext_days) - 1)
+    if len(ext_days) > 0:
+        rep_ext_pos_all = np.clip(ext_days.searchsorted(rep_idx), 0, len(ext_days) - 1)
+        avail_ext_pos_all = np.clip(ext_days.searchsorted(pd.DatetimeIndex(piv_df["avail_day"])), 0, len(ext_days) - 1)
+    else:
+        rep_ext_pos_all = np.zeros(len(piv_df), dtype=np.int64)
+        avail_ext_pos_all = np.zeros(len(piv_df), dtype=np.int64)
 
     with np.errstate(divide="ignore", invalid="ignore"):
         raw_imp_ratio = np.abs(ni_ttm / eps_ttm) / share_cap
@@ -798,11 +805,11 @@ def _build_clean_financial_panels(
                 or rat < 0.25
                 or (abs(rat - round(rat)) / max(rat, 1e-9) < 0.005 and round(rat) in (4, 5, 10))
             )
-            is_rev_merger = (not is_par) and (rat > 1.30 or rat < 0.70)
+            is_rev_merger = (not is_par) and (rat > 1.25 or rat < 0.80)
             if is_par:
                 shares_rep_calibrated[idxs] = sc_sub * rat
             elif is_rev_merger:
-                # 借壳上市：以腾讯终值除末期送转为锚点，沿唯一报告期向后/向前精确递推
+                # 借壳/实收资本口径偏差：以腾讯终值除末期送转为锚点，沿唯一报告期向后/向前精确递推
                 sub_reps = piv_df.loc[idxs, "report_date"].to_numpy()
                 uniq_reps, uniq_inv = np.unique(sub_reps, return_inverse=True)
                 sc_u = np.full(len(uniq_reps), np.nan, dtype=np.float64)
@@ -824,17 +831,18 @@ def _build_clean_financial_panels(
                     for k in range(last_u, 0, -1):
                         sp_k = cum_sp_u[k] / max(cum_sp_u[k - 1], 1e-12)
                         sc_c, sc_p = sc_u[k], sc_u[k - 1]
+                        floor_k = sc_p if (rat >= 1.0 and np.isfinite(sc_p) and sc_p > 0) else 1e4
                         if not (np.isfinite(sc_c) and sc_c > 0 and np.isfinite(sc_p) and sc_p > 0):
-                            sh_u[k - 1] = sh_u[k] / max(sp_k, 1e-12)
+                            sh_u[k - 1] = max(sh_u[k] / max(sp_k, 1e-12), 1e4)
                         elif sp_k > 1.05 and abs(sc_c / (sc_p * sp_k) - 1.0) < 0.15:
-                            sh_u[k - 1] = max(sh_u[k] / sp_k, sc_p)
+                            sh_u[k - 1] = max(sh_u[k] / sp_k, floor_k)
                         elif 0.90 <= (sc_c / sc_p) <= 2.50:
                             delta_sc = (sc_c - sc_p) if sp_k <= 1.05 else 0.0
-                            sh_u[k - 1] = max(sh_u[k] / max(sp_k, 1e-12) - delta_sc, sc_p)
+                            sh_u[k - 1] = max(sh_u[k] / max(sp_k, 1e-12) - delta_sc, floor_k)
                         else:
-                            sh_u[k - 1] = max(sh_u[k] / max(sp_k, 1e-12), sc_p)
+                            sh_u[k - 1] = max(sh_u[k] / max(sp_k, 1e-12), floor_k)
                     shares_rep_calibrated[idxs] = sh_u[uniq_inv]
-        elif np.isfinite(h_med) and (h_med > 1.50 or h_med < 0.65):
+        elif np.isfinite(h_med) and (h_med > 1.25 or h_med < 0.80):
             shares_rep_calibrated[idxs] = sc_sub * h_med
 
     with np.errstate(divide="ignore", invalid="ignore"):
@@ -860,6 +868,18 @@ def _build_clean_financial_panels(
     day_pos = days.searchsorted(piv_flat["avail_day"])
     valid_pos = day_pos < len(days)
     piv_flat = piv_flat.loc[valid_pos].copy()
+    if piv_flat.empty:
+        nan_mat = np.full(shape, np.nan, dtype=np.float64)
+        out_empty = {
+            k: nan_mat.copy()
+            for k in (
+                "roe", "roa", "gpa", "ocf_ni", "fcf_a", "accruals", "asset_growth",
+                "delta_roe", "leverage", "ni_ttm_raw", "eq_raw", "fcf_ttm_raw",
+                "shares_raw", "mktcap", "ep", "bp", "fcf_yield",
+            )
+        }
+        out_empty["is_financial"] = is_fin_sec
+        return out_empty
     piv_flat["day_idx"] = day_pos[valid_pos]
     piv_flat = piv_flat.sort_values(["security_id", "day_idx", "report_date"], kind="mergesort").drop_duplicates(["security_id", "day_idx"], keep="last")
     piv_flat = piv_flat.reset_index(drop=True)
@@ -1118,9 +1138,9 @@ def _backtest_weights(
                 ret_entry = cl_t[chk] / entry_price[chk] - 1.0
                 hit = np.zeros(len(ret_entry), dtype=bool)
                 if take_profit is not None:
-                    hit |= (ret_entry >= take_profit)
+                    hit |= (ret_entry >= take_profit - 1e-12)
                 if stop_loss is not None:
-                    hit |= (ret_entry <= -stop_loss)
+                    hit |= (ret_entry <= -stop_loss + 1e-12)
                 if np.any(hit):
                     forced_exit_next[np.where(chk)[0][hit]] = True
 

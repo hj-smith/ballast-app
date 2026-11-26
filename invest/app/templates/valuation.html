@@ -40,7 +40,7 @@
   <div class="kpi">
     <div class="k">折现率</div>
     <div class="v">{{ basis.coe|pct }}</div>
-    <div class="n">10 年国债 {{ basis.rf|pct }} + 风险溢价 {{ basis.erp|pct }}（Damodaran 中国 {{ basis.erp_date or '' }}）× β 1</div>
+    <div class="n">{% if basis.floored %}底线护栏（原始估算 {{ basis.raw_coe|pct }} = 10 年国债 {{ basis.rf|pct }} + 风险溢价 {{ basis.erp|pct }}（Damodaran 中国 {{ basis.erp_date or '' }}）× β 1）{% else %}10 年国债 {{ basis.rf|pct }} + 风险溢价 {{ basis.erp|pct }}（Damodaran 中国 {{ basis.erp_date or '' }}）× β 1{% endif %}</div>
   </div>
   <div class="kpi">
     <div class="k">永续增长</div>

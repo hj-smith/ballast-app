@@ -533,6 +533,9 @@ def get_allocation_plan(scheme_id: str = "", capital: float = 1_000_000.0, as_of
             "scheme_id": key, "as_of": plan["as_of"], "requested_as_of": as_of_text or None,
             "stock_as_of": plan["execution_summary"]["stock_as_of"],
             "capital": capital, "scheme": plan["scheme"],
+            "has_nn_sleeve": plan["has_nn_sleeve"],
+            "nn_available": plan["nn_available"],
+            "nn_unavailable_reason": plan["nn_unavailable_reason"],
             "etf_and_sleeves": [{k: row[k] for k in _ALLOCATION_KEYS} | {"is_stock_sleeve": row["is_stock_sleeve"]}
                                 for row in plan["rows"]],
             "stock_picks": [{k: row[k] for k in ("code", "name", "industry", "total_weight", "target_amount", "close",

@@ -151,7 +151,7 @@
 <div id="pane-evidence" class="alpha-pane" hidden>
   <section class="panel" style="margin-bottom:14px">
     <h2 style="margin-top:0">11 年跨牛熊实证选股全量干净重算对照表（{{ clean11.start_date if clean11 else '2015-07-01' }} — {{ clean11.data_cutoff if clean11 else '最新' }} · 夏普 rf=2.0%）</h2>
-    <p class="sub">2015–2020 样本内定型、2021–2026 样本外检验，采用干净 PIT 财报（排除金融股工业 FCF、全周期腾讯/送转股本校准、含 256 只退市股）与 T+1 涨跌停阻塞{% if clean11 %} · 计算于 {{ clean11.computed_at|bj }}{% endif %}；点击规则名可直跳该规则实时扫描。</p>
+    <p class="sub">2015–2020 样本内定型、2021–2026 样本外检验，采用干净 PIT 财报（排除金融股工业 FCF、全周期腾讯/送转股本校准，极少数同一控制下重组且 E/P 未触及 50% 阈值的个别年份及借壳完成前壳公司年份仍保留历史公开口径、含 256 只退市股）与 T+1 涨跌停阻塞{% if clean11 %} · 计算于 {{ clean11.computed_at|bj }}{% endif %}；点击规则名可直跳该规则实时扫描。</p>
     <div class="alpha-table"><table><thead><tr><th class="l">规则 / 组合</th><th class="l">状态</th><th class="l">分组</th><th>11年年化</th><th>夏普(rf=2%)</th><th>最大回撤</th><th>样本内(15-20)</th><th>样本外(21-26)</th><th>正收益年份</th><th class="l">核心逻辑与风控</th></tr></thead><tbody>
     {% if clean11 %}
       {% for key, st in clean11.rules.items() %}

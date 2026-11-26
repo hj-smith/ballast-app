@@ -264,12 +264,9 @@ def _assemble(security_id, instant, settings, classification):
     regression = discount.intermediates["regression"]
     notes = "回归 β 解释力弱" if regression.intermediates.get("r_squared", 1) < 0.1 else regression.reason
     coe_value = discount.value
-    floor_key = "bank_coe_floor" if classification["asset_class"] == "BANK" else "equity_coe_floor"
-    coe_floor = settings.get(floor_key)
-    if coe_value is not None and coe_floor is not None and coe_value < coe_floor:
-        label = "A股银行股权折现率下限" if floor_key == "bank_coe_floor" else "A股股权折现率下限"
-        coe_value = coe_floor
-        floor_note = f"{label} {coe_floor * 100:.2f}%（替代偏低国债+美元ERP口径）"
+    if classification["asset_class"] == "BANK" and coe_value is not None and coe_value < settings["bank_coe_floor"]:
+        coe_value = settings["bank_coe_floor"]
+        floor_note = f"A股银行股权折现率下限 {settings['bank_coe_floor'] * 100:.2f}%（替代偏低国债+美元ERP口径）"
         notes = f"{notes}；{floor_note}" if notes else floor_note
     book.record("discount", {"value": coe_value, "source": "VAL-3 discount_inputs",
         "available_at": None, "pit_evidence": "MARKET_INPUTS", "std_item": "coe",
@@ -322,16 +319,9 @@ def _operating_inputs(book):
         "notes": "利息费用明细近似融资成本" if actual else "缺可用利息或平均债务，采用参数情景"})
     book.derive("equity_market_value", ["price", "shares"], "现价×当前总股数", lambda p, s: p * s)
     weighted = wacc(*[refs[k]["value"] for k in ("equity_market_value", "debt", "discount", "pretax_debt_cost", "tax_rate")])
-    wacc_value = weighted.value
-    wacc_notes = "股权用A股现价×全部普通股数（含H股），同价情景；未另估少数权益市场权重"
-    wacc_floor = book.settings.get("wacc_floor")
-    if wacc_value is not None and wacc_floor is not None and wacc_value < wacc_floor:
-        raw_wacc = wacc_value
-        wacc_value = wacc_floor
-        wacc_notes += f"；触发企业WACC底线护栏 {wacc_floor * 100:.2f}%（原始加权估算 {raw_wacc * 100:.2f}%，防止r−g过小放大终值）"
-    book.record("wacc", {"value": wacc_value, "operator": weighted, "source": "市场价值加权WACC",
+    book.record("wacc", {"value": weighted.value, "operator": weighted, "source": "市场价值加权WACC",
         "available_at": None, "pit_evidence": "DERIVED_RESEARCH", "report_date": book.period,
-        "std_item": "wacc", "notes": wacc_notes})
+        "std_item": "wacc", "notes": "股权用A股现价×全部普通股数（含H股），同价情景；未另估少数权益市场权重"})
 
 
 def _missing_result(names, reason=""):
@@ -441,8 +431,6 @@ DEFAULT_PARAMS = {
     "terminal_roe": None,
     "shares_future_days": 5,
     "bank_coe_floor": Decimal("0.11"),
-    "equity_coe_floor": Decimal("0.085"),
-    "wacc_floor": Decimal("0.075"),
 }
 
 

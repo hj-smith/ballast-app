@@ -1390,7 +1390,7 @@ def _should_rebalance(
             if drift > worst_drift:
                 worst_drift = drift
                 worst_bucket = b
-        if worst_drift >= float(band):
+        if worst_drift >= float(band) - 1e-12:
             return True, "full", (
                 f"偏离带触发（{worst_bucket} 占持仓 {actual_buckets.get(worst_bucket, 0.0) * 100:.2f}% "
                 f"vs 目标 {target_class_weights.get(worst_bucket, 0.0) * 100:.2f}%，"
@@ -1554,9 +1554,13 @@ def _advance_one_day(
                     settled_flag = 0
             else:
                 settled_flag = 1
-            if added != 0 and qty0 + added > 0:
-                pos["avg_cost"] = round(qty0 * pos["avg_cost"] / (qty0 + added), 4)
-                pos["qty"] = qty0 + added
+            if added != 0:
+                new_total_qty = qty0 + added
+                if new_total_qty <= 0:
+                    positions.pop(code, None)
+                else:
+                    pos["avg_cost"] = round(qty0 * pos["avg_cost"] / new_total_qty, 4)
+                    pos["qty"] = new_total_qty
             dividend_cash += cash_amount
             shares_added_total += added
             conn.execute(

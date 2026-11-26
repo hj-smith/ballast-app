@@ -10,6 +10,7 @@ from fastapi.responses import Response
 from starlette.concurrency import run_in_threadpool
 
 from invest.app.kit import cached, fragment, page
+from invest.modules.backtest.multi_year import load_clean_11y_metrics
 from invest.modules.screening import alpha_rules as alpha
 
 ADAPTIVE_ML_SNAPSHOT_PATH = Path(__file__).resolve().parents[2] / "modules" / "screening" / "adaptive_ml_snapshot.json"
@@ -33,11 +34,38 @@ FACTORS = dict(amt20='20 日均成交额（元）', cash_vol20='20 日波动', o
 
 
 def _adaptive_ml_snapshot() -> dict:
-    return cached(
-        'adaptive-ml-snapshot',
-        300,
-        lambda: json.loads(ADAPTIVE_ML_SNAPSHOT_PATH.read_text(encoding='utf-8')),
-    )
+    clean = load_clean_11y_metrics(rebuild_if_missing=False)
+    clean_tag = clean.get("generation_id") or clean.get("computed_at") if clean else None
+    snap_mtime = ADAPTIVE_ML_SNAPSHOT_PATH.stat().st_mtime
+
+    def build():
+        data = json.loads(ADAPTIVE_ML_SNAPSHOT_PATH.read_text(encoding='utf-8'))
+        dc = ((clean or {}).get("schemes") or {}).get("dual_core_nn_balanced")
+        if not dc:
+            return data
+        cagr, sharpe, max_dd = dc["cagr"], dc["sharpe"], dc["max_dd"]
+        data.setdefault("highlights", {}).update({
+            "dual_core_bal_cagr_9y": cagr,
+            "dual_core_bal_sharpe_9y": sharpe,
+            "dual_core_bal_dd_9y": max_dd,
+        })
+        aud = data.setdefault("meta", {}).setdefault("elder_audit_summary", {})
+        aud.update({
+            "dual_strict_9y_cagr": cagr,
+            "dual_strict_9y_sharpe_rf2": sharpe,
+            "dual_strict_9y_dd": max_dd,
+        })
+        note = (
+            f"静态基本面与小神经网络 50/50 对冲（相关性约 0.58），rf=2% 夏普 0.68；"
+            f"叠加核卫严格重放（干净 11 年基石 + 外部小神经 9 年融合）年化 {cagr * 100:+.2f}%、"
+            f"夏普 {sharpe:.2f}、回撤 −{abs(max_dd) * 100:.2f}%，建议先影子盘观察 12 个月。"
+        )
+        for row in data.get("stock_models", []):
+            if row.get("id") == "dual_all":
+                row["note"] = note
+        return data
+
+    return cached(("adaptive-ml-snapshot", snap_mtime, clean_tag), 300, build)
 
 
 def _rule(rule_id):
