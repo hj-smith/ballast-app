@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 from contextlib import closing
+from datetime import date
 from pathlib import Path
 
 import duckdb
@@ -554,8 +555,85 @@ def _compute_risk_gauge(piv: pd.DataFrame, as_of: str) -> dict:
     }
 
 
-def _load_recent_etfs() -> dict:
-    """从本地标准库读取 16 只跨资产 ETF 近 3 年日线，实时算收盘价、波动、趋势、三态 GMM 状态、HRP 与吸收率。"""
+def _cap_weights(raw_w: np.ndarray, max_weight: float = 0.40) -> np.ndarray:
+    """迭代水漫封顶配权：确保单项权重严格 <= max_weight 且总和严格等于 1.0。"""
+    w = np.asarray(raw_w, dtype=np.float64).copy()
+    s = float(w.sum())
+    if s <= 0:
+        return np.full(len(w), 1.0 / max(len(w), 1), dtype=np.float64)
+    w /= s
+    fixed = np.zeros(len(w), dtype=bool)
+    while True:
+        over = (~fixed) & (w > max_weight + 1e-12)
+        if not np.any(over):
+            break
+        fixed |= over
+        w[fixed] = max_weight
+        rem = 1.0 - float(w[fixed].sum())
+        free = ~fixed
+        if (not np.any(free)) or rem <= 0.0:
+            break
+        s_free = float(w[free].sum())
+        if s_free > 0.0:
+            w[free] = w[free] * (rem / s_free)
+        else:
+            w[free] = rem / int(free.sum())
+    return w / max(float(w.sum()), 1e-12)
+
+
+def _live_five_core_vol60(as_of_day: date | None = None) -> float:
+    """读取五项基本面组合截至 as_of_day 的最近 60 个交易日真实日波动率（与回测一致）。"""
+    from invest.modules.backtest import multi_year
+
+    cutoff = as_of_day.isoformat() if as_of_day is not None else None
+    if multi_year.CURVES_JSON_PATH.exists():
+        data = multi_year.load_multi_year_data(rebuild_if_missing=False)
+        dates = data.get("dates", [])
+        st = next((x for x in data.get("strategies", []) if x["id"] == "five_core_combo"), None)
+        if st and dates:
+            nav = st["nav"]
+            pairs = [
+                (d, v) for d, v in zip(dates, nav)
+                if v is not None and (cutoff is None or d <= cutoff)
+            ]
+            if len(pairs) >= 61:
+                s = pd.Series([p[1] for p in pairs[-61:]], dtype=np.float64)
+                vol = float(s.pct_change().dropna().std())
+                if np.isfinite(vol) and vol > 0:
+                    return max(vol, 0.0015)
+
+    # 若曲线早于 as_of_day，则从最近 5 核篮子成分股近 60 日日线按权重估算组合日波
+    basket = _build_five_core_basket(as_of_day)
+    codes_w = {item["code"]: float(item["weight"]) for item in basket["items"] if item.get("weight", 0) > 0}
+    if codes_w:
+        sec = pd.read_parquet(paths.STD_ROOT / "securities" / "securities.parquet").sort_values("valid_from").drop_duplicates("security_id", keep="last")
+        sub = sec[sec["code"].isin(list(codes_w)) & sec["instrument_type"].eq("STOCK")]
+        sid_map = dict(zip(sub["security_id"], sub["code"]))
+        files = sorted(str(p) for p in (paths.STD_ROOT / "daily_bars").glob("year=*/*.parquet"))[-2:]
+        end_str = cutoff or "2099-12-31"
+        with closing(duckdb.connect(config={"threads": 4})) as db:
+            df = db.execute(
+                """SELECT security_id, trading_date, close FROM read_parquet(?)
+                   WHERE trading_date <= ? AND security_id IN (SELECT UNNEST(?))""",
+                [files, end_str, list(sid_map)],
+            ).df()
+        if not df.empty:
+            df["code"] = df["security_id"].map(sid_map)
+            piv = df.pivot_table(index="trading_date", columns="code", values="close", aggfunc="last").sort_index().ffill()
+            rets = piv.pct_change().dropna(how="all").tail(60)
+            if len(rets) >= 20:
+                cols = [c for c in rets.columns if c in codes_w]
+                w_vec = np.array([codes_w[c] for c in cols], dtype=np.float64)
+                w_vec /= w_vec.sum()
+                port_r = rets[cols].fillna(0.0).to_numpy(dtype=np.float64) @ w_vec
+                vol = float(np.std(port_r, ddof=1))
+                if np.isfinite(vol) and vol > 0:
+                    return max(vol, 0.0015)
+    return 0.0091
+
+
+def _load_recent_etfs(as_of_day: date | None = None) -> dict:
+    """从本地标准库读取 16 只跨资产 ETF 截至 as_of_day 近 3 年日线（含拆股/分红复权处理）。"""
     sec = pd.read_parquet(paths.STD_ROOT / "securities" / "securities.parquet")
     sec = sec.sort_values("valid_from").drop_duplicates("security_id", keep="last")
     codes = [c for c, _, _, _ in GLOBAL_ETFS]
@@ -563,34 +641,59 @@ def _load_recent_etfs() -> dict:
     sid_to_code = dict(zip(sub["security_id"], sub.index))
 
     files = sorted(str(p) for p in (paths.STD_ROOT / "daily_bars").glob("year=*/*.parquet"))[-3:]
+    cutoff_clause = "AND trading_date <= ?" if as_of_day is not None else ""
+    params: list = [files, list(sid_to_code.keys())]
+    if as_of_day is not None:
+        params.append(as_of_day.isoformat())
     with closing(duckdb.connect(config={"threads": 4})) as db:
         df = db.execute(
-            """SELECT security_id, trading_date, close, amount
-               FROM read_parquet(?)
-               WHERE security_id IN (SELECT UNNEST(?))
-               ORDER BY trading_date""",
-            [files, list(sid_to_code.keys())],
+            f"""SELECT security_id, trading_date, open, close, amount
+                FROM read_parquet(?)
+                WHERE security_id IN (SELECT UNNEST(?)) {cutoff_clause}
+                ORDER BY trading_date""",
+            params,
         ).df()
 
     df["code"] = df["security_id"].map(sid_to_code)
     df["trading_date"] = pd.to_datetime(df["trading_date"]).dt.normalize()
-    piv = df.pivot_table(index="trading_date", columns="code", values="close", aggfunc="last").sort_index().ffill()
-    latest_day = str(piv.index[-1].date()) if len(piv) else ""
+    piv_raw = df.pivot_table(index="trading_date", columns="code", values="close", aggfunc="last").sort_index().ffill()
+    # 统一接入权威 std/etf_actions/actions.parquet 构造复权总回报收盘价，用于均线/动量/波动/协方差计算
+    from invest.modules.data import etf_actions
+
+    all_etf_actions = etf_actions.load_etf_actions(end=as_of_day)
+    piv_adj_cols: dict[str, pd.Series] = {}
+    for code in piv_raw.columns:
+        s_raw = piv_raw[code].dropna()
+        if s_raw.empty:
+            continue
+        ser_df = etf_actions.build_etf_total_return_series(
+            str(code),
+            pd.DataFrame({"trading_date": s_raw.index, "close": s_raw.to_numpy(dtype=np.float64)}),
+            actions=all_etf_actions,
+        )
+        if not ser_df.empty:
+            piv_adj_cols[str(code)] = pd.Series(
+                ser_df["adj_close"].to_numpy(dtype=np.float64),
+                index=pd.to_datetime(ser_df["trading_date"]).dt.normalize(),
+            )
+    piv = pd.DataFrame(piv_adj_cols).reindex(piv_raw.index).ffill() if piv_adj_cols else piv_raw.copy()
+    latest_day = str(piv_raw.index[-1].date()) if len(piv_raw) else ""
 
     snap = {}
     for code, name, role, grp in GLOBAL_ETFS:
         if code not in piv.columns:
             continue
         s = piv[code].dropna()
+        s_raw = piv_raw[code].dropna()
         if len(s) < 20:
             continue
-        close = float(s.iloc[-1])
+        close = float(s_raw.iloc[-1])
         ret20 = float(s.iloc[-1] / s.iloc[-21] - 1.0) if len(s) > 20 else 0.0
         ret60 = float(s.iloc[-1] / s.iloc[-61] - 1.0) if len(s) > 60 else 0.0
         vol60 = float(s.pct_change().tail(60).std())
         ann_vol = vol60 * np.sqrt(252)
         ma120 = float(s.tail(120).mean()) if len(s) >= 120 else float(s.mean())
-        above_ma120 = close >= ma120
+        above_ma120 = float(s.iloc[-1]) >= ma120
         snap[code] = {
             "code": code, "name": name, "role": role, "group": grp,
             "close": close, "ret20": ret20, "ret60": ret60,
@@ -610,12 +713,12 @@ def _load_recent_etfs() -> dict:
     }
 
 
-def _build_five_core_basket() -> dict:
-    """穿透五项基本面组合当日最新入选个股，按规则内等权与规则间固定权重合并去重并归一化。"""
+def _build_five_core_basket(as_of_day: date | None = None) -> dict:
+    """穿透五项基本面组合指定日（默认最新日）入选个股，按规则内等权与规则间固定权重合并去重并归一化。"""
     merged: dict[str, dict] = {}
     as_of = ""
     for rule_id, label, rule_weight in FIVE_CORE_RULES:
-        res = scan_rule(rule_id)
+        res = scan_rule(rule_id, day=as_of_day)
         day = str(res.get("day") or "")
         if day > as_of:
             as_of = day
@@ -670,7 +773,7 @@ def _calc_stock_lots(code: str, close: float, target_amount: float) -> tuple[int
     return shares, round(shares * close, 2), ""
 
 
-def _penetrate_stock_picks(five_weight: float, nn_weight: float, capital: float) -> tuple[list[dict], str]:
+def _penetrate_stock_picks(five_weight: float, nn_weight: float, capital: float, as_of_day: date | None = None) -> tuple[list[dict], str]:
     """合并穿透五项基本面（及双核小神经观察名单）个股篮子，计算权重与整手执行明细。"""
     stock_weight = five_weight + nn_weight
     if stock_weight <= 0:
@@ -679,7 +782,7 @@ def _penetrate_stock_picks(five_weight: float, nn_weight: float, capital: float)
     merged: dict[str, dict] = {}
     as_of = ""
     if five_weight > 0:
-        basket = cached("alloc-five-core-basket", 600, _build_five_core_basket)
+        basket = cached(("alloc-five-core-basket", as_of_day.isoformat() if as_of_day else "latest"), 600, lambda: _build_five_core_basket(as_of_day))
         as_of = basket["as_of"]
         for item in basket["items"]:
             merged[item["code"]] = {
@@ -739,12 +842,13 @@ def _penetrate_stock_picks(five_weight: float, nn_weight: float, capital: float)
     return picks, as_of
 
 
-def compute_live_allocation(scheme_id: str, capital: float = 1_000_000.0) -> dict:
-    """计算指定方案今日各资产实时目标权重、穿透个股整手买入清单与资金守恒汇总。"""
+def compute_live_allocation(scheme_id: str, capital: float = 1_000_000.0, as_of_day: date | None = None) -> dict:
+    """计算指定方案指定交易日（默认最新日）各资产目标权重、穿透个股整手买入清单与资金守恒汇总。"""
     clean_meta = _sync_schemes_from_clean_metrics()
     if scheme_id not in SCHEMES:
         scheme_id = "core_band_rebal"
-    market = cached("alloc-etf-snap", 300, _load_recent_etfs)
+    day_key = as_of_day.isoformat() if as_of_day is not None else "latest"
+    market = cached(("alloc-etf-snap", day_key), 300, lambda: _load_recent_etfs(as_of_day))
     etfs = market["etfs"]
     hmm_regime = market["hmm_regime"]
     hrp_live = market["hrp_live"]
@@ -885,21 +989,24 @@ def compute_live_allocation(scheme_id: str, capital: float = 1_000_000.0) -> dic
         add_etf("513500", 0.05, "美国大盘出海")
         add_etf("511010", 0.10, "国债安全垫")
     elif scheme_id == "core_defensive_rp":
-        # 实时逆波风险平价（五项基本面组合估算年化波动 14.5% 对应日波 0.0091）
+        # 实时逆波风险平价（采用五项基本面组合近 60 日真实波动率 + 迭代水漫 40% 上限）
+        stock_vol60 = cached(
+            ("alloc-five-core-vol60", day_key),
+            600,
+            lambda: _live_five_core_vol60(as_of_day),
+        )
         items = [
-            ("STOCK", 0.0091),
+            ("STOCK", stock_vol60),
             ("518880", max(etfs["518880"]["vol60"], 0.0018)),
             ("511010", max(etfs["511010"]["vol60"], 0.0018)),
             ("513100", max(etfs["513100"]["vol60"], 0.0018)),
             ("513030", max(etfs["513030"]["vol60"], 0.0018)),
         ]
-        inv = np.array([1.0 / v for _, v in items])
-        w = inv / inv.sum()
-        w = np.minimum(w, 0.40)
-        w = w / w.sum()
-        add_stock_sleeve(float(w[0]), "按60日波动倒数动态核定风险预算")
+        inv = np.array([1.0 / v for _, v in items], dtype=np.float64)
+        w = _cap_weights(inv, max_weight=0.40)
+        add_stock_sleeve(float(w[0]), "按60日真实滚动波动倒数动态核定风险预算", ann_vol=stock_vol60 * np.sqrt(252.0))
         add_etf("518880", float(w[1]), "逆波风险平价")
-        add_etf("511010", float(w[2]), "逆波风险平价（上限40%）")
+        add_etf("511010", float(w[2]), "逆波风险平价（严格迭代上限40%）")
         add_etf("513100", float(w[3]), "逆波风险平价")
         add_etf("513030", float(w[4]), "逆波风险平价")
     elif scheme_id == "global_rp_trend":
@@ -949,7 +1056,7 @@ def compute_live_allocation(scheme_id: str, capital: float = 1_000_000.0) -> dic
 
     rows.sort(key=lambda r: -r["weight"])
     etf_rows = [r for r in rows if not r["is_stock_sleeve"]]
-    stock_picks, stock_as_of = _penetrate_stock_picks(five_weight, nn_weight, capital)
+    stock_picks, stock_as_of = _penetrate_stock_picks(five_weight, nn_weight, capital, as_of_day=as_of_day)
 
     etf_target_amount = sum(r["amount"] for r in etf_rows)
     etf_actual_amount = round(sum(r["actual_amount"] for r in etf_rows), 2)

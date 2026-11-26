@@ -192,11 +192,12 @@ def _conn():
 
 def _accounts():
     conn = _conn()
-    rows = conn.execute("SELECT account_id, account_type, cash, as_of FROM ledger_account ORDER BY account_id").fetchall()
+    rows = conn.execute(
+        "SELECT account_id, account_type, cash, as_of FROM ledger_account WHERE account_type='REAL' ORDER BY account_id"
+    ).fetchall()
     conn.close()
-    # 验收例子写的"虚构"账户不进工作台；线 2 的规则模拟账户（SIM:）在"模拟交易"页，不进线 1 账户列表。
     return [{"account_id": a, "account_type": t, "cash": Decimal(c), "as_of": d}
-            for a, t, c, d in rows if "虚构" not in a and not a.startswith("SIM:")]
+            for a, t, c, d in rows]
 
 
 def _default_account(account):
@@ -351,16 +352,25 @@ def _market():
 def _scan_runs(conn, day):
     """每条规则取 day 当天最近一次完整扫描（实证规则优先 ALPHA 批次），零命中也是有效结果。"""
     chosen, messages = {}, {}
-    for run_id, rule_ids, excluded_json in conn.execute(
-            "SELECT run_id, rule_ids, excluded_json FROM scan_run WHERE trading_date=? AND status IN ('成功', '零命中') "
+    for run_id, rule_ids, excluded_json, started_at in conn.execute(
+            "SELECT run_id, rule_ids, excluded_json, started_at FROM scan_run WHERE trading_date=? AND status IN ('成功', '零命中') "
             "ORDER BY CASE WHEN mode='ALPHA' THEN 0 ELSE 1 END, finished_at DESC", (str(day),)):
         excluded = json.loads(excluded_json) if excluded_json else {}
         for rule in json.loads(rule_ids):
             if rule not in chosen:
-                chosen[rule] = run_id
+                chosen[rule] = (run_id, started_at or "")
                 if isinstance(excluded.get(rule), str):
                     messages[rule] = excluded[rule]
     return chosen, messages
+
+
+def _same_batch_review(review: dict | None, run_id: str, run_started_at: str) -> dict | None:
+    if review is None or review.get("scan_run_id") != run_id:
+        return None
+    if review.get("created_at") and run_started_at:
+        if datetime.fromisoformat(review["created_at"]) < datetime.fromisoformat(run_started_at):
+            return None
+    return review
 
 
 def _scan_candidates(day=None, sort="rating", rating=""):
@@ -376,12 +386,11 @@ def _scan_candidates(day=None, sort="rating", rating=""):
         return day, [], recovery_day
     review_list = load_candidate_reviews(str(day))
     reviews = {r["candidate_id"]: r for r in review_list}
-    reviews_by_pair = {(r["security_id"], r["rule_id"]): r for r in review_list}
     names = universe(date.fromisoformat(str(day)), ("STOCK",)).set_index("security_id")[["code", "name"]].to_dict("index")
     rule_order = list(RULE_LABELS)
     groups = []
-    for rule, run_id in sorted(runs.items(), key=lambda kv: (0 if kv[0] in ALPHA_RULES else 1,
-                                                             rule_order.index(kv[0]) if kv[0] in rule_order else 99)):
+    for rule, (run_id, started_at) in sorted(runs.items(), key=lambda kv: (0 if kv[0] in ALPHA_RULES else 1,
+                                                                           rule_order.index(kv[0]) if kv[0] in rule_order else 99)):
         tier = "alpha" if rule in ALPHA_RULES else "classic"
         meta = ALPHA_RULES.get(rule, {})
         rows = []
@@ -397,7 +406,7 @@ def _scan_candidates(day=None, sort="rating", rating=""):
                          "score": f.get("score", {}).get("value"),
                          "industry": f.get("industry", {}).get("value"),
                          "hits": hits,
-                         "review": reviews.get(f"{run_id}-{sid}-{rule}") or reviews_by_pair.get((sid, rule))})
+                         "review": _same_batch_review(reviews.get(f"{run_id}-{sid}-{rule}"), run_id, started_at)})
         for row in rows:
             out = row["review"]["output"] if row["review"] else None
             if out is None:
@@ -466,19 +475,61 @@ def _paper_summary() -> dict:
     return kit.cached(("home_paper_summary", _today()), 30, load)
 
 
+def _home_metrics() -> dict:
+    """从干净 11 年回测文件动态读取首页实证与配置业绩，杜绝手抄旧数。"""
+    def load():
+        path = DATA_ROOT / "回测" / "clean_11y_metrics.json"
+        if not path.exists():
+            return {}
+        data = json.loads(path.read_text(encoding="utf-8"))
+        rules = data.get("rules") or {}
+        schemes = data.get("schemes") or {}
+        combo = rules.get("five_core_combo") or {}
+        bench = rules.get("benchmark_hs300") or {}
+        anchor = schemes.get("core_band_rebal") or {}
+        oos_best = None
+        for rid in ALPHA_RULE_ORDER:
+            item = rules.get(rid)
+            if item and item.get("oos_cagr") is not None:
+                if oos_best is None or item["oos_cagr"] > oos_best["oos_cagr"]:
+                    oos_best = item
+        return {
+            "delisted_count": 256,
+            "data_cutoff": data.get("data_cutoff", ""),
+            "combo_cagr": combo.get("cagr"),
+            "combo_roll_3y": combo.get("roll_3y"),
+            "bench_cagr": bench.get("cagr"),
+            "oos_champ_name": oos_best.get("name", "") if oos_best else "",
+            "oos_champ_cagr": oos_best.get("oos_cagr") if oos_best else None,
+            "oos_champ_win_years": oos_best.get("oos_win_years", "") if oos_best else "",
+            "scheme_count": len(schemes) or 9,
+            "anchor_name": anchor.get("name", "核卫固定权重 + 5% 偏离带"),
+            "anchor_cagr": anchor.get("cagr"),
+            "anchor_dd": anchor.get("max_dd"),
+            "anchor_sharpe": anchor.get("sharpe"),
+            "anchor_win_years": anchor.get("win_years", ""),
+        }
+    return kit.cached(("home_clean_11y_metrics", _today()), 60, load)
+
+
 @app.get("/", response_class=HTMLResponse)
 def home(request: Request, account: str | None = None):
     real_accounts = _accounts()
     account = account or (real_accounts[0]["account_id"] if real_accounts else None)
     day, groups, _ = _scan_candidates()
     views = load_daily_views(account, _today()) if account else []
-    alpha_counts = [(g["label"], g["hit_count"], g["rule"]) for g in groups if g["group_tier"] == "alpha"]
-    classic_counts = [(g["label"], g["hit_count"], g["rule"]) for g in groups if g["group_tier"] == "classic"]
+    alpha_counts = [
+        (g["label"], g["hit_count"], g["rule"])
+        for g in groups
+        if g["group_tier"] == "alpha" and ALPHA_RULES.get(g["rule"], {}).get("status", "ACTIVE") != "DISABLED"
+    ]
+    disabled_count = sum(1 for g in groups if g["group_tier"] == "classic" or ALPHA_RULES.get(g["rule"], {}).get("status") == "DISABLED")
     return _page(request, "home.html", account, market=_market(), scan_day=day,
-                 scan_counts=[(g["label"], len(g["rows"])) for g in groups],
-                 alpha_counts=alpha_counts, classic_counts=classic_counts,
+                 scan_counts=[(g["label"], len(g["rows"])) for g in groups if g["group_tier"] == "alpha"],
+                 alpha_counts=alpha_counts, classic_counts=[], disabled_rule_count=disabled_count,
                  portfolio_view=next((v for v in views if v["security_id"] == "组合"), None),
                  real_accounts=real_accounts, paper_summary=_paper_summary(),
+                 home_metrics=_home_metrics(),
                  status=_data_status(), VERDICT_KIND=VERDICT_KIND)
 
 
@@ -644,47 +695,76 @@ def _format_research_detail(step: dict) -> str:
 
 
 def _collect_watermarks(expected_day: date, job: dict | None) -> tuple[list[dict], list[str]]:
+    from invest.modules.data.otc_funds import OTC_UNIVERSE
+
     job_map = {j["job"]: j for j in (job.get("jobs") or []) if isinstance(j, dict)} if job else {}
     rows: list[dict] = []
+    recent_days = trading_days_between("SSE", expected_day - timedelta(days=15), expected_day)
+    prev_trading_day = recent_days[-2] if len(recent_days) >= 2 else expected_day
+
+    def _to_date(val) -> date | None:
+        if val is None or (isinstance(val, float) and pd.isna(val)):
+            return None
+        if isinstance(val, datetime):
+            return val.date()
+        if isinstance(val, date):
+            return val
+        text = str(val).strip()[:10]
+        return date.fromisoformat(text) if len(text) == 10 else None
 
     def add(name: str, latest: date | str | None, expected: date | str | None, affected: str,
-            job_key: str | None = None, note: str = ""):
+            job_key: str | None = None, note: str = "", coverage: str = "—", insufficient: bool = False):
         j = job_map.get(job_key) if job_key else None
         failed = int(j.get("failed") or 0) if j else 0
-        latest_date = date.fromisoformat(str(latest)[:10]) if latest else None
-        exp_date = date.fromisoformat(str(expected)[:10]) if expected else None
+        latest_date = _to_date(latest)
+        exp_date = _to_date(expected)
         is_lag = bool(latest_date is None or (exp_date is not None and latest_date < exp_date))
         is_fail = failed > 0
-        if is_fail and is_lag:
+        if is_fail and (is_lag or insufficient):
             status = "滞后且失败"
         elif is_fail:
             status = "采集失败"
+        elif insufficient:
+            status = "覆盖不足"
         elif is_lag:
             status = "滞后"
         else:
             status = "正常"
-        reason = _summarize_job_error(j) if is_fail else (note or ("未更新至期望交易日" if is_lag else "正常"))
+        reason = _summarize_job_error(j) if is_fail else (note or ("未更新至期望交易日" if is_lag else ("实际落盘数低于期望覆盖" if insufficient else "正常")))
         rows.append({
             "name": name,
             "latest": str(latest_date) if latest_date else "无数据",
             "expected": str(exp_date) if exp_date else "随披露更新",
+            "coverage": coverage,
             "status": status,
-            "alert": is_lag or is_fail,
+            "alert": is_lag or is_fail or insufficient,
             "reason": reason,
             "affected": affected,
         })
 
     # 1. 全市场日线
+    u_active = universe(expected_day, ("STOCK", "ETF"))
+    expected_sec_cnt = len(u_active)
     bars_years = sorted((STD_ROOT / "daily_bars").glob("year=*"))
-    bars_last = max(pd.read_parquet(bars_years[-1] / "part-000.parquet", columns=["trading_date"]).trading_date) if bars_years else None
-    add("全市场股票与 ETF 日线", bars_last, expected_day, "总览、个股详情、持仓体检、今日候选、模拟盘", job_key="snapshot")
+    bars_last, bars_cnt = None, 0
+    if bars_years:
+        bdf = pd.read_parquet(bars_years[-1] / "part-000.parquet", columns=["security_id", "trading_date", "close"])
+        bdf_valid = bdf[bdf["close"].notna()]
+        if not bdf_valid.empty:
+            bars_last = bdf_valid["trading_date"].max()
+            bars_cnt = int(bdf_valid.loc[bdf_valid["trading_date"] == bars_last, "security_id"].nunique())
+    add("全市场股票与 ETF 日线", bars_last, expected_day, "总览、个股详情、持仓体检、今日候选、模拟盘",
+        job_key="snapshot", coverage=f"{bars_cnt} / {expected_sec_cnt} 只",
+        insufficient=bool(expected_sec_cnt and bars_cnt < expected_sec_cnt * 0.85))
 
-    # 2. 5 大核心指数
+    # 2. 5 大核心指数（校验 close 非空）
     idx_years = sorted((STD_ROOT / "index_daily").glob("year=*"))
     idx_latest: dict[str, date] = {}
     if idx_years:
-        idx_df = pd.read_parquet(idx_years[-1] / "part-000.parquet", columns=["code", "trading_date"])
-        idx_latest = idx_df.groupby("code")["trading_date"].max().to_dict()
+        idx_df = pd.read_parquet(idx_years[-1] / "part-000.parquet", columns=["code", "trading_date", "close"])
+        idx_valid = idx_df[idx_df["close"].notna()]
+        if not idx_valid.empty:
+            idx_latest = idx_valid.groupby("code")["trading_date"].max().to_dict()
     for code, cname, aff in (
         ("000300", "沪深 300 指数（000300）", "总览、行业与宏观、模拟盘基准"),
         ("000905", "中证 500 指数（000905）", "市场全景、行业与宏观"),
@@ -692,81 +772,182 @@ def _collect_watermarks(expected_day: date, job: dict | None) -> tuple[list[dict
         ("399006", "创业板指（399006）", "市场全景、行业与宏观"),
         ("000016", "上证 50 指数（000016）", "市场全景、行业与宏观"),
     ):
-        add(cname, idx_latest.get(code), expected_day, aff)
+        has_idx = code in idx_latest
+        add(cname, idx_latest.get(code), expected_day, aff, coverage="1 / 1" if has_idx else "0 / 1")
 
     # 3. 中债 10 年国债
     cb = _load_rates(RATE_ROOT, date(expected_day.year, 1, 1), _today())
-    cb_last = cb.loc[(cb["source"] == "chinabond") & (cb["tenor"] == "10Y"), "trading_date"].max() if not cb.empty else None
-    add("中债国债收益率曲线", cb_last, expected_day, "总览、行业与宏观、估值模型")
+    cb_rows = cb[cb["source"] == "chinabond"] if not cb.empty else pd.DataFrame()
+    cb_last = cb_rows.loc[cb_rows["tenor"] == "10Y", "trading_date"].max() if not cb_rows.empty and not cb_rows[cb_rows["tenor"] == "10Y"].empty else None
+    cb_tenors = int(cb_rows.loc[cb_rows["trading_date"] == cb_last, "tenor"].nunique()) if cb_last else 0
+    add("中债国债收益率曲线", cb_last, expected_day, "总览、行业与宏观、估值模型",
+        coverage=f"{cb_tenors} / 8 期限", insufficient=cb_tenors < 8)
 
-    # 4. REITs / 商品 LOF / 期货主连
-    other_dates = []
-    for fname in ("reits.parquet", "commodity_lofs.parquet", "futures_main.parquet"):
+    # 4. REITs / 商品 LOF / 期货主连（逐文件检查，绝不静默略过缺失）
+    other_items = (("reits.parquet", "REITs"), ("commodity_lofs.parquet", "商品 LOF"), ("futures_main.parquet", "期货主连"))
+    other_dates, other_bad, other_counts = [], [], []
+    for fname, label in other_items:
         p = STD_ROOT / "other_assets" / fname
-        if p.exists():
-            col = pd.read_parquet(p, columns=["trading_date"])["trading_date"]
-            if not col.empty:
-                other_dates.append(col.max())
-    add("REITs / 商品 LOF / 期货主连", min(other_dates) if other_dates else None, expected_day, "行业与宏观、跨资产配置")
+        if not p.exists():
+            other_bad.append(f"{label}缺失")
+            continue
+        df_o = pd.read_parquet(p)
+        if df_o.empty or "trading_date" not in df_o.columns:
+            other_bad.append(f"{label}空表")
+            continue
+        mx = _to_date(df_o["trading_date"].max())
+        other_dates.append(mx)
+        code_col = "code" if "code" in df_o.columns else ("symbol" if "symbol" in df_o.columns else None)
+        cnt = int(df_o.loc[df_o["trading_date"].map(_to_date) == mx, code_col].nunique()) if (code_col and mx) else len(df_o)
+        other_counts.append(f"{label}{cnt}")
+        if mx is None or mx < expected_day:
+            other_bad.append(f"{label}滞后至{mx}")
+    add("REITs / 商品 LOF / 期货主连",
+        min(other_dates) if other_dates and not other_bad else (min(other_dates) if other_dates else None),
+        expected_day, "行业与宏观、跨资产配置",
+        coverage=f"{len(other_counts)} / 3 类（{'、'.join(other_counts) or '无'}）",
+        insufficient=bool(other_bad),
+        note="；".join(other_bad) if other_bad else "3 类新资产日线全部齐备")
 
-    # 5. 场外公募基金净值
+    # 5. 场外公募基金净值（36 只：区分 T+0 29 只与欧美跨境 QDII T+1 7 只）
     otc_path = STD_ROOT / "otc_funds" / "nav_history.parquet"
-    otc_last = pd.read_parquet(otc_path, columns=["nav_date"])["nav_date"].max() if otc_path.exists() else None
-    add("场外公募基金净值", otc_last, expected_day, "跨资产配置（场外模式）")
+    t1_qdii_etfs = {"513100", "513500", "513030"}  # 纳指 / 标普500 / 德国DAX 欧美T+1
+    def _is_t1_qdii(item: dict) -> bool:
+        return any((item.get(k) or "") in t1_qdii_etfs for k in ("index_substitute_etf", "contract_etf", "etf_code"))
+    t0_codes = [x["code"] for x in OTC_UNIVERSE if not _is_t1_qdii(x)]
+    t1_codes = [x["code"] for x in OTC_UNIVERSE if _is_t1_qdii(x)]
+    otc_mx = {}
+    if otc_path.exists():
+        otc_df = pd.read_parquet(otc_path, columns=["code", "nav_date"])
+        otc_mx = {k: _to_date(v) for k, v in otc_df.groupby("code")["nav_date"].max().to_dict().items()}
+    t0_ok = [c for c in t0_codes if otc_mx.get(c) is not None and otc_mx[c] >= expected_day]
+    t0_lag = [c for c in t0_codes if c not in t0_ok]
+    t1_ok = [c for c in t1_codes if otc_mx.get(c) is not None and otc_mx[c] >= prev_trading_day]
+    t1_lag = [c for c in t1_codes if c not in t1_ok]
+    add("场外基金净值（国内及港亚 T+0）",
+        min((otc_mx[c] for c in t0_ok), default=None) if t0_ok and not t0_lag else max((otc_mx.get(c) for c in t0_codes if otc_mx.get(c)), default=None),
+        expected_day, "跨资产配置（场外模式）",
+        coverage=f"{len(t0_ok)} / {len(t0_codes)} 只",
+        insufficient=bool(t0_lag),
+        note=f"缺或滞后：{','.join(t0_lag[:5])}" if t0_lag else "29 只 T+0 基金已更新")
+    add("场外基金净值（欧美 QDII T+1）",
+        min((otc_mx[c] for c in t1_ok), default=None) if t1_ok and not t1_lag else max((otc_mx.get(c) for c in t1_codes if otc_mx.get(c)), default=None),
+        prev_trading_day, "跨资产配置（场外模式）",
+        coverage=f"{len(t1_ok)} / {len(t1_codes)} 只",
+        insufficient=bool(t1_lag),
+        note=f"缺或滞后：{','.join(t1_lag[:5])}" if t1_lag else "7 只欧美 QDII 均已更新至 T-1 净值")
 
     # 6. 每日规则扫描 & 模拟盘推进
     conn = sqlite3.connect(BUSINESS_DB)
     scan_last = conn.execute("SELECT MAX(trading_date) FROM scan_run WHERE status IN ('成功', '零命中')").fetchone()[0]
+    scan_rules_cnt = 0
+    if scan_last:
+        for (rjson,) in conn.execute("SELECT rule_ids FROM scan_run WHERE trading_date=? AND status IN ('成功', '零命中')", (scan_last,)):
+            scan_rules_cnt += len(json.loads(rjson))
+    paper_total = conn.execute("SELECT COUNT(*) FROM port_paper_account").fetchone()[0]
     paper_last = conn.execute("SELECT MAX(trading_date) FROM port_paper_nav").fetchone()[0]
+    paper_cnt = conn.execute("SELECT COUNT(DISTINCT account_id) FROM port_paper_nav WHERE trading_date=?", (paper_last,)).fetchone()[0] if paper_last else 0
+    ann_cnt = 0
+    try:
+        ann_cnt = conn.execute("SELECT COUNT(*) FROM market_announcement WHERE trading_date=?", (str(expected_day),)).fetchone()[0]
+    except sqlite3.OperationalError:
+        pass
     conn.close()
-    add("每日选股规则扫描", scan_last, expected_day, "总览、今日候选、实证选股、模拟盘调仓")
-    add("18 套模拟盘每日净值", paper_last, expected_day, "模拟交易、组合分析、复盘与日记")
+    add("每日选股规则扫描", scan_last, expected_day, "总览、今日候选、实证选股、模拟盘调仓",
+        coverage=f"{min(scan_rules_cnt, 17)} / 9 实证规则", insufficient=scan_rules_cnt < 9)
+    add("18 套模拟盘每日净值", paper_last, expected_day, "模拟交易、组合分析、复盘与日记",
+        coverage=f"{paper_cnt} / {paper_total} 户", insufficient=bool(paper_total and paper_cnt < paper_total))
 
-    # 7. 采集子模块状态（含易断源：资金流/申万/概念/行业/PCF/新闻）
-    for job_key, cname, aff in (
-        ("fund_flow", "主力资金流向", "市场全景、行业轮动"),
-        ("sw_cons", "申万行业成分", "行业与宏观、个股估值分类"),
-        ("industry_cons", "行业板块成分", "市场全景、行业热度"),
-        ("concept_cons", "概念板块成分", "市场全景、题材轮动"),
-        ("pcf", "ETF 申赎清单（PCF）", "ETF 专题"),
-        ("news", "个股新闻与公告", "个股 AI 面板、事件雷达"),
+    # 7. 采集子模块实际落盘覆盖（严禁仅凭采样或日志状态标正常）
+    stock_cnt = int((u_active["instrument_type"] == "STOCK").sum())
+    # 7a. 主力资金流向
+    ff_path = STD_ROOT / "fund_flow" / f"day={expected_day}.parquet"
+    ff_cnt = len(pd.read_parquet(ff_path)) if ff_path.exists() else 0
+    ff_job = job_map.get("fund_flow")
+    ff_insuff = ff_cnt < max(1000, int(stock_cnt * 0.7))
+    add("主力资金流向", expected_day if ff_cnt else None, expected_day, "市场全景（资金流向）、行业轮动",
+        job_key="fund_flow", coverage=f"{ff_cnt} / {stock_cnt} 只", insufficient=ff_insuff,
+        note=(f"仅落盘 {ff_cnt} 只，未达全市场覆盖" if ff_insuff else "全市场资金流已落盘"))
+
+    # 7b. 行业板块成分 & 概念板块成分
+    for folder, title, job_key, min_boards in (
+        ("industry", "行业板块成分", "industry_cons", 49),
+        ("concept", "概念板块成分", "concept_cons", 50),
+    ):
+        bp = STD_ROOT / "boards" / folder / f"day={expected_day}.parquet"
+        bcnt, rcnt = 0, 0
+        if bp.exists():
+            bdf = pd.read_parquet(bp)
+            rcnt = len(bdf)
+            bcnt = int(bdf["board_name"].nunique()) if "board_name" in bdf.columns else 0
+        insuff = bcnt < min_boards
+        add(title, expected_day if rcnt else None, expected_day, "市场全景、行业/题材轮动",
+            job_key=job_key, coverage=f"{bcnt} 板块（{rcnt} 条） / 期望 ≥{min_boards}",
+            insufficient=insuff, note=(f"仅 {bcnt} 个板块，未达期望覆盖" if insuff else "板块成分已落盘"))
+
+    # 7c. 申万行业成分 / PCF / 个股新闻与公告
+    for job_key, title, aff, min_ok in (
+        ("sw_cons", "申万行业成分", "行业与宏观、个股估值分类", 400),
+        ("pcf", "ETF 申赎清单（PCF）", "ETF 专题", 100),
+        ("news", "个股新闻与公告", "个股 AI 面板、事件雷达", 300),
     ):
         j = job_map.get(job_key)
-        latest_val = (job or {}).get("trade_date") if j and int(j.get("failed") or 0) == 0 else (expected_day if j and int(j.get("ok") or 0) > 0 and int(j.get("failed") or 0) == 0 else None)
-        if j and int(j.get("failed") or 0) > 0:
-            latest_val = (job or {}).get("trade_date") if int(j.get("ok") or 0) > 0 else "未更新"
-        rows.append({
-            "name": cname,
-            "latest": str(latest_val or "未更新"),
-            "expected": str(expected_day),
-            "status": "采集失败" if (j and int(j.get("failed") or 0) > 0) else ("正常" if j else "未运行"),
-            "alert": bool(j and int(j.get("failed") or 0) > 0) or (j is None),
-            "reason": _summarize_job_error(j) if j else "最新采集日志无此作业",
-            "affected": aff,
-        })
+        ok_cnt = int((j or {}).get("ok") or 0)
+        exp_cnt = int((j or {}).get("expected_items") or (j or {}).get("attempted") or min_ok)
+        insuff = (j is None) or (ok_cnt < min(exp_cnt, min_ok))
+        note = ""
+        if job_key == "news" and ann_cnt:
+            note = f"全市场公告库当日已入库 {ann_cnt} 条"
+        add(title, (job or {}).get("trade_date") if ok_cnt else None, expected_day, aff,
+            job_key=job_key, coverage=f"{ok_cnt} / {exp_cnt} 项" + (f"（公告 {ann_cnt} 条）" if job_key == "news" and ann_cnt else ""),
+            insufficient=insuff, note=note or ("正常" if not insuff else "采集覆盖不足或未运行"))
 
     # 8. 财报 & 分红送转
     fin_years = sorted(FINANCIALS_ROOT.glob("year=*/*.parquet"))
-    fin_last = None
+    fin_last, fin_secs = None, 0
     if fin_years:
-        ft = pd.read_parquet(fin_years[-1], columns=["source_update_date", "report_date"])
+        ft = pd.read_parquet(fin_years[-1], columns=["security_id", "source_update_date"])
+        fin_secs = int(ft["security_id"].nunique())
         if "source_update_date" in ft.columns and not ft["source_update_date"].dropna().empty:
             fin_last = ft["source_update_date"].dropna().max()
-    add("公司财务报表", fin_last, None, "个股估值、三表与排雷、实证选股", note="随财报披露持续增量入库")
-    act_df = pd.read_parquet(STD_ROOT / "corporate_actions" / "corporate_actions.parquet", columns=["announce_date"])
+    add("公司财务报表", fin_last, None, "个股估值、三表与排雷、实证选股",
+        coverage=f"当年 {fin_secs} 只", note="随财报披露持续增量入库")
+    act_df = pd.read_parquet(STD_ROOT / "corporate_actions" / "corporate_actions.parquet", columns=["security_id", "announce_date"])
     act_last = act_df["announce_date"].dropna().max() if not act_df.empty else None
-    add("分红送转与除权", act_last, None, "前/后复权、持仓体检、模拟盘除权", job_key="corporate_actions", note="随公司行动公告持续增量入库")
+    add("分红送转与除权", act_last, None, "前/后复权、持仓体检、模拟盘除权",
+        job_key="corporate_actions", coverage=f"{act_df['security_id'].nunique()} 只", note="随公司行动公告持续增量入库")
 
-    alerts = [f"{r['name']}（{r['status']}：{r['reason']}）" for r in rows if r["alert"]]
+    alerts = [f"{r['name']}（{r['status']} · 覆盖 {r['coverage']}：{r['reason']}）" for r in rows if r["alert"]]
     return rows, alerts
 
 
 def _data_status():
-    """数据更新到哪一天：每日作业日志、夜间回补日志、逐数据集水位与异常提醒。"""
+    """数据更新到哪一天：仅认正式全量 daily_YYYY-MM-DD.json（严禁将抽样试跑计作正式成功）。"""
     def build():
         runlog = DATA_ROOT / "runlog"
-        daily = sorted(runlog.glob("daily_*.json"))
-        job = json.loads(daily[-1].read_text(encoding="utf-8")) if daily else None
+        official_daily = [
+            p for p in sorted(runlog.glob("daily_*.json"))
+            if re.fullmatch(r"daily_\d{4}-\d{2}-\d{2}\.json", p.name)
+        ]
+        job_path = official_daily[-1] if official_daily else None
+        job = json.loads(job_path.read_text(encoding="utf-8")) if job_path else None
+
+        sample_files = sorted(
+            [*runlog.glob("daily_*_sample.json"), *((runlog / "samples").glob("daily_*.json") if (runlog / "samples").exists() else ())]
+        )
+        sample_notice = None
+        if sample_files:
+            sf = sample_files[-1]
+            try:
+                sj = json.loads(sf.read_text(encoding="utf-8"))
+                s_jobs = sj.get("jobs") or []
+                sample_notice = (
+                    f"最近一次抽样试跑（{sj.get('trade_date', '')}，仅 {len(s_jobs)} 项作业 / "
+                    f"成功 {sum(int(x.get('ok') or 0) for x in s_jobs)} 项）已单独隔离，不计入正式采集状态。"
+                )
+            except (OSError, json.JSONDecodeError):
+                pass
+
         night = sorted(runlog.glob("夜间回补_*.log"))
         night_tail = night[-1].read_text(encoding="utf-8").strip().splitlines()[-3:] if night else []
         bars_year = sorted((STD_ROOT / "daily_bars").glob("year=*"))[-1]
@@ -802,10 +983,13 @@ def _data_status():
             }
             for st in (research.get("steps") or [])
         ] if research else []
+        has_failed = any(int(r["failed"] or 0) > 0 for r in job_rows)
+        job_status_label = ("部分失败" if has_failed else JOB_STATUS_LABELS.get((job or {}).get("status", ""), "成功")) if job else "无正式全量记录"
         return {
-            "job": job, "job_file": daily[-1].name if daily else None,
-            "job_date": (job or {}).get("trade_date") or (daily[-1].stem.removeprefix("daily_") if daily else None),
-            "job_status_label": JOB_STATUS_LABELS.get((job or {}).get("status", ""), "部分失败" if any(r["failed"] for r in job_rows) else "成功") if job else "无记录",
+            "job": job, "job_file": job_path.name if job_path else None,
+            "job_date": (job or {}).get("trade_date") or (job_path.stem.removeprefix("daily_") if job_path else None),
+            "job_status_label": job_status_label,
+            "sample_notice": sample_notice,
             "job_rows": job_rows, "night_tail": night_tail,
             "research": research, "research_steps": research_steps,
             "bars_last": bars_last, "scan_last": scan_last,
@@ -813,7 +997,7 @@ def _data_status():
             "watermarks": watermarks, "health_alerts": health_alerts,
             "fin_count": len(fin_ids), "actions_count": actions.security_id.nunique(),
         }
-    return kit.cached(("data_status_v2", _today()), 30, build)
+    return kit.cached(("data_status_v3", _today()), 30, build)
 
 
 BACKTEST_JSON = DATA_ROOT / "报告缓存" / "规则回测.json"

@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import math
+import re
 from datetime import datetime
 
 from fastapi import APIRouter, File, Form, Request, UploadFile
@@ -40,6 +41,36 @@ def _decode(upload: UploadFile) -> str:
     return upload.file.read().decode("utf-8-sig", "replace")
 
 
+def _clean_source_text(text: str | None) -> str:
+    if not text:
+        return ""
+    cleaned = re.sub(r"调研\s*[A-Za-z0-9]+(?:《[^》]*》)?\s*(?:§[\d.]+)?", "", str(text))
+    cleaned = re.sub(r"§[\d.]+", "", cleaned)
+    cleaned = re.sub(r"^[，,、\s]+", "", cleaned).replace("，按", "，").strip()
+    return cleaned or "本地示范产业链台账"
+
+
+def _sanitize_chain(chain: dict) -> dict:
+    if not chain:
+        return chain
+    ind = dict(chain.get("industry") or {})
+    if "source" in ind:
+        ind["source"] = _clean_source_text(ind.get("source"))
+    edges = []
+    for e in chain.get("edges") or ():
+        item = dict(e)
+        if "source" in item:
+            item["source"] = _clean_source_text(item.get("source"))
+        edges.append(item)
+    nodes = []
+    for n in chain.get("nodes") or ():
+        item = dict(n)
+        if "score_source" in item:
+            item["score_source"] = _clean_source_text(item.get("score_source"))
+        nodes.append(item)
+    return {**chain, "industry": ind, "edges": edges, "nodes": nodes}
+
+
 def _ordered_industries() -> list[dict]:
     items = store.industries()
     rank = {cid: i for i, cid in enumerate(CHAIN_ORDER)}
@@ -65,7 +96,7 @@ def industry_page(request: Request, account: str = "", tab: str = "macro",
         tab = "macro"
 
     macro, sw_matrix = analytics.gather(macro_radar.macro_overview, macro_radar.sw_industry_matrix)
-    chain = analytics.chain_view(selected)
+    chain = _sanitize_chain(analytics.chain_view(selected))
     matrix = analytics.chain_matrix(selected)
     splc = analytics.splc(code) if code.strip() else None
 

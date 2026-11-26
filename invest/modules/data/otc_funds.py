@@ -1,8 +1,9 @@
 """场外开放式基金与 ETF 联接基金数据层。
 
 数据来源：天天基金 / 东方财富公开接口（ak.fund_purchase_em 申购与限额总表 +
-FundMNDetailInformation 运作费率与规模 + FundMNPeriodIncrease 阶段收益 +
-pingzhongdata / lsjz 历史净值曲线），落盘到 `N:\\投资系统\\数据\\std\\otc_funds\\`。
+FundMNDetailInformation 运作费率与规模 + FundMNInverstPosition 法定目标ETF +
+FundMNPeriodIncrease 阶段收益 + pingzhongdata / lsjz 历史净值曲线），
+落盘到 `N:\\投资系统\\数据\\std\\otc_funds\\`。
 """
 from __future__ import annotations
 
@@ -11,8 +12,7 @@ import math
 import re
 import subprocess
 from concurrent.futures import ThreadPoolExecutor
-from datetime import date, datetime, timedelta, timezone
-from pathlib import Path
+from datetime import datetime, timedelta, timezone
 
 import akshare as ak
 import pandas as pd
@@ -28,6 +28,7 @@ HISTORY_PATH = OTC_ROOT / "nav_history.parquet"
 UA = {"User-Agent": "Mozilla/5.0", "Referer": "https://fund.eastmoney.com/"}
 DETAIL_URL = "https://fundmobapi.eastmoney.com/FundMNewApi/FundMNDetailInformation"
 PERIOD_URL = "https://fundmobapi.eastmoney.com/FundMNewApi/FundMNPeriodIncrease"
+POS_URL = "https://fundmobapi.eastmoney.com/FundMNewApi/FundMNInverstPosition"
 PINGZHONG_URL = "https://fund.eastmoney.com/pingzhongdata/{code}.js"
 LSJZ_URL = "https://api.fund.eastmoney.com/f10/lsjz"
 
@@ -40,133 +41,171 @@ CATEGORIES: list[dict[str, str]] = [
 ]
 CATEGORY_MAP = {c["id"]: c["label"] for c in CATEGORIES}
 
-# 精选 36 只个人跨资产配置与定投核心场外基金（A/C 成对对照，覆盖全资产大类）
+# 精选 36 只个人跨资产配置与定投核心场外基金（严格区分 contract_etf 法定合同目标 ETF 与 index_substitute_etf 同指数场内替代）
 OTC_UNIVERSE: list[dict] = [
     # ---- A股宽基与红利（10 只） ----
     {"code": "110020", "category": "CN_EQUITY", "share_class": "A", "pair_code": "007339",
-     "etf_code": "510300", "etf_name": "沪深300ETF", "redeem_fee_desc": "<7天 1.50%，≥7天 0.00%",
-     "role": "A股大盘宽基", "highlight": "长期定投低持有费率"},
+     "contract_etf": "510310", "contract_etf_name": "沪深300ETF易方达",
+     "index_substitute_etf": "510300", "index_substitute_name": "沪深300ETF",
+     "redeem_fee_desc": "<7天 1.50%，≥7天 0.00%", "role": "A股大盘宽基", "highlight": "长期定投低持有费率"},
     {"code": "007339", "category": "CN_EQUITY", "share_class": "C", "pair_code": "110020",
-     "etf_code": "510300", "etf_name": "沪深300ETF", "redeem_fee_desc": "<7天 1.50%，≥7天 0.00%",
-     "role": "A股大盘宽基", "highlight": "0 申购费，满7天免赎回费"},
+     "contract_etf": "510310", "contract_etf_name": "沪深300ETF易方达",
+     "index_substitute_etf": "510300", "index_substitute_name": "沪深300ETF",
+     "redeem_fee_desc": "<7天 1.50%，≥7天 0.00%", "role": "A股大盘宽基", "highlight": "0 申购费，满7天免赎回费"},
     {"code": "160119", "category": "CN_EQUITY", "share_class": "A", "pair_code": "004348",
-     "etf_code": "510500", "etf_name": "中证500ETF", "redeem_fee_desc": "<7天 1.50%，7天–1年 0.50%，≥2年 0.00%",
-     "role": "A股中盘成长", "highlight": "中证500旗舰联接 A 类"},
+     "contract_etf": "510500", "contract_etf_name": "中证500ETF南方",
+     "index_substitute_etf": "510500", "index_substitute_name": "中证500ETF",
+     "redeem_fee_desc": "<7天 1.50%，7天–1年 0.50%，≥2年 0.00%", "role": "A股中盘成长", "highlight": "中证500旗舰联接 A 类"},
     {"code": "004348", "category": "CN_EQUITY", "share_class": "C", "pair_code": "160119",
-     "etf_code": "510500", "etf_name": "中证500ETF", "redeem_fee_desc": "<7天 1.50%，≥7天 0.00%",
-     "role": "A股中盘成长", "highlight": "0 申购费，波段/中短持仓友好"},
+     "contract_etf": "510500", "contract_etf_name": "中证500ETF南方",
+     "index_substitute_etf": "510500", "index_substitute_name": "中证500ETF",
+     "redeem_fee_desc": "<7天 1.50%，≥7天 0.00%", "role": "A股中盘成长", "highlight": "0 申购费，波段/中短持仓友好"},
     {"code": "007466", "category": "CN_EQUITY", "share_class": "A", "pair_code": "007467",
-     "etf_code": "512890", "etf_name": "红利低波ETF", "redeem_fee_desc": "<7天 1.50%，7天–1年 0.50%，≥1年 0.00%",
-     "role": "A股红利低波", "highlight": "核卫防守底仓，A 类长持更省"},
+     "contract_etf": "512890", "contract_etf_name": "红利低波ETF华泰柏瑞",
+     "index_substitute_etf": "512890", "index_substitute_name": "红利低波ETF",
+     "redeem_fee_desc": "<7天 1.50%，7天–1年 0.50%，≥1年 0.00%", "role": "A股红利低波", "highlight": "核卫防守底仓，A 类长持更省"},
     {"code": "007467", "category": "CN_EQUITY", "share_class": "C", "pair_code": "007466",
-     "etf_code": "512890", "etf_name": "红利低波ETF", "redeem_fee_desc": "<7天 1.50%，≥7天 0.00%",
-     "role": "A股红利低波", "highlight": "0 申购费，满7天 0 赎回费"},
+     "contract_etf": "512890", "contract_etf_name": "红利低波ETF华泰柏瑞",
+     "index_substitute_etf": "512890", "index_substitute_name": "红利低波ETF",
+     "redeem_fee_desc": "<7天 1.50%，≥7天 0.00%", "role": "A股红利低波", "highlight": "0 申购费，满7天 0 赎回费"},
     {"code": "009051", "category": "CN_EQUITY", "share_class": "A", "pair_code": "009052",
-     "etf_code": "510880", "etf_name": "红利ETF", "redeem_fee_desc": "<7天 1.50%，≥7天 0.00%",
-     "role": "A股高息红利", "highlight": "全市场 100 只高股息，满7天0赎回"},
+     "contract_etf": "515180", "contract_etf_name": "红利ETF易方达",
+     "index_substitute_etf": "510880", "index_substitute_name": "红利ETF",
+     "redeem_fee_desc": "<7天 1.50%，≥7天 0.00%", "role": "A股高息红利", "highlight": "中证红利全市场100只高股息，满7天0赎回"},
     {"code": "009052", "category": "CN_EQUITY", "share_class": "C", "pair_code": "009051",
-     "etf_code": "510880", "etf_name": "红利ETF", "redeem_fee_desc": "<7天 1.50%，≥7天 0.00%",
-     "role": "A股高息红利", "highlight": "0 申购费，高息红利灵活配置"},
+     "contract_etf": "515180", "contract_etf_name": "红利ETF易方达",
+     "index_substitute_etf": "510880", "index_substitute_name": "红利ETF",
+     "redeem_fee_desc": "<7天 1.50%，≥7天 0.00%", "role": "A股高息红利", "highlight": "0 申购费，高息红利灵活配置"},
     {"code": "100032", "category": "CN_EQUITY", "share_class": "A", "pair_code": "008682",
-     "etf_code": "510880", "etf_name": "红利ETF", "redeem_fee_desc": "<7天 1.50%，7天–1年 0.50%，≥2年 0.00%",
-     "role": "A股红利增强", "highlight": "老牌基本面量化红利增强"},
+     "contract_etf": "", "contract_etf_name": "",
+     "index_substitute_etf": "510880", "index_substitute_name": "红利ETF",
+     "redeem_fee_desc": "<7天 1.50%，7天–1年 0.50%，≥2年 0.00%", "role": "A股红利增强", "highlight": "非联接（指数增强基金），老牌基本面量化红利增强"},
     {"code": "008682", "category": "CN_EQUITY", "share_class": "C", "pair_code": "100032",
-     "etf_code": "510880", "etf_name": "红利ETF", "redeem_fee_desc": "<7天 1.50%，≥7天 0.00%",
-     "role": "A股红利增强", "highlight": "0 申购费，红利增强 C 类"},
+     "contract_etf": "", "contract_etf_name": "",
+     "index_substitute_etf": "510880", "index_substitute_name": "红利ETF",
+     "redeem_fee_desc": "<7天 1.50%，≥7天 0.00%", "role": "A股红利增强", "highlight": "非联接（指数增强基金），0 申购费"},
 
-    # ---- 债券与国债（6 只） ----
+    # ---- 债券与国债（6 只，均直接投向现券，非联接基金） ----
     {"code": "001512", "category": "BOND", "share_class": "A", "pair_code": "",
-     "etf_code": "511010", "etf_name": "五年国债ETF", "redeem_fee_desc": "<7天 1.50%，7天–30天 0.10%，≥30天 0.00%",
-     "role": "中久期国债", "highlight": "直投3–5年期国债，对标五年国债ETF"},
+     "contract_etf": "", "contract_etf_name": "",
+     "index_substitute_etf": "511010", "index_substitute_name": "五年国债ETF",
+     "redeem_fee_desc": "<7天 1.50%，7天–30天 0.10%，≥30天 0.00%", "role": "中久期国债", "highlight": "直投3–5年期国债，同类替代五年国债ETF"},
     {"code": "003376", "category": "BOND", "share_class": "A", "pair_code": "003377",
-     "etf_code": "511260", "etf_name": "十年国债ETF", "redeem_fee_desc": "<7天 1.50%，7天–30天 0.10%，≥30天 0.00%",
-     "role": "长久期政金债", "highlight": "7–10年国开债，高弹性利率防守"},
+     "contract_etf": "", "contract_etf_name": "",
+     "index_substitute_etf": "511260", "index_substitute_name": "十年国债ETF",
+     "redeem_fee_desc": "<7天 1.50%，7天–30天 0.10%，≥30天 0.00%", "role": "长久期政金债", "highlight": "7–10年国开债，高弹性利率防守"},
     {"code": "003377", "category": "BOND", "share_class": "C", "pair_code": "003376",
-     "etf_code": "511260", "etf_name": "十年国债ETF", "redeem_fee_desc": "<7天 1.50%，≥7天 0.00%",
-     "role": "长久期政金债", "highlight": "0 申购费，7–10年国开债波段工具"},
+     "contract_etf": "", "contract_etf_name": "",
+     "index_substitute_etf": "511260", "index_substitute_name": "十年国债ETF",
+     "redeem_fee_desc": "<7天 1.50%，≥7天 0.00%", "role": "长久期政金债", "highlight": "0 申购费，7–10年国开债波段工具"},
     {"code": "006484", "category": "BOND", "share_class": "A", "pair_code": "",
-     "etf_code": "511010", "etf_name": "五年国债ETF", "redeem_fee_desc": "<7天 1.50%，≥7天 0.00%",
-     "role": "短久期政金债", "highlight": "1–3年国开债，低回撤稳健票息"},
+     "contract_etf": "", "contract_etf_name": "",
+     "index_substitute_etf": "511010", "index_substitute_name": "五年国债ETF",
+     "redeem_fee_desc": "<7天 1.50%，≥7天 0.00%", "role": "短久期政金债", "highlight": "1–3年国开债，低回撤稳健票息"},
     {"code": "217022", "category": "BOND", "share_class": "A", "pair_code": "",
-     "etf_code": "511220", "etf_name": "城投债ETF", "redeem_fee_desc": "<7天 1.50%，7天–1年 0.10%，≥1年 0.00%",
-     "role": "中长期信用纯债", "highlight": "经典高等级产业信用纯债"},
+     "contract_etf": "", "contract_etf_name": "",
+     "index_substitute_etf": "511220", "index_substitute_name": "城投债ETF",
+     "redeem_fee_desc": "<7天 1.50%，7天–1年 0.10%，≥1年 0.00%", "role": "中长期信用纯债", "highlight": "经典高等级产业信用纯债"},
     {"code": "001045", "category": "BOND", "share_class": "A", "pair_code": "",
-     "etf_code": "511380", "etf_name": "可转债ETF", "redeem_fee_desc": "<7天 1.50%，7天–1年 0.10%，≥1年 0.00%",
-     "role": "可转债股债混合", "highlight": "进可攻退可守，对应可转债ETF"},
+     "contract_etf": "", "contract_etf_name": "",
+     "index_substitute_etf": "511380", "index_substitute_name": "可转债ETF",
+     "redeem_fee_desc": "<7天 1.50%，7天–1年 0.10%，≥1年 0.00%", "role": "可转债股债混合", "highlight": "进可攻退可守，同类参考可转债ETF"},
 
     # ---- 黄金与商品（7 只） ----
     {"code": "000216", "category": "GOLD_COMM", "share_class": "A", "pair_code": "000217",
-     "etf_code": "518880", "etf_name": "黄金ETF", "redeem_fee_desc": "<7天 1.50%，7天–30天 0.10%，≥30天 0.00%",
-     "role": "黄金避险", "highlight": "华安黄金ETF联接A，长期底仓首选"},
+     "contract_etf": "518880", "contract_etf_name": "黄金ETF华安",
+     "index_substitute_etf": "518880", "index_substitute_name": "黄金ETF",
+     "redeem_fee_desc": "<7天 1.50%，7天–30天 0.10%，≥30天 0.00%", "role": "黄金避险", "highlight": "华安黄金ETF联接A，长期底仓首选"},
     {"code": "000217", "category": "GOLD_COMM", "share_class": "C", "pair_code": "000216",
-     "etf_code": "518880", "etf_name": "黄金ETF", "redeem_fee_desc": "<7天 1.50%，≥7天 0.00%",
-     "role": "黄金避险", "highlight": "0 申购费，满7天 0 赎回费"},
+     "contract_etf": "518880", "contract_etf_name": "黄金ETF华安",
+     "index_substitute_etf": "518880", "index_substitute_name": "黄金ETF",
+     "redeem_fee_desc": "<7天 1.50%，≥7天 0.00%", "role": "黄金避险", "highlight": "0 申购费，满7天 0 赎回费"},
     {"code": "002610", "category": "GOLD_COMM", "share_class": "A", "pair_code": "002611",
-     "etf_code": "159937", "etf_name": "博时黄金ETF", "redeem_fee_desc": "<7天 1.50%，7天–30天 0.10%，≥30天 0.00%",
-     "role": "黄金避险", "highlight": "博时黄金联接 A 类备选"},
+     "contract_etf": "159937", "contract_etf_name": "黄金ETF博时",
+     "index_substitute_etf": "518880", "index_substitute_name": "黄金ETF",
+     "redeem_fee_desc": "<7天 1.50%，7天–30天 0.10%，≥30天 0.00%", "role": "黄金避险", "highlight": "博时黄金联接 A 类备选"},
     {"code": "002611", "category": "GOLD_COMM", "share_class": "C", "pair_code": "002610",
-     "etf_code": "159937", "etf_name": "博时黄金ETF", "redeem_fee_desc": "<7天 1.50%，≥7天 0.00%",
-     "role": "黄金避险", "highlight": "博时黄金联接 C 类备选"},
+     "contract_etf": "159937", "contract_etf_name": "黄金ETF博时",
+     "index_substitute_etf": "518880", "index_substitute_name": "黄金ETF",
+     "redeem_fee_desc": "<7天 1.50%，≥7天 0.00%", "role": "黄金避险", "highlight": "博时黄金联接 C 类备选"},
     {"code": "007910", "category": "GOLD_COMM", "share_class": "A", "pair_code": "",
-     "etf_code": "159980", "etf_name": "有色ETF", "redeem_fee_desc": "<7天 1.50%，7天–1年 0.50%，≥1年 0.00%",
-     "role": "工业金属商品", "highlight": "直连上期所有色金属期货ETF"},
+     "contract_etf": "159980", "contract_etf_name": "有色ETF大成",
+     "index_substitute_etf": "159980", "index_substitute_name": "有色ETF",
+     "redeem_fee_desc": "<7天 1.50%，7天–1年 0.50%，≥1年 0.00%", "role": "工业金属商品", "highlight": "直连上期所有色金属期货ETF"},
     {"code": "007937", "category": "GOLD_COMM", "share_class": "A", "pair_code": "",
-     "etf_code": "159985", "etf_name": "豆粕ETF", "redeem_fee_desc": "<7天 1.50%，7天–30天 0.10%，≥30天 0.00%",
-     "role": "农产品抗通胀", "highlight": "直连大商所豆粕期货ETF"},
+     "contract_etf": "159985", "contract_etf_name": "豆粕ETF华夏",
+     "index_substitute_etf": "159985", "index_substitute_name": "豆粕ETF",
+     "redeem_fee_desc": "<7天 1.50%，7天–30天 0.10%，≥30天 0.00%", "role": "农产品抗通胀", "highlight": "直连大商所豆粕期货ETF"},
     {"code": "008827", "category": "GOLD_COMM", "share_class": "A", "pair_code": "",
-     "etf_code": "159981", "etf_name": "能源化工ETF", "redeem_fee_desc": "<7天 1.50%，7天–1年 0.50%，≥1年 0.00%",
-     "role": "能源化工商品", "highlight": "直连郑商所能化期货ETF"},
+     "contract_etf": "159981", "contract_etf_name": "能源化工ETF建信",
+     "index_substitute_etf": "159981", "index_substitute_name": "能源化工ETF",
+     "redeem_fee_desc": "<7天 1.50%，7天–1年 0.50%，≥1年 0.00%", "role": "能源化工商品", "highlight": "直连郑商所能化期货ETF"},
 
     # ---- 全球 QDII（11 只） ----
     {"code": "000834", "category": "QDII", "share_class": "A", "pair_code": "008971",
-     "etf_code": "513100", "etf_name": "纳指ETF", "redeem_fee_desc": "<7天 1.50%，7天–1年 0.50%，≥2年 0.00%",
-     "role": "美国科技出海", "highlight": "大成纳指100联接A，注意QDII单日限额"},
+     "contract_etf": "159513", "contract_etf_name": "纳斯达克100ETF大成",
+     "index_substitute_etf": "513100", "index_substitute_name": "纳指ETF",
+     "redeem_fee_desc": "<7天 1.50%，7天–1年 0.50%，≥2年 0.00%", "role": "美国科技出海", "highlight": "大成纳指100联接A，注意QDII单日限额"},
     {"code": "008971", "category": "QDII", "share_class": "C", "pair_code": "000834",
-     "etf_code": "513100", "etf_name": "纳指ETF", "redeem_fee_desc": "<7天 1.50%，≥7天 0.00%",
-     "role": "美国科技出海", "highlight": "大成纳指100联接C，0申购费"},
+     "contract_etf": "159513", "contract_etf_name": "纳斯达克100ETF大成",
+     "index_substitute_etf": "513100", "index_substitute_name": "纳指ETF",
+     "redeem_fee_desc": "<7天 1.50%，≥7天 0.00%", "role": "美国科技出海", "highlight": "大成纳指100联接C，0申购费"},
     {"code": "270042", "category": "QDII", "share_class": "A", "pair_code": "",
-     "etf_code": "513100", "etf_name": "纳指ETF", "redeem_fee_desc": "<7天 1.50%，7天–1年 0.50%，≥2年 0.00%",
-     "role": "美国科技出海", "highlight": "老牌广发纳指100联接，额度紧俏"},
+     "contract_etf": "159941", "contract_etf_name": "纳指ETF广发",
+     "index_substitute_etf": "513100", "index_substitute_name": "纳指ETF",
+     "redeem_fee_desc": "<7天 1.50%，7天–1年 0.50%，≥2年 0.00%", "role": "美国科技出海", "highlight": "老牌广发纳指100联接，额度紧俏"},
     {"code": "050025", "category": "QDII", "share_class": "A", "pair_code": "",
-     "etf_code": "513500", "etf_name": "标普500ETF", "redeem_fee_desc": "<7天 1.50%，7天–1年 0.50%，≥2年 0.00%",
-     "role": "美国大盘出海", "highlight": "博时标普500旗舰联接，额度紧俏"},
+     "contract_etf": "513500", "contract_etf_name": "标普500ETF博时",
+     "index_substitute_etf": "513500", "index_substitute_name": "标普500ETF",
+     "redeem_fee_desc": "<7天 1.50%，7天–1年 0.50%，≥2年 0.00%", "role": "美国大盘出海", "highlight": "博时标普500旗舰联接，额度紧俏"},
     {"code": "017641", "category": "QDII", "share_class": "A", "pair_code": "019305",
-     "etf_code": "513500", "etf_name": "标普500ETF", "redeem_fee_desc": "<7天 1.50%，7天–1年 0.50%，≥2年 0.00%",
-     "role": "美国大盘出海", "highlight": "摩根标普500指数A，限额可小额定投"},
+     "contract_etf": "", "contract_etf_name": "",
+     "index_substitute_etf": "513500", "index_substitute_name": "标普500ETF",
+     "redeem_fee_desc": "<7天 1.50%，7天–1年 0.50%，≥2年 0.00%", "role": "美国大盘出海", "highlight": "非联接（指数直投），限额可小额定投"},
     {"code": "019305", "category": "QDII", "share_class": "C", "pair_code": "017641",
-     "etf_code": "513500", "etf_name": "标普500ETF", "redeem_fee_desc": "<7天 1.50%，≥7天 0.00%",
-     "role": "美国大盘出海", "highlight": "摩根标普500指数C，0申购费"},
+     "contract_etf": "", "contract_etf_name": "",
+     "index_substitute_etf": "513500", "index_substitute_name": "标普500ETF",
+     "redeem_fee_desc": "<7天 1.50%，≥7天 0.00%", "role": "美国大盘出海", "highlight": "非联接（指数直投），0申购费"},
     {"code": "020712", "category": "QDII", "share_class": "A", "pair_code": "",
-     "etf_code": "513520", "etf_name": "日经225 ETF", "redeem_fee_desc": "<7天 1.50%，≥7天 0.00%",
-     "role": "日本核心出海", "highlight": "日经225联接A，分散亚太配置"},
+     "contract_etf": "513880", "contract_etf_name": "日经225ETF华安",
+     "index_substitute_etf": "513520", "index_substitute_name": "日经225 ETF",
+     "redeem_fee_desc": "<7天 1.50%，≥7天 0.00%", "role": "日本核心出海", "highlight": "华安日经225联接A，分散亚太配置"},
     {"code": "000614", "category": "QDII", "share_class": "A", "pair_code": "",
-     "etf_code": "513030", "etf_name": "德国DAX ETF", "redeem_fee_desc": "<7天 1.50%，7天–1年 0.50%，≥2年 0.00%",
-     "role": "欧洲核心出海", "highlight": "稀缺德国DAX联接，额度相对宽裕"},
+     "contract_etf": "513030", "contract_etf_name": "德国ETF华安",
+     "index_substitute_etf": "513030", "index_substitute_name": "德国DAX ETF",
+     "redeem_fee_desc": "<7天 1.50%，7天–1年 0.50%，≥2年 0.00%", "role": "欧洲核心出海", "highlight": "稀缺德国DAX联接，额度相对宽裕"},
     {"code": "000071", "category": "QDII", "share_class": "A", "pair_code": "",
-     "etf_code": "159920", "etf_name": "恒生ETF", "redeem_fee_desc": "<7天 1.50%，7天–1年 0.50%，≥1年 0.00%",
-     "role": "港股大盘", "highlight": "华夏恒生ETF联接A，正常开放不限额"},
+     "contract_etf": "159920", "contract_etf_name": "恒生ETF华夏",
+     "index_substitute_etf": "159920", "index_substitute_name": "恒生ETF",
+     "redeem_fee_desc": "<7天 1.50%，7天–1年 0.50%，≥1年 0.00%", "role": "港股大盘", "highlight": "华夏恒生ETF联接A，正常开放不限额"},
     {"code": "012348", "category": "QDII", "share_class": "A", "pair_code": "012349",
-     "etf_code": "513180", "etf_name": "恒生科技ETF", "redeem_fee_desc": "<7天 1.50%，≥7天 0.00%",
-     "role": "港股科技", "highlight": "恒生科技联接A，正常开放不限额"},
+     "contract_etf": "520920", "contract_etf_name": "天弘恒生科技ETF",
+     "index_substitute_etf": "513180", "index_substitute_name": "恒生科技ETF",
+     "redeem_fee_desc": "<7天 1.50%，≥7天 0.00%", "role": "港股科技", "highlight": "天弘恒生科技联接A，正常开放不限额"},
     {"code": "012349", "category": "QDII", "share_class": "C", "pair_code": "012348",
-     "etf_code": "513180", "etf_name": "恒生科技ETF", "redeem_fee_desc": "<7天 1.50%，≥7天 0.00%",
-     "role": "港股科技", "highlight": "恒生科技联接C，0申购费"},
+     "contract_etf": "520920", "contract_etf_name": "天弘恒生科技ETF",
+     "index_substitute_etf": "513180", "index_substitute_name": "恒生科技ETF",
+     "redeem_fee_desc": "<7天 1.50%，≥7天 0.00%", "role": "港股科技", "highlight": "天弘恒生科技联接C，0申购费"},
 
     # ---- 货币现金（2 只） ----
     {"code": "000198", "category": "CASH", "share_class": "货币", "pair_code": "",
-     "etf_code": "511880", "etf_name": "银华日利ETF", "redeem_fee_desc": "0.00%（随存随取）",
-     "role": "现金锚", "highlight": "0.01元起购，零申赎费，支付宝主力货币"},
+     "contract_etf": "", "contract_etf_name": "",
+     "index_substitute_etf": "511880", "index_substitute_name": "银华日利ETF",
+     "redeem_fee_desc": "0.00%（随存随取）", "role": "现金锚", "highlight": "0.01元起购，零申赎费，支付宝主力货币"},
     {"code": "000009", "category": "CASH", "share_class": "货币", "pair_code": "",
-     "etf_code": "511880", "etf_name": "银华日利ETF", "redeem_fee_desc": "0.00%（T+1到账）",
-     "role": "现金锚", "highlight": "易方达天天理财货币A，不限额稳健现金"},
+     "contract_etf": "", "contract_etf_name": "",
+     "index_substitute_etf": "511880", "index_substitute_name": "银华日利ETF",
+     "redeem_fee_desc": "0.00%（T+1到账）", "role": "现金锚", "highlight": "易方达天天理财货币A，不限额稳健现金"},
 ]
 
 # 跨资产配置页「场内 ETF / 选股模块 → 精选场外基金」映射表（支持 A 类长持 / C 类短持）
 ETF_TO_OTC_MAP: dict[str, dict[str, str]] = {
     "510300": {"A": "110020", "C": "007339"},
+    "510310": {"A": "110020", "C": "007339"},
     "510500": {"A": "160119", "C": "004348"},
     "512890": {"A": "007466", "C": "007467"},
     "510880": {"A": "009051", "C": "009052"},
+    "515180": {"A": "009051", "C": "009052"},
     "159920": {"A": "000071", "C": "000071"},
     "513100": {"A": "000834", "C": "008971"},
     "513500": {"A": "017641", "C": "019305"},
@@ -196,6 +235,13 @@ STOCK_SLEEVE_OTC: dict[str, list[tuple[str, float, str]]] = {
 }
 
 
+def _clean_text(val) -> str:
+    if val is None or (isinstance(val, float) and math.isnan(val)):
+        return ""
+    s = str(val).strip()
+    return "" if s in ("--", "-", "nan", "None", "null") else s
+
+
 def _parse_pct_str(val: str | float | None) -> float | None:
     if val is None:
         return None
@@ -208,14 +254,18 @@ def _parse_pct_str(val: str | float | None) -> float | None:
 
 
 def _format_limit(status: str, raw_limit: float | None, is_money: bool) -> tuple[float | None, str]:
-    """标准化申购状态与单日限额展示文本。"""
+    """标准化申购状态与单日限额展示文本（缺失状态绝不伪装开放）。"""
+    if status == "未知":
+        return None, "未知"
     if status == "暂停申购":
         return 0.0, "暂停申购"
     if raw_limit is None or (isinstance(raw_limit, float) and math.isnan(raw_limit)):
-        return None, "不限额"
+        return None, "不限额" if status == "开放申购" else "未知"
     val = float(raw_limit)
     if val <= 0:
-        return None, "不限额" if is_money or status == "开放申购" else "详见代销渠道"
+        if status == "开放申购":
+            return None, "不限额"
+        return None, "限额未知（见渠道公告）"
     if val >= 1e8:
         return None, "不限额"
     if val >= 1e4:
@@ -253,6 +303,17 @@ def _fetch_detail(code: str, session: requests.Session) -> dict:
     return json.loads(txt).get("Datas") or {}
 
 
+def _fetch_contract_etf(code: str, session: requests.Session) -> tuple[str, str]:
+    txt = _http_get_text(
+        POS_URL,
+        session,
+        params={"FCODE": code, "deviceid": "1", "plat": "Iphone", "product": "EFund", "version": "6.3.8"},
+        timeout=15,
+    )
+    datas = json.loads(txt).get("Datas") or {}
+    return _clean_text(datas.get("ETFCODE")), _clean_text(datas.get("ETFSHORTNAME"))
+
+
 def _fetch_period_returns(code: str, session: requests.Session) -> dict[str, float | None]:
     txt = _http_get_text(
         PERIOD_URL,
@@ -272,7 +333,7 @@ def _fetch_period_returns(code: str, session: requests.Session) -> dict[str, flo
     }
 
 
-def _fetch_history_standard(code: str, session: requests.Session) -> list[dict]:
+def _fetch_history_standard(code: str, session: requests.Session, published_at: str) -> list[dict]:
     """非货币基金：通过 pingzhongdata/{code}.js 一次抓取近 3 年+ 完整历史单位净值与累计净值。"""
     txt = _http_get_text(PINGZHONG_URL.format(code=code), session, timeout=20)
     m_nw = re.search(r"var Data_netWorthTrend\s*=\s*(\[.*?\]);", txt, re.S)
@@ -298,6 +359,7 @@ def _fetch_history_standard(code: str, session: requests.Session) -> list[dict]:
         rows.append({
             "code": code,
             "nav_date": d.isoformat(),
+            "nav_published_at": published_at,
             "unit_nav": unit_nav,
             "acc_nav": acc_nav,
             "daily_chg": daily_chg,
@@ -305,18 +367,18 @@ def _fetch_history_standard(code: str, session: requests.Session) -> list[dict]:
     return rows
 
 
-def _fetch_history_money(code: str, session: requests.Session, pages: int = 8) -> list[dict]:
+def _fetch_history_money(code: str, session: requests.Session, published_at: str, pages: int = 8) -> list[dict]:
     """货币基金：通过 lsjz 抓取近 160 个交易日万份收益（DWJZ）与七日年化%（LJJZ）。"""
     rows: list[dict] = []
     for page_idx in range(1, pages + 1):
-        r = session.get(
+        txt = _http_get_text(
             LSJZ_URL,
+            session,
             params={"fundCode": code, "pageIndex": page_idx, "pageSize": 20},
             headers={**UA, "Referer": "https://fundf10.eastmoney.com/"},
             timeout=15,
         )
-        r.raise_for_status()
-        items = ((r.json().get("Data") or {}).get("LSJZList")) or []
+        items = ((json.loads(txt).get("Data") or {}).get("LSJZList")) or []
         for it in items:
             day = it.get("FSRQ")
             dw = it.get("DWJZ")
@@ -326,6 +388,7 @@ def _fetch_history_money(code: str, session: requests.Session, pages: int = 8) -
             rows.append({
                 "code": code,
                 "nav_date": str(day),
+                "nav_published_at": published_at,
                 "unit_nav": float(dw),                        # 每万份收益（元）
                 "acc_nav": float(lj) if lj not in (None, "", "--") else None,  # 七日年化收益率（%）
                 "daily_chg": float(dw) / 10000.0,
@@ -340,10 +403,12 @@ def _fetch_one_fund(spec: dict, purchase_row: dict) -> tuple[dict, list[dict]]:
     code = spec["code"]
     is_money = spec["category"] == "CASH"
     session = requests.Session()
+    published_at = datetime.now(BJ).strftime("%Y-%m-%d %H:%M:%S")
 
     detail = _fetch_detail(code, session)
     periods = _fetch_period_returns(code, session)
-    hist = _fetch_history_money(code, session) if is_money else _fetch_history_standard(code, session)
+    live_etf_code, live_etf_name = _fetch_contract_etf(code, session)
+    hist = _fetch_history_money(code, session, published_at) if is_money else _fetch_history_standard(code, session, published_at)
 
     if not hist:
         raise RuntimeError(f"场外基金 {code} 未采集到历史净值曲线")
@@ -368,6 +433,7 @@ def _fetch_one_fund(spec: dict, purchase_row: dict) -> tuple[dict, list[dict]]:
             new_pt = {
                 "code": code,
                 "nav_date": cand_date,
+                "nav_published_at": published_at,
                 "unit_nav": p_val,
                 "acc_nav": (acc_nav + (p_val - unit_nav)) if (not is_money and acc_nav is not None) else acc_nav,
                 "daily_chg": chg_est,
@@ -378,23 +444,32 @@ def _fetch_one_fund(spec: dict, purchase_row: dict) -> tuple[dict, list[dict]]:
             acc_nav = new_pt["acc_nav"]
             daily_chg = chg_est
 
-    purchase_status = str(purchase_row.get("申购状态") or "开放申购").strip()
-    redeem_status = str(purchase_row.get("赎回状态") or "开放赎回").strip()
+    # 缺失状态与费率绝不默认成开放/0费率，一律标为 "未知" 或 None
+    purchase_status = _clean_text(purchase_row.get("申购状态")) or "未知"
+    redeem_status = _clean_text(purchase_row.get("赎回状态")) or "未知"
     daily_limit, daily_limit_text = _format_limit(purchase_status, purchase_row.get("日累计限定金额"), is_money)
 
     raw_min = purchase_row.get("购买起点")
-    min_purchase = float(raw_min) if raw_min is not None and not (isinstance(raw_min, float) and math.isnan(raw_min)) else 10.0
+    min_purchase = float(raw_min) if raw_min is not None and not (isinstance(raw_min, float) and math.isnan(raw_min)) else None
 
     buy_fee_raw = purchase_row.get("手续费")
-    buy_fee = 0.0 if (buy_fee_raw is None or (isinstance(buy_fee_raw, float) and math.isnan(buy_fee_raw))) else float(buy_fee_raw) / 100.0
+    buy_fee = None if (buy_fee_raw is None or (isinstance(buy_fee_raw, float) and math.isnan(buy_fee_raw)) or str(buy_fee_raw).strip() in ("", "--")) else round(float(buy_fee_raw) / 100.0, 6)
 
-    mgmt_fee = _parse_pct_str(detail.get("MGREXP")) or 0.0
-    custody_fee = _parse_pct_str(detail.get("TRUSTEXP")) or 0.0
-    sales_service_fee = _parse_pct_str(detail.get("SALESEXP")) or 0.0
-    annual_hold_fee = round(mgmt_fee + custody_fee + sales_service_fee, 6)
+    mgmt_fee = _parse_pct_str(detail.get("MGREXP"))
+    custody_fee = _parse_pct_str(detail.get("TRUSTEXP"))
+    sales_service_fee = _parse_pct_str(detail.get("SALESEXP"))
+    if mgmt_fee is not None and custody_fee is not None:
+        annual_hold_fee = round(mgmt_fee + custody_fee + (sales_service_fee or 0.0), 6)
+    else:
+        annual_hold_fee = None
 
     raw_scale = detail.get("ENDNAV")
     scale_yi = round(float(raw_scale) / 1e8, 2) if raw_scale not in (None, "", "--") else None
+
+    contract_etf = live_etf_code or spec.get("contract_etf", "")
+    contract_etf_name = live_etf_name or spec.get("contract_etf_name", "")
+    sub_etf = spec.get("index_substitute_etf", "")
+    sub_etf_name = spec.get("index_substitute_name", "")
 
     name = str(detail.get("SHORTNAME") or purchase_row.get("基金简称") or code).strip()
     record = {
@@ -404,8 +479,12 @@ def _fetch_one_fund(spec: dict, purchase_row: dict) -> tuple[dict, list[dict]]:
         "category_label": CATEGORY_MAP[spec["category"]],
         "share_class": spec["share_class"],
         "pair_code": spec["pair_code"],
-        "etf_code": spec["etf_code"],
-        "etf_name": spec["etf_name"],
+        "contract_etf": contract_etf,
+        "contract_etf_name": contract_etf_name,
+        "index_substitute_etf": sub_etf,
+        "index_substitute_name": sub_etf_name,
+        "etf_code": contract_etf or sub_etf,
+        "etf_name": contract_etf_name or sub_etf_name,
         "role": spec["role"],
         "highlight": spec["highlight"],
         "is_money": is_money,
@@ -416,6 +495,7 @@ def _fetch_one_fund(spec: dict, purchase_row: dict) -> tuple[dict, list[dict]]:
         "scale_yi": scale_yi,
         "scale_date": str(detail.get("FEGMRQ") or "").strip(),
         "nav_date": nav_date,
+        "nav_published_at": published_at,
         "unit_nav": round(unit_nav, 4),
         "acc_nav": round(acc_nav, 4) if acc_nav is not None else None,
         "daily_chg": round(daily_chg, 6) if daily_chg is not None else None,
@@ -427,11 +507,11 @@ def _fetch_one_fund(spec: dict, purchase_row: dict) -> tuple[dict, list[dict]]:
         "min_purchase": min_purchase,
         "daily_limit": daily_limit,
         "daily_limit_text": daily_limit_text,
-        "buy_fee": round(buy_fee, 6),
+        "buy_fee": buy_fee,
         "redeem_fee_desc": spec["redeem_fee_desc"],
-        "mgmt_fee": round(mgmt_fee, 6),
-        "custody_fee": round(custody_fee, 6),
-        "sales_service_fee": round(sales_service_fee, 6),
+        "mgmt_fee": round(mgmt_fee, 6) if mgmt_fee is not None else None,
+        "custody_fee": round(custody_fee, 6) if custody_fee is not None else None,
+        "sales_service_fee": round(sales_service_fee, 6) if sales_service_fee is not None else None,
         "annual_hold_fee": annual_hold_fee,
         "history_rows": len(hist),
         "history_start": hist[0]["nav_date"],
@@ -519,9 +599,11 @@ def load_otc_history(code: str, days: int = 365 * 3) -> list[dict]:
         sub = df[df["nav_date"] >= cutoff]
         if len(sub) >= 10:
             df = sub
+    has_pub = "nav_published_at" in df.columns
     return [
         {
             "date": str(r.nav_date),
+            "nav_published_at": str(r.nav_published_at) if has_pub and pd.notna(r.nav_published_at) else "",
             "unit_nav": None if pd.isna(r.unit_nav) else round(float(r.unit_nav), 4),
             "acc_nav": None if pd.isna(r.acc_nav) else round(float(r.acc_nav), 4),
             "daily_chg": None if pd.isna(r.daily_chg) else round(float(r.daily_chg), 6),
@@ -546,7 +628,7 @@ def _allocate_exact_cents(weights: list[float], capital: float) -> list[float]:
 
 
 def build_otc_allocation_plan(live_data: dict, share_class: str = "A") -> dict:
-    """将跨资产配置方案的实时目标权重映射为场外开放式基金精确申购清单（精确到分，0 碎股浪费）。"""
+    """将跨资产配置方案的实时目标权重映射为场外开放式基金申购清单（区分目标金额/今日可申购额/暂停限额未安排余款）。"""
     sc = "C" if str(share_class).upper() == "C" else "A"
     fund_map = load_otc_fund_map()
     catalog = load_otc_catalog()
@@ -590,34 +672,62 @@ def build_otc_allocation_plan(live_data: dict, share_class: str = "A") -> dict:
             add_bucket(otc_code, w, f"{row['name']}({etf_code})", etf_code, row.get("note", ""))
 
     ordered = sorted(buckets.values(), key=lambda x: (-x["weight"], x["code"]))
-    amounts = _allocate_exact_cents([b["weight"] for b in ordered], capital)
+    target_amounts = _allocate_exact_cents([b["weight"] for b in ordered], capital)
 
     rows: list[dict] = []
     limited_count = 0
     paused_count = 0
+    unknown_count = 0
     est_buy_fee_total = 0.0
 
-    for item, amt in zip(ordered, amounts):
+    for item, target_amt in zip(ordered, target_amounts):
         code = item["code"]
         meta = fund_map.get(code)
         if meta is None:
             raise KeyError(f"场外基金目录缺少 {code}，请先执行场外基金采集")
 
-        status = meta["purchase_status"]
-        limit_val = meta["daily_limit"]
+        status = meta.get("purchase_status") or "未知"
+        limit_val = meta.get("daily_limit")
+        sub_etf = meta.get("index_substitute_etf") or meta.get("etf_code") or ""
+        sub_etf_name = meta.get("index_substitute_name") or meta.get("etf_name") or ""
+        contract_etf = meta.get("contract_etf") or ""
+        contract_etf_name = meta.get("contract_etf_name") or ""
+        alt_hint = f"合同联接 {contract_etf}" if contract_etf and contract_etf == sub_etf else (
+            f"同指数场内 {sub_etf}" + (f"（或合同标的 {contract_etf}）" if contract_etf else "")
+        )
+
         limit_warning = ""
-        days_needed = 1
+        days_needed: int | None = 1
         if status == "暂停申购":
             paused_count += 1
-            limit_warning = f"当前暂停申购：建议关注恢复公告，或用场内 ETF {meta['etf_code']}（{meta['etf_name']}）平替"
-        elif limit_val is not None and amt > limit_val:
+            order_amt = 0.0
+            unallocated_amt = round(target_amt, 2)
+            days_needed = None
+            limit_warning = f"暂停申购：今日可申购 0.00 元，未安排 {unallocated_amt:,.2f} 元建议转投{alt_hint}"
+        elif status == "未知":
+            unknown_count += 1
+            order_amt = 0.0
+            unallocated_amt = round(target_amt, 2)
+            days_needed = None
+            limit_warning = f"申购状态未知：暂不安排今日申购（{unallocated_amt:,.2f} 元），请核实渠道或改投{alt_hint}"
+        elif limit_val is not None and target_amt > limit_val:
             limited_count += 1
-            days_needed = int(math.ceil(amt / limit_val))
-            limit_warning = f"超过单日限额（{meta['daily_limit_text']}）：约需分 {days_needed} 个交易日定投，或改用场内 ETF {meta['etf_code']}"
+            order_amt = round(min(target_amt, float(limit_val)), 2)
+            unallocated_amt = round(target_amt - order_amt, 2)
+            days_needed = int(math.ceil(target_amt / float(limit_val)))
+            limit_warning = (
+                f"受限于{meta['daily_limit_text']}：今日仅可申购 {order_amt:,.2f} 元，"
+                f"未安排余款 {unallocated_amt:,.2f} 元需分约 {days_needed} 日定投或转{alt_hint}"
+            )
+        else:
+            order_amt = round(target_amt, 2)
+            unallocated_amt = 0.0
+            days_needed = 1
 
-        buy_fee_rate = float(meta["buy_fee"])
-        est_fee = round(amt * buy_fee_rate, 2)
-        est_buy_fee_total += est_fee
+        buy_fee_rate = meta.get("buy_fee")
+        est_fee = round(order_amt * float(buy_fee_rate), 2) if buy_fee_rate is not None else None
+        if est_fee is not None:
+            est_buy_fee_total += est_fee
 
         rows.append({
             "code": code,
@@ -626,12 +736,19 @@ def build_otc_allocation_plan(live_data: dict, share_class: str = "A") -> dict:
             "category_label": meta["category_label"],
             "share_class": meta["share_class"],
             "role": meta["role"],
-            "etf_code": meta["etf_code"],
-            "etf_name": meta["etf_name"],
+            "contract_etf": contract_etf,
+            "contract_etf_name": contract_etf_name,
+            "index_substitute_etf": sub_etf,
+            "index_substitute_name": sub_etf_name,
+            "etf_code": sub_etf or contract_etf,
+            "etf_name": sub_etf_name or contract_etf_name,
             "source_label": " + ".join(item["sources"]),
             "weight": item["weight"],
-            "order_amount": amt,
+            "target_amount": round(target_amt, 2),
+            "order_amount": order_amt,
+            "unallocated_amount": unallocated_amt,
             "nav_date": meta["nav_date"],
+            "nav_published_at": meta.get("nav_published_at", ""),
             "unit_nav": meta["unit_nav"],
             "is_money": meta["is_money"],
             "seven_day_yield": meta["seven_day_yield"],
@@ -643,25 +760,29 @@ def build_otc_allocation_plan(live_data: dict, share_class: str = "A") -> dict:
             "limit_warning": limit_warning,
             "buy_fee": buy_fee_rate,
             "est_buy_fee": est_fee,
-            "sales_service_fee": meta["sales_service_fee"],
-            "annual_hold_fee": meta["annual_hold_fee"],
+            "sales_service_fee": meta.get("sales_service_fee"),
+            "annual_hold_fee": meta.get("annual_hold_fee"),
             "redeem_fee_desc": meta["redeem_fee_desc"],
             "note": "；".join(item["notes"]),
         })
 
+    total_target = round(sum(r["target_amount"] for r in rows), 2)
     total_order = round(sum(r["order_amount"] for r in rows), 2)
-    residual = round(capital - total_order, 2)
+    total_unallocated = round(sum(r["unallocated_amount"] for r in rows), 2)
 
     return {
         "share_class": sc,
         "as_of": catalog.get("as_of", ""),
         "updated_at": catalog.get("updated_at", ""),
-        "total_capital": capital,
+        "total_capital": round(capital, 2),
+        "total_target_amount": total_target,
         "total_order_amount": total_order,
-        "cash_residual": residual,
+        "total_unallocated_amount": total_unallocated,
+        "cash_residual": total_unallocated,
         "fund_count": len(rows),
         "limited_count": limited_count,
         "paused_count": paused_count,
+        "unknown_count": unknown_count,
         "est_buy_fee_total": round(est_buy_fee_total, 2),
         "rows": rows,
     }

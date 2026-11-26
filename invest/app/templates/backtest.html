@@ -187,12 +187,12 @@
       <div class="n" id="kpi-top-sharpe-name">等待计算…</div>
     </div>
     <div class="kpi">
-      <div class="k">同期沪深 300 基准</div>
+      <div class="k">同期沪深 300 价格基准</div>
       <div class="v {{ bm.metrics_full.cagr|signed if bm else '' }}" id="kpi-bench">
         {{ bm.metrics_full.cagr|pct if bm else '—' }}
       </div>
       <div class="n" id="kpi-bench-sub">
-        {% if bm %}累计 {{ bm.metrics_full.total_return|pct }} · 最大回撤 {{ bm.metrics_full.max_dd|pct }}{% else %}—{% endif %}
+        {% if bm %}累计 {{ bm.metrics_full.total_return|pct }} · 回撤 {{ bm.metrics_full.max_dd|pct }} · 价格指数（不含约 2%/年分红再投）{% else %}—{% endif %}
       </div>
     </div>
   </section>
@@ -342,7 +342,7 @@
     <summary style="font-size:14px; font-weight:600; color:var(--ink-2)">
       附：早期短线规则单次信号事件研究存档（{{ m.start_day }} — {{ m.end_day }} · {{ data.rules|length }} 条规则）
     </summary>
-    <p class="sub" style="margin:8px 0 12px">以下为 2026-11-17 早期 SIM-3 / SIM-4 单年事件直方图与候选研究归档；长期趋势对比请直接查看上方 11 年多年度工作台。</p>
+    <p class="sub" style="margin:8px 0 12px">以下为 2026-11-17 早期单年事件直方图与候选研究归档；长期趋势对比请直接查看上方 11 年多年度工作台。</p>
     {% for r in data.rules %}
     <h3 id="{{ r.rule_id }}" style="margin-top:16px">{{ r.name }} <span class="hint">单次信号独立 10 万元</span></h3>
     <div class="tablewrap">
@@ -701,7 +701,9 @@ document.addEventListener('DOMContentLoaded', async () => {
       const exStr = st.id === BENCH_ID ? '基准' : fmtPct(m.excess_total);
       const exCls = st.id === BENCH_ID ? '' : signedCls(m.excess_total);
       const isPartial = m.start_date && (Date.parse(m.start_date) - Date.parse(winStartDate)) > 15 * 86400000;
-      const startCell = m.start_date ? `${m.start_date}${isPartial ? '<span class="bt-partial-tag">晚于起点</span>' : ''}` : '—';
+      const extTag = st.is_external_research ? '<span class="bt-partial-tag">外部文件·未随财报重算</span>' : '';
+      const naTag = st.available === false ? `<span class="bt-partial-tag">${st.status_note || '暂不可计算'}</span>` : '';
+      const startCell = m.start_date ? `${m.start_date}${isPartial ? '<span class="bt-partial-tag">晚于起点</span>' : ''}${extTag}${naTag}` : `—${extTag}${naTag}`;
       return `<tr class="${trCls}">
         <td class="l">
           <button type="button" class="bt-row-toggle${isVis ? ' on' : ''}" data-toggle-id="${st.id}" title="在主图开关此曲线">

@@ -14,7 +14,13 @@ import requests
 
 from invest.modules.data import get_security
 from invest.modules.screening import rules as rule_module
-from invest.modules.screening.alpha_rules import ALPHA_RULES, FACTOR_SPECS, snapshot as alpha_snapshot
+from invest.modules.screening.alpha_rules import (
+    ALPHA_RULES,
+    FACTOR_SPECS,
+    clean_metrics,
+    refresh_alpha_rules,
+    rule_lifecycle,
+)
 from invest.modules.simulation.candidates import CALC_VERSION, HORIZONS, compare_rule
 from invest.modules.simulation.store import CANDIDATE_COLUMNS, _decode_outcome
 from invest.modules.valuation.company import _snapshots, valuation_summary
@@ -90,7 +96,10 @@ def _latest_runs(conn: sqlite3.Connection, day, rules=None) -> tuple[dict[str, d
     wanted = set(rules) if rules is not None else None
     for run in runs:
         for rule_id in json.loads(run["rule_ids"]):
-            if (wanted is None or rule_id in wanted) and rule_id not in chosen:
+            if wanted is not None:
+                if rule_id in wanted and rule_id not in chosen:
+                    chosen[rule_id] = dict(run)
+            elif rule_id not in chosen and rule_lifecycle(rule_id) != "DISABLED":
                 chosen[rule_id] = dict(run)
     empty_rules = []
     for rule_id, run in sorted(chosen.items(), key=lambda kv: _rule_sort_key(kv[0])):
@@ -137,15 +146,19 @@ def _candidates(day, rules, top_n):
 
 
 def _alpha_rule_evidence(rule_id: str) -> dict:
+    metrics_doc = refresh_alpha_rules()
     meta = ALPHA_RULES[rule_id]
-    snap = alpha_snapshot()
-    rule_stats = (snap.get("rules") or {}).get(rule_id)
+    rule_stats = (metrics_doc.get("rules") or {}).get(rule_id)
     return {
         "source": meta["source"],
+        "lifecycle_status": rule_lifecycle(rule_id),
         "evidence": meta["evidence"],
         "risk": meta["risk"],
         "formula": meta["formula"],
         "defaults": meta["defaults"],
+        "data_cutoff": metrics_doc.get("data_cutoff"),
+        "computed_at": metrics_doc.get("computed_at"),
+        "rf_annual": metrics_doc.get("rf_annual"),
         "snapshot_stats": rule_stats,
     }
 
@@ -231,10 +244,12 @@ def _facts(candidate, day, prior, industries):
         turnover_basis=("20日真实换手率，小数" if "turn20" in features else "日线及当前扫描快照无换手率，未知"),
     )
     if rule_id in ALPHA_RULES:
+        refresh_alpha_rules()
         meta = ALPHA_RULES[rule_id]
         rule_info = {
             "rule_id": rule_id,
             "tier": "alpha",
+            "lifecycle_status": rule_lifecycle(rule_id),
             "name": meta["name"],
             "short_name": meta["short"],
             "source": meta["source"],
@@ -267,6 +282,7 @@ def _facts(candidate, day, prior, industries):
         rule_info = {
             "rule_id": rule.rule_id,
             "tier": "classic",
+            "lifecycle_status": rule_lifecycle(rule_id),
             "name": rule.description.split("：")[0],
             "meaning": rule.description,
             "default_holding_days": HORIZONS[rule.rule_id],
@@ -387,6 +403,7 @@ def summarize_reviews(day, rows=None, rules=None, top_n=10) -> dict:
     for rule_id in sorted(chosen, key=_rule_sort_key):
         by_rule[rule_id] = {
             "rule_name": ALPHA_RULES[rule_id]["name"] if rule_id in ALPHA_RULES else rule_module.get(rule_id).description.split("：")[0],
+            "lifecycle_status": rule_lifecycle(rule_id),
             "candidates": 0,
             "succeeded": 0,
             "failed": 0,

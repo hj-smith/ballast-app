@@ -15,11 +15,13 @@ import numpy as np
 import pandas as pd
 
 from invest.app.kit import BJ, cached
+from invest.modules.data.financials import select_cross_section_values
 from invest.modules.screening.scan import SCHEMA
 from invest.platform.runtime import paths
 
 HERE = Path(__file__).parent
 SNAPSHOT = HERE / 'alpha_rules_snapshot.json'
+CLEAN_METRICS_PATH = paths.DATA_ROOT / '回测' / 'clean_11y_metrics.json'
 INDUSTRY = HERE / 'sw_industry_map.csv'
 FIN = 'CURRENT_TABLE + available_at ≤ T'
 DIV = '100% 零财报重述 PIT'
@@ -33,63 +35,117 @@ INDUSTRIAL_CF_RULES = frozenset({
     'gross_quality_accrual',
     'fscore_deep_value',
 })
+CLASSIC_RULES = (
+    'trend_breakout@1', 'support_pullback@1', 'turtle_breakout@1', 'main_wave@1',
+    'bottom_first_limit@1', 'dragon_pullback@1', 'oversold_reversal@1', 'value_dip@1',
+)
+RULE_LIFECYCLE_LABELS = {'ACTIVE': '在用', 'WATCH': '观察', 'DISABLED': '停用'}
 
 
-def _rule(name, short, source, evidence, risk, formula, **params):
+def _rule(name, short, source, evidence, risk, formula, status='ACTIVE', **params):
     return dict(name=name, short=short, source=source, evidence=evidence, risk=risk,
-                formula=formula, defaults={**BASE, **params})
+                formula=formula, status=status, defaults={**BASE, **params})
 
 
-ALPHA_RULES = {
-    'lowvol_cash_large@1': _rule(
+_BASE_ALPHA_SPECS = {
+    'lowvol_cash_large@1': (
         '中大盘低波现金流', '中大盘低波', 'ALPHA-4 B7', FIN,
         '历史财报可能追溯重述；已排除银行及非银金融等金融股（工业现金流口径不适用）。',
         '0.6·R(−vol20) + 0.2·R(经营现金流/净利润) + 0.2·R(ROE)',
-        top_k=8, buffer=3, hold=10, min_price=2., trim=.4),
-    'lowvol_cash_sectorcap@1': _rule(
+        'ACTIVE', dict(top_k=8, buffer=3, hold=10, min_price=2., trim=.4),
+    ),
+    'lowvol_cash_sectorcap@1': (
         '行业分散低波现金流', '行业分散低波', 'ALPHA-4 D8', FIN,
         '历史财报可能追溯重述，采用申万一级行业上限；已排除金融股（工业现金流口径不适用）。',
         '0.6·R(−vol20) + 0.2·R(经营现金流/净利润) + 0.2·R(ROE)',
-        top_k=8, buffer=3, hold=10, min_price=2., trim=0., sector_cap=3),
-    'dividend_lowvol_smooth@1': _rule(
+        'ACTIVE', dict(top_k=8, buffer=3, hold=10, min_price=2., trim=0., sector_cap=3),
+    ),
+    'dividend_lowvol_smooth@1': (
         '纯现金红利低波·平滑风控', '平滑红利低波', 'ALPHA-5 A1', DIV,
         '依赖已实施现金分红及复权行情，弱市最低目标仓位 50%。',
         '0.5·R(12M 股息率) + 0.5·R(−vol20)，连续派息 ≥ 1 年',
-        top_k=10, buffer=2, hold=10, yield_floor=.03, streak=1,
-        breadth_center=.45, breadth_span=.2, floor=.5),
-    'dividend_lowvol_hold@1': _rule(
+        'ACTIVE', dict(top_k=10, buffer=2, hold=10, yield_floor=.03, streak=1,
+                       breadth_center=.45, breadth_span=.2, floor=.5),
+    ),
+    'dividend_lowvol_hold@1': (
         '持续红利低波·低换手', '低换手红利', 'ALPHA-5 A6', DIV,
-        '三年闭环 75 笔，使用三倍保留区降低换手。',
+        '使用三倍保留区降低换手。',
         '0.3·R(12M 与 3Y 年均混合股息率) + 0.7·R(−vol60)，连续派息 ≥ 2 年',
-        top_k=10, buffer=3, hold=15, yield_floor=.03, streak=2),
-    'pv_lowvol_steady@1': _rule(
+        'ACTIVE', dict(top_k=10, buffer=3, hold=15, yield_floor=.03, streak=2),
+    ),
+    'pv_lowvol_steady@1': (
         '纯量价60日低波稳健轮动', '量价低波', 'ALPHA-6 N', PV,
-        '剔除成交额最低 20%，按 MA20 广度平滑减仓，最低目标仓位 70%。',
+        '剔除成交额最低 20%，按 MA20 广度平滑减仓，最低目标仓位 70%（纯量价对照观察）。',
         '2·R(−vol60) + R(−amp20) + R(pos60) + R(−|C/MA20−1|)',
-        top_k=10, buffer=3, hold=15, trim=.2, breadth_center=.35, breadth_span=.4, floor=.7),
-    'vcp_breadth_breakout@1': _rule(
+        'WATCH', dict(top_k=10, buffer=3, hold=15, trim=.2, breadth_center=.35, breadth_span=.4, floor=.7),
+    ),
+    'vcp_breadth_breakout@1': (
         '广度门控 VCP 缩量突破', 'VCP 缩量突破', 'ALPHA-2 A', '100% 纯量价右侧突破',
-        '近3年表现亮眼，但拉长至11年（2015–2026）全周期年化−4.34%、回撤−49.2%，仅适合强趋势行情辅助参考。',
+        '长周期波动与回撤较大，仅适合强趋势行情辅助观察。',
         '均线抬升 + RS20 + 缩量与波动收敛 + 突破 10 日高点放量，按缩量比升序',
-        top_k=10, buffer=1, hold=10, breadth_center=.51, rs=.04, dry=.85,
-        narrow=.85, ignite=1.15, stretch=.18, max_ret1=.075, breakout_days=10,
-        take_profit=.14, stop_loss=.08),
-    'lowturn_fcf_dividend@1': _rule(
-        '低换手现金流红利', '低换手现金红利', '11年实证 R2D', '11年全周期夏普冠军（0.60）',
-        '2015–2026 年化 +9.71%，2021–2026 样本外连续6年全正（+16.45%/年、回撤−11.9%），单申万行业上限2只防全押银行。',
+        'WATCH', dict(top_k=10, buffer=1, hold=10, breadth_center=.51, rs=.04, dry=.85,
+                      narrow=.85, ignite=1.15, stretch=.18, max_ret1=.075, breakout_days=10,
+                      take_profit=.14, stop_loss=.08),
+    ),
+    'lowturn_fcf_dividend@1': (
+        '低换手现金流红利', '低换手现金红利', '11年基本面实证', '11年全周期稳健夏普核心',
+        '单申万行业上限 2 只防集中，已排除金融股工业现金流误算。',
         '0.25·R(混合股息率) + 0.20·R(FCF收益率) + 0.20·R(−20日真实换手) + 0.25·R(−vol60) + 0.10·R(ROE)',
-        top_k=12, buffer=3, hold=15, yield_floor=.025, streak=2, sector_cap=2),
-    'gross_quality_accrual@1': _rule(
-        '毛利质量与低应计', '毛利质量低应计', '11年实证 N5', 'Novy-Marx + Sloan 会计硬质量',
-        '2015–2026 年化 +6.92%，2015–2020 成长质量牛市年化 +11.09% 居首，与红利低波形成强风格互补。',
+        'ACTIVE', dict(top_k=12, buffer=3, hold=15, yield_floor=.025, streak=2, sector_cap=2),
+    ),
+    'gross_quality_accrual@1': (
+        '毛利质量与低应计', '毛利质量低应计', '11年基本面实证', 'Novy-Marx + Sloan 会计硬质量',
+        '侧重高毛利质量与低应计特征，与红利低波形成风格互补，已排除金融股。',
         '0.30·R(毛利/总资产) + 0.25·R(−应计项) + 0.25·R(自由现金流/总资产) + 0.20·R(−vol60)',
-        top_k=12, buffer=3, hold=20, trim=.2, sector_cap=3),
-    'fscore_deep_value@1': _rule(
-        '财务健康 F 分深度价值', 'F分深度价值', '11年实证 R2C', '连续财务健康改善 × 深度低估',
-        '2015–2026 年化 +6.39%（2017 起近十年 +7.8%/年），与持续红利低波日收益相关性仅 0.52，分散价值显著。',
+        'ACTIVE', dict(top_k=12, buffer=3, hold=20, trim=.2, sector_cap=3),
+    ),
+    'fscore_deep_value@1': (
+        '财务健康 F 分深度价值', 'F分深度价值', '11年基本面实证', '连续财务健康改善 × 深度低估',
+        '侧重低估值与盈利质量改善，已排除金融股。',
         '0.20·R(E/P) + 0.15·R(B/P) + 0.15·R(FCF收益率) + 0.15·R(ΔROE) + 0.15·R(−资产增速) + 0.20·R(−vol60)',
-        top_k=12, buffer=3, hold=20, trim=.2, sector_cap=2),
+        'ACTIVE', dict(top_k=12, buffer=3, hold=20, trim=.2, sector_cap=2),
+    ),
 }
+
+
+def clean_metrics() -> dict:
+    """读取干净 11 年向量化重算结果（按文件 mtime 自动失效，绝不用旧静态数）。"""
+    mtime = CLEAN_METRICS_PATH.stat().st_mtime_ns if CLEAN_METRICS_PATH.exists() else 0
+    return cached(('alpha-clean-metrics', mtime), 60,
+                  lambda: json.loads(CLEAN_METRICS_PATH.read_text(encoding='utf-8')) if CLEAN_METRICS_PATH.exists() else {'rules': {}})
+
+
+def _format_rule_entry(rule_id: str, metrics_rules: dict) -> dict:
+    name, short, source, base_ev, base_risk, formula, status, params = _BASE_ALPHA_SPECS[rule_id]
+    m = metrics_rules.get(rule_id)
+    if m:
+        evidence = f"{base_ev}（干净重算年化 {m['cagr']*100:+.2f}% / 夏普 {m['sharpe']:.2f}）"
+        risk = (f"{m['start_date'][:4]}–{m['end_date'][:4]} 年化 {m['cagr']*100:+.2f}%、"
+                f"夏普 {m['sharpe']:.2f}、最大回撤 {m['max_dd']*100:.2f}%，"
+                f"样本外年化 {m['oos_cagr']*100:+.2f}%（{m['oos_win_years']}）；{base_risk}")
+    else:
+        evidence, risk = base_ev, base_risk
+    return _rule(name, short, source, evidence, risk, formula, status=status, **params)
+
+
+ALPHA_RULES = {rid: _format_rule_entry(rid, clean_metrics().get('rules') or {}) for rid in _BASE_ALPHA_SPECS}
+RULE_LIFECYCLE = {
+    **{rid: spec[6] for rid, spec in _BASE_ALPHA_SPECS.items()},
+    **{rid: 'DISABLED' for rid in CLASSIC_RULES},
+}
+
+
+def refresh_alpha_rules() -> dict:
+    """按最新 clean_11y_metrics.json 同步 ALPHA_RULES 文本并返回最新指标。"""
+    doc = clean_metrics()
+    metrics_rules = doc.get('rules') or {}
+    for rid in _BASE_ALPHA_SPECS:
+        ALPHA_RULES[rid] = _format_rule_entry(rid, metrics_rules)
+    return doc
+
+
+def rule_lifecycle(rule_id: str) -> str:
+    return RULE_LIFECYCLE.get(rule_id, 'ACTIVE')
 
 
 def snapshot():
@@ -159,11 +215,13 @@ def _tencent_shares(end_day: date) -> dict[str, float]:
 def _financials(db, end):
     cutoff = end.tz_localize(BJ) + pd.Timedelta(hours=15)
     start_fin = end - pd.DateOffset(years=4)
-    # 季报累计数转 TTM：同一截面按 available_at <= cutoff 取当时已知的最新更正版本。
+    # 季报累计数转 TTM：先按时点过滤，再复用 data/financials.py 权威 CAS 截面选值函数。
     fin_items = ('net_income_parent', 'operating_cash_flow', 'equity_parent', 'revenue',
                  'cost_of_goods_sold', 'capital_expenditure', 'total_assets', 'total_liabilities',
                  'share_capital_amount', 'eps_basic')
-    rows = db.execute(f'''SELECT security_id, report_date, std_item, value::DOUBLE AS val, asset_class
+    rows = db.execute(f'''SELECT security_id, report_date, statement, std_item, source,
+            value::DOUBLE AS value, asset_class, available_at, version_seen_at,
+            pit_evidence, accounting_standard
         FROM read_parquet(?)
         WHERE report_date BETWEEN ? AND ?
           AND available_at IS NOT NULL
@@ -171,13 +229,10 @@ def _financials(db, end):
           AND (pit_evidence = 'CURRENT_TABLE' OR version_seen_at <= ?)
           AND scope = '合并'
           AND value IS NOT NULL
-          AND std_item IN {fin_items}
-        QUALIFY row_number() OVER (
-            PARTITION BY security_id, report_date, std_item
-            ORDER BY available_at DESC, version_seen_at DESC,
-                     CASE WHEN source = 'sina' THEN 0 ELSE 1 END
-        ) = 1''',
+          AND std_item IN {fin_items}''',
         [_parquets('financials', start_fin, end), start_fin, end, cutoff, cutoff]).df()
+    rows = select_cross_section_values(rows, as_of=None, prefer_standard='CAS')
+    rows = rows.rename(columns={'value': 'val'})
     asset_cls = (rows.sort_values('report_date')
                      .drop_duplicates('security_id', keep='last')
                      .set_index('security_id')['asset_class'])
@@ -443,6 +498,7 @@ def _select(rule_id, panel, p):
     factors = {}
     if cash:
         factors = dict(cash_vol20=-.6, ocf_ni=.2, roe=.2)
+        values = values.dropna(subset=['cash_vol20'])
         order = _rank(values, factors, 'cash')
     elif key.startswith('dividend_'):
         hold = key.endswith('_hold')
@@ -580,6 +636,7 @@ def _fmt_factor(field, value):
 
 def scan_alpha_to_db(day: date | None = None) -> dict:
     """将 9 条实证选股规则当日扫描结果幂等写入业务库 scan_run / scan_candidate。"""
+    refresh_alpha_rules()
     started_at = datetime.now(timezone.utc)
     results = scan_all(day)
     scan_day = next(iter(results.values()))['day']
@@ -655,15 +712,23 @@ def scan_alpha_to_db(day: date | None = None) -> dict:
 
 
 def register_rules():
+    refresh_alpha_rules()
     now = datetime.now(BJ).isoformat()
     rows = []
     for rule_id, rule in ALPHA_RULES.items():
         payload = json.dumps(rule, sort_keys=True, ensure_ascii=False)
         rows.append((rule_id, 1, sha256(payload.encode()).hexdigest(), json.dumps(rule['defaults']),
-                     f"{rule['name']}｜{rule['formula']}", 'ACTIVE', now))
+                     f"{rule['name']}｜{rule['formula']}", rule['status'], now))
     with closing(sqlite3.connect(paths.BUSINESS_DB)) as conn, conn:
         conn.execute(SCHEMA[0])
-        conn.executemany('INSERT INTO rule_def VALUES (?,?,?,?,?,?,?) ON CONFLICT(rule_id) DO NOTHING', rows)
+        conn.executemany(
+            'INSERT INTO rule_def VALUES (?,?,?,?,?,?,?) '
+            'ON CONFLICT(rule_id) DO UPDATE SET '
+            'version=excluded.version, rule_hash=excluded.rule_hash, '
+            'params_json=excluded.params_json, description=excluded.description, '
+            'status=excluded.status, registered_at=excluded.registered_at',
+            rows,
+        )
 
 
 PRESET_SCHEMA = '''CREATE TABLE IF NOT EXISTS alpha_rule_preset (

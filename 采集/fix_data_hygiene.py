@@ -72,6 +72,8 @@ FIN_SCHEMA = pa.schema([
     ("source_report_type", pa.large_string()),
     ("classification_ref", pa.large_string()),
     ("is_derived", pa.bool_()),
+    ("accounting_standard", pa.large_string()),
+    ("selection_basis", pa.large_string()),
 ])
 
 
@@ -87,6 +89,11 @@ def _atomic_write_table(table: pa.Table, path: Path) -> None:
 
 
 def _df_to_fin_table(df: pd.DataFrame) -> pa.Table:
+    df = df.copy()
+    if "accounting_standard" not in df.columns:
+        df["accounting_standard"] = "CAS"
+    if "selection_basis" not in df.columns:
+        df["selection_basis"] = ""
     df = df[FIN_COLUMNS].copy()
     arrays = []
     for field in FIN_SCHEMA:
@@ -658,8 +665,159 @@ def step_other_assets(end_day: date | None = None) -> dict:
     return {"step": "other_assets", "rows": df.to_dict("records")}
 
 
+# --------------------------------------------------------------- Step 4b: 财报会计准则与多值冲突标注
+def _parse_update_date(val) -> date | None:
+    if val is None or pd.isna(val):
+        return None
+    s = str(val).strip()
+    if not s or s in ("None", "nan", "--"):
+        return None
+    try:
+        return pd.Timestamp(s[:10]).date()
+    except Exception:
+        return None
+
+
+def step_conflicts() -> dict:
+    """标注并清洗 std/financials 全库会计准则与多值冲突（重点中国人寿 2022 320.82亿 CAS vs 666.80亿 IFRS）。"""
+    print(f"[{_bj_str()}] === Step 4b: 财报会计准则与 37 组归母净利/全科目多值冲突清洗标注 ===", flush=True)
+    sec = pd.read_parquet(SEC_PATH, columns=["security_id", "code", "name"]).drop_duplicates("security_id")
+    sec_info = sec.set_index("security_id").to_dict("index")
+    china_life_sids = set(sec[sec["code"] == "601628"]["security_id"].tolist())
+
+    ni_conflicts_detail = []
+    total_conflict_groups = 0
+    ifrs_rows_marked = 0
+    restated_rows_marked = 0
+    diff_rows_marked = 0
+
+    for f in sorted(FIN_ROOT.glob("year=*/financials.parquet")):
+        tbl = pq.read_table(f)
+        df = tbl.to_pandas()
+        df["accounting_standard"] = "CAS"
+        df["selection_basis"] = df["source"].map(
+            lambda s: "CAS;新浪A股原表" if s == "sina" else "CAS;东财F10原表"
+        )
+
+        # 按 (security_id, report_date, statement, std_item, available_at) 识别两源数值差异 (> 0.01 元)
+        work = df[df["value"].notna()].copy()
+        work["_val_f"] = work["value"].astype(float)
+        g = work.groupby(["security_id", "report_date", "statement", "std_item", "available_at"])["_val_f"]
+        agg = g.agg(["min", "max", "count"])
+        diff_keys = set(agg[(agg["count"] > 1) & ((agg["max"] - agg["min"]).abs() > 0.01)].index)
+        total_conflict_groups += len(diff_keys)
+
+        if diff_keys:
+            key_series = list(zip(
+                df["security_id"], df["report_date"], df["statement"], df["std_item"], df["available_at"]
+            ))
+            in_conflict = pd.Series([k in diff_keys for k in key_series], index=df.index)
+            conflict_df = df[in_conflict]
+
+            # 统计 net_income_parent 冲突详情
+            ni_sub = conflict_df[conflict_df["std_item"] == "net_income_parent"]
+            for (sid, rd, av), grp in ni_sub.groupby(["security_id", "report_date", "available_at"]):
+                info = sec_info.get(sid, {})
+                ni_conflicts_detail.append({
+                    "security_id": sid,
+                    "code": info.get("code"),
+                    "name": info.get("name"),
+                    "report_date": str(rd),
+                    "available_at": str(av),
+                    "values": [
+                        {
+                            "source": r.source,
+                            "value": str(r.value),
+                            "source_update_date": str(r.source_update_date),
+                            "source_report_type": str(r.source_report_type),
+                        }
+                        for r in grp.itertuples(index=False)
+                    ],
+                })
+
+            for idx in conflict_df.index:
+                sid = df.at[idx, "security_id"]
+                rd = df.at[idx, "report_date"]
+                src = df.at[idx, "source"]
+                nd = df.at[idx, "notice_date"]
+                upd = _parse_update_date(df.at[idx, "source_update_date"])
+                if src == "sina":
+                    df.at[idx, "accounting_standard"] = "CAS"
+                    df.at[idx, "selection_basis"] = "CAS;新浪A股原表优先(多源冲突基准)"
+                elif sid in china_life_sids and rd == date(2022, 12, 31):
+                    df.at[idx, "accounting_standard"] = "IFRS"
+                    df.at[idx, "selection_basis"] = "IFRS;国际财务报告准则重述(东财UPDATE_DATE=2025-03-27,非CAS)"
+                    ifrs_rows_marked += 1
+                elif upd is not None and nd is not None and (upd - nd).days > 60:
+                    df.at[idx, "accounting_standard"] = "CAS_RESTATED"
+                    df.at[idx, "selection_basis"] = f"CAS_RESTATED;东财事后重述({upd}>{nd}),保留对照不覆盖CAS"
+                    restated_rows_marked += 1
+                else:
+                    df.at[idx, "accounting_standard"] = "CAS_SOURCE_DIFF"
+                    df.at[idx, "selection_basis"] = "CAS_SOURCE_DIFF;东财同口径源差异,保留对照"
+                    diff_rows_marked += 1
+
+        # 写入新表（原子替换，保留其余列精确数据类型）
+        std_arr = pa.array(df["accounting_standard"].astype(str).tolist(), type=pa.large_string())
+        basis_arr = pa.array(df["selection_basis"].astype(str).tolist(), type=pa.large_string())
+        for col_name, arr in (("accounting_standard", std_arr), ("selection_basis", basis_arr)):
+            pos = tbl.schema.get_field_index(col_name)
+            if pos >= 0:
+                tbl = tbl.set_column(pos, col_name, arr)
+            else:
+                tbl = tbl.append_column(col_name, arr)
+        _atomic_write_table(tbl, f)
+        print(f"    {f.parent.name}: 已标注 ({tbl.num_rows} 行)", flush=True)
+
+    payload = {
+        "generated_at_bj": _bj_str(),
+        "total_conflict_groups_all_items": total_conflict_groups,
+        "net_income_parent_conflict_groups": len(ni_conflicts_detail),
+        "ifrs_rows_marked": ifrs_rows_marked,
+        "cas_restated_rows_marked": restated_rows_marked,
+        "cas_source_diff_rows_marked": diff_rows_marked,
+        "net_income_parent_conflicts": ni_conflicts_detail,
+    }
+    out_path = FIN_ROOT / "_conflicts_audit.json"
+    out_path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    print(
+        f"  冲突标注完成：归母净利冲突 {len(ni_conflicts_detail)} 组，全科目冲突 {total_conflict_groups} 组，"
+        f"IFRS={ifrs_rows_marked}，CAS_RESTATED={restated_rows_marked}，CAS_SOURCE_DIFF={diff_rows_marked}",
+        flush=True,
+    )
+    return payload
+
+
+# --------------------------------------------------------------- Step 4c: ETF 拆分与分红权威事件表
+def step_etf_actions() -> dict:
+    from invest.modules.data.etf_actions import (
+        CORE_ETF_CODES, ETF_ACTIONS_PATH, build_etf_actions_table, build_etf_total_return_series,
+    )
+    from invest.modules.data.bars import load_daily
+
+    print(f"[{_bj_str()}] === Step 4c: 构建权威 std/etf_actions/actions.parquet ({len(CORE_ETF_CODES)} 只 ETF) ===", flush=True)
+    df = build_etf_actions_table(CORE_ETF_CODES)
+    print(f"  已落盘 {ETF_ACTIONS_PATH}：共 {len(df)} 条事件（拆分 {int((df['event_type']=='SPLIT').sum())} 条，分红 {int((df['event_type']=='DIVIDEND').sum())} 条）", flush=True)
+
+    # 强制反例校验：513100 2022-01-14 复牌总回报 = 5 * 1.015 / 5.192 - 1 = -2.2535%
+    sec = pd.read_parquet(SEC_PATH)
+    sid_513100 = sec[(sec["code"] == "513100") & (sec["instrument_type"] == "ETF")].iloc[0]["security_id"]
+    bars = load_daily(sid_513100, date(2022, 1, 10), date(2022, 1, 20))
+    ser = build_etf_total_return_series("513100", bars, df)
+    row_14 = ser[ser["trading_date"] == date(2022, 1, 14)].iloc[0]
+    ret_14 = float(row_14["daily_return"])
+    expected = 5.0 * 1.015 / 5.192 - 1.0
+    assert abs(ret_14 - expected) < 1e-6, f"513100 2022-01-14 回报异常: {ret_14} vs {expected}"
+    print(f"  反例校验 PASS: 513100 2022-01-14 split_ratio={row_14['split_ratio']}, daily_return={ret_14:.6%}", flush=True)
+    return {"step": "etf_actions", "total_events": len(df), "513100_2022_01_14_return": ret_14}
+
+
 # --------------------------------------------------------------- Step 5: 验收断言
 def step_verify(expected_day: date = date(2026, 11, 26)) -> dict:
+    from invest.modules.data.financials import statement_asof, select_cross_section_values, load_financials
+    from invest.modules.data.etf_actions import load_etf_actions, build_etf_total_return_series
+    from invest.modules.data.bars import load_daily
+
     print(f"[{_bj_str()}] === Step 5: 全量量化验收 (target_day={expected_day}) ===", flush=True)
     failures = []
 
@@ -673,7 +831,7 @@ def step_verify(expected_day: date = date(2026, 11, 26)) -> dict:
         if mx != expected_day:
             failures.append(f"指数 {code} 最新日期为 {mx}，期望 {expected_day}")
 
-    # 2) 财报 PIT 与退市股
+    # 2) 财报 PIT、退市股与中国人寿 CAS 选值
     fin_audit = audit_financials(expected_day)
     if fin_audit["null_available_at_rows"] != 0:
         failures.append(f"std/financials 存在 {fin_audit['null_available_at_rows']} 行 available_at 为空")
@@ -686,7 +844,25 @@ def step_verify(expected_day: date = date(2026, 11, 26)) -> dict:
     if fin_audit["delisted_hit_of_255_in_daily"] < 200:
         failures.append(f"历史退市股财报覆盖偏低：{fin_audit['delisted_hit_of_255_in_daily']}/255")
 
-    # 3) other_assets
+    sec = pd.read_parquet(SEC_PATH)
+    cl_sid = sec[sec["code"] == "601628"].iloc[0]["security_id"]
+    asof_now = datetime(expected_day.year, expected_day.month, expected_day.day, 15, 0, tzinfo=BJ).astimezone(timezone.utc)
+    cl_res = statement_asof(cl_sid, "net_income_parent", date(2022, 12, 31), asof_now, "research")
+    cl_cs = select_cross_section_values(load_financials(cl_sid), as_of=asof_now)
+    cl_cs_val = cl_cs[(cl_cs["report_date"] == date(2022, 12, 31)) & (cl_cs["std_item"] == "net_income_parent")].iloc[0]["value"]
+    if cl_res is None or cl_res["value"] != Decimal("32082000000") or cl_cs_val != Decimal("32082000000"):
+        failures.append(f"中国人寿 2022 归母净利选值非 CAS 320.82 亿：res={cl_res}, cs={cl_cs_val}")
+
+    # 3) ETF actions 与 513100 2022-01-14 复牌反例
+    etf_acts = load_etf_actions()
+    sid_513100 = sec[(sec["code"] == "513100") & (sec["instrument_type"] == "ETF")].iloc[0]["security_id"]
+    b_513100 = load_daily(sid_513100, date(2022, 1, 10), date(2022, 1, 20))
+    ser_513100 = build_etf_total_return_series("513100", b_513100, etf_acts)
+    ret_513100 = float(ser_513100[ser_513100["trading_date"] == date(2022, 1, 14)].iloc[0]["daily_return"])
+    if abs(ret_513100 - (5.0 * 1.015 / 5.192 - 1.0)) > 1e-6:
+        failures.append(f"513100 2022-01-14 总回报异常：{ret_513100:.6%}")
+
+    # 4) other_assets
     oa_summary = {}
     for name in ("reits", "commodity_lofs", "futures_main"):
         d = pd.read_parquet(STD_ROOT / "other_assets" / f"{name}.parquet")
@@ -702,6 +878,10 @@ def step_verify(expected_day: date = date(2026, 11, 26)) -> dict:
         "failures": failures,
         "index_daily": idx_summary,
         "financials": fin_audit,
+        "china_life_2022_ni_yuan": str(cl_res["value"]) if cl_res else None,
+        "china_life_2022_standard": cl_res.get("accounting_standard") if cl_res else None,
+        "etf_actions_count": len(etf_acts),
+        "513100_2022_01_14_return": round(ret_513100, 6),
         "other_assets": oa_summary,
     }
     print(json.dumps(result, ensure_ascii=False, indent=2), flush=True)
@@ -712,12 +892,12 @@ def step_verify(expected_day: date = date(2026, 11, 26)) -> dict:
 
 def main() -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--step", default="all", help="逗号分隔: index,delisted,financials_pit,other_assets,verify,all")
+    ap.add_argument("--step", default="all", help="逗号分隔: index,delisted,financials_pit,conflicts,etf_actions,other_assets,verify,all")
     ap.add_argument("--sleep", type=float, default=0.35, help="新浪退市股请求间隔秒数")
     ap.add_argument("--limit", type=int, default=None, help="退市股回补限量（调试用）")
     args = ap.parse_args()
 
-    steps = ["index", "delisted", "financials_pit", "other_assets", "verify"] if args.step == "all" else [
+    steps = ["index", "delisted", "financials_pit", "conflicts", "etf_actions", "other_assets", "verify"] if args.step == "all" else [
         s.strip() for s in args.step.split(",") if s.strip()
     ]
     for s in steps:
@@ -727,6 +907,10 @@ def main() -> int:
             step_delisted(sleep_sec=args.sleep, limit=args.limit)
         elif s == "financials_pit":
             step_financials_pit()
+        elif s == "conflicts":
+            step_conflicts()
+        elif s == "etf_actions":
+            step_etf_actions()
         elif s == "other_assets":
             step_other_assets()
         elif s == "verify":

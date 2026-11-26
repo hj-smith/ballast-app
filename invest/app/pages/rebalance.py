@@ -23,6 +23,7 @@ def _warmup_default_rebalance() -> None:
 
 if not os.environ.get("PYTEST_CURRENT_TEST"):
     threading.Thread(target=_warmup_default_rebalance, daemon=True, name="rebalance-warmup").start()
+
 NAV = [dict(
     group="线 1 · 持仓",
     title="实盘调仓指令",
@@ -38,6 +39,11 @@ MIN_TRADE_OPTIONS = (
     (0.01, "±1.0%（稳健低换手）"),
     (0.02, "±2.0%（极简低换手）"),
     (0.05, "±5.0%（大类偏离带口径）"),
+)
+
+CASH_POLICY_OPTIONS = (
+    ("invest_all", "现有可用现金与新增资金一并投入配齐"),
+    ("residual_keep", "现有现金视作整手残留备用金，仅配置新增资金（与模拟盘同口径）"),
 )
 
 QUICK_EXTRA_CASH = (
@@ -68,59 +74,71 @@ def _build_csv_response(plan: dict) -> Response:
     meta = plan["strategy_meta"]
 
     writer.writerow([
-        "执行阶段", "方向", "代码", "名称", "板块/类别",
-        "现持仓(股)", "目标股数(股)", "委托整手(股)", "参考收盘价(元)",
-        "预计交易金额(元)", "预计佣金(元)", "预计印花税(元)", "现金变动/市值(元)",
-        "当前权重(%)", "目标权重(%)", "调仓原因",
+        "执行阶段", "所属账户", "方向", "代码", "名称", "板块/类别",
+        "现持仓(股)", "目标股数(股)", "委托整手(股)", "参考收盘价(元)", "价格日期",
+        "预计交易金额(元)", "免五佣金(元)", "预计印花税(元)", "最低5元口径费(元)", "现金变动/市值(元)",
+        "当前权重(%)", "目标权重(%)", "风控标记", "调仓原因",
     ])
 
     for o in plan["sell_orders"]:
         writer.writerow([
-            "第一步·先卖", "卖出", o["code"], o["name"], o["board_label"],
-            o["held_qty"], o["target_qty"], o["trade_qty"], f"{o['price']:.3f}",
+            "第一步·先卖", o.get("account_id", ""), "卖出", o["code"], o["name"], o["board_label"],
+            o["held_qty"], o["target_qty"], o["trade_qty"], f"{o['price']:.3f}", o.get("price_date", ""),
             f"{o['trade_amount']:.2f}", f"{o['commission']:.2f}", f"{o['stamp_duty']:.2f}",
-            f"+{o['cash_impact']:.2f}",
+            f"{o['fee_min5']:.2f}", f"+{o['cash_impact']:.2f}",
             f"{o['current_weight'] * 100:.2f}", f"{o['target_weight'] * 100:.2f}",
-            o["reason"],
+            "、".join(o.get("risk_tags") or []), o["reason"],
         ])
 
     for o in plan["buy_orders"]:
         writer.writerow([
-            "第二步·后买", "买入", o["code"], o["name"], o["board_label"],
-            o["held_qty"], o["target_qty"], o["trade_qty"], f"{o['price']:.3f}",
+            "第二步·后买", o.get("account_id", ""), "买入", o["code"], o["name"], o["board_label"],
+            o["held_qty"], o["target_qty"], o["trade_qty"], f"{o['price']:.3f}", o.get("price_date", ""),
             f"{o['trade_amount']:.2f}", f"{o['commission']:.2f}", "0.00",
-            f"-{o['cash_impact']:.2f}",
+            f"{o['fee_min5']:.2f}", f"-{o['cash_impact']:.2f}",
             f"{o['current_weight'] * 100:.2f}", f"{o['target_weight'] * 100:.2f}",
-            o["reason"],
+            "、".join(o.get("risk_tags") or []), o["reason"],
         ])
 
     for h in plan["hold_items"]:
         writer.writerow([
-            "第三步·保留不动", "保留", h["code"], h["name"], h["board_label"],
-            h["held_qty"], h["target_qty"], 0, f"{h['price']:.3f}",
-            "0.00", "0.00", "0.00", f"{h['market_value']:.2f}",
+            "第三步·保留不动", h.get("account_id", ""), "保留", h["code"], h["name"], h["board_label"],
+            h["held_qty"], h["target_qty"], 0, f"{h['price']:.3f}", h.get("price_date", ""),
+            "0.00", "0.00", "0.00", "0.00", f"{h['market_value']:.2f}",
             f"{h['current_weight'] * 100:.2f}", f"{h['target_weight'] * 100:.2f}",
-            h["reason"],
+            "", h["reason"],
+        ])
+
+    for u in plan.get("unexecutable_items", []):
+        writer.writerow([
+            "冻结/不可执行", u.get("account_id", ""), u["status"], u["code"], u["name"], u["board_label"],
+            u["held_qty"], 0, 0, "" if u["price"] is None else f"{u['price']:.3f}", u.get("price_date", ""),
+            "0.00", "0.00", "0.00", "0.00",
+            "" if u["market_value"] is None else f"{u['market_value']:.2f}",
+            "", "", u["status"], u["reason"],
         ])
 
     writer.writerow([])
     writer.writerow([
         "汇总核对",
+        plan["source_label"],
         "定投不卖模式" if plan["incremental_only"] else "先卖后买再平衡",
         plan["strategy_key"],
         meta.get("name", ""),
-        plan["source_label"],
-        "", "", "", "",
+        plan["cash_policy"],
+        "", "", "", "", plan["as_of"],
         f"卖 {s['sell_gross']:.2f} / 买 {s['buy_gross']:.2f}",
         f"{s['total_commission']:.2f}",
         f"{s['total_stamp_duty']:.2f}",
+        f"{s['total_fees_min5']:.2f}",
         f"留存现金 {s['ending_cash']:.2f}",
         f"换手 {s['turnover_one_way'] * 100:.2f}%",
         f"资金守恒={'通过' if s['cash_conserved'] else '异常'}",
+        "",
         (
             f"当前总资产 {s['current_total_assets']:,.2f} + 新增 {s['extra_cash']:,.2f} "
             f"= 调仓后市值 {s['ending_market_value']:,.2f} + 留存现金 {s['ending_cash']:,.2f} "
-            f"+ 总费用 {s['total_fees']:,.2f}（行情截至 {plan['as_of']}，执行参考日 {plan['exec_day']}）"
+            f"+ 免五费用 {s['total_fees']:,.2f}（传统最低5元口径 {s['total_fees_min5']:,.2f}，执行日 {plan['exec_day']}）"
         ),
     ])
 
@@ -141,6 +159,7 @@ def _export_query_url(plan: dict) -> str:
         "extra_cash": f"{plan['summary']['extra_cash']:.2f}",
         "incremental_only": "1" if plan["incremental_only"] else "0",
         "min_trade_pct": f"{plan['min_trade_pct']:.4f}",
+        "cash_policy": plan["cash_policy"],
     }
     if plan["resolved_source_mode"] == "manual":
         params["manual_holdings"] = plan["manual_holdings_text"]
@@ -157,6 +176,7 @@ def _render_plan_page(request: Request, account: str, plan: dict) -> HTMLRespons
         catalog=plan["strategy_catalog"],
         sources=plan["account_sources"],
         min_trade_options=MIN_TRADE_OPTIONS,
+        cash_policy_options=CASH_POLICY_OPTIONS,
         quick_extra_cash=QUICK_EXTRA_CASH,
         export_csv_url=_export_query_url(plan),
     )
@@ -172,11 +192,11 @@ def rebalance_page(
     extra_cash: float = 0.0,
     incremental_only: str = "0",
     min_trade_pct: float = rd.DEFAULT_MIN_TRADE_PCT,
+    cash_policy: str = "auto",
     manual_holdings: str = "",
     manual_cash: float = rd.DEFAULT_MANUAL_CASH,
 ):
     if source_mode == "auto" and account and not source_id:
-        # 若侧栏当前选中了真实账户，直接对齐该真实账户
         sources = rd.list_account_sources()
         if any(a["account_id"] == account for a in sources["real_accounts"]):
             source_mode = "real"
@@ -191,6 +211,7 @@ def rebalance_page(
         extra_cash=extra_cash,
         incremental_only=_as_bool(incremental_only),
         min_trade_pct=min_trade_pct,
+        cash_policy=cash_policy,
     )
     return _render_plan_page(request, account, plan)
 
@@ -205,6 +226,7 @@ def rebalance_plan_post(
     extra_cash: str = Form("0"),
     incremental_only: str = Form("0"),
     min_trade_pct: str = Form(str(rd.DEFAULT_MIN_TRADE_PCT)),
+    cash_policy: str = Form("auto"),
     manual_holdings: str = Form(""),
     manual_cash: str = Form(str(rd.DEFAULT_MANUAL_CASH)),
 ):
@@ -217,6 +239,7 @@ def rebalance_plan_post(
         extra_cash=_as_float(extra_cash, 0.0),
         incremental_only=_as_bool(incremental_only),
         min_trade_pct=_as_float(min_trade_pct, rd.DEFAULT_MIN_TRADE_PCT),
+        cash_policy=cash_policy,
     )
     return _render_plan_page(request, account, plan)
 
@@ -229,6 +252,7 @@ def rebalance_export_csv_get(
     extra_cash: float = 0.0,
     incremental_only: str = "0",
     min_trade_pct: float = rd.DEFAULT_MIN_TRADE_PCT,
+    cash_policy: str = "auto",
     manual_holdings: str = "",
     manual_cash: float = rd.DEFAULT_MANUAL_CASH,
 ):
@@ -241,6 +265,7 @@ def rebalance_export_csv_get(
         extra_cash=extra_cash,
         incremental_only=_as_bool(incremental_only),
         min_trade_pct=min_trade_pct,
+        cash_policy=cash_policy,
     )
     return _build_csv_response(plan)
 
@@ -253,6 +278,7 @@ def rebalance_export_csv_post(
     extra_cash: str = Form("0"),
     incremental_only: str = Form("0"),
     min_trade_pct: str = Form(str(rd.DEFAULT_MIN_TRADE_PCT)),
+    cash_policy: str = Form("auto"),
     manual_holdings: str = Form(""),
     manual_cash: str = Form(str(rd.DEFAULT_MANUAL_CASH)),
 ):
@@ -265,6 +291,7 @@ def rebalance_export_csv_post(
         extra_cash=_as_float(extra_cash, 0.0),
         incremental_only=_as_bool(incremental_only),
         min_trade_pct=_as_float(min_trade_pct, rd.DEFAULT_MIN_TRADE_PCT),
+        cash_policy=cash_policy,
     )
     return _build_csv_response(plan)
 
@@ -277,6 +304,7 @@ def rebalance_plan_api(
     extra_cash: float = 0.0,
     incremental_only: str = "0",
     min_trade_pct: float = rd.DEFAULT_MIN_TRADE_PCT,
+    cash_policy: str = "auto",
     manual_holdings: str = "",
     manual_cash: float = rd.DEFAULT_MANUAL_CASH,
 ):
@@ -289,6 +317,7 @@ def rebalance_plan_api(
         extra_cash=extra_cash,
         incremental_only=_as_bool(incremental_only),
         min_trade_pct=min_trade_pct,
+        cash_policy=cash_policy,
     )
     return {
         k: v for k, v in plan.items()

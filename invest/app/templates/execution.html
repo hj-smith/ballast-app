@@ -30,7 +30,7 @@
 <section class="panel exec-panel" id="exec-manual">
 <h2>模拟账户与手工下单</h2>
 <ul id="exec-paper" class="exec-list exec-tags">{% for row in paper %}<li><a href="{{ url('/paper', account=account, book=row.account_id) }}">{{ row.name }}</a> · {{ row.rule_ids|length }} 条规则{% if row.current_day %} · {{ row.current_day }}{% endif %}</li>{% else %}{% endfor %}{% for row in ports %}<li><a href="{{ url('/paper', account=account, port=row.account_id) }}#port-detail">{{ row.name }}</a> · 净值 {{ '%.0f'|format(row.ending_nav) }} · 持仓 {{ row.position_count }} · 待执行 {{ row.pending_count }}</li>{% endfor %}{% if not paper and not ports %}<li class="muted">暂无模拟账户</li>{% endif %}</ul>
-<form class="exec-form" data-api="accounts">{{ field('新账户名称', 'name', '八规则模拟账户', 'text') }}{{ field('初始资金（元）', 'cash', 1000000) }}{{ field('起始日', 'day', today, 'date') }}{{ actions('按 8 条规则新建账户') }}</form>
+<form class="exec-form" data-api="accounts">{{ field('新账户名称', 'name', '规则模拟账户', 'text') }}{{ field('初始资金（元）', 'cash', 1000000) }}{{ field('起始日', 'day', today, 'date') }}{{ actions('新建模拟账户') }}</form>
 <div id="exec-out-accounts" class="exec-results" aria-live="polite"></div>
 <form class="exec-form" data-api="manual">{{ paper_select() }}{{ field('证券代码','code','600036','text') }}{{ choice('方向','side',[('BUY','买入'),('SELL','卖出')]) }}{{ field('委托价（元）','price') }}{{ field('股数或份额','qty',100,step=100) }}{{ field('交易日（留空用最新）','day','','date',false) }}{{ actions('测算手工委托') }}</form>
 <p class="muted">日线成交区间与账户快照用于单笔试算。保留账户原有账本。样例标的 {{ '600036'|stock('招商银行') }}、{{ '510300'|stock('沪深 300 ETF') }}。</p>

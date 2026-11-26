@@ -21,6 +21,17 @@ CONFIG = CollectConfig()
 COLUMNS = ["trading_date", "code", "open", "high", "low", "close", "volume", "amount",
            "pe_ttm", "volume_unit", "amount_unit", "source", "available_at", "raw_ref"]
 CATCH_UP_LOOKBACK_DAYS = 400
+# 各核心指数真实发布/基日之后首个有行情的交易日，避免区间内漏掉的周一被误当成“成立前豁免”。
+INDEX_INCEPTION_DATES: dict[str, date] = {
+    "000300": date(2005, 1, 4),
+    "000905": date(2005, 1, 4),
+    "000852": date(2005, 1, 4),
+    "000016": date(2004, 1, 2),
+    "000688": date(2020, 1, 2),
+    "399006": date(2010, 5, 31),
+    "000922": date(2008, 1, 2),
+    "000015": date(2005, 1, 4),
+}
 
 
 class IndexBarsGap(RuntimeError):
@@ -57,16 +68,31 @@ FALLBACKS = (("sina", "index_zh_daily_sina", _sina),
              ("eastmoney", "index_zh_daily_em", _eastmoney))
 
 
+def _valid_close(frame: pd.DataFrame) -> pd.DataFrame:
+    if frame.empty:
+        return frame
+    close = pd.to_numeric(frame["close"], errors="coerce")
+    return frame[close.notna() & (close > 0)]
+
+
 def _missing_days(code, first: date, last: date) -> list[date]:
-    existing = load_index_daily(code, first, last)
+    existing = _valid_close(load_index_daily(code, first, last))
     days = set(trading_days_between("SSE", first, last))
     return sorted(days - set(existing.trading_date))
 
 
 def _catch_up_start(code, start: date, end: date) -> date:
-    """从本地最后一个有效日的次日补起，不只补目标日。"""
-    local = load_index_daily(code, end - timedelta(days=CATCH_UP_LOOKBACK_DAYS), end)
+    """从本地最后一个有效收盘日的次日补起，不只补目标日。"""
+    local = _valid_close(load_index_daily(code, end - timedelta(days=CATCH_UP_LOOKBACK_DAYS), end))
     return start if local.empty else min(start, local.trading_date.max() + timedelta(days=1))
+
+
+def _index_floor_date(code: str, end: date) -> date | None:
+    """取真实指数成立日（优先已知基准成立日，其次本地全历史最早有效日，绝不用单次请求区间最小值）。"""
+    if code in INDEX_INCEPTION_DATES:
+        return INDEX_INCEPTION_DATES[code]
+    hist = _valid_close(load_index_daily(code, date(1990, 1, 1), end))
+    return None if hist.empty else hist.trading_date.min()
 
 
 def _store(table: pd.DataFrame, code: str, source: str, raw: str) -> int:
@@ -81,6 +107,9 @@ def _store(table: pd.DataFrame, code: str, source: str, raw: str) -> int:
         if field not in table:
             table[field] = None
         table[field] = pd.to_numeric(table[field], errors="coerce")
+    table = table[table["close"].notna() & (table["close"] > 0)]
+    if table.empty:
+        return 0
     frame = table[COLUMNS]
     _save(ROOT, frame, ["code", "trading_date"])
     return len(frame)
@@ -145,10 +174,9 @@ def ingest_index_bars(codes, start: date, end: date, interval_seconds=5.0, catch
             except Exception as error:
                 errors[code].append(f"{source} {type(error).__name__}: {error}")
             missing = _missing_days(code, first, end)
-        # 指数成立前没有行情是正常业务缺失：只统计本地首个有效日之后的缺口
-        local = load_index_daily(code, first, end)
-        floor = local.trading_date.min() if not local.empty else None
-        missing = [day for day in missing if floor is None or day > floor]
+        # 仅豁免严格早于真实指数成立日之前的交易日；绝不把老指数漏掉的周一误当成立前豁免。
+        floor = _index_floor_date(code, end)
+        missing = [day for day in missing if floor is None or day >= floor]
         if missing:
             gaps[code] = [day.isoformat() for day in missing]
     if gaps:

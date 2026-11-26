@@ -482,11 +482,43 @@ def other_assets_job(ctx):
     manifest.write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
 
 
+def etf_nav_job(ctx):
+    """核心场内 ETF 与跨境 QDII ETF 单位净值每日增量（`etf_nav` 表），供折溢价监控使用。"""
+    from invest.modules.allocation import engine as alloc_engine
+    from invest.modules.industry import etf
+
+    codes = sorted(set(etf.ETF_UNIVERSE) | {c for c, *_ in alloc_engine.GLOBAL_ETFS})
+    if ctx.sample is not None:
+        codes = codes[:ctx.sample]
+    ctx.detail["etf_count"] = len(codes)
+    ctx.detail["codes"] = codes
+    for code in codes:
+        def fetch(c=code):
+            rows = etf.fetch_nav([c], pages=2)
+            res = rows[0]
+            if not res["ok"]:
+                raise RuntimeError(res["error"] or f"{c} 净值抓取失败")
+            return res
+        ctx.item(f"etf_nav:{code}", "tiantian", "etf_nav", fetch, {"code": code})
+
+
+def otc_funds_job(ctx):
+    """场外开放式与 ETF 联接基金每日净值与申赎限额增量（`std/otc_funds/`）。"""
+    from invest.modules.data import otc_funds
+
+    def fetch():
+        res = otc_funds.refresh_otc_funds()
+        ctx.detail.update({k: res.get(k) for k in ("count", "as_of", "history_rows", "errors")})
+        return res
+
+    ctx.item("otc_funds", "tiantian", "otc_funds", fetch)
+
+
 JOBS = {
     "calendar": calendar_job, "securities": securities_job, "snapshot": snapshot_job,
     "minute": minute_job, "fund_flow": fund_flow_job, "concept_cons": concept_job,
     "industry_cons": industry_job, "sw_cons": sw_job, "index_cons": index_job,
     "sw_third_compare": sw_third_compare_job,
     "pcf": pcf_job, "news": news_job, "corporate_actions": corporate_actions_job,
-    "other_assets": other_assets_job,
+    "other_assets": other_assets_job, "etf_nav": etf_nav_job, "otc_funds": otc_funds_job,
 }

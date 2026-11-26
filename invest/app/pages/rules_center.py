@@ -151,19 +151,26 @@ ALPHA_RULE_GROUPS = {
 }
 
 
+LIFECYCLE_LABELS = {"ACTIVE": "在用", "WATCH": "观察", "DISABLED": "停用"}
+
+
 def _unified_catalog(classic_rules: dict) -> list[dict]:
-    """统一收编 9 条实证选股规则与 8 条经典短线规则（附 11 年实证绩效摘要与直达跳转）。"""
+    """统一收编 9 条实证选股规则与 8 条经典短线规则（含生命周期状态与 11 年实证绩效摘要）。"""
     summaries = multi_year.summary_by_id()
     items: list[dict] = []
 
     for rid, meta in alpha_rules.ALPHA_RULES.items():
         grp_key, grp_label = ALPHA_RULE_GROUPS.get(rid, ("alpha_core", "实证规则"))
         s = summaries.get(rid)
+        default_st = "ACTIVE" if grp_key == "alpha_core" else "WATCH"
+        st_code = meta.get("status", default_st)
         items.append({
             "rule_id": rid,
             "name": meta["name"],
             "tier": grp_key,
             "tier_label": grp_label,
+            "status": st_code,
+            "status_label": LIFECYCLE_LABELS.get(st_code, st_code),
             "source": "11 年基本面实证" if grp_key == "alpha_core" else "11 年量价对照",
             "formula": meta["formula"],
             "risk": meta["risk"],
@@ -179,14 +186,17 @@ def _unified_catalog(classic_rules: dict) -> list[dict]:
         if rid != rule["base_id"]:
             continue
         s = summaries.get(rid)
+        st_code = rule.get("status", "DISABLED")
         items.append({
             "rule_id": rid,
             "name": rule["name"],
             "tier": "classic",
             "tier_label": "经典短线",
-            "source": "规则中心内置",
-            "formula": rule["description"],
-            "risk": "经典短线规则，支持下方自由改参、敏感性热力图与多年度回测。",
+            "status": st_code,
+            "status_label": LIFECYCLE_LABELS.get(st_code, st_code),
+            "source": "历史短线对照（默认停用主推）",
+            "formula": str(rule["description"]).replace("掌门定义，待回测检验", "经典结构定义，待回测检验"),
+            "risk": "11 年长周期实证亏损，默认停用主推，仅保留历史调参研究。",
             "has_multi_year": s is not None,
             "metrics": s["metrics"] if s else None,
             "win_years": s["win_years"] if s else "—",

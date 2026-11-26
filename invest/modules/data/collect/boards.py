@@ -47,6 +47,7 @@ def _run_sina_boards(ctx, kind: str, spot_indicator: str) -> None:
     if ctx.sample is not None:
         chosen = chosen.head(ctx.sample)
     ctx.detail["scheduled_count"] = len(chosen)
+    ctx.detail["header_items"] = 2
 
     parts = []
     for row in chosen.itertuples(index=False):
@@ -71,6 +72,7 @@ def _run_sina_boards(ctx, kind: str, spot_indicator: str) -> None:
         out_path.parent.mkdir(parents=True, exist_ok=True)
         write_parquet(combined, out_path)
         ctx.detail["std_path"] = str(out_path)
+        ctx.detail["board_count"] = int(combined["board_code"].nunique())
         ctx.detail["cons_rows"] = len(combined)
 
 

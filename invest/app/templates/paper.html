@@ -43,7 +43,7 @@ svg.chart { max-width: 100%; height: auto; display: block; }
 <div class="head">
   <div>
     <h1>模拟交易中心</h1>
-    <div class="sub">前向实盘级模拟账户 · 100 万起步 · 每日盘后按收盘信号定权、次一交易日开盘整手撮合（含真实佣金、印花税、涨跌停与 T+1 约束）</div>
+    <div class="sub">前向实盘级模拟账户 · 100 万起步 · 每日盘后按收盘信号定权、次一交易日开盘整手撮合（免五比例费率：股票买 0.03% / 卖 0.08% 含印花税，ETF 0.02%，与 11 年回测含滑点 0.12%/0.23% 及传统最低 5 元佣金口径另列对照）</div>
   </div>
   <div class="actions">
     <form method="post" action="/paper/portfolio/step">
@@ -143,8 +143,11 @@ svg.chart { max-width: 100%; height: auto; display: block; }
 <section id="port-detail" class="panel" style="margin-top: 22px;">
   <div class="pp-detail-head">
     <div>
-      <h2>{{ a.name }} <span class="hint">{{ a.account_id }} · {{ a.category }} · {{ d.rebal_label }}</span></h2>
+      <h2>{{ a.name }} <span class="hint">{{ a.category }} · {{ d.rebal_label }}</span></h2>
       <div class="sub">起始资金 {{ a.opening_cash|money }} 元 · 起始日 {{ a.start_day }} · 最近估值日 {{ a.current_day or a.start_day }} · 最近调仓日 {{ a.last_rebal_day or a.start_day }}</div>
+      {% if d.nn_stale_warning %}
+      <div class="note warn" style="margin-top:8px">{{ d.nn_stale_warning }}</div>
+      {% endif %}
     </div>
     <div class="actions">
       <form method="post" action="/paper/portfolio/toggle">
@@ -179,7 +182,7 @@ svg.chart { max-width: 100%; height: auto; display: block; }
     <div class="kpi">
       <div class="k">可用现金（元）</div>
       <div class="v">{{ d.cash|money }}</div>
-      <div class="n">明日待执行：买 {{ d.buy_pending_count }} / 卖 {{ d.sell_pending_count }} 笔</div>
+      <div class="n">{% if d.receivable_cash %}在途分红应收 {{ d.receivable_cash|money }} 元 · {% endif %}明日待执行：买 {{ d.buy_pending_count }} / 卖 {{ d.sell_pending_count }} 笔</div>
     </div>
   </div>
 

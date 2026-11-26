@@ -28,6 +28,9 @@
 .rc-tag.alpha_core {background:var(--ok-soft); color:var(--ok);}
 .rc-tag.alpha_pv {background:#ece8df; color:var(--ink-2);}
 .rc-tag.classic {background:#f6ead6; color:#8a5614;}
+.rc-st-ACTIVE {background:#e6f2eb; color:#1f6841; font-weight:600;}
+.rc-st-WATCH {background:#eef2f7; color:#33557a;}
+.rc-st-DISABLED {background:#f8e8e6; color:#9d352a;}
 .rc-win-bar {display:flex; flex-wrap:wrap; align-items:center; gap:5px; margin:4px 0 8px; max-width:100%;}
 .rc-win-bar button {padding:4px 10px; font-size:12.5px;}
 .rc-win-bar button.on {background:var(--clay); border-color:var(--clay); color:#fff;}
@@ -90,6 +93,7 @@
       <thead>
         <tr>
           <th class="l">规则名称</th>
+          <th class="l">状态</th>
           <th class="l">分类</th>
           <th class="l">核心公式 / 逻辑</th>
           <th>11年年化</th>
@@ -107,6 +111,7 @@
             <b>{{ item.name }}</b>
             <span class="s">{{ item.source }}</span>
           </td>
+          <td class="l"><span class="rc-tag rc-st-{{ item.status }}">{{ item.status_label }}</span></td>
           <td class="l"><span class="rc-tag {{ item.tier }}">{{ item.tier_label }}</span></td>
           <td class="l rc-cat-desc">{{ item.formula }}</td>
           <td class="num {{ m.cagr|signed if m else '' }}">{{ m.cagr|pct if m else '在线回测' }}</td>
@@ -164,8 +169,8 @@
   <p class="small sub">共 {{ rules|length }} 个可编辑版本（含 8 条经典短线与用户另存副本）。保存新版本后旧版本仍可独立扫描和回测；9 条实证规则调参请点击上方「实证调参」。</p>
   {% for key, rule in rules.items() %}
   <details class="rules-rule" id="rule-def-{{ key }}">
-    <summary>{{ rule.name }} <span class="mono small rules-meta">{{ key }}</span></summary>
-    <p class="sub">{% if key == 'value_dip@1' %}价值低吸：自身 PE/PB 分位达标，价格贴近 60 日低位，近 3 日止跌，量比或换手达标，并出现 RSI 超卖或 MACD 柱回升。{% else %}{{ rule.description }}{% endif %}</p>
+    <summary>{{ rule.name }}{% if '@' in key and not key.endswith('@1') %} <span class="rules-meta">第 {{ key.split('@')[1] }} 版</span>{% endif %} <span class="rc-tag rc-st-{{ rule.status|default('DISABLED') }}">{{ '停用主推' if rule.status|default('DISABLED') == 'DISABLED' else '在用' }}</span></summary>
+    <p class="sub">{% if key == 'value_dip@1' %}价值低吸：自身 PE/PB 分位达标，价格贴近 60 日低位，近 3 日止跌，量比或换手达标，并出现 RSI 超卖或 MACD 柱回升。{% else %}{{ rule.description|replace('掌门定义，待回测检验', '经典结构定义，待回测检验') }}{% endif %}</p>
     {% if rule.base_id == 'value_dip@1' %}<p class="small sub">规则中心按当时可见的 PE（银行、保险用 PB）计算自身估值分位。估值历史不足时列出覆盖缺口。</p>{% endif %}
     <form class="rc-version" data-rule="{{ key }}">
       <div class="rules-params">
@@ -216,7 +221,7 @@
   <form id="rc-backtest-form">
     <div class="rules-control"><label class="f">开始日<input id="rc-start" type="date" value="{{ default_start }}" required></label>
       <label class="f">结束日<input id="rc-end" type="date" value="{{ default_end }}" required></label>
-      <label class="f">规则范围<select id="rc-backtest-rule"><option value="">全部经典规则及版本</option>{% for key, rule in rules.items() %}<option value="{{ key }}">{{ rule.name }} · {{ key }}</option>{% endfor %}</select></label>
+      <label class="f">规则范围<select id="rc-backtest-rule"><option value="">全部经典规则及版本</option>{% for key, rule in rules.items() %}<option value="{{ key }}">{{ rule.name }}{% if '@' in key and not key.endswith('@1') %}（第 {{ key.split('@')[1] }} 版）{% endif %}</option>{% endfor %}</select></label>
       <label class="f"><span><input id="rc-refresh" type="checkbox"> 重新计算缓存</span></label>
       <button type="submit" class="primary">运行回测</button>
     </div>
@@ -237,7 +242,7 @@
   <h2 style="margin-top:0">参数敏感性与滚动验证</h2>
   <p class="small sub">复用上方回测日期与股票范围。颜色表示账户总收益。滚动验证使用训练窗口总收益选出参数，下一窗口从现金账户开始，衰减率按年化收益差除以训练年化绝对值。</p>
   <form id="rc-grid-form">
-    <div class="rules-control"><label class="f">研究规则<select id="rc-grid-rule">{% for key, rule in rules.items() if rule.params|length > 1 %}<option value="{{ key }}">{{ rule.name }} · {{ key }}</option>{% endfor %}</select></label></div>
+    <div class="rules-control"><label class="f">研究规则<select id="rc-grid-rule">{% for key, rule in rules.items() if rule.params|length > 1 %}<option value="{{ key }}">{{ rule.name }}{% if '@' in key and not key.endswith('@1') %}（第 {{ key.split('@')[1] }} 版）{% endif %}</option>{% endfor %}</select></label></div>
     {% for axis, label in [('x','横轴'),('y','纵轴')] %}
     <div class="rules-control"><label class="f">{{ label }}参数<select id="rc-{{ axis }}-param"></select></label>
       <label class="f">下界<input id="rc-{{ axis }}-min" type="number" step="any" required></label>
@@ -406,13 +411,13 @@ document.addEventListener('DOMContentLoaded', () => {
   function renderReport(report) {
     currentReport = report;
     table(byId('backtest-result'), ['规则版本','可评估股票日','信号','年化','最大回撤','夏普','胜率','盈亏比','闭合交易','成交笔数','期末持仓','沪深300超额','缺估值日'],
-      report.rules.map(r => {const a = r.account; return [`${r.name} · ${r.rule_id}`,r.eligible,r.signals,
+      report.rules.map(r => {const a = r.account; return [r.name,r.eligible,r.signals,
         r.eligible ? pct(a.annualized) : '数据不足', r.eligible ? pct(a.max_drawdown) : '—',decimal(a.sharpe),pct(a.win_rate),
         decimal(a.payoff),a.closed_positions,a.fill_count,a.open_positions,r.eligible ? pct(a.excess) : '—',a.unvalued_days];}));
     const coverage = document.createElement('p'); coverage.className = 'sub small';
     coverage.textContent = `${report.start} 至 ${report.end} · ${report.codes.length ? report.codes.join('、') : '全市场'}`;
     byId('backtest-result').prepend(coverage);
-    byId('event-rule').replaceChildren(...report.rules.map((r,i) => option(i,`${r.name} · ${r.rule_id}`)));
+    byId('event-rule').replaceChildren(...report.rules.map((r,i) => option(i, r.name)));
     byId('events').hidden = false; renderEvents();
   }
   function renderEvents() {

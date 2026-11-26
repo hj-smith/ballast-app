@@ -821,9 +821,18 @@ TASKS: dict[str, Callable[[dict], Iterator[Item]]] = {
 
 
 # --------------------------------------------------------------- 驱动
-def run(cfg: dict, only: list[str] | None, dry_run: bool, limit: int | None) -> int:
-    run_id = _bj_now().strftime("%Y%m%dT%H%M%S") + "+0800"
-    started = _bj_now()
+def run(cfg: dict, only: list[str] | None, dry_run: bool, limit: int | None, force: bool = False) -> int:
+    now_bj = _bj_now()
+    if not dry_run and not force and (now_bj.hour, now_bj.minute) < (15, 5):
+        intraday_only = only is not None and set(only).issubset({"index_daily", "other_assets"})
+        if not intraday_only:
+            print(
+                f"收盘门禁拦截：当前北京时间 {now_bj:%Y-%m-%d %H:%M:%S} 早于 15:05，"
+                "拒绝盘中执行全量日采集（手工调试请传 --force 或 --dry-run）"
+            )
+            return 3
+    run_id = now_bj.strftime("%Y%m%dT%H%M%S") + "+0800"
+    started = now_bj
     names = [t for t in TASKS if (only is None or t in only) and cfg["tasks"].get(t, True)]
     if not names:
         print(f"没有要跑的任务（only={only}）")
@@ -955,10 +964,11 @@ def main() -> int:
     ap.add_argument("--only", default=None, help="逗号分隔的任务名")
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--limit", type=int, default=None, help="每个任务最多采多少个子项（试跑用）")
+    ap.add_argument("--force", action="store_true", help="跳过北京时间 15:05 收盘门禁（仅手工调试用）")
     args = ap.parse_args()
     cfg = load_config()
     only = [x for x in args.only.split(",") if x] if args.only else None
-    return run(cfg, only, args.dry_run, args.limit)
+    return run(cfg, only, args.dry_run, args.limit, force=args.force)
 
 
 if __name__ == "__main__":

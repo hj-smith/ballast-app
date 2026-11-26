@@ -69,8 +69,87 @@ def fetch_sina_fund_flow(max_pages: int = 60, page_size: int = 100) -> pd.DataFr
     return df
 
 
+FUND_FLOW_COLUMNS = [
+    "code", "name", "close", "pct_chg", "turnover_pct",
+    "inflow_yuan", "outflow_yuan", "net_inflow_yuan", "amount_yuan",
+    "main_net_yuan", "trading_date", "source", "fetched_at",
+]
+
+
+def _parse_cn_amount(val) -> float | None:
+    """解析同花顺中文单位金额（如 '5276.64万' / '1.14亿'）为元。"""
+    if val is None or pd.isna(val):
+        return None
+    s = str(val).strip().replace(",", "")
+    if not s or s in ("--", "-", "nan", "None"):
+        return None
+    mult = 1.0
+    if s.endswith("亿"):
+        mult = 1e8
+        s = s[:-1]
+    elif s.endswith("万"):
+        mult = 1e4
+        s = s[:-1]
+    try:
+        return float(s) * mult
+    except ValueError:
+        return None
+
+
+def _parse_pct(val) -> float | None:
+    if val is None or pd.isna(val):
+        return None
+    s = str(val).strip().rstrip("%")
+    if not s or s in ("--", "-", "nan", "None"):
+        return None
+    try:
+        return float(s)
+    except ValueError:
+        return None
+
+
+def normalize_fund_flow(frame: pd.DataFrame, source: str, trade_date, fetched_at: datetime) -> pd.DataFrame:
+    """统一同花顺（全量）与新浪（抽样/兜底）的 std/fund_flow 列结构，杜绝双口径混写。"""
+    if frame is None or frame.empty:
+        return pd.DataFrame(columns=FUND_FLOW_COLUMNS)
+    if source == "ths":
+        out = pd.DataFrame({
+            "code": frame["股票代码"].astype(str).str.strip().str.zfill(6),
+            "name": frame["股票简称"].fillna("").astype(str).str.strip(),
+            "close": pd.to_numeric(frame["最新价"], errors="coerce"),
+            "pct_chg": frame["涨跌幅"].map(_parse_pct),
+            "turnover_pct": frame["换手率"].map(_parse_pct),
+            "inflow_yuan": frame["流入资金"].map(_parse_cn_amount),
+            "outflow_yuan": frame["流出资金"].map(_parse_cn_amount),
+            "net_inflow_yuan": frame["净额"].map(_parse_cn_amount),
+            "amount_yuan": frame["成交额"].map(_parse_cn_amount),
+            "main_net_yuan": frame["净额"].map(_parse_cn_amount),
+        })
+    elif source == "sina":
+        out = pd.DataFrame({
+            "code": frame["code"].astype(str).str.strip().str.zfill(6),
+            "name": frame["name"].fillna("").astype(str).str.strip(),
+            "close": pd.to_numeric(frame["trade"], errors="coerce"),
+            "pct_chg": pd.to_numeric(frame["changeratio"], errors="coerce") * 100.0,
+            "turnover_pct": pd.to_numeric(frame["turnover"], errors="coerce") / 100.0,
+            "inflow_yuan": pd.to_numeric(frame["inamount"], errors="coerce"),
+            "outflow_yuan": pd.to_numeric(frame["outamount"], errors="coerce"),
+            "net_inflow_yuan": pd.to_numeric(frame["netamount"], errors="coerce"),
+            "amount_yuan": pd.to_numeric(frame["amount"], errors="coerce"),
+            "main_net_yuan": pd.to_numeric(frame["r0_net"], errors="coerce"),
+        })
+    else:
+        raise ValueError(f"未知资金流来源：{source}")
+
+    out["trading_date"] = trade_date
+    out["source"] = source
+    out["fetched_at"] = fetched_at
+    out = out[out["code"].str.len() == 6].drop_duplicates("code", keep="first").reset_index(drop=True)
+    return out[FUND_FLOW_COLUMNS]
+
+
 def run(ctx) -> None:
-    """采集全市场个股资金流（+ 行业/概念资金流），写入 raw 与 std/fund_flow。"""
+    """采集全市场个股资金流（+ 行业/概念资金流），写入 raw 与统一结构的 std/fund_flow。"""
     sample = ctx.sample
     frame = None
     source_used = None
@@ -110,10 +189,7 @@ def run(ctx) -> None:
         )
 
     if frame is not None and not frame.empty:
-        out = frame.copy()
-        out["trading_date"] = ctx.trade_date
-        out["source"] = source_used
-        out["fetched_at"] = datetime.now(timezone.utc)
+        out = normalize_fund_flow(frame, source_used, ctx.trade_date, datetime.now(timezone.utc))
         std_path = STD_ROOT / "fund_flow" / f"day={ctx.trade_date.isoformat()}.parquet"
         std_path.parent.mkdir(parents=True, exist_ok=True)
         write_parquet(out, std_path)
@@ -121,3 +197,4 @@ def run(ctx) -> None:
         ctx.detail["std_path"] = str(std_path)
         ctx.detail["rows"] = len(out)
         ctx.detail["source"] = source_used
+        ctx.detail["columns"] = list(out.columns)

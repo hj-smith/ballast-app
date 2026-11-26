@@ -244,10 +244,14 @@ def model_inputs(sec, rows, run, market, shares):
     bank_floor = company.DEFAULT_PARAMS["bank_coe_floor"]
     if refs:
         values = {k: v.get("value") for k, v in refs.items()}
+        discount = refs.get("discount", {}).get("operator", {})
+        inter = discount.get("intermediates", {})
+        beta_choice = run["params"].get("beta_choice", "ONE")
+        raw_coe = (inter.get("coe_scenarios") or {}).get(beta_choice) or discount.get("value")
+        values["raw_discount"] = raw_coe if raw_coe is not None else values.get("discount")
         if run["asset_class"] == "BANK" and values.get("discount") is not None and values["discount"] < bank_floor:
             values["discount"] = bank_floor
-        discount = refs.get("discount", {}).get("operator", {})
-        values["treasury"] = discount.get("intermediates", {}).get("treasury", {}).get("value")
+        values["treasury"] = inter.get("treasury", {}).get("value")
         return values
     values = {"price": market["price"], "shares": shares["total"]}
     if rows is None or rows.empty or market["date"] is None:
@@ -278,6 +282,7 @@ def model_inputs(sec, rows, run, market, shares):
     instant = company._instant(market["date"])
     treasury = treasury_yield(instant)["value"]
     discount = models.cost_of_equity(treasury, ONE, equity_risk_premium(instant)["value"]).value
+    values["raw_discount"] = discount
     if run["asset_class"] == "BANK" and discount is not None and discount < bank_floor:
         discount = bank_floor
     values.update(discount=discount, treasury=treasury)
@@ -374,6 +379,14 @@ def scenario(run, values, params):
             return models.ri(v("bvps"), v("roe1"), rate, g, policy=policy)
 
         anchors.extend((point("PB–ROE / 剩余收益", residual(terminal)), point("多阶段 DDM", ddm(terminal))))
+        raw_coe = v("raw_discount")
+        if category == "BANK":
+            if raw_coe is not None and raw_coe < rate:
+                support.append({"name": "折现率口径", "value": None, "status": "SOLVED",
+                                "reason": f"A股银行下限折现率 {rate:.2%}（模型原始无风险+ERP估算 {raw_coe:.2%}）"})
+            elif raw_coe is not None:
+                support.append({"name": "折现率口径", "value": None, "status": "SOLVED",
+                                "reason": f"采用折现率 {rate:.2%}（模型原始无风险+ERP估算 {raw_coe:.2%}）"})
         for g in settings["g_sensitivity"]:
             grid.append({"terminal": g, "cells": [point("PB–ROE / 剩余收益", residual(g)), point("DDM", ddm(g))]})
     elif category in ("GENERIC", "CYCLICAL"):

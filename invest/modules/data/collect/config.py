@@ -39,6 +39,7 @@ class CollectConfig:
     })
     jobs: tuple[str, ...] = (
         "calendar", "securities", "snapshot", "other_assets",
-        "corporate_actions", "index_cons", "sw_cons", "minute",
-        "pcf", "fund_flow", "concept_cons", "industry_cons", "news",
+        "etf_nav", "otc_funds", "corporate_actions", "index_cons",
+        "sw_cons", "minute", "pcf", "fund_flow", "concept_cons",
+        "industry_cons", "news",
     )

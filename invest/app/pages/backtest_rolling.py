@@ -45,6 +45,7 @@ def _register_template_globals() -> None:
     from invest.app import server
     server.templates.env.globals["load_multi_year_backtest"] = build_backtest_context
     server.templates.env.globals["load_clean_11y_metrics"] = multi_year.load_clean_11y_metrics
+    server.templates.env.globals["load_clean_3y_evidence"] = multi_year.load_clean_3y_evidence
 
 
 _register_template_globals()

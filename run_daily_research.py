@@ -34,9 +34,10 @@ import sqlite3
 import time
 import traceback
 from datetime import date, datetime, time as dtime, timedelta, timezone
+from pathlib import Path
 
 from invest.modules.data.disclosures import fetch_disclosures, ingest_new_disclosures
-from invest.modules.data.index_bars import IndexBarsGap, ingest_index_bars
+from invest.modules.data.index_bars import IndexBarsGap, ingest_index_bars, load_index_daily
 from invest.modules.data.rates import ingest_treasury_yield
 from invest.modules.ledger import init_schema, load_seed, load_state
 from invest.modules.research.daily_view import daily_view
@@ -49,7 +50,7 @@ from invest.modules.simulation import portfolio_paper
 from invest.modules.simulation.paper import step_all
 from invest.modules.valuation import value_many
 from invest.platform.calendar import is_trading_day
-from invest.platform.runtime.paths import BUSINESS_DB, DATA_ROOT, SEED_ROOT
+from invest.platform.runtime.paths import BUSINESS_DB, DATA_ROOT, SEED_ROOT, SYSTEM_ROOT
 
 BJ = timezone(timedelta(hours=8))
 MARKET_CLOSE_GATE_BJ = dtime(15, 5)   # 北京时间 15:05 收盘门禁，防太平洋夏令时提前开跑
@@ -62,14 +63,55 @@ STATUS_SKIPPED = "跳过"
 STATUS_CARRIED = "跳过（已成功）"   # 上次运行沿用下来的成功记录
 STATUS_WAITING = "待 LLM-3"
 
-# 步骤实现修订号：步骤依赖的别处实现（扫描规则、模拟盘引擎、评级）改了而本文件函数没变时，手动加一。
-# 步骤指纹 = 修订号 + 步骤函数源码哈希；指纹和 runlog 里记的不同，成功记录就不再沿用。
-STEP_REVISIONS = {
-    "wait_collect": "3", "treasury": "1", "index_bars": "2", "disclosures": "2",
-    "scan": "3",       # 3：实证规则 ALPHA 扫描入库
-    "paper": "4",      # 4：18 套组合盘、行情到账校验、逐日补算、除权除息、部分成交、偏离带剔除现金余款
-    "valuation": "2", "daily_view": "2", "candidate_review": "2",
+# 明镜 P1-5 规则生命周期：11 年回测亏 80%–99.7% 的旧短线规则默认停用（历史旧盘保留只读对照，不再每日扫描与烧 token 评级）
+DISABLED_CLASSIC_RULES = frozenset({
+    "trend_breakout@1", "support_pullback@1", "turtle_breakout@1", "main_wave@1",
+    "bottom_first_limit@1", "dragon_pullback@1", "oversold_reversal@1", "value_dip@1",
+})
+
+# 步骤依赖的底层实现文件；文件改了即自动失效步骤指纹，不再沿用旧成功记录
+STEP_MODULE_FILES = {
+    "wait_collect": ("invest/modules/simulation/portfolio_paper.py",),
+    "treasury": ("invest/modules/data/rates.py",),
+    "index_bars": ("invest/modules/data/index_bars.py",),
+    "disclosures": ("invest/modules/data/disclosures.py",),
+    "scan": ("invest/modules/screening/alpha_rules.py", "invest/modules/screening/scan.py"),
+    "paper": ("invest/modules/simulation/portfolio_paper.py", "invest/modules/allocation/engine.py"),
+    "candidate_review": ("invest/modules/research/candidate_review.py", "invest/modules/screening/alpha_rules.py"),
 }
+
+# 强依赖上游：前一步失败时直接阻断下游，不在缺行情/缺扫描上盲跑
+STEP_DEPS = {
+    "scan": ("wait_collect",),
+    "paper": ("wait_collect",),
+    "candidate_review": ("scan",),
+}
+
+# 步骤实现修订号
+STEP_REVISIONS = {
+    "wait_collect": "4", "treasury": "1", "index_bars": "2", "disclosures": "2",
+    "scan": "4",       # 4：规则生命周期（停用亏 80%–99.7% 旧短线）+ 输入数据指纹
+    "paper": "5",      # 5：18 套组合盘浓缩补齐 + ETF 拆分/分红应收 + 收盘完备校验
+    "valuation": "2", "daily_view": "2", "candidate_review": "3",
+}
+
+
+def rule_lifecycle(rule_id: str) -> str:
+    """读取规则生命周期状态：ACTIVE / WATCH / DISABLED。"""
+    lifecycle_map = getattr(alpha_rules, "RULE_LIFECYCLE", None) or {}
+    if rule_id in lifecycle_map:
+        return str(lifecycle_map[rule_id])
+    if rule_id in alpha_rules.ALPHA_RULES:
+        return str(alpha_rules.ALPHA_RULES[rule_id].get("status", "ACTIVE"))
+    if rule_id in DISABLED_CLASSIC_RULES:
+        return "DISABLED"
+    if rule_id in RULES:
+        return str(getattr(RULES[rule_id], "status", "ACTIVE"))
+    return "ACTIVE"
+
+
+def active_alpha_rule_ids() -> list[str]:
+    return [rid for rid in alpha_rules.ALPHA_RULES if rule_lifecycle(rid) != "DISABLED"]
 
 
 class StepFailed(Exception):
@@ -171,25 +213,36 @@ def step_index_bars(day, options):
 
 
 def step_scan(day, options):
-    registered = sorted(rule_id for rule_id in rule_defs()["rule_id"] if rule_id in RULES)
-    rule_ids = registered if registered else list(DEFAULT_RULE_IDS)
-    run_ids = scan_range(rule_ids, day, day)
-    if not run_ids:
+    if not is_trading_day("SSE", day):
         return STATUS_SKIPPED, {"说明": "非交易日，跳过扫描"}
-    run_id = run_ids[0]
-    run = load_run(run_id)
-    candidates = load_candidates(run_id)
-    counts = candidates["rule_id"].value_counts().to_dict() if len(candidates) else {}
-    waiting = sorted(key.split(":", 1)[1] for key in run["excluded"]
-                     if key.startswith("WAITING_DATA:"))
+    registered = sorted(rule_id for rule_id in rule_defs()["rule_id"] if rule_id in RULES)
+    classic_ids = registered if registered else list(DEFAULT_RULE_IDS)
+    active_classic = [rid for rid in classic_ids if rule_lifecycle(rid) == "ACTIVE"]
+    disabled_classic = [rid for rid in classic_ids if rule_lifecycle(rid) == "DISABLED"]
+
+    detail: dict = {
+        "已停用规则": disabled_classic,
+        "启用经典规则": active_classic,
+    }
+    if active_classic:
+        run_ids = scan_range(active_classic, day, day)
+        if run_ids:
+            run_id = run_ids[0]
+            run = load_run(run_id)
+            candidates = load_candidates(run_id)
+            counts = candidates["rule_id"].value_counts().to_dict() if len(candidates) else {}
+            waiting = sorted(key.split(":", 1)[1] for key in run["excluded"]
+                             if key.startswith("WAITING_DATA:"))
+            detail.update({
+                "run_id": run_id, "运行模式": run["mode"], "运行状态": run["status"],
+                "池子": run["pool_count"], "评估": run["evaluated_count"],
+                "命中": run["hit_count"], "出错": run["error_count"],
+                "每规则命中": {rule_id: int(counts.get(rule_id, 0)) for rule_id in active_classic},
+                "WAITING_DATA 跳过": waiting,
+            })
     alpha_res = alpha_rules.scan_alpha_to_db(day)
-    return STATUS_OK, {"run_id": run_id, "运行模式": run["mode"], "运行状态": run["status"],
-                       "池子": run["pool_count"],
-                       "评估": run["evaluated_count"], "命中": run["hit_count"],
-                       "出错": run["error_count"],
-                       "每规则命中": {rule_id: int(counts.get(rule_id, 0)) for rule_id in rule_ids},
-                       "WAITING_DATA 跳过": waiting,
-                       "实证规则扫描": alpha_res}
+    detail["实证规则扫描"] = alpha_res
+    return STATUS_OK, detail
 
 
 def step_paper(day, options):
@@ -276,17 +329,59 @@ def step_daily_view(day, options):
 
 
 def step_candidate_review(day, options):
-    """LLM-3 交回前只记“待 LLM-3”；交回后按每规则前 10 只逐只评级一次。"""
+    """LLM-3 交回前只记“待 LLM-3”；只评 ACTIVE 规则，消费 summarize_reviews 严防 FAILED 误记成功。"""
     if importlib.util.find_spec("invest.modules.research.candidate_review") is None:
         return STATUS_WAITING, {"说明": "待 LLM-3：candidate_review 模块尚未交回"}
-    from invest.modules.research.candidate_review import review_candidates
-    rows = review_candidates(day, top_n=10)
+    from invest.modules.research import candidate_review as cr
+
+    active_rules = active_alpha_rule_ids()
+    pre = cr.summarize_reviews(day, rules=active_rules, top_n=10)
+    retry_rules = [
+        rid for rid, info in pre.get("by_rule", {}).items()
+        if info.get("failed", 0) > 0 or info.get("unrated", 0) > 0
+    ]
+
+    rows = []
+    if retry_rules or pre.get("total_candidates", 0) == 0:
+        kwargs = {"rules": retry_rules or active_rules, "top_n": 10}
+        sig = inspect.signature(cr.review_candidates)
+        if "skip_succeeded" in sig.parameters:
+            kwargs["skip_succeeded"] = True
+        rows = cr.review_candidates(day, **kwargs) or []
+
+    post = cr.summarize_reviews(day, rules=active_rules, top_n=10)
+    row_failed = [r for r in rows if cr.review_status(r) == "failed"]
+    row_succeeded = [r for r in rows if cr.review_status(r) == "succeeded"]
+    failed_count = max(int(post.get("failed", 0)), len(row_failed))
+    succeeded_count = max(int(post.get("succeeded", 0)), len(row_succeeded))
+    unrated_count = int(post.get("unrated", 0))
+
     counts = {}
     for row in rows:
         counts[row["rule_id"]] = counts.get(row["rule_id"], 0) + 1
-    return STATUS_OK, {"评级条数": len(rows), "每规则条数": dict(sorted(counts.items())),
-                       "输入token": sum(row["input_tokens"] or 0 for row in rows),
-                       "输出token": sum(row["output_tokens"] or 0 for row in rows)}
+    detail = {
+        "候选总数": post.get("total_candidates", len(rows)),
+        "成功数": succeeded_count,
+        "失败数": failed_count,
+        "未评数": unrated_count,
+        "空命中规则": post.get("empty_rules", []),
+        "本次重跑规则": retry_rules or active_rules,
+        "本次条数": len(rows),
+        "每规则条数": dict(sorted(counts.items())),
+        "失败明细": post.get("failures", []) or [
+            {"candidate_id": r.get("candidate_id"), "rule_id": r.get("rule_id"),
+             "error": (r.get("output") or {}).get("error")}
+            for r in row_failed
+        ],
+        "输入token": sum((row.get("input_tokens") or 0) for row in rows),
+        "输出token": sum((row.get("output_tokens") or 0) for row in rows),
+    }
+    if failed_count > 0:
+        raise StepFailed(
+            f"候选评级失败 {failed_count} 条（成功 {succeeded_count}、未评 {unrated_count}），绝不记作成功",
+            detail,
+        )
+    return STATUS_OK, detail
 
 
 STEPS = (
@@ -302,10 +397,39 @@ STEPS = (
 )
 
 
-def step_fingerprint(key, function):
-    """步骤指纹：人工修订号 + 步骤函数源码哈希。"""
-    digest = hashlib.sha1(inspect.getsource(function).encode("utf-8")).hexdigest()[:10]
-    return f"{STEP_REVISIONS[key]}:{digest}"
+def _input_stamp(key: str, day: date | None) -> str:
+    """关键输入水位印记：行情、指数或上游扫描变化时，下游步骤自动重做。"""
+    if day is None:
+        return ""
+    parts = [day.isoformat()]
+    if key in ("wait_collect", "scan", "paper"):
+        parts.append(f"bars={portfolio_paper.market_day_rows(day)}")
+    if key in ("index_bars", "scan"):
+        try:
+            idx = load_index_daily("000300", day - timedelta(days=10), day)
+            parts.append(f"idx300={idx.trading_date.max() if not idx.empty else 'none'}")
+        except Exception:
+            parts.append("idx300=err")
+    if key in ("paper", "candidate_review") and BUSINESS_DB.exists():
+        with sqlite3.connect(f"file:{BUSINESS_DB}?mode=ro", uri=True) as conn:
+            row = conn.execute(
+                "SELECT run_id, started_at, hit_count FROM scan_run WHERE trading_date=? ORDER BY started_at DESC LIMIT 1",
+                (day.isoformat(),),
+            ).fetchone()
+            parts.append(f"scan={row}" if row else "scan=none")
+    return "|".join(parts)
+
+
+def step_fingerprint(key, function, day: date | None = None):
+    """步骤指纹：人工修订号 + 步骤函数源码 + 依赖核心模块哈希 + 当日输入数据水位。"""
+    h = hashlib.sha1()
+    h.update(inspect.getsource(function).encode("utf-8"))
+    for rel in STEP_MODULE_FILES.get(key, ()):
+        fpath = SYSTEM_ROOT / rel
+        if fpath.exists():
+            h.update(fpath.read_bytes())
+    h.update(_input_stamp(key, day).encode("utf-8"))
+    return f"{STEP_REVISIONS[key]}:{h.hexdigest()[:12]}"
 
 
 def load_record(day):
@@ -313,9 +437,9 @@ def load_record(day):
     return json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
 
 
-def reusable_steps(previous_steps):
-    """上次运行里指纹与当前实现一致的成功步骤；旧版日志没有指纹，一律重做。"""
-    fingerprints = {key: step_fingerprint(key, function) for key, _, function in STEPS}
+def reusable_steps(previous_steps, day: date | None = None):
+    """上次运行里指纹与当前实现+输入一致的成功步骤；旧版日志没有指纹或上游变动，一律重做。"""
+    fingerprints = {key: step_fingerprint(key, function, day) for key, _, function in STEPS}
     return {key for key, step in previous_steps.items()
             if step["status"] in (STATUS_OK, STATUS_CARRIED) and key in fingerprints
             and step.get("fingerprint") == fingerprints[key]}
@@ -333,19 +457,21 @@ def main():
     began = datetime.now(BJ)
     previous = load_record(day)
     previous_steps = {step["step"]: step for step in previous.get("steps", [])}
-    done = reusable_steps(previous_steps)
+    done = reusable_steps(previous_steps, day)
     stale = sorted(key for key, step in previous_steps.items()
                    if step["status"] in (STATUS_OK, STATUS_CARRIED) and key not in done)
     record = {"day": day.isoformat(), "started_at": began.isoformat(),
               "wait_minutes": options.wait_minutes, "skip": options.skip,
               "上次记录": bool(previous), "指纹变化重做": stale, "steps": []}
+    step_statuses: dict[str, str] = {}
     say(f"开始：交易日 {day}；--skip {options.skip or '无'}；runlog 里已成功且指纹一致 {sorted(done) or '无'}；"
         f"旧版成功但指纹变了要重做 {stale or '无'}")
     for key, label, function in STEPS:
         started = datetime.now(BJ)
-        fingerprint = step_fingerprint(key, function)
+        fingerprint = step_fingerprint(key, function, day)
         say(f"{label}（{key}）开始")
         if key in options.skip:
+            step_statuses[key] = "跳过（--skip）"
             record["steps"].append({"step": key, "名称": label, "status": "跳过（--skip）",
                                     "fingerprint": fingerprint,
                                     "started_at": started.isoformat(),
@@ -353,9 +479,22 @@ def main():
                                     "seconds": 0.0, "detail": {}, "error": None})
             say(f"{label}：--skip，跳过")
             continue
-        if key in done:                     # 今天已用同一实现成功过：沿用那次记录，不盖掉条数
+        failed_upstreams = [dep for dep in STEP_DEPS.get(key, ()) if step_statuses.get(dep) == STATUS_FAILED]
+        if failed_upstreams:
+            err_msg = f"因强依赖上游步骤 {', '.join(failed_upstreams)} 失败而阻断，不继续执行"
+            step_statuses[key] = STATUS_FAILED
+            record["steps"].append({"step": key, "名称": label, "status": STATUS_FAILED,
+                                    "fingerprint": fingerprint,
+                                    "started_at": started.isoformat(),
+                                    "finished_at": datetime.now(BJ).isoformat(),
+                                    "seconds": 0.0, "detail": {"阻断上游": failed_upstreams},
+                                    "error": err_msg, "traceback": None})
+            say(f"{label}：{STATUS_FAILED}；{err_msg}")
+            continue
+        if key in done:                     # 今天已用同一实现与输入成功过：沿用那次记录，不盖掉条数
+            step_statuses[key] = previous_steps[key]["status"]
             record["steps"].append({**previous_steps[key], "本次": "沿用上次成功记录"})
-            say(f"{label}：runlog 已成功且实现未变，跳过")
+            say(f"{label}：runlog 已成功且实现与输入未变，跳过")
             continue
         clock = time.perf_counter()
         try:
@@ -364,6 +503,7 @@ def main():
         except Exception as exc:            # 一步失败照原文记下，继续下一步
             status, detail = STATUS_FAILED, getattr(exc, "detail", {})
             error, error_trace = f"{type(exc).__name__}: {exc}", traceback.format_exc()
+        step_statuses[key] = status
         record["steps"].append({"step": key, "名称": label, "status": status,
                                 "fingerprint": fingerprint,
                                 "started_at": started.isoformat(),

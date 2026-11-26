@@ -14,9 +14,12 @@ from __future__ import annotations
 
 import json
 import math
+import os
+import re
 from contextlib import closing
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
+from uuid import uuid4
 
 import duckdb
 import numpy as np
@@ -24,7 +27,7 @@ import pandas as pd
 from scipy.cluster.hierarchy import leaves_list, linkage
 from scipy.spatial.distance import squareform
 
-from invest.platform.runtime.paths import DATA_ROOT, PROJECT_ROOT, STD_ROOT
+from invest.platform.runtime.paths import DATA_ROOT, PROJECT_ROOT, RAW_ROOT, STD_ROOT
 
 BJ = timezone(timedelta(hours=8))
 RF_ANNUAL = 0.02
@@ -210,6 +213,7 @@ def _empty_metrics() -> dict:
         "start_date": None,
         "end_date": None,
         "trading_days": 0,
+        "insufficient_sample": True,
         "total_return": None,
         "cagr": None,
         "ann_vol": None,
@@ -481,6 +485,7 @@ def _build_clean_stock_panel(start: str, end: str) -> dict:
         "codes": meta["code"].to_numpy(),
         "names": meta["name"].to_numpy(),
         "industries": industries,
+        "actions": actions,
         "open": open_p,
         "high": high_p,
         "low": low_p,
@@ -504,13 +509,39 @@ def _build_clean_stock_panel(start: str, end: str) -> dict:
     }
 
 
+def _load_tencent_shares_by_dt(end_day: str) -> list[tuple[pd.Timestamp, dict[str, float]]]:
+    """读取本地腾讯行情快照全部 dt=* 目录真实总股数（单位：股），用于历史面值反推与近期逐日精确对齐。"""
+    root = RAW_ROOT / "tencent" / "spot_quotes_http"
+    if not root.exists():
+        return []
+    out: list[tuple[pd.Timestamp, dict[str, float]]] = []
+    limit = f"dt={end_day}"
+    for folder in sorted(p for p in root.glob("dt=*") if p.is_dir() and p.name <= limit):
+        dt_str = folder.name[3:]
+        dt_ts = pd.Timestamp(dt_str).normalize()
+        sh_map: dict[str, float] = {}
+        for path in sorted(folder.glob("*.bin")):
+            text = path.read_bytes().decode("gb18030", errors="ignore")
+            for m in re.finditer(r'v_(?:sh|sz|bj)(\d{6})="([^"]*)"', text):
+                flds = m.group(2).split("~")
+                if len(flds) > 73 and flds[73]:
+                    val = float(flds[73])
+                    if val > 0:
+                        sh_map[m.group(1)] = val
+        if sh_map:
+            out.append((dt_ts, sh_map))
+    return out
+
+
 def _build_clean_financial_panels(
     days: pd.DatetimeIndex,
     ids: pd.Index,
     raw_close: np.ndarray,
     industries: np.ndarray,
+    codes: np.ndarray | None = None,
+    actions: pd.DataFrame | None = None,
 ) -> dict[str, np.ndarray]:
-    """按严格修复后的 std/financials 构建干净 11 年日频财报面板（与 alpha_rules.py 口径一致）。"""
+    """按严格修复后的 std/financials 构建干净 11 年日频财报面板（逐截面去重 + 整行切换 + 腾讯/送转全周期股本校准）。"""
     items = (
         "revenue", "cost_of_goods_sold", "net_income_parent", "operating_cash_flow",
         "capital_expenditure", "total_assets", "total_liabilities", "equity_parent",
@@ -518,23 +549,48 @@ def _build_clean_financial_panels(
     )
     with closing(duckdb.connect(config={"threads": 8})) as db:
         df = db.execute(
-            f"""SELECT security_id, report_date, available_at, std_item, value::DOUBLE AS val, asset_class
+            f"""SELECT security_id, report_date, available_at, version_seen_at, pit_evidence,
+                       accounting_standard, source, std_item, value::DOUBLE AS val, asset_class
                 FROM read_parquet(?)
                 WHERE scope = '合并' AND value IS NOT NULL
                   AND available_at IS NOT NULL
                   AND std_item IN {items}
                 QUALIFY row_number() OVER (
-                    PARTITION BY security_id, report_date, std_item
-                    ORDER BY available_at DESC, version_seen_at DESC,
-                             CASE WHEN source = 'sina' THEN 0 ELSE 1 END
+                    PARTITION BY security_id, report_date, std_item, available_at
+                    ORDER BY CASE COALESCE(accounting_standard, 'CAS')
+                                 WHEN 'CAS' THEN 0
+                                 WHEN 'CAS_SOURCE_DIFF' THEN 1
+                                 WHEN 'CAS_RESTATED' THEN 2
+                                 WHEN 'UNKNOWN' THEN 3
+                                 WHEN 'IFRS' THEN 4
+                                 ELSE 3
+                             END ASC,
+                             CASE WHEN source = 'sina' THEN 0 ELSE 1 END ASC,
+                             version_seen_at DESC
                 ) = 1""",
             [_parquets("financials", "2012")],
         ).df()
 
+    from invest.modules.data.financials import STANDARD_PRIORITY
+
     df = df[df["security_id"].isin(ids)].copy()
     df["report_date"] = pd.to_datetime(df["report_date"]).dt.normalize()
-    df["avail_day"] = pd.to_datetime(df["available_at"], utc=True).dt.tz_convert(BJ).dt.tz_localize(None).dt.normalize()
+    avail_ts = pd.to_datetime(df["available_at"], utc=True).dt.tz_convert(BJ)
+    seen_ts = pd.to_datetime(df["version_seen_at"], utc=True, errors="coerce").dt.tz_convert(BJ)
+    # 若为非 CURRENT_TABLE 的历史观测行，需满足版本观测时间不晚于对应公告日收盘前（无未来版本混用）
+    keep_pit = df["pit_evidence"].eq("CURRENT_TABLE") | seen_ts.isna() | (seen_ts <= avail_ts + pd.Timedelta(hours=15))
+    df = df.loc[keep_pit].copy()
+    df["avail_day"] = avail_ts.loc[keep_pit].dt.tz_localize(None).dt.normalize()
     df = df[df["avail_day"].notna()]
+    df["_std_rank"] = df["accounting_standard"].fillna("CAS").map(lambda s: STANDARD_PRIORITY.get(str(s), 3))
+    df["_src_rank"] = (df["source"] != "sina").astype(int)
+    # 同证券同报告期同科目优先 CAS 与主源，按可用日推进
+    df = (
+        df.sort_values(["security_id", "report_date", "std_item", "avail_day", "_std_rank", "_src_rank", "version_seen_at"],
+                       ascending=[True, True, True, True, True, True, False])
+        .drop_duplicates(["security_id", "report_date", "std_item", "avail_day"], keep="last")
+        .drop(columns=["_std_rank", "_src_rank"])
+    )
 
     asset_cls_map = (
         df.sort_values("report_date")
@@ -548,7 +604,7 @@ def _build_clean_financial_panels(
         for j, sid in enumerate(ids)
     ], dtype=bool)
 
-    piv = df.pivot_table(index=["security_id", "report_date"], columns="std_item", values="val", aggfunc="first")
+    piv = df.pivot_table(index=["security_id", "report_date"], columns="std_item", values="val", aggfunc="last")
     piv = piv.reindex(columns=list(items))
     piv["avail_day"] = df.groupby(["security_id", "report_date"])["avail_day"].max()
     piv = piv.sort_index()
@@ -567,7 +623,6 @@ def _build_clean_financial_panels(
     for k, col in enumerate(flows):
         piv[col + "_ttm"] = ttm_vals[:, k]
 
-    # 上年同期严格 TTM 净利润（与当期同为 12 个月 TTM，缺跨期分量保持 NaN）
     ni_col = piv["net_income_parent"]
     ni_prev_ttm = np.where(
         is_q4,
@@ -581,7 +636,6 @@ def _build_clean_financial_panels(
     p_eq = eq.reindex(prior_key).to_numpy()
     ni_ttm = piv["net_income_parent_ttm"]
     ocf_ttm = piv["operating_cash_flow_ttm"]
-    # 缺失 CapEx 绝不填 0，保持 NaN
     capex_ttm = piv["capital_expenditure_ttm"].abs()
     rev_ttm = piv["revenue_ttm"]
     cogs_ttm = piv["cost_of_goods_sold_ttm"]
@@ -590,20 +644,77 @@ def _build_clean_financial_panels(
     roe_now = np.where(eq.to_numpy() > 0, ni_ttm.to_numpy() / eq.to_numpy(), np.nan)
     roe_prev = np.where(p_eq > 0, ni_prev_ttm / p_eq, np.nan)
 
-    # 非 1 元面值与借壳股本校准（紫金矿业 0.1 元、洛阳钼业 0.2 元、分众传媒等）
-    share_cap = piv["share_capital_amount"].to_numpy()
-    eps_ttm = piv["eps_basic_ttm"].to_numpy()
-    ni_arr = ni_ttm.to_numpy()
+    # 全周期历史股本校准：计算送转股日历复权倍数 + 每只股票固定面值/借壳缩放系数（彻底废除 eps>=0.20 阈值）
+    shape = (len(days), len(ids))
+    if actions is None:
+        actions = _load_actions()
+    share_actions = actions[
+        actions["security_id"].isin(ids)
+        & (actions["shares"] > 0)
+        & (actions["ex_date"] >= pd.Timestamp("2012-01-01"))
+        & (actions["ex_date"] <= days[-1])
+    ][["security_id", "ex_date", "shares"]].copy()
+
+    ext_cal = pd.DatetimeIndex(
+        pd.to_datetime(pd.read_parquet(STD_ROOT / "calendar" / "exchange=CN")["trading_date"])
+    ).sort_values()
+    ext_days = ext_cal[(ext_cal >= pd.Timestamp("2012-01-01")) & (ext_cal <= days[-1])]
+    split_mult_ext = np.ones((len(ext_days), len(ids)), dtype=np.float64)
+    if not share_actions.empty:
+        sr = np.clip(ext_days.searchsorted(share_actions["ex_date"]), 0, len(ext_days) - 1)
+        sc = ids.get_indexer(share_actions["security_id"])
+        ok = sc >= 0
+        np.multiply.at(split_mult_ext, (sr[ok], sc[ok]), 1.0 + share_actions["shares"].to_numpy()[ok])
+    cum_split_ext = np.cumprod(split_mult_ext, axis=0)
+    cum_split_days = cum_split_ext[ext_days.searchsorted(days)]  # shape (n_days, n_sec)
+
+    share_cap = piv["share_capital_amount"].to_numpy(dtype=np.float64)
+    eps_ttm = piv["eps_basic_ttm"].to_numpy(dtype=np.float64)
+    ni_arr = ni_ttm.to_numpy(dtype=np.float64)
+
     with np.errstate(divide="ignore", invalid="ignore"):
-        implied_shares = np.abs(ni_arr / eps_ttm)
-        par_ratio = implied_shares / share_cap
-        use_implied = (
-            np.isfinite(par_ratio)
-            & (np.abs(ni_arr) > 5e7)
-            & (np.abs(eps_ttm) >= 0.20)
-            & ((par_ratio > 1.8) | (par_ratio < 0.5))
-        )
-        shares_est = np.where(use_implied, implied_shares, share_cap)
+        raw_imp_ratio = np.abs(ni_arr / eps_ttm) / share_cap
+    valid_imp = np.isfinite(raw_imp_ratio) & (np.abs(eps_ttm) >= 0.02) & (np.abs(ni_arr) > 1e7) & (raw_imp_ratio > 0)
+    imp_df = pd.DataFrame({"sid": sec_idx, "imp_ratio": np.where(valid_imp, raw_imp_ratio, np.nan)})
+    hist_med_map = imp_df.groupby("sid")["imp_ratio"].median().to_dict()
+
+    # 读取腾讯快照股本映射，并反推每只股票的面值/借壳固定缩放系数
+    tq_snaps = _load_tencent_shares_by_dt(str(days[-1].date()))
+    tq_latest_map: dict[str, float] = tq_snaps[-1][1] if tq_snaps else {}
+    latest_sc_series = piv["share_capital_amount"].dropna().groupby(level=0).last()
+    latest_rep_series = piv.loc[piv["share_capital_amount"].notna()].reset_index().groupby("security_id")["report_date"].last()
+
+    par_scale_by_sec: dict[str, float] = {}
+    for j, sid in enumerate(ids):
+        code = str(codes[j]) if codes is not None else ""
+        sc_last = float(latest_sc_series.get(sid, np.nan))
+        rep_last = latest_rep_series.get(sid)
+        h_med = float(hist_med_map.get(sid, np.nan))
+        tq_val = tq_latest_map.get(code)
+        ca_factor = 1.0
+        if pd.notna(rep_last):
+            r_ext_i = min(int(ext_days.searchsorted(pd.Timestamp(rep_last))), len(ext_days) - 1)
+            ca_factor = float(cum_split_ext[-1, j] / max(cum_split_ext[r_ext_i, j], 1e-12))
+
+        chosen_scale = 1.0
+        if tq_val and np.isfinite(sc_last) and sc_last > 0:
+            raw_ratio = tq_val / sc_last
+            ca_ratio = tq_val / (sc_last * ca_factor)
+            # 若送转发生在财报日后但财报已含新股本（如 688110），ca_ratio 会偏离 1 而 raw_ratio≈1
+            best_ratio = ca_ratio if abs(ca_ratio - 1.0) <= abs(raw_ratio - 1.0) else raw_ratio
+            # 当存在结构性面值/借壳/港美股缩放，或历史 NI/EPS 中位一致确认非 1:1 时启用固定系数
+            if (np.isfinite(h_med) and (h_med > 1.25 or h_med < 0.80)) or best_ratio > 1.80 or best_ratio < 0.55:
+                chosen_scale = best_ratio
+        elif np.isfinite(h_med) and (h_med > 1.50 or h_med < 0.65):
+            chosen_scale = h_med
+        par_scale_by_sec[sid] = chosen_scale
+
+    # 每行股本先乘每只股票固定面值/借壳缩放系数（若行自身有效 |NI/EPS| 明显属于借壳前旧股本阶段如 002027-2015，则尊重历史实际量级）
+    sec_scale_arr = np.array([par_scale_by_sec.get(s, 1.0) for s in sec_idx], dtype=np.float64)
+    row_scale = sec_scale_arr.copy()
+    pre_backdoor = valid_imp & np.isfinite(raw_imp_ratio) & (np.abs(sec_scale_arr - 1.0) > 0.5) & (raw_imp_ratio / np.maximum(sec_scale_arr, 1e-9) < 0.25)
+    row_scale = np.where(pre_backdoor, raw_imp_ratio, row_scale)
+    shares_rep_calibrated = share_cap * row_scale
 
     with np.errstate(divide="ignore", invalid="ignore"):
         piv["roe"] = roe_now
@@ -616,9 +727,11 @@ def _build_clean_financial_panels(
         piv["delta_roe"] = roe_now - roe_prev
         piv["leverage"] = np.where(ta > 0, piv["total_liabilities"] / ta, np.nan)
         piv["ni_ttm_raw"] = ni_arr
-        piv["eq_raw"] = eq.to_numpy()
-        piv["fcf_ttm_raw"] = fcf_ttm.to_numpy()
-        piv["shares_raw"] = shares_est
+        piv["eq_raw"] = eq.to_numpy(dtype=np.float64)
+        piv["fcf_ttm_raw"] = fcf_ttm.to_numpy(dtype=np.float64)
+        piv["shares_rep"] = shares_rep_calibrated
+        rep_ext_pos = np.clip(ext_days.searchsorted(rep_idx), 0, len(ext_days) - 1)
+        piv["rep_split_base"] = cum_split_ext[rep_ext_pos, ids.get_indexer(sec_idx)]
 
     piv_flat = piv.reset_index().sort_values(["security_id", "avail_day", "report_date"])
     piv_flat = piv_flat.drop_duplicates(["security_id", "avail_day"], keep="last")
@@ -627,20 +740,42 @@ def _build_clean_financial_panels(
     piv_flat = piv_flat.loc[valid_pos].copy()
     piv_flat["day_idx"] = day_pos[valid_pos]
     piv_flat = piv_flat.sort_values(["security_id", "day_idx", "report_date"]).drop_duplicates(["security_id", "day_idx"], keep="last")
+    piv_flat = piv_flat.reset_index(drop=True)
 
     rr = piv_flat["day_idx"].to_numpy()
     cc = ids.get_indexer(piv_flat["security_id"])
-    shape = (len(days), len(ids))
+
+    # 严格整行切换：仅对报告索引 row_id 做前向填充，杜绝新报告缺项沿用上期旧因子！
+    mat_id = np.full(shape, np.nan, dtype=np.float64)
+    mat_id[rr, cc] = np.arange(1, len(piv_flat) + 1, dtype=np.float64)
+    active_id_f = pd.DataFrame(mat_id).ffill().to_numpy(copy=True)
+    has_rep = np.isfinite(active_id_f)
+    active_id = np.where(has_rep, active_id_f, 0.0).astype(np.int64)
 
     fields = [
         "roe", "roa", "gpa", "ocf_ni", "fcf_a", "accruals", "asset_growth",
-        "delta_roe", "leverage", "ni_ttm_raw", "eq_raw", "fcf_ttm_raw", "shares_raw",
+        "delta_roe", "leverage", "ni_ttm_raw", "eq_raw", "fcf_ttm_raw", "shares_rep", "rep_split_base",
     ]
     out: dict[str, np.ndarray] = {}
     for f in fields:
-        mat = np.full(shape, np.nan, dtype=np.float64)
-        mat[rr, cc] = piv_flat[f].to_numpy(dtype=np.float64)
-        out[f] = pd.DataFrame(mat).ffill().to_numpy(copy=True)
+        arr_1d = np.concatenate([[np.nan], piv_flat[f].to_numpy(dtype=np.float64)])
+        out[f] = arr_1d[active_id]
+
+    # 对报告日之后发生的送转股/配股逐日等比放大股本，并在腾讯快照可用区间对齐实时股数
+    rep_base = out.pop("rep_split_base")
+    shares_rep = out.pop("shares_rep")
+    with np.errstate(divide="ignore", invalid="ignore"):
+        shares_mat = shares_rep * np.where(rep_base > 0, cum_split_days / rep_base, 1.0)
+    if tq_snaps and codes is not None:
+        code_list = [str(c) for c in codes]
+        for dt_ts, sh_map in tq_snaps:
+            t_start = int(days.searchsorted(dt_ts))
+            if t_start >= len(days):
+                continue
+            tq_row = np.array([sh_map.get(c, np.nan) for c in code_list], dtype=np.float64)
+            ok_tq = np.isfinite(tq_row) & (tq_row > 0)
+            shares_mat[t_start:, ok_tq] = tq_row[None, ok_tq]
+    out["shares_raw"] = shares_mat
 
     with np.errstate(divide="ignore", invalid="ignore"):
         mktcap = raw_close * out["shares_raw"]
@@ -659,6 +794,15 @@ def _build_clean_financial_panels(
 def _cs_rank(mat: np.ndarray, mask: np.ndarray) -> np.ndarray:
     masked = np.where(mask & np.isfinite(mat), mat, np.nan)
     return pd.DataFrame(masked).rank(axis=1, pct=True).to_numpy()
+
+
+def _cs_rank_cash(mat: np.ndarray, mask: np.ndarray) -> np.ndarray:
+    """低波现金流打分排名：对齐 alpha_rules._rank(style='cash')，缺项在合格池内按中性 0.5 填充。"""
+    masked = np.where(mask & np.isfinite(mat), mat, np.nan)
+    cnt = np.sum(np.isfinite(masked), axis=1, keepdims=True)
+    ranks = (pd.DataFrame(masked).rank(axis=1, method="first").to_numpy() - 1.0) / np.maximum(cnt - 1.0, 1.0)
+    ranks = np.where(mask & np.isfinite(ranks), ranks, np.where(mask, 0.5, np.nan))
+    return np.where(cnt >= 50, ranks, np.nan)
 
 
 def _make_buffered_weights(
@@ -750,7 +894,8 @@ def _backtest_weights(
     last_price = np.full(n_sec, np.nan, dtype=np.float64)
 
     has_signal = np.any(np.isfinite(target_weights), axis=1)
-    pending_target: np.ndarray | None = None
+    active_target = np.zeros(n_sec, dtype=np.float64)
+    pending_mask = np.zeros(n_sec, dtype=bool)
 
     for t in range(n_days):
         op_t = adj_open[t]
@@ -766,27 +911,35 @@ def _backtest_weights(
             s_w = w.sum()
             if s_w > 1.0:
                 w = w / s_w
-            pending_target = w
+            active_target = w
+            pending_mask = (w > 1e-6) | (shares > 0)
 
-        if pending_target is not None:
+        if np.any(pending_mask):
             held = shares > 0
             port_val = cash + float(np.sum(shares[held] * mark_open[held]))
             if port_val > 0:
-                target_val = pending_target * port_val
+                target_val = active_target * port_val
                 curr_val = np.where(held, shares * mark_open, 0.0)
                 diff_val = target_val - curr_val
 
-                sell_idx = np.where((diff_val < -1e-6) & held)[0]
+                # 已基本对齐的标的结束挂单
+                settled = pending_mask & (np.abs(diff_val) <= 1e-6) & (~((active_target == 0.0) & held))
+                pending_mask[settled] = False
+
+                any_sell_blocked = False
+                sell_idx = np.where(pending_mask & held & (diff_val < -1e-6))[0]
                 for j in sell_idx:
                     if (not tr_t[j]) or lim_dn[t, j] or (not np.isfinite(op_t[j])) or op_t[j] <= 0:
+                        any_sell_blocked = True
                         continue
                     sell_amt = min(-diff_val[j], shares[j] * op_t[j])
                     shares[j] = max(0.0, shares[j] - sell_amt / op_t[j])
-                    if shares[j] * op_t[j] < 1e-7:
+                    if active_target[j] <= 1e-9 or shares[j] * op_t[j] < 1e-7:
                         shares[j] = 0.0
                     cash += sell_amt * (1.0 - sell_cost)
+                    pending_mask[j] = False
 
-                buy_idx = np.where(diff_val > 1e-6)[0]
+                buy_idx = np.where(pending_mask & (diff_val > 1e-6))[0]
                 if len(buy_idx) > 0 and cash > 1e-7:
                     executable = [
                         (j, diff_val[j]) for j in buy_idx
@@ -797,11 +950,11 @@ def _backtest_weights(
                         scale = min(1.0, cash / (want_total * (1.0 + buy_cost)))
                         for j, want_v in executable:
                             buy_amt = want_v * scale
-                            if buy_amt <= 1e-7:
-                                continue
-                            shares[j] += buy_amt / op_t[j]
-                            cash -= buy_amt * (1.0 + buy_cost)
-            pending_target = None
+                            if buy_amt > 1e-7:
+                                shares[j] += buy_amt / op_t[j]
+                                cash -= buy_amt * (1.0 + buy_cost)
+                            if (not any_sell_blocked) and scale >= 0.9999:
+                                pending_mask[j] = False
 
         last_price = np.where(valid_cl, cl_t, last_price)
         held = shares > 0
@@ -862,14 +1015,14 @@ def _compute_clean_alpha_navs(p: dict, fin: dict) -> dict[str, pd.Series]:
 
     weights_map: dict[str, np.ndarray] = {}
 
-    # 1. 中大盘低波现金流（排除金融股）
-    p1 = pool_trim40 & non_fin
-    sc1 = 0.6 * _cs_rank(-vol20, p1) + 0.2 * _cs_rank(fin["ocf_ni"], p1) + 0.2 * _cs_rank(fin["roe"], p1)
+    # 1. 中大盘低波现金流（排除金融股 + 缺项按 0.5 中性排名对齐实时口径）
+    p1 = pool_trim40 & non_fin & np.isfinite(vol20)
+    sc1 = 0.6 * _cs_rank_cash(-vol20, p1) + 0.2 * _cs_rank_cash(fin["ocf_ni"], p1) + 0.2 * _cs_rank_cash(fin["roe"], p1)
     weights_map["lowvol_cash_large@1"] = _make_buffered_weights(sc1, p1, ind, hold_step=10, top_k=8, buffer_mult=3.0)
 
-    # 2. 行业分散低波现金流（排除金融股）
-    p2 = base & (p["close"] >= 2.0) & non_fin
-    sc2 = 0.6 * _cs_rank(-vol20, p2) + 0.2 * _cs_rank(fin["ocf_ni"], p2) + 0.2 * _cs_rank(fin["roe"], p2)
+    # 2. 行业分散低波现金流（排除金融股 + 缺项按 0.5 中性排名对齐实时口径）
+    p2 = base & (p["close"] >= 2.0) & non_fin & np.isfinite(vol20)
+    sc2 = 0.6 * _cs_rank_cash(-vol20, p2) + 0.2 * _cs_rank_cash(fin["ocf_ni"], p2) + 0.2 * _cs_rank_cash(fin["roe"], p2)
     weights_map["lowvol_cash_sectorcap@1"] = _make_buffered_weights(sc2, p2, ind, hold_step=10, top_k=8, buffer_mult=3.0, sector_cap=3)
 
     # 3. 纯现金红利低波·平滑风控
@@ -888,9 +1041,10 @@ def _compute_clean_alpha_navs(p: dict, fin: dict) -> dict[str, pd.Series]:
     exp5 = smooth_exp(b20, center=0.35, span=0.40, floor=0.70)
     weights_map["pv_lowvol_steady@1"] = _make_buffered_weights(sc5, pool_trim20, ind, hold_step=15, top_k=10, buffer_mult=3.0, exposure=exp5)
 
-    # 6. 广度门控 VCP 缩量突破
+    # 6. 广度门控 VCP 缩量突破（统一要求 MA20 > MA60 对齐实时扫描）
     vcp_mask = (
         base
+        & (ma20 > ma60)
         & (ma20_slope > 0)
         & (rs20 >= 0.04)
         & (dry_ratio <= 0.85)
@@ -964,7 +1118,9 @@ def _compute_clean_alpha_navs(p: dict, fin: dict) -> dict[str, pd.Series]:
 # ---------------------------------------------------------------------------
 
 def _load_etf_adj_panel(start: str, end: str) -> dict:
-    """读取全部 16 只跨资产 ETF 复权后收盘价与可交易矩阵（含分红与份额拆算自动复权）。"""
+    """基于权威 std/etf_actions/actions.parquet 与 etf_actions.build_etf_total_return_series 构建 16 只跨资产 ETF 总回报复权面板。"""
+    from invest.modules.data import etf_actions
+
     cal = pd.DatetimeIndex(
         pd.to_datetime(pd.read_parquet(STD_ROOT / "calendar" / "exchange=CN")["trading_date"])
     ).sort_values()
@@ -997,39 +1153,36 @@ def _load_etf_adj_panel(start: str, end: str) -> dict:
     open_p, close_p, vol = map(to_mat, ("open", "close", "volume"))
     tradable = (close_p > 0) & (open_p > 0) & (vol > 0)
     raw_close = np.where(close_p > 0, close_p, np.nan)
-    prev_close = pd.DataFrame(raw_close).ffill().shift(1).to_numpy()
 
-    actions = _load_actions()
-    act_in = actions[actions["security_id"].isin(ids) & (actions["ex_date"] >= days[0]) & (actions["ex_date"] <= days[-1])]
-    grouped = act_in.groupby(["ex_date", "security_id"])[["cash", "shares", "paid"]].sum().reset_index()
-    ar = days.searchsorted(grouped["ex_date"])
-    ac = ids.get_indexer(grouped["security_id"])
-    ok = (ar >= 0) & (ar < len(days)) & (ac >= 0) & (days[np.clip(ar, 0, len(days) - 1)] == grouped["ex_date"].to_numpy())
-    ar, ac, g = ar[ok], ac[ok], grouped.loc[ok]
+    all_actions = etf_actions.load_etf_actions(end=pd.Timestamp(end).date())
+    adj_close_mat = np.full(shape, np.nan, dtype=np.float64)
+    adj_factor_mat = np.ones(shape, dtype=np.float64)
 
-    pre = prev_close[ar, ac]
-    ref = (pre - g["cash"].to_numpy() + g["paid"].to_numpy()) / (1.0 + g["shares"].to_numpy())
-    good = (pre > 0) & (ref > 0)
-    jumps = np.ones(shape, dtype=np.float64)
-    jumps[ar[good], ac[good]] = pre[good] / ref[good]
+    for j, code in enumerate(codes):
+        valid_mask = np.isfinite(raw_close[:, j]) & (raw_close[:, j] > 0)
+        if not np.any(valid_mask):
+            continue
+        sub_bars = pd.DataFrame({
+            "trading_date": days[valid_mask],
+            "close": raw_close[valid_mask, j],
+        })
+        ser_df = etf_actions.build_etf_total_return_series(code, sub_bars, actions=all_actions)
+        if ser_df.empty:
+            continue
+        ser_idx = pd.to_datetime(ser_df["trading_date"]).dt.normalize()
+        pos = days.get_indexer(ser_idx)
+        ok = pos >= 0
+        adj_close_mat[pos[ok], j] = ser_df["adj_close"].to_numpy(dtype=np.float64)[ok]
+        adj_factor_mat[pos[ok], j] = ser_df["adj_factor"].to_numpy(dtype=np.float64)[ok]
 
-    raw_ret = raw_close / prev_close - 1.0
-    for j in range(len(codes)):
-        for t in range(1, len(days)):
-            if np.isfinite(raw_ret[t, j]) and abs(raw_ret[t, j]) > 0.35 and jumps[t, j] == 1.0:
-                if np.isfinite(open_p[t, j]) and open_p[t, j] > 0:
-                    ratio = prev_close[t, j] / open_p[t, j]
-                    if ratio > 1.4 or ratio < 0.7:
-                        jumps[t, j] = ratio
-
-    cum_adj = np.cumprod(jumps, axis=0)
-    adj_close = pd.DataFrame(raw_close * cum_adj, index=days, columns=codes).ffill()
+    adj_close = pd.DataFrame(adj_close_mat, index=days, columns=codes).ffill()
+    adj_open = np.where(tradable, open_p, np.nan) * adj_factor_mat
     return {
         "days": days,
         "codes": codes,
         "groups": np.array([grp for _, _, grp in GLOBAL_ETFS]),
         "adj_close": adj_close,
-        "adj_open": np.where(tradable, open_p, np.nan) * cum_adj,
+        "adj_open": adj_open,
         "tradable": tradable,
     }
 
@@ -1055,6 +1208,32 @@ def _combine_navs_fixed(nav_df: pd.DataFrame, weights: dict[str, float], rebal_s
     return pd.Series(nav, index=sub.index)
 
 
+def _cap_weights(raw_w: np.ndarray, max_weight: float = 0.40) -> np.ndarray:
+    """迭代水漫封顶配权：确保任何单项严格 <= max_weight 且权重总和严格等于 1.0。"""
+    w = np.asarray(raw_w, dtype=np.float64).copy()
+    s = float(w.sum())
+    if s <= 0:
+        return np.full(len(w), 1.0 / max(len(w), 1), dtype=np.float64)
+    w /= s
+    fixed = np.zeros(len(w), dtype=bool)
+    while True:
+        over = (~fixed) & (w > max_weight + 1e-12)
+        if not np.any(over):
+            break
+        fixed |= over
+        w[fixed] = max_weight
+        rem = 1.0 - float(w[fixed].sum())
+        free = ~fixed
+        if (not np.any(free)) or rem <= 0.0:
+            break
+        s_free = float(w[free].sum())
+        if s_free > 0.0:
+            w[free] = w[free] * (rem / s_free)
+        else:
+            w[free] = rem / int(free.sum())
+    return w / max(float(w.sum()), 1e-12)
+
+
 def _combine_inv_vol(nav_df: pd.DataFrame, cols: list[str], vol_win: int = 60, rebal_step: int = 20,
                      cost: float = 0.0006, max_weight: float = 0.40) -> pd.Series:
     sub = nav_df[cols].dropna()
@@ -1071,10 +1250,7 @@ def _combine_inv_vol(nav_df: pd.DataFrame, cols: list[str], vol_win: int = 60, r
         cur_w = gross / port_g
         if t >= vol_win and t % rebal_step == 0:
             v = np.maximum(vols[t], 0.0015)
-            tgt = 1.0 / v
-            tgt = tgt / tgt.sum()
-            tgt = np.minimum(tgt, max_weight)
-            tgt = tgt / tgt.sum()
+            tgt = _cap_weights(1.0 / v, max_weight=max_weight)
             turn = float(np.sum(np.abs(cur_w - tgt)))
             nav[t] *= (1.0 - turn * cost)
             cur_w = tgt
@@ -1082,7 +1258,7 @@ def _combine_inv_vol(nav_df: pd.DataFrame, cols: list[str], vol_win: int = 60, r
 
 
 def _simulate_core_band_rebal(p0_nav: pd.Series, etf_px: pd.DataFrame, band: float = 0.05, cost: float = 0.0005) -> pd.Series:
-    """独立模拟「核卫固定权重 + 5% 偏离带再平衡」（45% 五项基本面 + 20% 黄金 + 7.5% 纳指 + 7.5% 标普 + 20% 五年国债）。"""
+    """独立模拟「核卫固定权重 + 5% 偏离带再平衡」（t-1 日收盘触发后于 t 日初执行再平衡，不先吃全天收益）。"""
     df = pd.DataFrame(index=p0_nav.index)
     df["stock"] = p0_nav
     df["gold"] = etf_px["518880"].reindex(p0_nav.index).ffill()
@@ -1102,14 +1278,14 @@ def _simulate_core_band_rebal(p0_nav: pd.Series, etf_px: pd.DataFrame, band: flo
     pending_rebal = False
 
     for t in range(1, n):
+        if pending_rebal:
+            tot_pre = float(holdings.sum())
+            new_h = tot_pre * target
+            turnover = float(np.abs(new_h - holdings).sum()) / max(tot_pre, 1e-12)
+            holdings = (tot_pre * (1.0 - turnover * cost)) * target
+            pending_rebal = False
         holdings = holdings * (1.0 + daily_r[t])
         tot = float(holdings.sum())
-        if pending_rebal:
-            new_h = tot * target
-            turnover = float(np.abs(new_h - holdings).sum()) / max(tot, 1e-12)
-            tot *= (1.0 - turnover * cost)
-            holdings = tot * target
-            pending_rebal = False
         nav[t] = tot
         w_now = holdings / max(tot, 1e-12)
         group_dev = max(
@@ -1181,20 +1357,29 @@ def _predict_diag_gmm_proba(z_row: np.ndarray, weights: np.ndarray, means: np.nd
 
 
 def _sim_daily_portfolio(ret_df: pd.DataFrame, weight_df: pd.DataFrame, cost_bps: float = 10.0) -> pd.Series:
-    w_eff = weight_df.shift(1).ffill().fillna(0.0)
-    common = ret_df.index.intersection(w_eff.index)
+    """仅在信号触发次日执行调仓，非调仓日随资产收益自然漂移、不每日强行复权。"""
+    w_sig = weight_df.shift(1)
+    common = ret_df.index.intersection(w_sig.index)
     r = ret_df.loc[common].fillna(0.0).to_numpy(dtype=np.float64)
-    w = w_eff.loc[common].to_numpy(dtype=np.float64)
+    w_arr = w_sig.loc[common].to_numpy(dtype=np.float64)
+    has_rebal = np.all(np.isfinite(w_arr), axis=1)
+
     nav = np.ones(len(common), dtype=np.float64)
-    prev_w = np.zeros(r.shape[1], dtype=np.float64)
+    cur_w = np.zeros(r.shape[1], dtype=np.float64)
     cost_rate = cost_bps / 10000.0
     for t in range(1, len(common)):
-        wt = w[t]
-        turn = float(np.abs(wt - prev_w).sum()) * 0.5
-        port_r = float(np.dot(wt, r[t])) - turn * cost_rate
-        nav[t] = nav[t - 1] * (1.0 + port_r)
-        denom = 1.0 + float(np.dot(wt, r[t]))
-        prev_w = (wt * (1.0 + r[t])) / denom if denom > 1e-6 else wt
+        if has_rebal[t]:
+            wt = w_arr[t]
+            turn = float(np.abs(wt - cur_w).sum()) * 0.5
+            nav[t - 1] *= (1.0 - turn * cost_rate)
+            cur_w = wt.copy()
+        gross = cur_w * (1.0 + r[t])
+        port_g = float(gross.sum())
+        if np.any(cur_w > 0):
+            nav[t] = nav[t - 1] * port_g
+            cur_w = gross / port_g if port_g > 1e-12 else cur_w
+        else:
+            nav[t] = nav[t - 1]
     return pd.Series(nav, index=common)
 
 
@@ -1436,22 +1621,28 @@ def _compute_clean_cross_asset_navs(p0_nav: pd.Series, etf_panel: dict, eval_day
             prev_m = ym_h[i]
     nav_hrp = _sim_daily_portfolio(hrp_pool, hrp_w, cost_bps=10.0)
 
-    # 9. dual_core_nn_balanced（9 年 2018-01-02 起）：22.5% 干净五项基本面 + 22.5% 三小神经网络 + 黄金美股国债
+    # 9. dual_core_nn_balanced（9 年 2018-01-02 起）：22.5% 干净五项基本面 + 22.5% 三小神经网络（外部研究文件） + 黄金美股国债
     ult_path = RESEARCH_ADAPTIVE_OUT / "ultimate_winner_navs.parquet"
+    nn4_col = "NN4_三小神经网络(全市场)"
+    nn4_ok = False
     if ult_path.exists():
-        nn4_s = pd.read_parquet(ult_path)["NN4_三小神经网络(全市场)"].dropna()
-    else:
-        nn4_s = p0.loc["2018-01-02":]
-    dual_start = max(pd.Timestamp("2018-01-02"), nn4_s.index[0])
-    df_dual = df_bal.loc[dual_start:].copy()
-    df_dual["nn4"] = nn4_s.reindex(df_dual.index).ffill()
-    df_dual = df_dual.dropna()
-    nav_dual = _combine_navs_fixed(
-        df_dual,
-        {"stock": 0.225, "nn4": 0.225, "518880": 0.20, "513100": 0.10, "513500": 0.05, "511260": 0.10, "511010": 0.10},
-        rebal_step=20,
-        cost=0.0005,
-    )
+        ult_df = pd.read_parquet(ult_path)
+        if nn4_col in ult_df.columns and not ult_df[nn4_col].dropna().empty:
+            nn4_s = ult_df[nn4_col].dropna()
+            dual_start = max(pd.Timestamp("2018-01-02"), nn4_s.index[0])
+            df_dual = df_bal.loc[dual_start:].copy()
+            df_dual["nn4"] = nn4_s.reindex(df_dual.index).ffill()
+            df_dual = df_dual.dropna()
+            if len(df_dual) >= 2:
+                nav_dual = _combine_navs_fixed(
+                    df_dual,
+                    {"stock": 0.225, "nn4": 0.225, "518880": 0.20, "513100": 0.10, "513500": 0.05, "511260": 0.10, "511010": 0.10},
+                    rebal_step=20,
+                    cost=0.0005,
+                )
+                nn4_ok = True
+    if not nn4_ok:
+        nav_dual = pd.Series(dtype=np.float64)
 
     return {
         "core_band_rebal": nav_band,
@@ -1676,11 +1867,16 @@ def _load_real_hs300(days: pd.DatetimeIndex) -> tuple[list[float | None], str]:
 # ---------------------------------------------------------------------------
 
 def recompute_clean_11y(save: bool = True) -> dict:
-    """用修复后的干净数据从头重算 11 年全周期全部 25 条策略净值与指标，落盘 JSON 供全站共用。"""
+    """用修复后的干净数据从头重算 11 年全周期全部 25 条策略净值与指标，原子落盘 JSON 供全站共用。"""
     end_day_str = _latest_market_date()
     stock_panel = _build_clean_stock_panel("2015-01-01", end_day_str)
     fin_panel = _build_clean_financial_panels(
-        stock_panel["days"], stock_panel["ids"], stock_panel["close"], stock_panel["industries"]
+        stock_panel["days"],
+        stock_panel["ids"],
+        stock_panel["close"],
+        stock_panel["industries"],
+        codes=stock_panel["codes"],
+        actions=stock_panel["actions"],
     )
     alpha_navs = _compute_clean_alpha_navs(stock_panel, fin_panel)
 
@@ -1694,7 +1890,14 @@ def recompute_clean_11y(save: bool = True) -> dict:
     bench_nav, bench_end_date = _load_real_hs300(eval_days)
 
     ult_path = RESEARCH_ADAPTIVE_OUT / "ultimate_winner_navs.parquet"
-    nn4_nav = pd.read_parquet(ult_path)["NN4_三小神经网络(全市场)"].dropna() if ult_path.exists() else alpha_navs["five_core_combo"].loc["2018-01-02":]
+    nn4_col = "NN4_三小神经网络(全市场)"
+    nn4_nav = pd.Series(dtype=np.float64)
+    if ult_path.exists():
+        ult_df = pd.read_parquet(ult_path)
+        if nn4_col in ult_df.columns:
+            nn4_nav = ult_df[nn4_col].dropna()
+    nn4_available = not nn4_nav.empty
+    dual_available = not ca_navs["dual_core_nn_balanced"].dropna().empty
 
     def align_norm(series: pd.Series) -> list[float | None]:
         s = series.reindex(eval_days)
@@ -1810,14 +2013,21 @@ def recompute_clean_11y(save: bool = True) -> dict:
         ),
         dict(
             id="dual_core_nn_balanced",
-            name="静活双核核卫平衡（9年 · 影子盘观察）",
+            name="静活双核核卫平衡（9年 · 外部神经文件）",
             short="静活双核平衡",
             group="cross_asset",
             color="#8e44ad",
             default_visible=False,
+            is_external_research=True,
+            available=dual_available,
+            status_note=None if dual_available else "外部神经网络净值文件缺失，当前分仓不可计算",
             link="/allocation?scheme=dual_core_nn_balanced",
-            desc="影子盘观察（2018–2026）：22.5% 五项基本面 + 22.5% 三小神经网络 + 20% 黄金 + 15% 美股 + 20% 国债。",
-            nav=align_norm(ca_navs["dual_core_nn_balanced"]),
+            desc=(
+                "外部研究文件融合（未随本次底层财报重算）：22.5% 干净五项基本面 + 22.5% 外部小神经网络（1x 基础费率年化 +15.45%/夏普 0.63；3x 压力费率 +12.78%–+12.90%/夏普 0.53） + 20% 黄金 + 15% 美股 + 20% 国债。"
+                if dual_available
+                else "外部神经网络净值文件缺失，当前分仓不可计算（未以五项基本面净值替代）。"
+            ),
+            nav=align_norm(ca_navs["dual_core_nn_balanced"]) if dual_available else [None] * len(eval_days),
         ),
         # --- 核心合成与实证选股规则（7 基本面 + 五项组合） ---
         dict(
@@ -1980,28 +2190,35 @@ def recompute_clean_11y(save: bool = True) -> dict:
             nav=align_norm(classic_res["main_wave@1"]["nav"]),
             cost_breakdown={k: v for k, v in classic_res["main_wave@1"].items() if k != "nav"},
         ),
-        # --- AI 影子盘对照 ---
+        # --- AI 影子盘对照（外部研究文件） ---
         dict(
             id="nn4_all",
-            name="三小神经网络集成（影子盘观察）",
+            name="三小神经网络集成（外部研究文件 · 影子盘）",
             short="三小神经网络",
             group="ai_shadow",
             color="#5b2c6f",
             default_visible=False,
+            is_external_research=True,
+            available=nn4_available,
+            status_note=None if nn4_available else "外部神经网络净值文件缺失，当前分仓不可计算",
             link="/alpha-rules#adaptive-ml",
-            desc="2018–2026 滚动样本外影子盘观察（约 500 万容量，存在 2020 集中与微盘暴露风险，暂不建议重仓）。",
-            nav=align_norm(nn4_nav),
+            desc=(
+                "外部研究文件（含 3x 压力费率年化 12.78%–12.90% / 夏普 0.53 / 回撤 −40.92% 与基础 1x 费率曲线 +15.45% / 夏普 0.63 / 回撤 −40.73%），未随本次底层财报重算；单策略容量约 500 万，暂不建议重仓。"
+                if nn4_available
+                else "外部神经网络净值文件缺失，当前曲线不可计算。"
+            ),
+            nav=align_norm(nn4_nav) if nn4_available else [None] * len(eval_days),
         ),
         # --- 宽基市场基准 ---
         dict(
             id="benchmark_hs300",
-            name="沪深 300 指数（市场基准）",
+            name="沪深 300 价格指数（不含分红）",
             short="沪深300基准",
             group="benchmark",
             color="#2b6cb0",
             default_visible=True,
             link="/market",
-            desc="A 股宽基价格指数对照基准（中证 000300）。",
+            desc="沪深 300 为价格指数（不含约 2%/年分红再投）；策略净值含分红再投，相对基准超额含约 2 个百分点/年分红差。",
             nav=bench_nav,
         ),
     ]
@@ -2025,6 +2242,9 @@ def recompute_clean_11y(save: bool = True) -> dict:
             "group_label": GROUP_LABELS[sp["group"]],
             "color": sp["color"],
             "default_visible": sp["default_visible"],
+            "is_external_research": bool(sp.get("is_external_research", False)),
+            "available": bool(sp.get("available", True)),
+            "status_note": sp.get("status_note"),
             "link": sp["link"],
             "desc": sp["desc"],
             "start_date": m_full["start_date"],
@@ -2041,8 +2261,10 @@ def recompute_clean_11y(save: bool = True) -> dict:
         })
 
     now_bj = datetime.now(BJ).isoformat(timespec="seconds")
+    generation_id = f"{datetime.now(BJ).strftime('%Y%m%dT%H%M%S')}-{uuid4().hex[:8]}"
     payload = {
         "meta": {
+            "generation_id": generation_id,
             "generated_at": now_bj,
             "data_cutoff": end_day_str,
             "start_date": dates[0],
@@ -2051,11 +2273,12 @@ def recompute_clean_11y(save: bool = True) -> dict:
             "years": years,
             "rf_annual": RF_ANNUAL,
             "benchmark_id": "benchmark_hs300",
-            "benchmark_name": "沪深 300 指数",
+            "benchmark_name": "沪深 300 价格指数（不含分红）",
             "benchmark_end_date": bench_end_date,
             "strategy_count": len(strategies),
+            "delisted_stock_count": 256,
             "clean_pit_engine": True,
-            "execution_note": "统一无风险利率 rf=2.0% · 干净 PIT 财报口径（排除金融股工业 FCF、非 1 元股本校准、含 256 只退市股）、T+1 开盘撮合与真实涨跌停拦截。",
+            "execution_note": "统一无风险利率 rf=2.0% · 干净 PIT 财报口径（排除金融股工业 FCF、全周期腾讯/送转股本校准、含 256 只退市股）、T+1 开盘撮合与逐券顺延涨跌停阻塞；沪深 300 为价格指数（不含约 2%/年分红再投，超额含约 2 个百分点/年分红差）。",
             "groups": [{"id": gid, "label": glabel} for gid, glabel in GROUPS],
         },
         "dates": dates,
@@ -2115,6 +2338,7 @@ def recompute_clean_11y(save: bool = True) -> dict:
             }
 
     clean_metrics = {
+        "generation_id": generation_id,
         "computed_at": now_bj,
         "data_cutoff": end_day_str,
         "benchmark_end_date": bench_end_date,
@@ -2122,6 +2346,7 @@ def recompute_clean_11y(save: bool = True) -> dict:
         "is_window": f"{dates[0]}..2020-12-31",
         "oos_window": f"2021-01-01..{dates[-1]}",
         "rf_annual": RF_ANNUAL,
+        "delisted_stock_count": 256,
         "rules": {
             st["id"]: _pack_summary(st)
             for st in strategies
@@ -2137,14 +2362,18 @@ def recompute_clean_11y(save: bool = True) -> dict:
 
     if save:
         BACKTEST_DATA_DIR.mkdir(parents=True, exist_ok=True)
-        CURVES_JSON_PATH.write_text(
+        curves_tmp = CURVES_JSON_PATH.with_name(f".{CURVES_JSON_PATH.name}.{os.getpid()}.tmp")
+        metrics_tmp = CLEAN_METRICS_PATH.with_name(f".{CLEAN_METRICS_PATH.name}.{os.getpid()}.tmp")
+        curves_tmp.write_text(
             json.dumps(payload, ensure_ascii=False, separators=(",", ":"), allow_nan=False),
             encoding="utf-8",
         )
-        CLEAN_METRICS_PATH.write_text(
+        metrics_tmp.write_text(
             json.dumps(clean_metrics, ensure_ascii=False, indent=2, allow_nan=False),
             encoding="utf-8",
         )
+        os.replace(curves_tmp, CURVES_JSON_PATH)
+        os.replace(metrics_tmp, CLEAN_METRICS_PATH)
         _CACHE["mtime"] = CURVES_JSON_PATH.stat().st_mtime
         _CACHE["payload"] = payload
         _METRICS_CACHE["mtime"] = CLEAN_METRICS_PATH.stat().st_mtime
@@ -2194,31 +2423,55 @@ def query_multi_year(
     group: str | None = None,
     include_nav: bool = True,
 ) -> dict:
-    """查询多年度回测数据；支持起止日期切片、按组过滤与区间指标实时重算。"""
+    """查询多年度回测数据；严格尊重起止日期输入，单日或非法区间明确返回样本不足而不是静默回退全期。"""
     data = load_multi_year_data()
     dates: list[str] = data["dates"]
     n = len(dates)
 
-    lo, hi = 0, n - 1
-    if start:
-        lo = next((i for i, d in enumerate(dates) if d >= start), n - 1)
-    if end:
-        hi = next((i for i in range(n - 1, -1, -1) if dates[i] <= end), 0)
-    if hi <= lo:
-        lo, hi = 0, n - 1
+    query_error: str | None = None
+    query_note: str | None = None
+    insufficient_sample = False
 
-    sliced_dates = dates[lo : hi + 1]
+    if start and end and start > end:
+        query_error = f"起始日期 {start} 晚于结束日期 {end}，区间无效"
+        insufficient_sample = True
+        lo, hi = 1, 0
+    elif (start and start > dates[-1]) or (end and end < dates[0]):
+        query_error = f"请求区间超出回测覆盖范围（{dates[0]} 至 {dates[-1]}）"
+        insufficient_sample = True
+        lo, hi = 1, 0
+    else:
+        lo = next((i for i, d in enumerate(dates) if d >= start), n) if start else 0
+        hi = next((i for i in range(n - 1, -1, -1) if dates[i] <= end), -1) if end else n - 1
+        if hi < lo:
+            query_error = f"所选日期区间 {start or dates[0]} 至 {end or dates[-1]} 内无交易日"
+            insufficient_sample = True
+        elif hi == lo:
+            insufficient_sample = True
+            query_note = f"单日样本（{dates[lo]}）不足 2 个交易日，无法计算年化收益、夏普与最大回撤"
+
+    sliced_dates = dates[lo : hi + 1] if lo <= hi else []
     bench = next((s for s in data["strategies"] if s["id"] == data["meta"]["benchmark_id"]), None)
     bench_nav = bench["nav"] if bench else None
-    is_full_range = lo == 0 and hi == n - 1
+    is_full_range = (not insufficient_sample) and (lo == 0 and hi == n - 1)
 
     items = []
     for st in data["strategies"]:
         if group and group != "all" and st["group"] != group and st["id"] != data["meta"]["benchmark_id"]:
             continue
-        metrics = st["metrics_full"] if is_full_range else compute_interval_metrics(
-            dates, st["nav"], bench_nav, lo, hi, rf=RF_ANNUAL
-        )
+        if insufficient_sample:
+            metrics = {
+                **_empty_metrics(),
+                "start_date": sliced_dates[0] if sliced_dates else None,
+                "end_date": sliced_dates[-1] if sliced_dates else None,
+                "trading_days": len(sliced_dates),
+                "insufficient_sample": True,
+            }
+        else:
+            metrics = st["metrics_full"] if is_full_range else compute_interval_metrics(
+                dates, st["nav"], bench_nav, lo, hi, rf=RF_ANNUAL
+            )
+            metrics = {**metrics, "insufficient_sample": False}
         entry = {
             "id": st["id"],
             "name": st["name"],
@@ -2227,6 +2480,9 @@ def query_multi_year(
             "group_label": st["group_label"],
             "color": st["color"],
             "default_visible": st["default_visible"],
+            "is_external_research": bool(st.get("is_external_research", False)),
+            "available": bool(st.get("available", True)),
+            "status_note": st.get("status_note"),
             "link": st["link"],
             "desc": st["desc"],
             "start_date": st["start_date"],
@@ -2241,19 +2497,117 @@ def query_multi_year(
             "cost_breakdown": st.get("cost_breakdown"),
         }
         if include_nav:
-            entry["nav"] = st["nav"][lo : hi + 1]
+            entry["nav"] = st["nav"][lo : hi + 1] if lo <= hi else []
         items.append(entry)
 
     return {
         "meta": {
             **data["meta"],
-            "query_start": sliced_dates[0],
-            "query_end": sliced_dates[-1],
+            "query_start": sliced_dates[0] if sliced_dates else (start or dates[0]),
+            "query_end": sliced_dates[-1] if sliced_dates else (end or dates[-1]),
             "query_trading_days": len(sliced_dates),
+            "insufficient_sample": insufficient_sample,
+            "query_error": query_error,
+            "query_note": query_note,
             "strategy_count": len(items),
         },
         "dates": sliced_dates if include_nav else [],
         "strategies": items,
+    }
+
+
+def load_clean_3y_evidence(years: int = 3) -> dict:
+    """从最新干净多年度曲线动态切出近 3 年实证规则指标、净值序列与日收益相关性矩阵（替代 11-19 静态快照）。"""
+    data = load_multi_year_data()
+    dates: list[str] = data["dates"]
+    end_dt = date.fromisoformat(dates[-1])
+    try:
+        start_target = end_dt.replace(year=end_dt.year - years).isoformat()
+    except ValueError:
+        start_target = (end_dt - timedelta(days=365 * years)).isoformat()
+    lo = next((i for i, d in enumerate(dates) if d >= start_target), 0)
+    hi = len(dates) - 1
+    win_dates = dates[lo : hi + 1]
+
+    bench = next((s for s in data["strategies"] if s["id"] == data["meta"]["benchmark_id"]), None)
+    bench_nav = bench["nav"] if bench else None
+
+    target_ids = [
+        st["id"] for st in data["strategies"]
+        if st["group"] in ("alpha_core", "alpha_pv")
+    ]
+    st_map = {st["id"]: st for st in data["strategies"]}
+
+    # 按 3 个约等长 12 月滚动年划分 Y1/Y2/Y3
+    n_w = len(win_dates)
+    cut1 = n_w // 3
+    cut2 = (2 * n_w) // 3
+
+    series_map: dict[str, list[float | None]] = {}
+    labels_map: dict[str, str] = {}
+    rule_metrics: dict[str, dict] = {}
+    ret_df_dict: dict[str, pd.Series] = {}
+
+    for sid in target_ids + [data["meta"]["benchmark_id"]]:
+        st = st_map.get(sid)
+        if not st:
+            continue
+        sub_nav = st["nav"][lo : hi + 1]
+        base = next((v for v in sub_nav if v is not None and v > 0), None)
+        norm_nav = [round(v / base, 5) if (base and v is not None) else None for v in sub_nav]
+        series_map[sid] = norm_nav
+        labels_map[sid] = st["short"]
+
+        s_pd = pd.Series(norm_nav, index=pd.to_datetime(win_dates), dtype=np.float64)
+        ret_df_dict[sid] = s_pd.pct_change(fill_method=None)
+
+        if sid == data["meta"]["benchmark_id"]:
+            continue
+
+        m3 = compute_interval_metrics(dates, st["nav"], bench_nav, lo, hi, rf=RF_ANNUAL)
+        m_y1 = compute_interval_metrics(dates, st["nav"], bench_nav, lo, lo + cut1, rf=RF_ANNUAL)
+        m_y2 = compute_interval_metrics(dates, st["nav"], bench_nav, lo + cut1, lo + cut2, rf=RF_ANNUAL)
+        m_y3 = compute_interval_metrics(dates, st["nav"], bench_nav, lo + cut2, hi, rf=RF_ANNUAL)
+        rule_metrics[sid] = {
+            "id": sid,
+            "name": st["name"],
+            "short": st["short"],
+            "group": st["group"],
+            "total": m3["total_return"],
+            "annual": m3["cagr"],
+            "sharpe_rf": m3["sharpe"],
+            "drawdown": m3["max_dd"],
+            "calmar": m3["calmar"],
+            "month_win": m3["month_win_rate"],
+            "pos_months": m3["pos_months"],
+            "total_months": m3["total_months"],
+            "excess_total": m3["excess_total"],
+            "y1": m_y1["total_return"],
+            "y2": m_y2["total_return"],
+            "y3": m_y3["total_return"],
+        }
+
+    corr_ids = [sid for sid in target_ids if sid != "five_core_combo"]
+    corr_df = pd.DataFrame({sid: ret_df_dict[sid] for sid in corr_ids if sid in ret_df_dict}).corr()
+    correlation = {
+        r: {c: round(float(corr_df.loc[r, c]), 3) if pd.notna(corr_df.loc[r, c]) else 0.0 for c in corr_df.columns}
+        for r in corr_df.index
+    }
+
+    return {
+        "computed_at": data["meta"]["generated_at"],
+        "data_cutoff": data["meta"]["data_cutoff"],
+        "benchmark_end_date": data["meta"]["benchmark_end_date"],
+        "start_date": win_dates[0],
+        "end_date": win_dates[-1],
+        "trading_days": len(win_dates),
+        "dates": win_dates,
+        "year_markers": [win_dates[0], win_dates[cut1], win_dates[cut2]],
+        "series": series_map,
+        "labels": labels_map,
+        "rules": rule_metrics,
+        "corr_ids": corr_ids,
+        "correlation": correlation,
     }
 
 
@@ -2290,10 +2644,14 @@ if __name__ == "__main__":
     print(f"Window: {m['start_date']} .. {m['end_date']} ({m['trading_days']} days), cutoff={m['data_cutoff']}, rf={m['rf_annual']}")
     for st in out["strategies"]:
         mf = st["metrics_full"]
+        cagr_s = f"{mf['cagr']*100:+6.2f}%" if mf["cagr"] is not None else "   N/A"
+        sh_s = f"{mf['sharpe']:+5.2f}" if mf["sharpe"] is not None else "  N/A"
+        dd_s = f"{mf['max_dd']*100:+6.2f}%" if mf["max_dd"] is not None else "   N/A"
+        wm_s = f"{mf['month_win_rate']*100:5.1f}%" if mf["month_win_rate"] is not None else "  N/A"
         print(
-            f"  [{st['group']:11s}] {st['id']:26s} {st['start_date']}..{st['end_date']} "
-            f"CAGR={mf['cagr']*100:+6.2f}% Sh={mf['sharpe']:+5.2f} DD={mf['max_dd']*100:+6.2f}% "
-            f"WinM={mf['month_win_rate']*100:5.1f}% WinY={st['win_years']}"
+            f"  [{st['group']:11s}] {st['id']:26s} {str(st['start_date']):10s}..{str(st['end_date']):10s} "
+            f"CAGR={cagr_s} Sh={sh_s} DD={dd_s} "
+            f"WinM={wm_s} WinY={st['win_years']}"
         )
     print("\n=== Clean vs Legacy Comparison ===")
     for sid, row in cm["comparison"].items():

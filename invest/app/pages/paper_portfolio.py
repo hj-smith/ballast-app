@@ -189,7 +189,7 @@ def _render_fragment_html(ctx: dict) -> str:
         acct = detail["account"]
         parts.append('<div class="panel pp-detail-box" style="margin-top:16px">')
         parts.append(
-            f'<h3>{escape(acct["name"])} <span class="hint">{escape(acct["account_id"])} · '
+            f'<h3>{escape(acct["name"])} <span class="hint">{escape(acct["category"])} · '
             f'{escape(detail["rebal_label"])} · 起始 {escape(acct["start_day"])}</span></h3>'
         )
         parts.append(
@@ -271,7 +271,8 @@ def paper_portfolio_create(
         opening_cash=capital,
         name=name,
     )
-    msg = f"已创建新模拟盘（{res['account_id']}），并挂好 {res['orders_queued']} 笔次日开盘整手建仓委托。"
+    label = res.get("name") or strategy_ref
+    msg = f"已创建新模拟盘「{label}」，并挂好 {res['orders_queued']} 笔次日开盘整手建仓委托。"
     return _redirect_paper(account=account, port=res["account_id"], msg=msg)
 
 
@@ -281,8 +282,10 @@ def paper_portfolio_toggle(
     account: str = Form(""),
 ):
     new_status = pp.toggle_portfolio(account_id)
+    detail = pp.portfolio_detail(account_id)
+    acct_name = detail["account"]["name"] if detail else "该模拟盘"
     label = "已恢复运行" if new_status == "RUNNING" else "已暂停推进"
-    return _redirect_paper(account=account, port=account_id, msg=f"{account_id} {label}。")
+    return _redirect_paper(account=account, port=account_id, msg=f"「{acct_name}」{label}。")
 
 
 @router.post("/paper/portfolio/step")
@@ -306,6 +309,8 @@ def paper_portfolio_step(
                    f"已推进跳过 {counts.get('ALREADY_STEPPED', 0)} 个）。")
         return _redirect_paper(account=account, msg=msg)
     res = pp.step_portfolio(account_id, target_day)
+    detail = pp.portfolio_detail(account_id)
+    acct_name = detail["account"]["name"] if detail else "该模拟盘"
     status = res.get("status")
     if status == "OK":
         days = res["stepped_days"]
@@ -313,13 +318,13 @@ def paper_portfolio_step(
         extra = f"、部分成交 {res['partial']} 笔" if res["partial"] else ""
         extra += f"、除息入账 {res['dividend_cash']:,.2f} 元" if res["dividend_cash"] else ""
         msg = (
-            f"{account_id} 已推进至 {span}：买成 {res['filled_buys']} 笔、"
+            f"「{acct_name}」已推进至 {span}：买成 {res['filled_buys']} 笔、"
             f"卖成 {res['filled_sells']} 笔{extra}、净值 {res['nav']:,.2f} 元。"
         )
     elif status == "ALREADY_STEPPED":
-        msg = f"{account_id} 已完成 {target_day.isoformat()} 盘后估值（净值 {res['nav']:,.2f} 元），无需重复推进。"
+        msg = f"「{acct_name}」已完成 {target_day.isoformat()} 盘后估值（净值 {res['nav']:,.2f} 元），无需重复推进。"
     elif status == "NO_MARKET_DATA":
-        msg = f"{account_id}：{res['message']}。"
+        msg = f"「{acct_name}」：{res['message']}。"
     else:
-        msg = f"{account_id} 在 {target_day.isoformat()} 状态：{status}。"
+        msg = f"「{acct_name}」在 {target_day.isoformat()} 状态：{status}。"
     return _redirect_paper(account=account, port=account_id, msg=msg)

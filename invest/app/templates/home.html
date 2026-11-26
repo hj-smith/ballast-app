@@ -90,29 +90,25 @@
   <div class="panel">
     <h3>线 2 · 今日候选 <span class="hint">{{ scan_day }}</span></h3>
     {% if alpha_counts %}
-      <p class="muted" style="margin: 0 0 6px; font-weight: 600; color: var(--clay-deep);">主力实证规则（{{ alpha_counts|length }} 条）</p>
+      <p class="muted" style="margin: 0 0 6px; font-weight: 600; color: var(--clay-deep);">主力实证规则（{{ alpha_counts|length }} 条在用）</p>
       <div class="bars" style="margin-bottom: 12px;">
         {% set alpha_top = (alpha_counts|map(attribute=1)|max) if alpha_counts else 1 %}
         {% for label, n, rule in alpha_counts %}
         <span><a href="{{ url('/candidates', account=account) }}#{{ rule }}">{{ label }}</a></span><span class="t"><b style="width: {{ (n / (alpha_top or 1) * 100)|round(1) }}%"></b></span><span class="val">{{ n }} 只</span>
         {% endfor %}
       </div>
-    {% endif %}
-    {% if classic_counts %}
-      <p class="muted" style="margin: 0 0 6px; font-weight: 600;">早期短线规则（{{ classic_counts|length }} 条）</p>
-      <div class="bars" style="margin-bottom: 12px;">
-        {% set classic_top = (classic_counts|map(attribute=1)|max) if classic_counts else 1 %}
-        {% for label, n, rule in classic_counts %}
-        <span><a href="{{ url('/candidates', account=account) }}#{{ rule }}">{{ label }}</a></span><span class="t"><b class="soft" style="width: {{ (n / (classic_top or 1) * 100)|round(1) }}%"></b></span><span class="val">{{ n }} 只</span>
-        {% endfor %}
-      </div>
-    {% elif not alpha_counts %}
+    {% elif scan_counts %}
       <div class="bars" style="margin-bottom: 12px;">
         {% set top = (scan_counts|map(attribute=1)|max) if scan_counts else 1 %}
         {% for label, n in scan_counts %}
         <span>{{ label }}</span><span class="t"><b style="width: {{ (n / (top or 1) * 100)|round(1) }}%"></b></span><span class="val">{{ n }} 只</span>
         {% endfor %}
       </div>
+    {% else %}
+      <p class="muted">今日暂未产生在用实证规则候选。</p>
+    {% endif %}
+    {% if disabled_rule_count|default(0) %}
+      <p class="muted" style="margin: 0 0 10px; font-size: 12px;">已停用 {{ disabled_rule_count }} 条历史短线规则（不纳入主推）。</p>
     {% endif %}
     <a class="btn" href="{{ url('/candidates', account=account) }}">看候选明细</a>
   </div>
@@ -120,17 +116,18 @@
     <h3>数据 <span class="hint">更新到哪天</span></h3>
     <p>日线到 <b>{{ status.bars_last }}</b> · 扫描到 <b>{{ status.scan_last }}</b></p>
     <p>财报入库 {{ status.fin_count }} 只 · 分红送转 {{ status.actions_count }} 只</p>
-    <p class="muted">{% if status.job %}今日采集（{{ status.job_date|default(status.bars_last) }}）：<span class="{{ 'up' if alerts else '' }}">{{ status.job_status_label|default(JOB_STATUS_LABELS.get(status.job.status, status.job.status)) }}</span>{% if alerts %}（{{ alerts|length }} 项异常）{% endif %}{% endif %}</p>
+    <p class="muted">{% if status.job %}今日正式采集（{{ status.job_date|default(status.bars_last) }}）：<span class="{{ 'up' if alerts else '' }}">{{ status.job_status_label|default(JOB_STATUS_LABELS.get(status.job.status, status.job.status)) }}</span>{% if alerts %}（{{ alerts|length }} 项异常）{% endif %}{% else %}暂无今日正式采集日志{% endif %}</p>
     <a class="btn" href="{{ url('/data', account=account) }}">数据状态与水位表</a>
   </div>
 </div>
 
-<h2>十一年全周期实证体系 <span class="hint">2015–2026 跨两轮牛熊 · 纳入 239 只历史退市股 · 0.35% 费率口径</span></h2>
+{% set hm = home_metrics|default({}) %}
+<h2>十一年全周期实证体系 <span class="hint">2015–{{ (hm.data_cutoff or '2026')[:4] }} 跨两轮牛熊 · 纳入 {{ hm.delisted_count|default(256) }} 只历史退市股 · 0.35% 费率口径</span></h2>
 <div class="grid2">
   <div class="panel" style="border-left: 4px solid var(--clay); display: flex; flex-direction: column; justify-content: space-between; gap: 10px;">
     <div>
-      <h3 style="margin-bottom: 6px;"><a href="{{ url('/alpha-rules', account=account) }}" style="color: var(--ink);">十一年实证选股（9 条，五项基本面组合 11 年年化 +9.20%）</a></h3>
-      <p style="margin: 0 0 8px;">完整覆盖 9 条在册实证选股规则（含低换手现金流红利、毛利质量与低应计、财务健康 F 分深度价值 3 条新增基本面规则）。五项基本面组合 11 年年化 <b>+9.20%</b>、历史滚动 3 年正收益比例 <b>100%</b>（同期沪深 300 年化 −0.59%）；近 6 年样本外冠军低换手现金流红利年化 <b>+16.45%</b>（连续 6 年全正）。</p>
+      <h3 style="margin-bottom: 6px;"><a href="{{ url('/alpha-rules', account=account) }}" style="color: var(--ink);">十一年实证选股（9 条{% if hm.combo_cagr is not none %}，五项基本面组合 11 年年化 {{ '%+.2f%%'|format(hm.combo_cagr * 100) }}{% endif %}）</a></h3>
+      <p style="margin: 0 0 8px;">完整覆盖 9 条在册实证选股规则（含低换手现金流红利、毛利质量与低应计、财务健康 F 分深度价值）。{% if hm.combo_cagr is not none %}五项基本面组合 11 年年化 <b>{{ '%+.2f%%'|format(hm.combo_cagr * 100) }}</b>{% if hm.combo_roll_3y is not none %}、历史滚动 3 年正收益比例 <b>{{ '%.0f%%'|format(hm.combo_roll_3y * 100) }}</b>{% endif %}{% if hm.bench_cagr is not none %}（同期沪深 300 价格指数年化 {{ '%+.2f%%'|format(hm.bench_cagr * 100) }}）{% endif %}；{% endif %}{% if hm.oos_champ_cagr is not none %}近 6 年样本外冠军「{{ hm.oos_champ_name }}」年化 <b>{{ '%+.2f%%'|format(hm.oos_champ_cagr * 100) }}</b>{% if hm.oos_champ_win_years %}（{{ hm.oos_champ_win_years }} 年正收益）{% endif %}。{% endif %}</p>
     </div>
     <div class="actions">
       <a class="btn primary" href="{{ url('/alpha-rules', account=account) }}">进入实证选股（9 条）</a>
@@ -139,11 +136,11 @@
   </div>
   <div class="panel" style="border-left: 4px solid var(--clay); display: flex; flex-direction: column; justify-content: space-between; gap: 10px;">
     <div>
-      <h3 style="margin-bottom: 6px;"><a href="{{ url('/allocation', account=account) }}" style="color: var(--ink);">跨资产配置中心（9 套方案，含实盘主锚偏离带再平衡）</a></h3>
-      <p style="margin: 0 0 8px;">覆盖核卫固定权重 +5% 偏离带实盘主锚、三态高斯混合择态、层次风险平价、静活双核平衡等 9 套跨资产方案。推荐主锚 11 年稳健复利、控制回撤，按总资金实时穿透 ETF 与整手个股或场外基金配比。</p>
+      <h3 style="margin-bottom: 6px;"><a href="{{ url('/allocation', account=account) }}" style="color: var(--ink);">跨资产配置中心（{{ hm.scheme_count|default(9) }} 套方案{% if hm.anchor_cagr is not none %}，实盘主锚 11 年年化 {{ '%+.2f%%'|format(hm.anchor_cagr * 100) }}、回撤 {{ '%.2f%%'|format(hm.anchor_dd * 100) }}{% endif %}）</a></h3>
+      <p style="margin: 0 0 8px;">覆盖{{ hm.anchor_name|default('核卫固定权重 + 5% 偏离带') }}实盘主锚、三态高斯混合择态、层次风险平价、静活双核平衡等 {{ hm.scheme_count|default(9) }} 套跨资产方案。{% if hm.anchor_cagr is not none %}主锚 11 年年化 <b>{{ '%+.2f%%'|format(hm.anchor_cagr * 100) }}</b>、最大回撤 <b>{{ '%.2f%%'|format(hm.anchor_dd * 100) }}</b>、夏普 <b>{{ '%.2f'|format(hm.anchor_sharpe) }}</b>（{{ hm.anchor_win_years }} 年正收益），{% endif %}按总资金实时穿透 ETF 与整手个股或场外基金配比。</p>
     </div>
     <div class="actions">
-      <a class="btn primary" href="{{ url('/allocation', account=account) }}">跨资产配置（9 套）</a>
+      <a class="btn primary" href="{{ url('/allocation', account=account) }}">跨资产配置（{{ hm.scheme_count|default(9) }} 套）</a>
       <a class="btn" href="{{ url('/allocation', account=account, scheme='core_band_rebal') }}">查看实盘主锚配比</a>
     </div>
   </div>

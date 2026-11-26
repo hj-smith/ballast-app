@@ -165,6 +165,7 @@ TOOL_SCHEMAS = [
                 "properties": {
                     "scheme_id": {"type": "string", "description": "方案编号如 core_band_rebal，留空查全部 9 套"},
                     "capital": {"type": "number", "description": "配置本金（元），默认 1000000"},
+                    "as_of_day": {"type": "string", "description": "可选历史估值日 YYYY-MM-DD，留空取本地最新交易日"},
                 },
             },
         },
@@ -462,13 +463,14 @@ def get_alpha_rule_picks(rule_id: str = "", day: str = "", top_n: int = 10) -> d
     from invest.modules.screening import alpha_rules
 
     top_n = max(1, min(int(top_n or 10), 20))
+    metrics_doc = alpha_rules.refresh_alpha_rules()
     ids = [_alpha_rule_id(rule_id)] if (rule_id or "").strip() and rule_id.strip() != "all" else list(alpha_rules.ALPHA_RULES)
-    evidence = alpha_rules.snapshot()
+    metrics_rules = metrics_doc.get("rules") or {}
     rules = []
     for rid in ids:
         rule = alpha_rules.ALPHA_RULES[rid]
         scan = alpha_rules.scan_rule(rid, (day or "").strip() or None)
-        stats = evidence["rules"].get(rid)
+        stats = metrics_rules.get(rid)
         picks = [{
             "rank": int(row["rank"]), "code": row["code"], "name": row["name"], "industry": row["industry"],
             "close": row["close"], "score": row["score"],
@@ -476,33 +478,60 @@ def get_alpha_rule_picks(rule_id: str = "", day: str = "", top_n: int = 10) -> d
                         for col in scan["columns"] if col in alpha_rules.FACTOR_SPECS},
         } for row in scan["top"][:top_n]]
         rules.append({
-            "rule_id": rid, "name": rule["name"], "source": rule["source"], "formula": rule["formula"],
+            "rule_id": rid, "name": rule["name"], "lifecycle_status": rule["status"],
+            "source": rule["source"], "formula": rule["formula"],
             "verification": rule["evidence"], "risk": rule["risk"], "params": scan["params"],
             "signal_day": scan["day"], "target_weight": scan["target_weight"], "pool_count": scan["pool_count"],
             "hit_count": scan["hit_count"], "message": scan["message"] or None, "picks": picks,
-            "snapshot_backtest": None if stats is None else {
-                "period": f"{evidence['dates'][0]} 至 {evidence['dates'][-1]}",
-                **{key: stats[key] for key in ("total", "annual", "sharpe", "drawdown", "trades", "trade_win") if key in stats}},
+            "clean_11y_metrics": None if stats is None else {
+                "period": f"{stats['start_date']} 至 {stats['end_date']}",
+                "data_cutoff": metrics_doc.get("data_cutoff"),
+                "computed_at": metrics_doc.get("computed_at"),
+                "rf_annual": metrics_doc.get("rf_annual"),
+                **{key: stats[key] for key in (
+                    "cagr", "total_return", "ann_vol", "sharpe", "calmar", "max_dd",
+                    "month_win_rate", "win_years", "roll_1y", "roll_3y",
+                    "is_cagr", "is_sharpe", "is_dd",
+                    "oos_cagr", "oos_sharpe", "oos_dd", "oos_win_years",
+                ) if key in stats},
+            },
         })
-    return _plain({"rule_count": len(rules), "requested_day": day or None, "rules": rules})
+    return _plain({"rule_count": len(rules), "requested_day": day or None,
+                   "metrics_cutoff": metrics_doc.get("data_cutoff"), "rules": rules})
 
 
 _ALLOCATION_KEYS = ("code", "name", "role", "weight", "target_amount", "close", "shares", "actual_amount", "note")
 
 
-def get_allocation_plan(scheme_id: str = "", capital: float = 1_000_000.0) -> dict:
+def _call_live_allocation(engine, scheme_id: str, capital: float, as_of: date | None) -> dict:
+    import inspect
+
+    sig = inspect.signature(engine.compute_live_allocation)
+    if as_of is not None and "as_of_day" in sig.parameters:
+        return engine.compute_live_allocation(scheme_id, capital, as_of_day=as_of)
+    if as_of is not None and "as_of" in sig.parameters:
+        return engine.compute_live_allocation(scheme_id, capital, as_of=as_of)
+    if as_of is not None:
+        raise ValueError("当前配置引擎版本暂不支持历史日期 as_of_day 参数。")
+    return engine.compute_live_allocation(scheme_id, capital)
+
+
+def get_allocation_plan(scheme_id: str = "", capital: float = 1_000_000.0, as_of_day: str = "") -> dict:
     from invest.modules.allocation import engine
 
     capital = float(capital or 1_000_000.0)
     if capital <= 0:
         raise ValueError("配置本金必须大于 0。")
+    as_of_text = (as_of_day or "").strip()
+    as_of = date.fromisoformat(as_of_text) if as_of_text else None
     key = (scheme_id or "").strip()
     if key and key != "all":
         if key not in engine.SCHEMES:
             raise ValueError(f"未找到配置方案「{scheme_id}」，可用：{'、'.join(engine.SCHEMES)}")
-        plan = engine.compute_live_allocation(key, capital)
+        plan = _call_live_allocation(engine, key, capital, as_of)
         return _plain({
-            "scheme_id": key, "as_of": plan["as_of"], "stock_as_of": plan["execution_summary"]["stock_as_of"],
+            "scheme_id": key, "as_of": plan["as_of"], "requested_as_of": as_of_text or None,
+            "stock_as_of": plan["execution_summary"]["stock_as_of"],
             "capital": capital, "scheme": plan["scheme"],
             "etf_and_sleeves": [{k: row[k] for k in _ALLOCATION_KEYS} | {"is_stock_sleeve": row["is_stock_sleeve"]}
                                 for row in plan["rows"]],
@@ -514,14 +543,15 @@ def get_allocation_plan(scheme_id: str = "", capital: float = 1_000_000.0) -> di
         })
     schemes = []
     for sid, scheme in engine.SCHEMES.items():
-        plan = engine.compute_live_allocation(sid, capital)
+        plan = _call_live_allocation(engine, sid, capital, as_of)
         schemes.append({
             "scheme_id": sid, "name": scheme["name"], "category": scheme["category"],
             "metrics_11y": scheme["metrics_11y"], "forward_expect": scheme["forward_expect"],
             "weights": [{"code": row["code"], "name": row["name"], "weight": row["weight"]} for row in plan["rows"]],
             "stock_pick_count": len(plan["stock_picks"]), "cash_residual": plan["execution_summary"]["cash_residual"],
         })
-    return _plain({"as_of": plan["as_of"], "capital": capital, "scheme_count": len(schemes), "schemes": schemes})
+    return _plain({"as_of": plan["as_of"], "requested_as_of": as_of_text or None,
+                   "capital": capital, "scheme_count": len(schemes), "schemes": schemes})
 
 
 def _portfolio_id(text: str, portfolios: list[dict]) -> str:
@@ -606,7 +636,9 @@ def execute_tool(name: str, arguments: dict | None = None) -> dict:
             summary = f"{data['rule_count']} 条规则，信号日 {data['rules'][0]['signal_day']}，" \
                       f"入选共 {sum(len(r['picks']) for r in data['rules'])} 只"
         elif name == "get_allocation_plan":
-            data = get_allocation_plan(scheme_id=args.get("scheme_id", ""), capital=args.get("capital", 1_000_000.0))
+            data = get_allocation_plan(scheme_id=args.get("scheme_id", ""),
+                                       capital=args.get("capital", 1_000_000.0),
+                                       as_of_day=args.get("as_of_day", ""))
             summary = (f"{data['scheme']['short']}（截至 {data['as_of']}）" if "scheme" in data
                        else f"{data['scheme_count']} 套方案（截至 {data['as_of']}）")
         elif name == "get_paper_portfolio_status":

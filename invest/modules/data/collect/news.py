@@ -51,8 +51,11 @@ def _fetch_via_requests(symbol: str) -> pd.DataFrame:
     }
     r = requests.get(SEARCH_URL, params=params, headers=HEADERS, timeout=25)
     r.raise_for_status()
-    text = r.text
-    payload = json.loads(text[text.index("(") + 1: text.rindex(")")])
+    text = r.text.strip()
+    if text.startswith("{"):
+        payload = json.loads(text)
+    else:
+        payload = json.loads(text[text.index("(") + 1: text.rindex(")")])
     items = ((payload.get("result") or {}).get("cmsArticleWebOld")) or []
     if not items:
         return pd.DataFrame(columns=NEWS_COLUMNS)

@@ -2,7 +2,7 @@
 {% block title %}场内外基金与指数中心{% endblock %}
 {% block headextra %}
 <style>
-  .sect { scroll-margin-top: 12px; }
+  .sect { scroll-margin-top: 12px; min-width: 0; }
   .sect h2 { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
   .sect h2 .tag { font-size: 12px; color: var(--ink-2); font-weight: 400; }
   .chartbox { background: var(--paper); border: 1px solid var(--line); border-radius: 8px; padding: 12px 14px; }
@@ -15,6 +15,9 @@
   .rowforms input, .rowforms select { width: 100%; box-sizing: border-box; }
   .rowforms .inline { display: flex; gap: 8px; }
   .rowforms .inline > * { flex: 1; }
+  .fold-forms { margin-top: 10px; background: var(--page); border: 1px solid var(--line); border-radius: 8px; padding: 6px 12px; }
+  .fold-forms summary { cursor: pointer; font-size: 13px; color: var(--clay-deep); font-weight: 600; padding: 4px 0; }
+  .fold-forms[open] summary { margin-bottom: 10px; }
   .picks { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
   .picks label { display: inline-flex; gap: 4px; align-items: center; font-size: 12.5px; background: var(--paper); border: 1px solid var(--line); border-radius: 14px; padding: 3px 10px; }
   .tbar { display: flex; align-items: center; gap: 8px; }
@@ -40,7 +43,6 @@
   .fund-tab.on .badge { background: rgba(255,255,255,.22); color: #fff; }
   .tab-pane { display: none; overflow-x: clip; min-width: 0; }
   .tab-pane.on { display: block; }
-  .sect { min-width: 0; }
   #tracking table th, #tracking table td { padding: 7px 8px; font-size: 12.5px; }
 
   /* 场外基金筛选与状态 */
@@ -65,6 +67,9 @@
   .sc-A { background: #e4ead9; color: #365224; }
   .sc-C { background: #e9eff4; color: #244b6b; }
   .sc-货币 { background: var(--head); color: var(--ink-2); }
+  .etf-kind { display: inline-block; font-size: 10.5px; padding: 0 5px; border-radius: 4px; margin-right: 4px; }
+  .etf-kind.contract { background: #e4ead9; color: #2d4e1e; font-weight: 600; }
+  .etf-kind.sub { background: var(--head); color: var(--ink-2); }
   .lim-ok { color: #26784e; font-weight: 500; }
   .lim-warn { color: #b55432; background: var(--clay-soft); padding: 1px 7px; border-radius: 10px; font-size: 12px; font-weight: 600; display: inline-block; }
   .lim-stop { color: #9c2b21; background: #f6dcd3; padding: 1px 7px; border-radius: 10px; font-size: 12px; font-weight: 600; display: inline-block; }
@@ -115,7 +120,7 @@
 
 <div class="fund-tabs" role="tablist" aria-label="基金中心分页签">
   <button type="button" class="fund-tab {% if active_tab == 'etf' %}on{% endif %}" data-tab="etf" role="tab" aria-selected="{{ 'true' if active_tab == 'etf' else 'false' }}">
-    场内 ETF 与指数 <span class="badge">{{ universe|length }} 旗舰</span>
+    场内 ETF 与指数 <span class="badge">{{ premium.rows|length }} 折溢价</span>
   </button>
   <button type="button" class="fund-tab {% if active_tab == 'otc' %}on{% endif %}" data-tab="otc" role="tab" aria-selected="{{ 'true' if active_tab == 'otc' else 'false' }}">
     场外开放式与联接基金 <span class="badge">{{ otc.count }} 只</span>
@@ -136,7 +141,7 @@
     <a class="btn small" href="#cb">可转债双低</a>
   </div>
 
-  <!-- -->
+  <!-- 估值温度 -->
   <div class="sect" id="valuation">
   <h2>宽基与行业指数估值温度计<span class="tag">近 1/3 年价格位置、年化波动率、PE 分位 → 0–100 温度</span></h2>
   <div class="tablewrap">
@@ -172,11 +177,11 @@
     </tbody>
   </table>
   </div>
-  <div class="chartbox" style="margin-top:12px"><p class="t">沪深 300 近 3 年收盘与 pe_ttm（月度抽样）</p><div id="valChart" style="height:300px"></div></div>
+  <div class="chartbox" style="margin-top:12px"><p class="t">沪深 300 近 3 年收盘与 pe_ttm（月度抽样）</p><div id="valChart" style="height:280px"></div></div>
   <p class="tiny">{{ valuation.gaps|join('；') }}。位置 = 最新收盘在该窗口收盘序列里的分位；温度 = PE 的 3 年分位（0 便宜、100 贵）。</p>
   </div>
 
-  <!-- -->
+  <!-- 持仓重叠 -->
   <div class="sect" id="overlap">
   <h2>多只 ETF 底层穿透与重叠度<span class="tag">勾选 2–5 只，算两两权重重叠与穿透后真实个股合计权重</span></h2>
   <form method="post" action="/etf/overlap">
@@ -221,24 +226,27 @@
   <p class="tiny">只用各 ETF 前十大重仓快照，覆盖度见上表；重叠度是下界（未覆盖的持仓没算进来），不拿全量持仓冒充。</p>
   {% endif %}
   {% endif %}
-  <div class="rowforms" style="margin-top:12px">
-    <form method="post" action="/etf/holdings/fetch">
-      <h3>按需抓取重仓</h3>
-      <label>ETF 代码</label><input name="code" required placeholder="510300">
-      <input type="hidden" name="back" value="{{ selected|join(',') }}">
-      <div style="margin-top:10px"><button>抓取前十大</button></div>
-      <p class="tiny">来源：天天基金 FundMNInverstPosition；接口不返回报告期，按抓取日记口径。</p>
-    </form>
-    <form method="post" action="/etf/holdings/import" enctype="multipart/form-data">
-      <h3>CSV 导入持仓</h3>
-      <p class="tiny">表头：code, as_of, holding_code, holding_name, weight（权重按百分数，如 3.56）</p>
-      <input type="file" name="file" accept=".csv" required>
-      <div style="margin-top:10px"><button>导入</button></div>
-    </form>
-  </div>
+  <details class="fold-forms">
+    <summary>展开持仓抓取与 CSV 导入表单</summary>
+    <div class="rowforms">
+      <form method="post" action="/etf/holdings/fetch">
+        <h3>按需抓取重仓</h3>
+        <label>ETF 代码</label><input name="code" required placeholder="510300">
+        <input type="hidden" name="back" value="{{ selected|join(',') }}">
+        <div style="margin-top:10px"><button>抓取前十大</button></div>
+        <p class="tiny">来源：天天基金 FundMNInverstPosition；接口不返回报告期，按抓取日记口径。</p>
+      </form>
+      <form method="post" action="/etf/holdings/import" enctype="multipart/form-data">
+        <h3>CSV 导入持仓</h3>
+        <p class="tiny">表头：code, as_of, holding_code, holding_name, weight（权重按百分数，如 3.56）</p>
+        <input type="file" name="file" accept=".csv" required>
+        <div style="margin-top:10px"><button>导入</button></div>
+      </form>
+    </div>
+  </details>
   </div>
 
-  <!-- -->
+  <!-- 份额申赎 -->
   <div class="sect" id="flow">
   <h2>ETF 每日份额变动与资金申赎<span class="tag">份额与净申赎靠录入/导入；活跃度用本地成交额实算</span></h2>
   <h3 style="font-size:14px;margin:0 0 6px">活跃度排行（{{ activity.date or '—' }}）</h3>
@@ -264,81 +272,90 @@
   </table></div>
   <p class="tiny">{{ flows.gaps|join('；') }}。净申赎 = 份额变化 × 当日单位净值（净值取同日 etf_nav，缺失则标缺口）。</p>
 
-  <div class="rowforms" style="margin-top:12px">
-    <form method="post" action="/etf/share">
-      <h3>录入每日份额</h3>
-      <label>ETF 代码</label><input name="code" required placeholder="510300">
-      <label>日期</label><input name="as_of" required placeholder="2026-11-26">
-      <div class="inline"><div><label>份额（份）</label><input name="shares"></div>
-        <div><label>净申赎额（元，可空）</label><input name="net_amount"></div></div>
-      <div class="inline"><div><label>当日净值</label><input name="nav"></div>
-        <div><label>来源</label><input name="source"></div></div>
-      <label>备注</label><input name="note">
-      <div style="margin-top:10px"><button>保存</button></div>
-    </form>
-    <form method="post" action="/etf/share/import" enctype="multipart/form-data">
-      <h3>CSV 导入份额</h3>
-      <p class="tiny">表头：code, as_of, shares, net_amount, nav, source, note</p>
-      <input type="file" name="file" accept=".csv" required>
-      <div style="margin-top:10px"><button>导入</button></div>
-    </form>
-  </div>
+  <details class="fold-forms">
+    <summary>展开每日份额录入与 CSV 导入表单</summary>
+    <div class="rowforms">
+      <form method="post" action="/etf/share">
+        <h3>录入每日份额</h3>
+        <label>ETF 代码</label><input name="code" required placeholder="510300">
+        <label>日期</label><input name="as_of" required placeholder="2026-11-26">
+        <div class="inline"><div><label>份额（份）</label><input name="shares"></div>
+          <div><label>净申赎额（元，可空）</label><input name="net_amount"></div></div>
+        <div class="inline"><div><label>当日净值</label><input name="nav"></div>
+          <div><label>来源</label><input name="source"></div></div>
+        <label>备注</label><input name="note">
+        <div style="margin-top:10px"><button>保存</button></div>
+      </form>
+      <form method="post" action="/etf/share/import" enctype="multipart/form-data">
+        <h3>CSV 导入份额</h3>
+        <p class="tiny">表头：code, as_of, shares, net_amount, nav, source, note</p>
+        <input type="file" name="file" accept=".csv" required>
+        <div style="margin-top:10px"><button>导入</button></div>
+      </form>
+    </div>
+  </details>
   </div>
 
-  <!-- -->
+  <!-- 折溢价 -->
   <div class="sect" id="premium">
-  <h2>ETF 折溢价与 IOPV 监控<span class="tag">收盘价 ÷ 单位净值 − 1；溢价 ≥1% 或折价 ≤−1% 标红</span></h2>
+  <h2>ETF 折溢价与 IOPV 监控<span class="tag">最新交易日收盘价 ÷ 最新单位净值 − 1；覆盖国内宽基与配置跨境 QDII</span></h2>
   <div class="actions" style="margin-bottom:10px">
     <form method="post" action="/etf/nav/fetch">
-      <input type="hidden" name="codes" value="{{ universe|map(attribute='code')|join(',') }}">
-      <button class="primary">按需抓取全部 ETF 净值（约 120 个交易日）</button>
+      <input type="hidden" name="codes" value="">
+      <button class="primary">一键刷新全部场内/跨境 ETF 净值（含配置清单）</button>
     </form>
-    <span class="tiny">抓取会联网（天天基金，每只 6 页），首屏不联网；失败会把原文错误显示在页顶。</span>
+    <span class="tiny">抓取会联网（天天基金，每只最多 6 页），首屏不联网；跨境 QDII 因时差净值通常晚 1 个交易日公布，落后最新收盘日将标红『净值滞后』。</span>
   </div>
   <div class="tablewrap"><table>
-    <thead><tr><th class="l">ETF</th><th>收盘价</th><th>单位净值</th><th>IOPV</th><th>净值日</th><th>溢价率</th><th>IOPV 溢价</th><th class="l">状态</th><th class="l">来源</th></tr></thead>
-    <tbody>{% for row in premium.rows %}<tr>
-      <td class="l">{{ row.code|stock(row.name) }}</td>
+    <thead><tr><th class="l">ETF</th><th>最新收盘价</th><th>单位净值</th><th>IOPV</th><th>收盘日 / 净值日</th><th>溢价率</th><th>IOPV 溢价</th><th class="l">状态</th><th class="l">来源</th></tr></thead>
+    <tbody>{% for row in premium.rows %}
+      {% set prem_val = 0.0 if (row.premium is not none and row.premium|abs < 0.00005) else row.premium %}
+      {% set iopv_prem_val = 0.0 if (row.iopv_premium is not none and row.iopv_premium|abs < 0.00005) else row.iopv_premium %}
+      <tr {% if row.stale or row.warning %}class="otc-row-active"{% endif %}>
+      <td class="l">{{ row.code|stock(row.name) }}{% if row.is_cross_border %} <span class="etf-kind sub">跨境</span>{% endif %}</td>
       <td class="num">{{ '%.3f'|format(row.close) }}</td>
       <td class="num">{{ '%.4f'|format(row.nav) if row.nav is not none else '缺口' }}</td>
       <td class="num">{{ '%.4f'|format(row.iopv) if row.iopv is not none else '—' }}</td>
-      <td class="l">{{ row.nav_date }}</td>
-      {% set prem_val = 0.0 if (row.premium is not none and row.premium|abs < 0.00005) else row.premium %}
-      {% set iopv_prem_val = 0.0 if (row.iopv_premium is not none and row.iopv_premium|abs < 0.00005) else row.iopv_premium %}
+      <td class="l">{{ row.close_date }} / {{ row.nav_date }}</td>
       <td class="num {{ 'up' if prem_val is not none and prem_val > 0 else 'down' if prem_val is not none and prem_val < 0 else '' }}">
         {{ prem_val|pct if prem_val is not none else '—' }}</td>
       <td class="num">{{ iopv_prem_val|pct if iopv_prem_val is not none else '—' }}</td>
-      <td class="l">{% if row.warning %}<span class="warn">预警</span>{% endif %}
-        {% if row.stale %}<span class="chip PENDING">净值过期（收盘 {{ row.close_date }}）</span>{% endif %}
-        {% if not row.warning and not row.stale %}<span class="oknum">正常</span>{% endif %}</td>
+      <td class="l">
+        {% if row.stale %}<span class="lim-stop">净值滞后（最新收盘 {{ row.close_date }}）</span>{% endif %}
+        {% if row.warning %}<span class="warn">折溢价预警</span>{% endif %}
+        {% if not row.warning and not row.stale %}<span class="oknum">正常</span>{% endif %}
+      </td>
       <td class="l tiny wrap">{{ row.source }}</td></tr>
-    {% else %}<tr><td class="l" colspan="9">还没有净值记录，点上面的「按需抓取」或手工录入</td></tr>{% endfor %}</tbody>
+    {% else %}<tr><td class="l" colspan="9">还没有净值记录，点上面的「一键刷新」或手工录入</td></tr>{% endfor %}</tbody>
   </table></div>
   {% if premium.missing %}<p class="tiny">还没有净值数据的 ETF：{{ premium.missing|join('、') }}</p>{% endif %}
-  <p class="tiny">{{ premium.rules }}。{{ premium.gaps|join('；') }}</p>
+  <p class="tiny">{{ premium.rules }}{% if premium.gaps %}；{{ premium.gaps|join('；') }}{% endif %}</p>
 
   <div class="chartbox" style="margin-top:12px"><p class="t">溢价率（%）</p><div id="premChart" style="height:220px"></div></div>
 
-  <div class="rowforms" style="margin-top:12px">
-    <form method="post" action="/etf/nav">
-      <h3>手工录入净值 / IOPV</h3>
-      <label>ETF 代码</label><input name="code" required placeholder="510300">
-      <label>日期</label><input name="as_of" required placeholder="2026-11-26">
-      <div class="inline"><div><label>单位净值</label><input name="unit_nav" required></div>
-        <div><label>IOPV（可空）</label><input name="iopv"></div></div>
-      <label>来源</label><input name="source" placeholder="基金公司公告">
-      <div style="margin-top:10px"><button>保存</button></div>
-    </form>
-    <form method="post" action="/etf/nav/import" enctype="multipart/form-data">
-      <h3>CSV 导入净值</h3>
-      <p class="tiny">表头：code, as_of, unit_nav, iopv（可空）, source</p>
-      <input type="file" name="file" accept=".csv" required>
-      <div style="margin-top:10px"><button>导入</button></div>
-    </form>
-  </div>
+  <details class="fold-forms">
+    <summary>展开手工录入净值 / IOPV 与 CSV 导入表单</summary>
+    <div class="rowforms">
+      <form method="post" action="/etf/nav">
+        <h3>手工录入净值 / IOPV</h3>
+        <label>ETF 代码</label><input name="code" required placeholder="510300">
+        <label>日期</label><input name="as_of" required placeholder="2026-11-26">
+        <div class="inline"><div><label>单位净值</label><input name="unit_nav" required></div>
+          <div><label>IOPV（可空）</label><input name="iopv"></div></div>
+        <label>来源</label><input name="source" placeholder="基金公司公告">
+        <div style="margin-top:10px"><button>保存</button></div>
+      </form>
+      <form method="post" action="/etf/nav/import" enctype="multipart/form-data">
+        <h3>CSV 导入净值</h3>
+        <p class="tiny">表头：code, as_of, unit_nav, iopv（可空）, source</p>
+        <input type="file" name="file" accept=".csv" required>
+        <div style="margin-top:10px"><button>导入</button></div>
+      </form>
+    </div>
+  </details>
   </div>
 
-  <!-- -->
+  <!-- 跟踪误差 -->
   <div class="sect" id="tracking">
   <h2>跟踪误差与同类费率比价<span class="tag">TE = std(r_etf − r_idx) × √252，用本地日线实算</span></h2>
   <div class="tablewrap"><table>
@@ -376,35 +393,38 @@
       <td class="num">{{ row.total_fee|pct }}</td>
       <td class="num">{{ row.te|pct if row.te is not none else '—' }}</td>
       <td class="l tiny wrap">{{ row.fee_source }}</td></tr>
-    {% else %}<tr><td class="l" colspan="7">还没有录入管理费/托管费，用下面的表单录入后这里自动排序</td></tr>{% endfor %}</tbody>
+    {% else %}<tr><td class="l" colspan="7">还没有录入管理费/托管费，展开下方表单录入后这里自动排序</td></tr>{% endfor %}</tbody>
   </table></div>
-  <div class="chartbox" style="margin-top:12px"><p class="t">区间累计超额（ETF ÷ 指数 − 1，选第一只有数据的 ETF）</p><div id="teChart" style="height:260px"></div></div>
+  <div class="chartbox" style="margin-top:12px"><p class="t">区间累计超额（ETF ÷ 指数 − 1，选第一只有数据的 ETF）</p><div id="teChart" style="height:240px"></div></div>
 
-  <div class="rowforms" style="margin-top:12px">
-    <form method="post" action="/etf/fee">
-      <h3>费率与跟踪指数台账</h3>
-      <label>ETF 代码</label><input name="code" required placeholder="510300">
-      <label>跟踪指数代码</label><input name="index_code" placeholder="000300">
-      <div class="inline"><div><label>管理费（年，0.0015=0.15%）</label><input name="mgmt_fee"></div>
-        <div><label>托管费（年）</label><input name="custody_fee"></div></div>
-      <label>来源</label><input name="source" placeholder="基金合同 / 招募说明书">
-      <label>备注</label><input name="note">
-      <div style="margin-top:10px"><button>保存</button></div>
-    </form>
-    <div class="chartbox">
-      <h3 style="font-size:13.5px;margin:0 0 6px">已录入台账</h3>
-      <div class="tablewrap">
-      <table style="font-size:12.5px"><thead><tr><th class="l">ETF</th><th class="l">指数</th><th>管理</th><th>托管</th><th class="l">来源</th></tr></thead>
-        <tbody>{% for row in fees %}<tr><td class="l">{{ row.code }}</td><td class="l">{{ row.index_code or '—' }}</td>
-          <td class="num">{{ row.mgmt_fee|pct if row.mgmt_fee is not none else '—' }}</td>
-          <td class="num">{{ row.custody_fee|pct if row.custody_fee is not none else '—' }}</td>
-          <td class="l tiny wrap">{{ row.source }}</td></tr>{% endfor %}</tbody></table>
+  <details class="fold-forms">
+    <summary>展开费率与跟踪指数台账录入及查看</summary>
+    <div class="rowforms">
+      <form method="post" action="/etf/fee">
+        <h3>费率与跟踪指数台账</h3>
+        <label>ETF 代码</label><input name="code" required placeholder="510300">
+        <label>跟踪指数代码</label><input name="index_code" placeholder="000300">
+        <div class="inline"><div><label>管理费（年，0.0015=0.15%）</label><input name="mgmt_fee"></div>
+          <div><label>托管费（年）</label><input name="custody_fee"></div></div>
+        <label>来源</label><input name="source" placeholder="基金合同 / 招募说明书">
+        <label>备注</label><input name="note">
+        <div style="margin-top:10px"><button>保存</button></div>
+      </form>
+      <div class="chartbox">
+        <h3 style="font-size:13.5px;margin:0 0 6px">已录入台账</h3>
+        <div class="tablewrap">
+        <table style="font-size:12.5px"><thead><tr><th class="l">ETF</th><th class="l">指数</th><th>管理</th><th>托管</th><th class="l">来源</th></tr></thead>
+          <tbody>{% for row in fees %}<tr><td class="l">{{ row.code }}</td><td class="l">{{ row.index_code or '—' }}</td>
+            <td class="num">{{ row.mgmt_fee|pct if row.mgmt_fee is not none else '—' }}</td>
+            <td class="num">{{ row.custody_fee|pct if row.custody_fee is not none else '—' }}</td>
+            <td class="l tiny wrap">{{ row.source }}</td></tr>{% endfor %}</tbody></table>
+        </div>
       </div>
     </div>
-  </div>
+  </details>
   </div>
 
-  <!-- -->
+  <!-- 可转债双低 -->
   <div class="sect" id="cb">
   <h2>可转债「双低」轮动与强赎/下修监控<span class="tag">双低 = 现价 + 转股溢价率 × 100；按双低升序筛选</span></h2>
   <form class="editform" method="get" action="/etf">
@@ -431,34 +451,37 @@
       <td class="l">{{ row.as_of or '—' }}</td>
       <td class="l tiny wrap">{{ row.source }}</td>
       <td><form method="post" action="/etf/cb/delete"><input type="hidden" name="code" value="{{ row.code }}"><button class="small">删</button></form></td>
-    </tr>{% else %}<tr><td class="l" colspan="12">还没有可转债记录；没有本地转债行情源，请导入或手工录入</td></tr>{% endfor %}</tbody>
+    </tr>{% else %}<tr><td class="l" colspan="12">还没有可转债记录；没有本地转债行情源，请展开下方表单导入或手工录入</td></tr>{% endfor %}</tbody>
   </table></div>
   <p class="tiny">{{ cb.gaps|join('；') }}。转股溢价率按小数录入（0.35 = 35%）。</p>
 
-  <div class="rowforms" style="margin-top:12px">
-    <form method="post" action="/etf/cb">
-      <h3>录入转债</h3>
-      <div class="inline"><div><label>代码</label><input name="code" required placeholder="113712"></div>
-        <div><label>名称</label><input name="name"></div></div>
-      <div class="inline"><div><label>现价</label><input name="price"></div>
-        <div><label>溢价率（0.35=35%）</label><input name="conv_premium"></div></div>
-      <div class="inline"><div><label>转股价</label><input name="conv_price"></div>
-        <div><label>正股价</label><input name="stock_price"></div></div>
-      <div class="inline"><div><label>强赎计数</label><input name="redeem_trigger_count" placeholder="0–30"></div>
-        <div><label>强赎状态</label><input name="redeem_status" placeholder="未触发/已公告"></div></div>
-      <label>下修状态</label><input name="revision_status" placeholder="未提议/已下修">
-      <div class="inline"><div><label>日期</label><input name="as_of"></div>
-        <div><label>来源</label><input name="source"></div></div>
-      <label>备注</label><input name="note">
-      <div style="margin-top:10px"><button class="primary">保存</button></div>
-    </form>
-    <form method="post" action="/etf/cb/import" enctype="multipart/form-data">
-      <h3>CSV 导入转债</h3>
-      <p class="tiny">表头：code,name,price,conv_premium,conv_price,stock_price,redeem_trigger_count,redeem_status,revision_status,as_of,source,note</p>
-      <input type="file" name="file" accept=".csv" required>
-      <div style="margin-top:10px"><button>导入</button></div>
-    </form>
-  </div>
+  <details class="fold-forms">
+    <summary>展开可转债手工录入与 CSV 导入表单</summary>
+    <div class="rowforms">
+      <form method="post" action="/etf/cb">
+        <h3>录入转债</h3>
+        <div class="inline"><div><label>代码</label><input name="code" required placeholder="113712"></div>
+          <div><label>名称</label><input name="name"></div></div>
+        <div class="inline"><div><label>现价</label><input name="price"></div>
+          <div><label>溢价率（0.35=35%）</label><input name="conv_premium"></div></div>
+        <div class="inline"><div><label>转股价</label><input name="conv_price"></div>
+          <div><label>正股价</label><input name="stock_price"></div></div>
+        <div class="inline"><div><label>强赎计数</label><input name="redeem_trigger_count" placeholder="0–30"></div>
+          <div><label>强赎状态</label><input name="redeem_status" placeholder="未触发/已公告"></div></div>
+        <label>下修状态</label><input name="revision_status" placeholder="未提议/已下修">
+        <div class="inline"><div><label>日期</label><input name="as_of"></div>
+          <div><label>来源</label><input name="source"></div></div>
+        <label>备注</label><input name="note">
+        <div style="margin-top:10px"><button class="primary">保存</button></div>
+      </form>
+      <form method="post" action="/etf/cb/import" enctype="multipart/form-data">
+        <h3>CSV 导入转债</h3>
+        <p class="tiny">表头：code,name,price,conv_premium,conv_price,stock_price,redeem_trigger_count,redeem_status,revision_status,as_of,source,note</p>
+        <input type="file" name="file" accept=".csv" required>
+        <div style="margin-top:10px"><button>导入</button></div>
+      </form>
+    </div>
+  </details>
   </div>
 </div>
 
@@ -468,12 +491,12 @@
     <div class="kpi lead">
       <div class="k">精选场外基金覆盖</div>
       <div class="v">{{ otc.count }} 只</div>
-      <div class="n">覆盖 A股/债券/黄金商品/QDII/货币 5 大类（A/C 成对对照）</div>
+      <div class="n">覆盖 A股/债券/黄金商品/QDII/货币 5 大类（严格区分合同联接 vs 同指数替代）</div>
     </div>
     <div class="kpi">
       <div class="k">最新净值日期</div>
       <div class="v">{{ otc.as_of or '未采集' }}</div>
-      <div class="n">上次采集：{{ otc.updated_at or '—' }}（北京时间）</div>
+      <div class="n">公布/抓取时刻：{{ otc.updated_at or '—' }}（北京时间）</div>
     </div>
     <div class="kpi">
       <div class="k">正常开放不限额</div>
@@ -499,7 +522,8 @@
       </span>
       <span class="tiny" id="otcChartMeta">
         {% if otc_default_fund %}
-        最新日期 {{ otc_default_fund.nav_date }} · 对应场内 {{ otc_default_fund.etf_code }}（{{ otc_default_fund.etf_name }}） · 点击下表任意「看走势」切换
+        净值日 {{ otc_default_fund.nav_date }}（采集 {{ otc_default_fund.nav_published_at or otc.updated_at }}） ·
+        {% if otc_default_fund.contract_etf %}合同联接 {{ otc_default_fund.contract_etf }}（{{ otc_default_fund.contract_etf_name }}）{% else %}同指数替代 {{ otc_default_fund.index_substitute_etf or otc_default_fund.etf_code }}{% endif %}
         {% endif %}
       </span>
     </div>
@@ -545,19 +569,23 @@
           <th>近3年</th>
           <th class="l">申购状态与单日限额</th>
           <th class="l">费率（申购 / 服务 / 年运作 / 赎回）</th>
-          <th class="l">对应场内 ETF</th>
+          <th class="l">合同联接标的</th>
+          <th class="l">同指数场内替代</th>
           <th>走势</th>
         </tr>
       </thead>
       <tbody>
         {% for f in otc.funds %}
+        {% set c_etf = f.contract_etf|default('') %}
+        {% set s_etf = f.index_substitute_etf|default(f.etf_code) %}
+        {% set s_name = f.index_substitute_name|default(f.etf_name) %}
         <tr data-code="{{ f.code }}" data-cat="{{ f.category }}" data-sc="{{ f.share_class }}"
             data-limited="{{ '1' if (f.purchase_status != '开放申购' or f.daily_limit is not none) else '0' }}"
-            data-search="{{ (f.code ~ ' ' ~ f.name ~ ' ' ~ f.etf_code ~ ' ' ~ f.etf_name ~ ' ' ~ f.role)|lower }}"
+            data-search="{{ (f.code ~ ' ' ~ f.name ~ ' ' ~ c_etf ~ ' ' ~ s_etf ~ ' ' ~ s_name ~ ' ' ~ f.role)|lower }}"
             class="{% if otc_default_fund and f.code == otc_default_fund.code %}otc-row-active{% endif %}">
           <td class="l">
             <span class="sc-badge sc-{{ f.share_class }}">{{ f.share_class }}</span><strong>{{ f.code }}</strong> {{ f.name }}
-            <span class="s">{{ f.company or f.fund_type }}{% if f.scale_yi is not none %} · 规模 {{ '%.1f'|format(f.scale_yi) }} 亿{% endif %} · 起购 {{ '%g'|format(f.min_purchase) }} 元</span>
+            <span class="s">{{ f.company or f.fund_type }}{% if f.scale_yi is not none %} · 规模 {{ '%.1f'|format(f.scale_yi) }} 亿{% endif %} · 起购 {{ '%g'|format(f.min_purchase) ~ ' 元' if f.min_purchase is not none else '未知' }}</span>
           </td>
           <td class="l">
             {{ f.category_label }}
@@ -571,6 +599,7 @@
             <strong>{{ '%.4f'|format(f.unit_nav) }}</strong>
             <span class="s">{{ f.nav_date }}{% if f.acc_nav is not none %} · 累计 {{ '%.4f'|format(f.acc_nav) }}{% endif %}</span>
             {% endif %}
+            {% if f.nav_published_at %}<span class="s">采 {{ f.nav_published_at[5:16] }}</span>{% endif %}
           </td>
           <td class="num {{ f.daily_chg|signed if not f.is_money else '' }}">
             {% if f.is_money %}
@@ -586,32 +615,47 @@
           <td class="l">
             {% if f.purchase_status == '暂停申购' %}
             <span class="lim-stop">暂停申购</span>
+            {% elif f.purchase_status == '未知' %}
+            <span class="lim-stop">未知</span>
             {% elif f.daily_limit is not none %}
             <span class="lim-warn">{{ f.daily_limit_text }}</span>
             {% else %}
             <span class="lim-ok">开放 · 不限额</span>
             {% endif %}
-            <span class="s">{{ f.redeem_status }}</span>
+            <span class="s">赎回：{{ f.redeem_status or '未知' }}</span>
           </td>
           <td class="l wrap tiny">
-            申购 <strong>{{ '%.2f%%'|format(f.buy_fee * 100) }}</strong> · 服务 {{ '%.2f%%'|format(f.sales_service_fee * 100) }}/年 · 运作 {{ '%.2f%%'|format(f.annual_hold_fee * 100) }}/年
+            申购 <strong>{{ '%.2f%%'|format(f.buy_fee * 100) if f.buy_fee is not none else '未知' }}</strong> ·
+            服务 {{ '%.2f%%'|format(f.sales_service_fee * 100) ~ '/年' if f.sales_service_fee is not none else '未收/未知' }} ·
+            运作 {{ '%.2f%%'|format(f.annual_hold_fee * 100) ~ '/年' if f.annual_hold_fee is not none else '未知' }}
             <span class="s">赎回：{{ f.redeem_fee_desc }}</span>
           </td>
           <td class="l">
-            {% if f.etf_code %}{{ f.etf_code|stock(f.etf_name) }}{% else %}—{% endif %}
+            {% if c_etf %}
+            <span class="etf-kind contract">合同</span>{{ c_etf|stock(f.contract_etf_name|default(c_etf)) }}
+            {% else %}
+            <span class="tiny">非联接（直投）</span>
+            {% endif %}
+          </td>
+          <td class="l">
+            {% if s_etf and s_etf != c_etf %}
+            <span class="etf-kind sub">替代</span>{{ s_etf|stock(s_name) }}
+            {% elif s_etf %}
+            <span class="tiny">同合同 {{ s_etf }}</span>
+            {% else %}—{% endif %}
           </td>
           <td class="num">
             <button type="button" class="small otc-plot-btn" data-code="{{ f.code }}">看走势</button>
           </td>
         </tr>
         {% else %}
-        <tr><td class="l" colspan="12">尚未采集场外基金数据，请点击右上角「刷新场外净值」。</td></tr>
+        <tr><td class="l" colspan="13">尚未采集场外基金数据，请点击右上角「刷新场外净值」。</td></tr>
         {% endfor %}
       </tbody>
     </table>
   </div>
   <p class="tiny" style="margin-top:8px;">
-    数据来源：天天基金 / 东方财富公开接口；优惠申购费按互联网代销渠道常见 1 折标准展示，运作费 = 管理费 + 托管费 + 销售服务费（从基金资产每日计提，已反映在净值中）。QDII 基金净值通常晚 1 个交易日（T+1/T+2）更新。
+    数据来源：天天基金 / 东方财富公开接口；优惠申购费按互联网代销渠道常见 1 折标准展示，运作费 = 管理费 + 托管费 + 销售服务费（从基金资产每日计提，已反映在净值中），接口未披露字段一律标「未知」。QDII 基金净值通常晚 1 个交易日（T+1/T+2）更新。
   </p>
 </div>
 
@@ -698,13 +742,14 @@
     </table>
   </div>
 
-  <h2>核心跨资产标的「场内 ETF ↔ 场外联接」实时对照<span class="tag">实时读取本地采集限购与费率</span></h2>
+  <h2>核心跨资产标的「场内 ETF ↔ 场外联接」实时对照<span class="tag">严格区分合同联接标的与同指数参考替代</span></h2>
   <div class="tablewrap">
     <table>
       <thead>
         <tr>
           <th class="l">资产角色</th>
-          <th class="l">场内 ETF</th>
+          <th class="l">同指数场内参考 ETF</th>
+          <th class="l">法定合同联接标的</th>
           <th class="l">场外 A 类（长持低年费）</th>
           <th class="l">场外 C 类（0 申购费）</th>
           <th class="l">当前场外限购状态</th>
@@ -717,23 +762,30 @@
           <td class="l"><strong>{{ p.role }}</strong><span class="s">{{ p.category_label }}</span></td>
           <td class="l">{{ p.etf_code|stock(p.etf_name) }}</td>
           <td class="l">
+            {% if p.primary.contract_etf %}
+            {{ p.primary.contract_etf|stock(p.primary.contract_etf_name|default(p.primary.contract_etf)) }}
+            {% else %}
+            <span class="tiny">非联接基金（同指数替代）</span>
+            {% endif %}
+          </td>
+          <td class="l">
             {% if p.a_fund %}
             <strong>{{ p.a_fund.code }}</strong> {{ p.a_fund.name }}
-            <span class="s">申购 {{ '%.2f%%'|format(p.a_fund.buy_fee * 100) }} · 年运作 {{ '%.2f%%'|format(p.a_fund.annual_hold_fee * 100) }}</span>
+            <span class="s">申购 {{ '%.2f%%'|format(p.a_fund.buy_fee * 100) if p.a_fund.buy_fee is not none else '未知' }} · 年运作 {{ '%.2f%%'|format(p.a_fund.annual_hold_fee * 100) if p.a_fund.annual_hold_fee is not none else '未知' }}</span>
             {% elif p.other_fund %}
             <strong>{{ p.other_fund.code }}</strong> {{ p.other_fund.name }}
-            <span class="s">0 申赎费 · 年运作 {{ '%.2f%%'|format(p.other_fund.annual_hold_fee * 100) }}</span>
+            <span class="s">0 申赎费 · 年运作 {{ '%.2f%%'|format(p.other_fund.annual_hold_fee * 100) if p.other_fund.annual_hold_fee is not none else '未知' }}</span>
             {% else %}—{% endif %}
           </td>
           <td class="l">
             {% if p.c_fund %}
             <strong>{{ p.c_fund.code }}</strong> {{ p.c_fund.name }}
-            <span class="s">0 申购 · 服务 {{ '%.2f%%'|format(p.c_fund.sales_service_fee * 100) }}/年</span>
+            <span class="s">0 申购 · 服务 {{ '%.2f%%'|format(p.c_fund.sales_service_fee * 100) ~ '/年' if p.c_fund.sales_service_fee is not none else '未知' }}</span>
             {% else %}<span class="tiny">—</span>{% endif %}
           </td>
           <td class="l">
-            {% if p.primary.purchase_status == '暂停申购' %}
-            <span class="lim-stop">暂停申购</span>
+            {% if p.primary.purchase_status == '暂停申购' or p.primary.purchase_status == '未知' %}
+            <span class="lim-stop">{{ p.primary.purchase_status }}</span>
             {% elif p.primary.daily_limit is not none %}
             <span class="lim-warn">{{ p.primary.daily_limit_text }}</span>
             {% else %}
@@ -822,8 +874,9 @@
         (fund.is_money ? '七日年化收益率走势（%）' : '近 3 年单位净值与累计净值走势');
     }
     if (metaEl) {
-      metaEl.textContent = '最新日期 ' + fund.nav_date +
-        ' · 对应场内 ' + (fund.etf_code || '—') + '（' + (fund.etf_name || '') + '） · ' +
+      const refEtf = fund.contract_etf ? ('合同联接 ' + fund.contract_etf + '（' + (fund.contract_etf_name || '') + '）') : ('同指数替代 ' + (fund.index_substitute_etf || fund.etf_code || '—'));
+      metaEl.textContent = '净值日 ' + fund.nav_date +
+        ' · ' + refEtf + ' · ' +
         (fund.purchase_status === '暂停申购' ? '暂停申购' : fund.daily_limit_text);
     }
 

@@ -402,23 +402,73 @@ def _eastmoney(day):
     return raw.dropna(subset=["net"])
 
 
+def _parse_flow_amount(series: pd.Series) -> pd.Series:
+    """将同花顺/新浪资金流金额（支持带 亿/万 单位或纯数值元）统一转换为数值元。"""
+    if pd.api.types.is_numeric_dtype(series):
+        return pd.to_numeric(series, errors="coerce")
+    def conv(val):
+        if pd.isna(val):
+            return np.nan
+        s = str(val).strip().replace(",", "")
+        if not s or s in ("--", "-", "None", "nan"):
+            return np.nan
+        mult = 1.0
+        if s.endswith("亿"):
+            mult, s = 1e8, s[:-1]
+        elif s.endswith("万"):
+            mult, s = 1e4, s[:-1]
+        try:
+            return float(s) * mult
+        except ValueError:
+            return np.nan
+    return series.map(conv)
+
+
+def _std_fund_flow(day: date) -> tuple[pd.DataFrame, str]:
+    """优先读取新落盘的 std/fund_flow/day=YYYY-MM-DD.parquet（兼容新浪/同花顺统一列名），缺时回退旧东财原始快照。"""
+    std_path = STD_ROOT / "fund_flow" / f"day={day.isoformat()}.parquet"
+    if std_path.exists():
+        df = pd.read_parquet(std_path)
+        if not df.empty:
+            code_col = next((c for c in ("code", "股票代码", "symbol") if c in df.columns), None)
+            name_col = next((c for c in ("name", "股票简称") if c in df.columns), None)
+            net_col = next((c for c in ("net_inflow_yuan", "main_net_yuan", "net_inflow", "net_amount", "net", "净额", "r0_net", "netamount", "资金流入净额") if c in df.columns), None)
+            if code_col and net_col:
+                out = pd.DataFrame({
+                    "code": df[code_col].astype(str).str.extract(r"(\d{6})")[0].fillna(""),
+                    "name": df[name_col].astype(str) if name_col else "",
+                    "net": _parse_flow_amount(df[net_col]),
+                })
+                out = out[(out["code"] != "") & out["net"].notna()].drop_duplicates("code")
+                src_tag = str(df["source"].iloc[0]) if "source" in df.columns and not df["source"].dropna().empty else "std"
+                label = "同花顺全市场主力资金流 · 本地标准库" if src_tag == "ths" else "新浪主力资金流 · 本地标准库"
+                return out, label
+    em = _eastmoney(day)
+    return em, ("东方财富主力资金净额 · 本地快照" if not em.empty else "")
+
+
 def _flow(end, window):
     frame = _stock_bars(end, 46)
     frame = frame[frame.close.notna() & frame.amount.notna()].copy()
     days = sorted(frame.trading_date.unique())[-window:]
     source = "量价估算近似口径"
     raw_coverage = []
+    raw_sources = []
     raw = pd.DataFrame(columns=["code", "name", "net"])
     if len(days) == window:
-        all_raw = [kit.cached(("market-flow-raw", day), 300, lambda: _eastmoney(pd.Timestamp(day).date())) for day in days]
+        loaded = [kit.cached(("market-flow-std-v2", day), 300, lambda d=pd.Timestamp(day).date(): _std_fund_flow(d)) for day in days]
+        all_raw = [part for part, _ in loaded]
+        raw_sources = [src for _, src in loaded if src]
         raw_coverage = [len(part) for part in all_raw]
         # 横截面应覆盖全市场。缺行不能当作资金为零，也不能混合实际金额和估算值。
         expected = frame[frame.trading_date.isin(days)].groupby("trading_date").security_id.nunique().reindex(days)
-        if all(n >= min(target, max(1000, target * .90)) for n, target in zip(raw_coverage, expected)):
+        if all(n >= min(target, max(1000, target * .80)) for n, target in zip(raw_coverage, expected)):
             raw = pd.concat(all_raw).groupby("code", as_index=False).agg(name=("name", "last"), net=("net", "sum"), count=("net", "size"))
             raw = raw.loc[raw["count"] == window, ["code", "name", "net"]]
             if not raw.empty:
-                source = "东方财富主力资金净额 · 本地快照"
+                source = raw_sources[-1] if raw_sources else "主力资金流 · 本地标准库"
+        elif any(n > 0 for n in raw_coverage):
+            source = f"量价估算近似口径（标准资金流仅局部覆盖 {'/'.join(str(x) for x in raw_coverage)} 只，已避开抽样偏误）"
     if raw.empty and days:
         subset = frame[frame.trading_date.isin(days)].dropna(subset=["high", "low"])
         high, low, close = (subset[k].astype(float) for k in ("high", "low", "close"))

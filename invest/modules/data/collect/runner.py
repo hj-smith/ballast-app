@@ -138,10 +138,15 @@ class Context:
 
 def _save(record, append=False):
     RUNLOG_ROOT.mkdir(parents=True, exist_ok=True)
-    suffix = "_sample" if record.get("sample") is not None else ""
-    path = RUNLOG_ROOT / f"daily_{record['trade_date']}{suffix}.json"
+    is_sample = record.get("sample") is not None
+    if is_sample:
+        sample_dir = RUNLOG_ROOT / "samples"
+        sample_dir.mkdir(parents=True, exist_ok=True)
+        path = sample_dir / f"daily_{record['trade_date']}_sample.json"
+    else:
+        path = RUNLOG_ROOT / f"daily_{record['trade_date']}.json"
     out = record
-    if not suffix and record.get("partial_jobs") and path.exists():
+    if not is_sample and record.get("partial_jobs") and path.exists():
         prev = json.loads(path.read_text(encoding="utf-8"))
         by_job = {j["job"]: j for j in prev.get("jobs", [])}
         order = [j["job"] for j in prev.get("jobs", [])]
@@ -161,7 +166,7 @@ def _save(record, append=False):
         }
         out["status"] = "running" if record.get("status") == "running" else ("failed" if out["failed"] else "ok")
     path.write_text(json.dumps(out, ensure_ascii=False, indent=2, default=str), encoding="utf-8")
-    if append and not suffix:
+    if append and not is_sample:
         with (RUNLOG_ROOT / "run_log.jsonl").open("a", encoding="utf-8") as file:
             file.write(json.dumps(out, ensure_ascii=False, default=str) + "\n")
     return path
@@ -176,7 +181,7 @@ def _estimate(stat):
         expected = detail.get("scheduled_count", actual)
         expected += sum(item["key"] == "ETF重点名单行情" for item in stat["items"])
     elif stat["job"] in ("concept_cons", "industry_cons"):
-        expected = detail.get("scheduled_count", detail.get("universe_count", max(actual - 1, 0))) + 1
+        expected = detail.get("scheduled_count", detail.get("universe_count", max(actual - 1, 0))) + detail.get("header_items", 1)
     elif stat["job"] == "sw_cons":
         expected = detail.get("universe_count", max(actual - 3, 0)) + 3
     else:
@@ -193,9 +198,15 @@ def _estimate(stat):
 
 
 def run_daily(trade_date: date, jobs: list[str] | None = None, sample: int | None = None,
-              config: CollectConfig | None = None) -> dict:
+              config: CollectConfig | None = None, force: bool = False) -> dict:
     """运行指定交易日；返回并落盘作业摘要。实际时间存 UTC，控制台用北京时间。"""
     config = config or CollectConfig()
+    now_bj = datetime.now(BJ)
+    if sample is None and not force and trade_date == now_bj.date() and (now_bj.hour, now_bj.minute) < (15, 5):
+        raise RuntimeError(
+            f"收盘门禁拦截：当前北京时间 {now_bj:%Y-%m-%d %H:%M:%S} 早于 15:05，"
+            f"禁止在盘中写入 {trade_date} 正式全量采集记录（调试请用 sample 或 force=True）"
+        )
     aliases = {"concept": "concept_cons", "industry": "industry_cons"}
     if jobs is None:
         names = [aliases.get(name, name) for name in config.jobs]

@@ -34,7 +34,15 @@ PREFIX = {"GENERIC": "G", "BANK": "B", "INSURER": "I"}
 KEY = ["security_id", "report_date", "statement", "std_item", "source"]
 COLUMNS = [*KEY, "scope", "asset_class", "value", "unit", "source_field", "source_value",
            "notice_date", "available_at", "version_seen_at", "pit_evidence", "raw_ref",
-           "source_update_date", "source_report_type", "classification_ref", "is_derived"]
+           "source_update_date", "source_report_type", "classification_ref", "is_derived",
+           "accounting_standard", "selection_basis"]
+STANDARD_PRIORITY = {
+    "CAS": 0,
+    "CAS_SOURCE_DIFF": 1,
+    "CAS_RESTATED": 2,
+    "UNKNOWN": 3,
+    "IFRS": 4,
+}
 _last_em = 0.0
 
 
@@ -116,8 +124,25 @@ def normalize_financials(frame: pd.DataFrame, security_id: str, exchange: str,
                 "source_update_date": row.get("更新日期" if source == "sina" else "UPDATE_DATE"),
                 "source_report_type": row.get("类型" if source == "sina" else "REPORT_TYPE"),
                 "classification_ref": classification_ref, "is_derived": "+" in entry["source_field"],
+                "accounting_standard": "CAS",
+                "selection_basis": f"CAS;{'新浪A股原表' if source == 'sina' else '东财F10原表'}",
             })
     return pd.DataFrame(output, columns=COLUMNS)
+
+
+def _ensure_standard_columns(frame: pd.DataFrame) -> pd.DataFrame:
+    if frame.empty:
+        return pd.DataFrame(columns=COLUMNS)
+    out = frame.copy()
+    if "accounting_standard" not in out.columns:
+        out["accounting_standard"] = "CAS"
+    else:
+        out["accounting_standard"] = out["accounting_standard"].fillna("CAS")
+    if "selection_basis" not in out.columns:
+        out["selection_basis"] = ""
+    else:
+        out["selection_basis"] = out["selection_basis"].fillna("")
+    return out
 
 
 def load_financials(security_id: str | None = None, root: Path | None = None) -> pd.DataFrame:
@@ -126,12 +151,13 @@ def load_financials(security_id: str | None = None, root: Path | None = None) ->
         return pd.DataFrame(columns=COLUMNS)
     filters = None if security_id is None else [("security_id", "=", security_id)]
     frames = [pq.read_table(path, filters=filters, partitioning=None).to_pandas() for path in files]
-    return pd.concat(frames, ignore_index=True).reset_index(drop=True)
+    return _ensure_standard_columns(pd.concat(frames, ignore_index=True).reset_index(drop=True))
 
 
 def ingest_financials(frame: pd.DataFrame, root: Path | None = None) -> int:
     """按业务键比较最新值；相同不新增，变化追加，旧版本完整保留。"""
     root = root or FINANCIALS_ROOT
+    frame = _ensure_standard_columns(frame)
     previous = load_financials(root=root)
     latest = {tuple(row[k] for k in KEY): row for row in
               previous.sort_values("version_seen_at").to_dict("records")}
@@ -151,8 +177,9 @@ def ingest_financials(frame: pd.DataFrame, root: Path | None = None) -> int:
     if not added:
         return 0
     result = pd.concat([previous, pd.DataFrame(added)], ignore_index=True) if len(previous) else pd.DataFrame(added)
+    result = _ensure_standard_columns(result)
     for year in sorted({row["report_date"].year for row in added}):
-        part = result[result.report_date.map(lambda d: d.year) == year]
+        part = result[result.report_date.map(lambda d: d.year) == year][COLUMNS]
         table = pa.Table.from_pandas(part, preserve_index=False)
         position = table.schema.get_field_index("value")
         values = pa.array(part.value.tolist(), type=pa.decimal128(38, 18))
@@ -163,18 +190,66 @@ def ingest_financials(frame: pd.DataFrame, root: Path | None = None) -> int:
     return len(added)
 
 
-def _visible(frame: pd.DataFrame, as_of: datetime) -> pd.DataFrame:
+def _visible(frame: pd.DataFrame, as_of: datetime, include_current_table: bool = True) -> pd.DataFrame:
+    if frame.empty:
+        return frame
     visible = frame[frame.available_at.notna() & (frame.available_at <= as_of)]
     # 首次回补允许按历史公告查询（显式假设），后续版本受观察时刻约束。
-    visible = visible[(visible.pit_evidence == "CURRENT_TABLE") | (visible.version_seen_at <= as_of)]
+    if include_current_table:
+        visible = visible[(visible.pit_evidence == "CURRENT_TABLE") | (visible.version_seen_at <= as_of)]
+    else:
+        visible = visible[visible.version_seen_at <= as_of]
     return visible.sort_values("version_seen_at").drop_duplicates(KEY, keep="last")
 
 
-def _result(rows: pd.DataFrame, as_of: datetime, mode: str) -> dict | None:
+def select_cross_section_values(
+    frame: pd.DataFrame,
+    as_of: datetime | None = None,
+    *,
+    prefer_standard: str = "CAS",
+    include_current_table: bool = True,
+) -> pd.DataFrame:
+    """权威统一财报截面选值函数（供实时扫描、历史回测与个股查询共用）。
+
+    确定性选值顺序（严禁依赖跨源抓取时间 version_seen_at 先后）：
+    1) 会计准则优先级：优先 CAS，排除/垫后 IFRS 与事后跨期重述 (CAS_RESTATED)；
+    2) 数据源权威：同一准则下 A 股财报优先新浪原表 (sina)，其次东财 (eastmoney)；
+    3) 同源内版本：按 available_at DESC, version_seen_at DESC 取截至 as_of 最新已公开版本。
+    """
+    if frame.empty:
+        return frame
+    work = _ensure_standard_columns(frame)
+    if as_of is not None:
+        work = _visible(work, as_of, include_current_table=include_current_table)
+    if work.empty:
+        return work
+    std_prio = dict(STANDARD_PRIORITY)
+    if prefer_standard in std_prio:
+        std_prio[prefer_standard] = -1
+    work = work.copy()
+    work["_std_rank"] = work["accounting_standard"].map(lambda s: std_prio.get(str(s), 3))
+    work["_src_rank"] = (work["source"] != "sina").astype(int)
+    work = work.sort_values(
+        ["_std_rank", "_src_rank", "available_at", "version_seen_at"],
+        ascending=[True, True, False, False],
+    )
+    selected = work.drop_duplicates(["security_id", "report_date", "statement", "std_item"], keep="first")
+    return selected.drop(columns=["_std_rank", "_src_rank"]).reset_index(drop=True)
+
+
+def _result(rows: pd.DataFrame, as_of: datetime, mode: str, prefer_standard: str = "CAS") -> dict | None:
     if rows.empty:
         return None
-    records = rows.to_dict("records")
-    records.sort(key=lambda r: (r["source"] != "sina", r["source"]))
+    rows = _ensure_standard_columns(rows)
+    all_records = rows.to_dict("records")
+    # 存在中国会计准则 CAS 记录时，排除 IFRS 等不同会计准则行以免跨准则混比（如中国人寿 2022）。
+    non_ifrs = [r for r in all_records if r.get("accounting_standard", "CAS") != "IFRS"]
+    records = non_ifrs if non_ifrs else all_records
+    records.sort(key=lambda r: (
+        STANDARD_PRIORITY.get(str(r.get("accounting_standard", "CAS")), 3),
+        r["source"] != "sina",
+        r["source"],
+    ))
     present = [r for r in records if r["value"] is not None]
     chosen = present[0] if present else records[0]
     values = [r["value"] for r in present]
@@ -184,7 +259,13 @@ def _result(rows: pd.DataFrame, as_of: datetime, mode: str) -> dict | None:
     same = all(abs(v - values[0]) <= tolerance for v in values[1:])
     status = "MISSING" if not present else "SINGLE_SOURCE" if len(present) == 1 else "MATCH" if same else "MISMATCH"
     output = dict(chosen)
-    output.update(status=status, sources=records, mode=mode)
+    output.update(
+        status=status,
+        sources=all_records,
+        mode=mode,
+        accounting_standard=chosen.get("accounting_standard", "CAS"),
+        selection_basis=chosen.get("selection_basis", ""),
+    )
     if mode == "strict" and status == "MISMATCH":
         output["value"] = None
     output["pit_evidence"] = ("CURRENT_TABLE" if any(r["pit_evidence"] == "CURRENT_TABLE" for r in present)
@@ -197,15 +278,11 @@ def _result(rows: pd.DataFrame, as_of: datetime, mode: str) -> dict | None:
 
 
 def statement_asof(security_id: str, std_item: str, report_date: date,
-                   as_of: datetime, mode: str) -> dict | None:
-    """research 主源优先；strict 另要求同值。CURRENT_TABLE 历史仅是假设情景。
-
-    返回值携带 sources、pit_evidence、usage、formal_history_eligible；无可见期返回 None。
-    strict 同值不等于已证明首次披露历史，正式历史筛选仍由调用方使用证据标记。
-    """
+                   as_of: datetime, mode: str, prefer_standard: str = "CAS") -> dict | None:
+    """research 按会计准则(CAS优先)与主源选值；strict 要求同准则同值。CURRENT_TABLE 历史仅是假设情景。"""
     frame = load_financials(security_id)
     rows = frame[(frame.std_item == std_item) & (frame.report_date == report_date)]
-    return _result(_visible(rows, as_of), as_of, mode)
+    return _result(_visible(rows, as_of), as_of, mode, prefer_standard=prefer_standard)
 
 
 def ttm(security_id: str, std_item: str, as_of: datetime) -> dict | None:
@@ -222,6 +299,10 @@ def ttm(security_id: str, std_item: str, as_of: datetime) -> dict | None:
                                                   date(period.year - 1, period.month, period.day)]
     inputs = [statement_asof(security_id, std_item, p, as_of, "research") for p in periods]
     candidates = frame[frame.report_date.isin(periods)]
+    if "accounting_standard" in candidates.columns:
+        cas_cands = candidates[candidates["accounting_standard"] != "IFRS"]
+        if not cas_cands.empty:
+            candidates = cas_cands
     common = [s for s in ("sina", "eastmoney") if set(candidates[candidates.source == s].report_date) == set(periods)]
     if not common:
         return {"value": None, "status": "MISSING_COMPARABLE_INPUTS", "report_date": period, "inputs": inputs}
@@ -231,6 +312,7 @@ def ttm(security_id: str, std_item: str, as_of: datetime) -> dict | None:
     value = rows[0]["value"] if len(rows) == 1 else rows[0]["value"] + rows[1]["value"] - rows[2]["value"]
     return {"value": value, "status": "OK", "report_date": period, "source": source,
             "unit": rows[0]["unit"], "inputs": rows,
+            "accounting_standard": rows[0].get("accounting_standard", "CAS"),
             "pit_evidence": [r["pit_evidence"] for r in rows],
             "comparability": "SAME_SOURCE_SCOPE_YTD;会计政策修订仍需原报告核对",
             "formal_history_eligible": all(r["pit_evidence"] != "CURRENT_TABLE" for r in rows)}

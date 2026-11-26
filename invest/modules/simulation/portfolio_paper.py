@@ -11,21 +11,23 @@
 - 整手约束：主板/创业板/ETF 按 100 股（份）整手，科创板 688 开头 200 股起（超出 200 股按 1 股递增）；
 - 撮合顺序：开盘价撮合，先卖后买；停牌/无成交、一字/开盘涨停不买、一字/开盘跌停不卖，只顺延被阻塞的那只证券并写明原因；
 - 成交状态：足额 FILLED；资金或持仓不足只成交一部分记 PARTIAL（`filled_qty` 为已成股数，余量原因写进 reason），不再标成 FILLED；
-- 交易费用：股票买 0.03%（佣金+过户费）、卖 0.08%（0.05% 印花税 + 0.03% 佣金）；ETF 买卖各 0.02%（免印花税）；
-- 除权除息：除权日按前一日收盘持仓，现金红利当日入账、送转股入份额（成本不变），当日涨跌停参考价用除权后前收盘；
-- 调仓触发：到达周期交易日数（如 10/15/20/60 交易日）或偏离带策略任一大类偏离目标权重 ≥ band_threshold（如 ±5%）；
-- 日结口径：目标交易日全市场日线未落盘（股票/ETF 行数 < 1000）返回 NO_MARKET_DATA，不撮合、不写净值；
+- 交易费用：前向模拟盘按“券商免五比例”计费——股票买 0.03%（佣金+过户费）、卖 0.08%（0.05% 印花税 + 0.03% 佣金），ETF 买卖各 0.02%（免印花税）；
+  另同时计算 11 年回测含滑点口径（买 0.12% / 卖 0.23%）与传统“单笔最低 5 元佣金”差额供透明对照；
+- 除权除息与 ETF 拆分：除权日按前一日收盘持仓，送转股与 ETF 拆分份额当日入账、参考价除权；现金分红先计入在途应收（`receivable_cash`，计入总净值但不可买股），到 `pay_date` 才转入可用现金；
+- 调仓触发：到达周期交易日数（如 10/15/20 交易日）或偏离带策略任一大类偏离目标权重 ≥ band_threshold（如 ±5%）；
+  主锚组合对股票仓做小资金浓缩 + 第二轮余款逐手补齐，保持股票实买接近 45% 目标且现金 ≤ 2%；
+- 日结口径：目标交易日必须已过收盘时点且全市场闭市日线已落盘（收盘后抓取的有效行情 ≥ 1000 行），否则返回 NO_MARKET_DATA，不撮合、不写净值；
   已收盘但漏跑的交易日按日历顺序逐日补算，每个信号日只用该日及之前的数据（历史重放不读未来）。
 """
 from __future__ import annotations
 
-from contextlib import closing, contextmanager
+from contextlib import closing
 import copy
 from datetime import date, datetime, timedelta, timezone
+import importlib.util
 import json
 from pathlib import Path
 import sqlite3
-import threading
 from typing import Callable
 
 import duckdb
@@ -37,6 +39,7 @@ from invest.modules.screening import alpha_rules
 from invest.platform.calendar.trading_calendar import (
     is_trading_day,
     next_trading_day,
+    session_close_utc,
     trading_days_between,
 )
 from invest.platform.runtime import paths
@@ -45,10 +48,21 @@ BJ = timezone(timedelta(hours=8))
 ADAPTIVE_ML_SNAPSHOT_PATH = Path(alpha_rules.__file__).resolve().parent / "adaptive_ml_snapshot.json"
 
 DEFAULT_OPENING_CASH = 1_000_000.0
-STOCK_BUY_FEE_RATE = 0.0003      # 0.03% 佣金 + 过户费（免五按比例口径，与 11 年回测及实盘指令单一致）
-STOCK_SELL_FEE_RATE = 0.0008     # 0.05% 印花税 + 0.03% 佣金（免五按比例口径）
-ETF_FEE_RATE = 0.0002            # 0.02% 佣金，免印花税（免五按比例口径）
+STOCK_BUY_FEE_RATE = 0.0003      # 前向模拟盘免五比例：0.03% 佣金 + 过户费
+STOCK_SELL_FEE_RATE = 0.0008     # 前向模拟盘免五比例：0.05% 印花税 + 0.03% 佣金
+ETF_FEE_RATE = 0.0002            # 前向模拟盘免五比例：ETF 买卖各 0.02%（免印花税）
+BACKTEST_BUY_FEE_RATE = 0.0012   # 11 年回测含滑点参考口径：买入 0.12%
+BACKTEST_SELL_FEE_RATE = 0.0023  # 11 年回测含滑点参考口径：卖出 0.23%
 MIN_COMMISSION = 5.0             # 传统券商单笔最低佣金 5 元对照口径（用于量化差异）
+NN_STALE_TRADING_DAYS = 30       # 神经篮子超过 30 个交易日无新推理即提示停盘观察
+
+_STATIC_CLASS_WEIGHTS: dict[str, dict[str, float]] = {
+    "core_band_rebal": {"STOCK": 0.45, "GOLD": 0.20, "US_EQ": 0.15, "BOND": 0.20},
+    "core_balanced": {"STOCK": 0.45, "GOLD": 0.20, "US_EQ": 0.15, "BOND": 0.20},
+    "core_aggressive": {"STOCK": 0.55, "GOLD": 0.20, "US_EQ": 0.15, "BOND": 0.10},
+    "quadrant_permanent": {"CN_EQ": 0.25, "GOLD": 0.25, "US_EQ": 0.25, "BOND": 0.25},
+    "dual_core_nn_balanced": {"STOCK": 0.45, "GOLD": 0.20, "US_EQ": 0.15, "BOND": 0.20},
+}
 
 FIVE_CORE_RULE_IDS = (
     "lowvol_cash_large@1",
@@ -262,7 +276,8 @@ SCHEMA = (
         start_day TEXT NOT NULL,
         current_day TEXT,
         last_rebal_day TEXT,
-        created_at TEXT NOT NULL
+        created_at TEXT NOT NULL,
+        receivable_cash REAL NOT NULL DEFAULT 0.0
     )""",
     """CREATE TABLE IF NOT EXISTS port_paper_position (
         account_id TEXT NOT NULL,
@@ -309,6 +324,7 @@ SCHEMA = (
         cash REAL NOT NULL,
         market_value REAL NOT NULL,
         unit_nav REAL NOT NULL,
+        receivable_cash REAL NOT NULL DEFAULT 0.0,
         PRIMARY KEY (account_id, trading_date)
     )""",
     """CREATE TABLE IF NOT EXISTS port_paper_corp_action (
@@ -320,14 +336,15 @@ SCHEMA = (
         share_ratio REAL NOT NULL,
         cash_amount REAL NOT NULL,
         shares_added INTEGER NOT NULL,
+        pay_date TEXT,
+        settled INTEGER NOT NULL DEFAULT 1,
         PRIMARY KEY (account_id, code, ex_date)
     )""",
 )
 
 _SEC_META_CACHE: dict[str, dict] | None = None
 
-MIN_MARKET_ROWS = 1000   # 一个交易日的全市场日线至少这么多行，才算已落盘可结算
-_READY_DAYS: set[date] = set()
+MIN_MARKET_ROWS = 1000   # 一个交易日的全市场闭市日线至少这么多行，才算已落盘可结算
 
 
 def _connect(db_path: Path | str | None = None) -> sqlite3.Connection:
@@ -340,46 +357,67 @@ def init_schema(conn: sqlite3.Connection) -> None:
     with conn:
         for sql in SCHEMA:
             conn.execute(sql)
-        order_cols = {r[1] for r in conn.execute("PRAGMA table_info(port_paper_order)")}
-        if "filled_qty" not in order_cols:   # 旧库补列：已有挂单默认 0 已成
-            conn.execute("ALTER TABLE port_paper_order ADD COLUMN filled_qty INTEGER NOT NULL DEFAULT 0")
+        migrations = (
+            ("port_paper_order", "filled_qty", "INTEGER NOT NULL DEFAULT 0"),
+            ("port_paper_account", "receivable_cash", "REAL NOT NULL DEFAULT 0.0"),
+            ("port_paper_nav", "receivable_cash", "REAL NOT NULL DEFAULT 0.0"),
+            ("port_paper_corp_action", "pay_date", "TEXT"),
+            ("port_paper_corp_action", "settled", "INTEGER NOT NULL DEFAULT 1"),
+        )
+        for table, col, ddl in migrations:
+            cols = {r[1] for r in conn.execute(f"PRAGMA table_info({table})")}
+            if col not in cols:
+                conn.execute(f"ALTER TABLE {table} ADD COLUMN {col} {ddl}")
 
 
 def _now_iso() -> str:
     return datetime.now(BJ).isoformat(timespec="seconds")
 
 
-def market_day_rows(day: date) -> int:
-    """本地全市场日线在 `day` 当天的行数（腾讯快照只落了零星几行时不算数）。"""
+def market_day_rows(day: date, closed_only: bool = False) -> int:
+    """本地全市场日线在 `day` 当天的有效行数；`closed_only=True` 只认收盘时点后落盘的行。"""
     path = paths.STD_ROOT / "daily_bars" / f"year={day.year}" / "part-000.parquet"
     if not path.exists():
         return 0
     with closing(duckdb.connect()) as db:
-        return int(db.execute("SELECT COUNT(*) FROM read_parquet(?) WHERE trading_date = ?",
-                              [str(path), day]).fetchone()[0])
+        if closed_only:
+            close_utc = session_close_utc("SSE", day)
+            return int(db.execute(
+                """SELECT COUNT(*) FROM read_parquet(?)
+                   WHERE trading_date = ? AND close IS NOT NULL AND fetched_at >= ?""",
+                [str(path), day, close_utc],
+            ).fetchone()[0])
+        return int(db.execute(
+            "SELECT COUNT(*) FROM read_parquet(?) WHERE trading_date = ? AND close IS NOT NULL",
+            [str(path), day],
+        ).fetchone()[0])
 
 
-def market_day_ready(day: date) -> bool:
-    if day in _READY_DAYS:
-        return True
-    ready = market_day_rows(day) >= MIN_MARKET_ROWS
-    if ready:
-        _READY_DAYS.add(day)
-    return ready
+def market_day_ready(day: date, now_utc: datetime | None = None) -> bool:
+    """收盘完备门禁：当前时刻已过交易所收盘时点，且闭市后抓取的有效收盘行数 ≥ MIN_MARKET_ROWS。"""
+    cur = now_utc or datetime.now(timezone.utc)
+    if cur < session_close_utc("SSE", day):
+        return False
+    return market_day_rows(day, closed_only=True) >= MIN_MARKET_ROWS
 
 
 def latest_bar_date() -> date:
-    """最近一个全市场日线已真正到账的交易日（行数 ≥ MIN_MARKET_ROWS）。"""
+    """最近一个已过收盘且全市场收盘日线真正到账的交易日。"""
+    now_utc = datetime.now(timezone.utc)
     for file in reversed(sorted((paths.STD_ROOT / "daily_bars").glob("year=*/*.parquet"))):
         with closing(duckdb.connect()) as db:
-            last = db.execute(
-                """SELECT MAX(trading_date) FROM
-                   (SELECT trading_date FROM read_parquet(?) GROUP BY trading_date HAVING COUNT(*) >= ?)""",
+            rows = db.execute(
+                """SELECT trading_date FROM read_parquet(?)
+                   WHERE close IS NOT NULL
+                   GROUP BY trading_date HAVING COUNT(*) >= ?
+                   ORDER BY trading_date DESC""",
                 [str(file), MIN_MARKET_ROWS],
-            ).fetchone()[0]
-        if last is not None:
-            return last if isinstance(last, date) else pd.Timestamp(last).date()
-    raise RuntimeError(f"没有任何一天的全市场日线行数达到 {MIN_MARKET_ROWS}")
+            ).fetchall()
+        for (raw_day,) in rows:
+            d = raw_day if isinstance(raw_day, date) else pd.Timestamp(raw_day).date()
+            if now_utc >= session_close_utc("SSE", d) and market_day_rows(d, closed_only=True) >= MIN_MARKET_ROWS:
+                return d
+    raise RuntimeError(f"没有任何一天的全市场闭市日线行数达到 {MIN_MARKET_ROWS}")
 
 
 def _security_meta_by_code() -> dict[str, dict]:
@@ -455,10 +493,10 @@ def calc_sell_diff_lots(code: str, instrument_type: str, held_qty: int, target_q
 
 
 def calc_fee(instrument_type: str, side: str, amount: float) -> float:
-    """真实交易费（免五按比例口径）：股票买 0.03%、卖 0.08%（含 0.05% 印花税）；ETF 买卖各 0.02% 免印花税。
+    """前向模拟盘交易费（免五按比例口径）：股票买 0.03%、卖 0.08%（含 0.05% 印花税）；ETF 买卖各 0.02% 免印花税。
 
-    注：与传统 A 股“单笔佣金不足 5 元按 5 元收”的最低佣金口径不同（差额可用 `calc_fee_min5_diff` 校验），
-    模拟盘与 11 年回测及 `rebalance_diff` 均采用免五按比例口径。
+    注：本口径与 11 年回测含滑点费率（买 0.12% / 卖 0.23%）及传统券商“单笔最低 5 元佣金”口径不同，
+    差额可通过 `calc_fee_min5_diff` 与 `calc_fee_backtest_equiv` 对照校验。
     """
     if amount <= 0:
         return 0.0
@@ -467,6 +505,13 @@ def calc_fee(instrument_type: str, side: str, amount: float) -> float:
     else:
         rate = STOCK_BUY_FEE_RATE if side == "BUY" else STOCK_SELL_FEE_RATE
     return round(amount * rate, 2)
+
+
+def calc_fee_backtest_equiv(side: str, amount: float) -> float:
+    """11 年回测含滑点口径（买 0.12% / 卖 0.23%）对应费用，用于与前向净值透明对照。"""
+    if amount <= 0:
+        return 0.0
+    return round(amount * (BACKTEST_BUY_FEE_RATE if side == "BUY" else BACKTEST_SELL_FEE_RATE), 2)
 
 
 def calc_fee_min5_diff(instrument_type: str, side: str, amount: float) -> float:
@@ -572,54 +617,144 @@ def load_bars_for_day(codes: list[str] | set[str], day: date) -> dict[str, dict]
                 "volume": float(row["volume"]) if pd.notna(row["volume"]) else 0.0,
                 "amount": float(row["amount"]) if pd.notna(row["amount"]) else 0.0,
             }
+
+    # 若前收盘日与 day 之间隔着除权除息/ETF 拆分事件（停牌跨除权日复牌），复牌涨跌停与参考价需按复牌前累计事件复权
+    yesterday = day - timedelta(days=1)
+    gap_codes = [
+        (c, date.fromisoformat(b["prev_close_date"]))
+        for c, b in result.items()
+        if b["prev_close"] is not None and b["prev_close_date"] is not None
+        and date.fromisoformat(b["prev_close_date"]) < yesterday
+    ]
+    if gap_codes:
+        min_prev = min(d for _, d in gap_codes)
+        if trading_days_between("SSE", min_prev + timedelta(days=1), yesterday):
+            gap_events = _events_in_window([c for c, _ in gap_codes], min_prev, yesterday)
+            for c, pdate in gap_codes:
+                evs = [ev for ev in gap_events.get(c, []) if ev["ex_date"] > pdate]
+                if not evs:
+                    continue
+                px = float(result[c]["prev_close"])
+                digits = 3 if result[c]["instrument_type"] == "ETF" else 2
+                for ev in evs:
+                    px = (px - float(ev["cash_per_share"])) / (1.0 + float(ev["share_ratio"]))
+                result[c]["prev_close_raw"] = result[c]["prev_close"]
+                result[c]["prev_close"] = round(px, digits)
     return result
 
 
 _ACTION_PRIORITY = {"sina": 0, "cninfo": 1, "eastmoney": 2}
 
 
-def load_corporate_actions_for_day(codes: list[str] | set[str], day: date) -> dict[str, dict]:
-    """`day` 当天除权除息的证券：{code: {cash_per_share, share_ratio}}（均为每股口径）。
+def _load_etf_action_table() -> pd.DataFrame:
+    """读取权威 ETF 拆分与分红事件表（若 `etf_actions.py` 已落盘）。"""
+    if importlib.util.find_spec("invest.modules.data.etf_actions") is not None:
+        from invest.modules.data import etf_actions
+        df = etf_actions.load_etf_actions()
+        if df is not None and not df.empty:
+            return df
+    path = paths.STD_ROOT / "etf_actions" / "actions.parquet"
+    if path.exists():
+        return pd.read_parquet(path)
+    return pd.DataFrame()
 
-    取已实施的现金红利、送股、转增；多个来源同一事件按 新浪 > 巨潮 > 东财 去重。
-    配股要持有人另行出资，模拟盘不自动认购，不在这里处理。
+
+def _parse_day_str(val) -> str | None:
+    if val is None or (isinstance(val, float) and pd.isna(val)) or pd.isna(val):
+        return None
+    if isinstance(val, date) and not isinstance(val, datetime):
+        return val.isoformat()
+    return pd.Timestamp(val).date().isoformat()
+
+
+def load_corporate_actions_for_day(codes: list[str] | set[str], day: date) -> dict[str, dict]:
+    """`day` 当天除权除息/ETF 拆分的证券：{code: {cash_per_share, share_ratio, pay_date}}。
+
+    - 股票/基金通用事件：取 `std/corporate_actions` 已实施现金红利、送股、转增（按 新浪 > 巨潮 > 东财 去重）；
+    - ETF 权威拆分与分红：取 `std/etf_actions/actions.parquet`（`split_ratio` 1→5 记 `share_ratio=4.0`，`cash_div` 记每股现金）；
+    - `pay_date` 缺省按交易所下一交易日记录，供 `receivable_cash` 到账日区分使用。
     """
-    meta_map = _security_meta_by_code()
-    sid_to_code = {meta_map[c]["security_id"]: c for c in {str(c) for c in codes} if c in meta_map}
-    if not sid_to_code:
+    code_set = {str(c) for c in codes if c}
+    if not code_set:
         return {}
-    with closing(duckdb.connect()) as db:
-        df = db.execute(
-            """SELECT security_id, action_type, cash_per_share, ratio_per_share, source
-               FROM read_parquet(?)
-               WHERE CAST(ex_date AS DATE) = ?
-                 AND action_type IN ('CASH_DIVIDEND', 'BONUS_SHARE', 'TRANSFER_SHARE')
-                 AND plan_status LIKE '实施%'
-                 AND security_id IN (SELECT UNNEST(?))""",
-            [str(paths.STD_ROOT / "corporate_actions" / "corporate_actions.parquet"), day, list(sid_to_code)],
-        ).df()
-    if df.empty:
-        return {}
-    df["priority"] = df["source"].map(_ACTION_PRIORITY).fillna(9)
-    df = df.sort_values("priority", kind="stable").drop_duplicates(["security_id", "action_type"])
+    default_pay = next_trading_day("SSE", day).isoformat()
     out: dict[str, dict] = {}
-    for row in df.itertuples(index=False):
-        entry = out.setdefault(sid_to_code[row.security_id], {"cash_per_share": 0.0, "share_ratio": 0.0})
-        if row.action_type == "CASH_DIVIDEND":
-            entry["cash_per_share"] += float(row.cash_per_share) if pd.notna(row.cash_per_share) else 0.0
-        else:
-            entry["share_ratio"] += float(row.ratio_per_share) if pd.notna(row.ratio_per_share) else 0.0
-    return {code: {key: round(value, 6) for key, value in ev.items()}
-            for code, ev in out.items() if ev["cash_per_share"] > 0 or ev["share_ratio"] > 0}
+
+    meta_map = _security_meta_by_code()
+    sid_to_code = {meta_map[c]["security_id"]: c for c in code_set if c in meta_map}
+    if sid_to_code:
+        with closing(duckdb.connect()) as db:
+            df = db.execute(
+                """SELECT security_id, action_type, cash_per_share, ratio_per_share, CAST(pay_date AS DATE) AS pay_date, source
+                   FROM read_parquet(?)
+                   WHERE CAST(ex_date AS DATE) = ?
+                     AND action_type IN ('CASH_DIVIDEND', 'BONUS_SHARE', 'TRANSFER_SHARE')
+                     AND plan_status LIKE '实施%'
+                     AND security_id IN (SELECT UNNEST(?))""",
+                [str(paths.STD_ROOT / "corporate_actions" / "corporate_actions.parquet"), day, list(sid_to_code)],
+            ).df()
+        if not df.empty:
+            df["priority"] = df["source"].map(_ACTION_PRIORITY).fillna(9)
+            df = df.sort_values("priority", kind="stable").drop_duplicates(["security_id", "action_type"])
+            for row in df.itertuples(index=False):
+                code = sid_to_code[row.security_id]
+                entry = out.setdefault(code, {"cash_per_share": 0.0, "share_ratio": 0.0, "pay_date": default_pay})
+                if row.action_type == "CASH_DIVIDEND":
+                    entry["cash_per_share"] += float(row.cash_per_share) if pd.notna(row.cash_per_share) else 0.0
+                    p_str = _parse_day_str(row.pay_date)
+                    if p_str:
+                        entry["pay_date"] = p_str
+                else:
+                    entry["share_ratio"] += float(row.ratio_per_share) if pd.notna(row.ratio_per_share) else 0.0
+
+    etf_df = _load_etf_action_table()
+    if not etf_df.empty:
+        etf_df = etf_df.copy()
+        etf_df["code"] = etf_df["code"].astype(str)
+        etf_df["_ex"] = pd.to_datetime(etf_df["ex_date"]).dt.date
+        sub = etf_df[(etf_df["code"].isin(code_set)) & (etf_df["_ex"] == day)]
+        for row in sub.itertuples(index=False):
+            code = str(row.code)
+            entry = out.setdefault(code, {"cash_per_share": 0.0, "share_ratio": 0.0, "pay_date": default_pay})
+            split_ratio = getattr(row, "split_ratio", None)
+            if split_ratio is not None and pd.notna(split_ratio) and float(split_ratio) > 0 and abs(float(split_ratio) - 1.0) > 1e-6:
+                entry["share_ratio"] += float(split_ratio) - 1.0
+            cash_div = getattr(row, "cash_div", None)
+            if cash_div is not None and pd.notna(cash_div) and float(cash_div) > 0:
+                entry["cash_per_share"] += float(cash_div)
+                p_str = _parse_day_str(getattr(row, "pay_date", None))
+                if p_str:
+                    entry["pay_date"] = p_str
+
+    return {
+        code: {
+            "cash_per_share": round(ev["cash_per_share"], 6),
+            "share_ratio": round(ev["share_ratio"], 6),
+            "pay_date": ev["pay_date"],
+        }
+        for code, ev in out.items()
+        if ev["cash_per_share"] > 0 or ev["share_ratio"] > 0
+    }
+
+
+def _events_in_window(codes: list[str] | set[str], start_excl: date, end_incl: date) -> dict[str, list[dict]]:
+    """停牌跨多个交易日时，收集 `(start_excl, end_incl]` 期间的除权/拆分事件以修正复牌参考价。"""
+    if start_excl >= end_incl or not codes:
+        return {}
+    out: dict[str, list[dict]] = {}
+    for d in trading_days_between("SSE", start_excl + timedelta(days=1), end_incl):
+        evs = load_corporate_actions_for_day(codes, d)
+        for code, ev in evs.items():
+            out.setdefault(code, []).append({**ev, "ex_date": d})
+    return out
 
 
 def _ex_reference_close(bar: dict, event: dict) -> float:
-    """除权除息参考价 = (前收盘 − 每股现金红利) ÷ (1 + 每股送转比例)，按交易所报价精度取整。"""
+    """除权除息/拆分参考价 = (前收盘 − 每股现金红利) ÷ (1 + 每股送转/拆分增量比例)。"""
     digits = 3 if (bar.get("instrument_type") or _instrument_type_of(bar["code"])) == "ETF" else 2
     return round((bar["prev_close"] - event["cash_per_share"]) / (1.0 + event["share_ratio"]), digits)
 
 
-_ASOF_LOCK = threading.RLock()
 _ASOF_CACHE: dict = {}
 
 
@@ -630,60 +765,6 @@ def _asof_memo(key, build):
             _ASOF_CACHE.clear()
         _ASOF_CACHE[key] = build()
     return _ASOF_CACHE[key]
-
-
-def _etf_market_asof(day: date) -> dict:
-    """`alloc_engine._load_recent_etfs` 的点时版：只用 `trading_date <= day` 的 ETF 日线。
-
-    引擎自己的版本只读最新数据，历史重放会读到未来；引擎支持 as_of 后这里可整段删除。
-    """
-    sec = pd.read_parquet(paths.STD_ROOT / "securities" / "securities.parquet")
-    sec = sec.sort_values("valid_from").drop_duplicates("security_id", keep="last")
-    codes = [c for c, _, _, _ in alloc_engine.GLOBAL_ETFS]
-    sub = sec[sec["code"].isin(codes) & sec["instrument_type"].eq("ETF")].set_index("code").reindex(codes)
-    sid_to_code = dict(zip(sub["security_id"], sub.index))
-    files = sorted(
-        str(p) for p in (paths.STD_ROOT / "daily_bars").glob("year=*/*.parquet")
-        if int(p.parent.name[5:]) <= day.year
-    )[-3:]
-    with closing(duckdb.connect(config={"threads": 4})) as db:
-        df = db.execute(
-            """SELECT security_id, trading_date, close, amount
-               FROM read_parquet(?)
-               WHERE security_id IN (SELECT UNNEST(?)) AND trading_date <= ?
-               ORDER BY trading_date""",
-            [files, list(sid_to_code.keys()), day],
-        ).df()
-    df["code"] = df["security_id"].map(sid_to_code)
-    df["trading_date"] = pd.to_datetime(df["trading_date"]).dt.normalize()
-    piv = df.pivot_table(index="trading_date", columns="code", values="close", aggfunc="last").sort_index().ffill()
-    latest_day = str(piv.index[-1].date())
-
-    snap = {}
-    for code, name, role, grp in alloc_engine.GLOBAL_ETFS:
-        if code not in piv.columns:
-            continue
-        s = piv[code].dropna()
-        if len(s) < 20:
-            continue
-        close = float(s.iloc[-1])
-        ret20 = float(s.iloc[-1] / s.iloc[-21] - 1.0) if len(s) > 20 else 0.0
-        ret60 = float(s.iloc[-1] / s.iloc[-61] - 1.0) if len(s) > 60 else 0.0
-        vol60 = float(s.pct_change().tail(60).std())
-        ma120 = float(s.tail(120).mean()) if len(s) >= 120 else float(s.mean())
-        snap[code] = {
-            "code": code, "name": name, "role": role, "group": grp,
-            "close": close, "ret20": ret20, "ret60": ret60,
-            "vol60": vol60, "ann_vol": vol60 * (252 ** 0.5), "ma120": ma120,
-            "above_ma120": close >= ma120,
-        }
-    return {
-        "as_of": latest_day,
-        "etfs": snap,
-        "hmm_regime": alloc_engine._compute_hmm_regime(piv, latest_day),
-        "hrp_live": alloc_engine._compute_hrp_live(piv, snap, latest_day),
-        "risk_gauge": alloc_engine._compute_risk_gauge(piv, latest_day),
-    }
 
 
 def adaptive_snapshot_asof(day: date) -> dict:
@@ -713,26 +794,85 @@ def adaptive_snapshot_asof(day: date) -> dict:
         "basket_rebalance_day": rebal.isoformat(),
         "carried": rebal != day,
         "snapshot_close_day": close_day.isoformat(),
+        "stale_days": max(0, len(trading_days_between("SSE", rebal, day)) - 1),
     }
+    if snap["snapshot_meta"]["stale_days"] > NN_STALE_TRADING_DAYS:
+        snap["snapshot_meta"]["stale_warning"] = (
+            f"神经篮子沿用 {rebal.isoformat()}（已超 {snap['snapshot_meta']['stale_days']} 个交易日无新推理篮子，建议停盘观察）"
+        )
     return snap
 
 
-@contextmanager
-def _allocation_asof(day: date):
-    """让 `alloc_engine.compute_live_allocation` 在 `day` 当天点时计算（只读 ≤ day 的数据）。
+def _optimize_stock_sleeve(
+    stock_items: list[dict],
+    stock_budget: float,
+    total_stock_weight: float,
+    held_codes: set[str],
+) -> list[dict]:
+    """小资金股票池浓缩 + 第二轮余款按低配比例逐手补齐，防止 40+ 只向下取整少买 5–8%。"""
+    active = [dict(it) for it in stock_items if float(it.get("close") or 0.0) > 0 and float(it.get("weight") or 0.0) > 0]
+    if not active or stock_budget <= 0 or total_stock_weight <= 0:
+        return []
 
-    引擎的 ETF 快照、五项篮子、神经篮子都读“最新”；这里在持锁期间换成点时版，退出即还原。
-    """
-    market = _asof_memo(("etf", day), lambda: _etf_market_asof(day))
-    with _ASOF_LOCK:
-        saved = (alloc_engine.cached, alloc_engine.scan_rule, alloc_engine._load_adaptive_snapshot)
-        alloc_engine.cached = lambda key, ttl, fn: market if key == "alloc-etf-snap" else fn()
-        alloc_engine.scan_rule = lambda rule_id, d=None: alpha_rules.scan_rule(rule_id, day)
-        alloc_engine._load_adaptive_snapshot = lambda: _asof_memo(("nn", day), lambda: adaptive_snapshot_asof(day))
-        try:
-            yield
-        finally:
-            alloc_engine.cached, alloc_engine.scan_rule, alloc_engine._load_adaptive_snapshot = saved
+    def min_lot_cost(it: dict) -> float:
+        lot = 200 if str(it["code"]).startswith("688") else 100
+        return float(it["close"]) * lot
+
+    # 1. 小资金浓缩：按权重最小/未持有/单手最贵优先剔除不足 1 手标的，并等比归一保持股票大类总权重
+    while len(active) > 1:
+        raw_sum = sum(float(it["weight"]) for it in active)
+        unaffordable = [
+            it for it in active
+            if stock_budget * (float(it["weight"]) / raw_sum) < min_lot_cost(it)
+        ]
+        if not unaffordable:
+            break
+        victim = min(
+            unaffordable,
+            key=lambda it: (
+                float(it["weight"]),
+                1 if str(it["code"]) in held_codes else 0,
+                -min_lot_cost(it),
+                str(it["code"]),
+            ),
+        )
+        active.remove(victim)
+
+    raw_sum = sum(float(it["weight"]) for it in active) or 1.0
+    for it in active:
+        it["weight"] = total_stock_weight * (float(it["weight"]) / raw_sum)
+        target_amt = stock_budget * (it["weight"] / total_stock_weight)
+        it["qty"] = calc_buy_lots(str(it["code"]), "STOCK", float(it["close"]), target_amt)
+
+    # 2. 第二轮余款按相对低配比例贪心逐手补齐（严格不超 stock_budget）
+    rem = stock_budget - sum(int(it["qty"]) * float(it["close"]) for it in active)
+    while rem > 0:
+        best_it = None
+        best_step = 0
+        best_cost = 0.0
+        best_score = None
+        for it in active:
+            code = str(it["code"])
+            px = float(it["close"])
+            star = code.startswith("688")
+            step_lot = (1 if int(it["qty"]) >= 200 else 200) if star else 100
+            step_cost = step_lot * px
+            if step_cost > rem + 1e-6:
+                continue
+            target_amt = stock_budget * (it["weight"] / total_stock_weight)
+            shortfall = (target_amt - int(it["qty"]) * px) / max(target_amt, 1.0)
+            score = (shortfall, it["weight"], -step_cost, code)
+            if best_score is None or score > best_score:
+                best_score = score
+                best_it = it
+                best_step = step_lot
+                best_cost = step_cost
+        if best_it is None:
+            break
+        best_it["qty"] = int(best_it["qty"]) + best_step
+        rem -= best_cost
+
+    return [it for it in active if int(it["qty"]) > 0]
 
 
 def compute_target_basket(
@@ -754,8 +894,7 @@ def compute_target_basket(
     snapshot_meta: dict = {}
 
     if strategy_kind == "allocation":
-        with _allocation_asof(day):
-            data = alloc_engine.compute_live_allocation(strategy_ref, capital=capital)
+        data = alloc_engine.compute_live_allocation(strategy_ref, capital=capital, as_of_day=day)
         if data["has_nn_sleeve"]:
             snapshot_meta = _asof_memo(("nn", day), lambda: adaptive_snapshot_asof(day))["snapshot_meta"]
         for row in data["etf_rows"]:
@@ -776,18 +915,21 @@ def compute_target_basket(
         stock_w_total = float(data["stock_weight"])
         if stock_w_total > 0:
             class_weights["STOCK"] = class_weights.get("STOCK", 0.0) + stock_w_total
-        for pick in data["stock_picks"]:
-            code = str(pick["code"])
-            weight = float(pick["total_weight"])
-            items.append({
-                "code": code,
-                "name": str(pick["name"]).strip(),
-                "instrument_type": "STOCK",
-                "weight": weight,
-                "close": float(pick["close"]),
-                "qty": int(pick["shares"]),
-                "note": f"穿透权重 {weight * 100:.2f}%（{'+'.join(pick['sources'])}）",
-            })
+            raw_stocks = [
+                {
+                    "code": str(pick["code"]),
+                    "name": str(pick["name"]).strip(),
+                    "instrument_type": "STOCK",
+                    "weight": float(pick["total_weight"]),
+                    "close": float(pick["close"]),
+                    "qty": int(pick["shares"]),
+                    "note": f"穿透权重 {float(pick['total_weight']) * 100:.2f}%（{'+'.join(pick['sources'])}）",
+                }
+                for pick in data["stock_picks"]
+            ]
+            items.extend(
+                _optimize_stock_sleeve(raw_stocks, capital * stock_w_total * 0.9995, stock_w_total, held_codes)
+            )
 
     elif strategy_kind == "alpha_rule":
         res = alpha_rules.scan_rule(strategy_ref, day)
@@ -795,6 +937,7 @@ def compute_target_basket(
         buf = res["buffer"]
         target_weight = float(res["target_weight"])
         capacity = int(res["params"]["top_k"])
+        sector_cap = res["params"].get("sector_cap")
         by_code: dict[str, dict] = {}
         for row in top + buf:
             by_code[str(row["code"])] = row
@@ -803,12 +946,22 @@ def compute_target_basket(
         if target_weight <= 0 or not top:
             chosen_codes: list[str] = []
         elif held_codes:
-            # 缓冲区保留机制：已持仓且仍在 Top + 缓冲区内的股票优先保留，其余空位由 Top 递补
-            kept = [c for c in by_code if c in held_codes][:capacity]
+            # 缓冲区保留机制：严格计入单行业上限 sector_cap（与回测一致，不留第 3 只同行业）
+            sectors: dict[str, int] = {}
+            kept: list[str] = []
+            for c, row in by_code.items():
+                if c in held_codes and len(kept) < capacity:
+                    ind = str(row.get("industry") or "")
+                    if sector_cap is None or sectors.get(ind, 0) < int(sector_cap):
+                        kept.append(c)
+                        sectors[ind] = sectors.get(ind, 0) + 1
             for row in top:
                 c = str(row["code"])
                 if c not in kept and len(kept) < capacity:
-                    kept.append(c)
+                    ind = str(row.get("industry") or "")
+                    if sector_cap is None or sectors.get(ind, 0) < int(sector_cap):
+                        kept.append(c)
+                        sectors[ind] = sectors.get(ind, 0) + 1
             chosen_codes = kept
         else:
             chosen_codes = [str(row["code"]) for row in top[:capacity]]
@@ -816,20 +969,23 @@ def compute_target_basket(
         if chosen_codes:
             per_w = target_weight / len(chosen_codes)
             class_weights["STOCK"] = target_weight
+            raw_stocks = []
             for code in chosen_codes:
                 row = by_code[code]
                 close = float(row["close"])
-                qty = calc_buy_lots(code, "STOCK", close, capital * per_w)
                 in_top = any(str(t["code"]) == code for t in top)
-                items.append({
+                raw_stocks.append({
                     "code": code,
                     "name": str(row["name"]).strip(),
                     "instrument_type": "STOCK",
                     "weight": per_w,
                     "close": close,
-                    "qty": qty,
+                    "qty": 0,
                     "note": f"{'Top入选' if in_top else '缓冲区保留'} · 排名#{int(row['rank'])} · 目标权重 {per_w * 100:.1f}%",
                 })
+            items.extend(
+                _optimize_stock_sleeve(raw_stocks, capital * target_weight * 0.9995, target_weight, held_codes)
+            )
 
     elif strategy_kind == "five_core":
         merged: dict[str, dict] = {}
@@ -858,18 +1014,19 @@ def compute_target_basket(
                         entry["sources"].append(label)
         total_w = sum(x["weight"] for x in merged.values()) or 1.0
         class_weights["STOCK"] = 1.0
-        for entry in sorted(merged.values(), key=lambda x: (-x["weight"], x["code"])):
-            w = entry["weight"] / total_w
-            qty = calc_buy_lots(entry["code"], "STOCK", entry["close"], capital * w)
-            items.append({
+        raw_stocks = [
+            {
                 "code": entry["code"],
                 "name": entry["name"],
                 "instrument_type": "STOCK",
-                "weight": w,
+                "weight": entry["weight"] / total_w,
                 "close": entry["close"],
-                "qty": qty,
-                "note": f"五项等权合成 {w * 100:.2f}%（{'+'.join(entry['sources'])}）",
-            })
+                "qty": 0,
+                "note": f"五项等权合成 {(entry['weight'] / total_w) * 100:.2f}%（{'+'.join(entry['sources'])}）",
+            }
+            for entry in sorted(merged.values(), key=lambda x: (-x["weight"], x["code"]))
+        ]
+        items.extend(_optimize_stock_sleeve(raw_stocks, capital * 0.9995, 1.0, held_codes))
 
     elif strategy_kind == "nn_shadow":
         snap = _asof_memo(("nn", day), lambda: adaptive_snapshot_asof(day))
@@ -975,7 +1132,7 @@ def create_portfolio(
                 "SELECT COUNT(*) FROM port_paper_order WHERE account_id = ? AND status = 'PENDING'",
                 (account_id,),
             ).fetchone()[0]
-            return {"account_id": account_id, "created": False, "orders_queued": pending_cnt}
+            return {"account_id": account_id, "name": name, "created": False, "orders_queued": pending_cnt}
 
         with conn:
             conn.execute(
@@ -1014,7 +1171,7 @@ def create_portfolio(
                 day,
                 target_provider=target_provider,
             )
-    return {"account_id": account_id, "created": True, "orders_queued": orders_queued}
+    return {"account_id": account_id, "name": name, "created": True, "orders_queued": orders_queued}
 
 
 def ensure_default_portfolios(
@@ -1280,8 +1437,9 @@ def _advance_one_day(
     next_day_str = next_trading_day("SSE", day).isoformat()
 
     cash = float(acct["cash"])
+    receivable_cash = float(acct["receivable_cash"] if "receivable_cash" in acct.keys() else 0.0)
     filled_buys = filled_sells = blocked_count = partial_count = cancelled_count = 0
-    total_fees = fees_min5_diff = dividend_cash = 0.0
+    total_fees = fees_min5_diff = fees_backtest_equiv = dividend_cash = settled_dividend_cash = 0.0
     shares_added_total = 0
 
     def defer(order, why: str) -> None:
@@ -1302,15 +1460,51 @@ def _advance_one_day(
         return status
 
     with conn:
-        # ⓪ 除权日按前一日收盘持仓：现金红利入现金，送转股入份额（总成本不变，均价摊薄）
+        # ⓪a 结算已到派息日（pay_date <= day）的在途现金红利（从 receivable_cash 转入可用 cash）
+        due_rows = conn.execute(
+            """SELECT code, ex_date, cash_amount FROM port_paper_corp_action
+               WHERE account_id = ? AND settled = 0 AND cash_amount > 0
+                 AND COALESCE(pay_date, ex_date) <= ?""",
+            (account_id, day_str),
+        ).fetchall()
+        for due in due_rows:
+            amt = float(due["cash_amount"])
+            cash = round(cash + amt, 2)
+            receivable_cash = round(max(0.0, receivable_cash - amt), 2)
+            settled_dividend_cash += amt
+            conn.execute(
+                "UPDATE port_paper_corp_action SET settled = 1 WHERE account_id = ? AND code = ? AND ex_date = ?",
+                (account_id, due["code"], due["ex_date"]),
+            )
+
+        # ⓪b 除权日按前一日收盘持仓：送转/ETF 拆分份额当日入账（总成本不变，均价摊薄）；
+        #     现金红利若 pay_date <= day 直接入可用现金，否则先计入在途应收 receivable_cash（计净值但不可买股）
         for code, event in sorted(events.items()):
             pos = positions.get(code)
             if not pos:
                 continue
+            already_ca = conn.execute(
+                "SELECT 1 FROM port_paper_corp_action WHERE account_id = ? AND code = ? AND ex_date = ?",
+                (account_id, code, day_str),
+            ).fetchone()
+            if already_ca:
+                continue
             qty0 = pos["qty"]
-            cash_amount = round(qty0 * event["cash_per_share"], 2)
-            added = int(qty0 * event["share_ratio"] + 1e-9)
-            cash = round(cash + cash_amount, 2)
+            cash_amount = round(qty0 * float(event["cash_per_share"]), 2)
+            ratio = float(event["share_ratio"])
+            exact = round(qty0 * ratio)
+            added = int(exact) if abs(qty0 * ratio - exact) < 1e-6 else int(qty0 * ratio + 1e-9)
+            pay_day = str(event.get("pay_date") or next_day_str)
+            if cash_amount > 0:
+                if pay_day <= day_str:
+                    cash = round(cash + cash_amount, 2)
+                    settled_flag = 1
+                    settled_dividend_cash += cash_amount
+                else:
+                    receivable_cash = round(receivable_cash + cash_amount, 2)
+                    settled_flag = 0
+            else:
+                settled_flag = 1
             if added:
                 pos["avg_cost"] = round(qty0 * pos["avg_cost"] / (qty0 + added), 4)
                 pos["qty"] = qty0 + added
@@ -1318,9 +1512,11 @@ def _advance_one_day(
             shares_added_total += added
             conn.execute(
                 """INSERT INTO port_paper_corp_action
-                   (account_id, code, ex_date, qty_before, cash_per_share, share_ratio, cash_amount, shares_added)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
-                (account_id, code, day_str, qty0, event["cash_per_share"], event["share_ratio"], cash_amount, added),
+                   (account_id, code, ex_date, pay_date, qty_before, cash_per_share, share_ratio,
+                    cash_amount, shares_added, settled)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                (account_id, code, day_str, pay_day, qty0, float(event["cash_per_share"]), ratio,
+                 cash_amount, added, settled_flag),
             )
 
         # ① 撮合当日可执行委托（先卖后买）；只顺延被阻塞的那只证券，其余照常成交
@@ -1357,6 +1553,7 @@ def _advance_one_day(
                 cash = round(cash + gross - fee, 2)
                 total_fees += fee
                 fees_min5_diff += calc_fee_min5_diff(inst_type, "SELL", gross)
+                fees_backtest_equiv += calc_fee_backtest_equiv("SELL", gross)
                 remain = pos["qty"] - exec_qty
                 if remain <= 0:
                     positions.pop(code, None)
@@ -1393,6 +1590,7 @@ def _advance_one_day(
                 cash = round(cash - gross - fee, 2)
                 total_fees += fee
                 fees_min5_diff += calc_fee_min5_diff(inst_type, "BUY", gross)
+                fees_backtest_equiv += calc_fee_backtest_equiv("BUY", gross)
                 pos = positions.get(code)
                 if pos:
                     new_qty = pos["qty"] + exec_qty
@@ -1424,17 +1622,18 @@ def _advance_one_day(
                     partial_count += 1
                 filled_buys += 1
 
-        # ② 收盘价重估全部持仓并写净值（当日停牌用最后已知价；除权日停牌用除权参考价）
+        # ② 收盘价重估全部持仓并写净值（当日停牌用最后已知价；除权/拆分当日停牌按精确公式折算保持市值守恒）
         conn.execute("DELETE FROM port_paper_position WHERE account_id = ?", (account_id,))
         total_mv = 0.0
         for code, pos in sorted(positions.items()):
             bar = bars.get(code)
             if bar and bar.get("close"):
                 close_px = float(bar["close"])
-            elif code in events and bar and bar.get("prev_close"):
-                close_px = float(bar["prev_close"])
+            elif code in events:
+                ev = events[code]
+                close_px = (float(pos["last_price"]) - float(ev["cash_per_share"])) / (1.0 + float(ev["share_ratio"]))
             else:
-                close_px = pos["last_price"]
+                close_px = float(pos["last_price"])
             pos["last_price"] = close_px
             pos["market_value"] = round(pos["qty"] * close_px, 2)
             pos["updated_day"] = day_str
@@ -1448,17 +1647,17 @@ def _advance_one_day(
             )
 
         total_mv = round(total_mv, 2)
-        nav = round(cash + total_mv, 2)
+        nav = round(cash + receivable_cash + total_mv, 2)
         unit_nav = round(nav / float(acct["opening_cash"]), 6)
         conn.execute(
             """INSERT OR REPLACE INTO port_paper_nav
-               (account_id, trading_date, nav, cash, market_value, unit_nav)
-               VALUES (?, ?, ?, ?, ?, ?)""",
-            (account_id, day_str, nav, cash, total_mv, unit_nav),
+               (account_id, trading_date, nav, cash, receivable_cash, market_value, unit_nav)
+               VALUES (?, ?, ?, ?, ?, ?, ?)""",
+            (account_id, day_str, nav, cash, receivable_cash, total_mv, unit_nav),
         )
         conn.execute(
-            "UPDATE port_paper_account SET cash = ?, current_day = ? WHERE account_id = ?",
-            (cash, day_str, account_id),
+            "UPDATE port_paper_account SET cash = ?, receivable_cash = ?, current_day = ? WHERE account_id = ?",
+            (cash, receivable_cash, day_str, account_id),
         )
 
         # ③ 周期或偏离带触发再平衡：生成次一交易日差额委托（先卖超配/跌出缓冲区，再买低配/新入选）。
@@ -1475,18 +1674,25 @@ def _advance_one_day(
             provider = target_provider or compute_target_basket
             return provider(acct["strategy_kind"], acct["strategy_ref"], cap, day, set(positions.keys()))
 
+        static_cw = (
+            _STATIC_CLASS_WEIGHTS.get(acct["strategy_ref"])
+            if (target_provider is None and acct["strategy_kind"] == "allocation")
+            else None
+        )
         need_band_check = acct["band_threshold"] is not None and float(acct["band_threshold"]) > 0
-        pre_basket = basket_for() if need_band_check else None
-        trigger, rebal_mode, rebal_reason = _should_rebalance(
-            acct, positions, nav, day, pre_basket["class_weights"] if pre_basket else None)
+        pre_basket = basket_for() if (need_band_check and static_cw is None) else None
+        band_weights = static_cw if static_cw is not None else (pre_basket["class_weights"] if pre_basket else None)
+        trigger, rebal_mode, rebal_reason = _should_rebalance(acct, positions, nav, day, band_weights)
         if trigger:
             basket = pre_basket or basket_for()
             if rebal_mode == "stock_only":
                 stock_mv = sum(p["market_value"] for p in positions.values() if p["instrument_type"] == "STOCK")
                 stock_target_w = (basket["class_weights"].get("STOCK") or 0.0)
                 if stock_mv > 0 and stock_target_w > 0:
-                    # 仅按当前股票仓实有市值（不改变大类配置比例）重算股票仓内部整手目标
-                    basket = basket_for(stock_mv / stock_target_w)
+                    # 仅在股票仓内部轮动；若有多余可用现金，一并补到目标权重（不挪用 ETF 与在途红利）
+                    fee_buf = 0.002 * nav
+                    stock_budget = min(nav * stock_target_w, stock_mv + max(0.0, cash - fee_buf)) if stock_mv < nav * stock_target_w else stock_mv
+                    basket = basket_for(stock_budget / stock_target_w)
             snapshot_meta = basket.get("snapshot") or {}
             note = _snapshot_note(basket)
             target_map = {
@@ -1546,11 +1752,14 @@ def _advance_one_day(
         "cancelled": cancelled_count,
         "blocked": blocked_count,
         "dividend_cash": round(dividend_cash, 2),
+        "settled_dividend_cash": round(settled_dividend_cash, 2),
         "shares_added": shares_added_total,
         "fees": round(total_fees, 2),
         "fees_min5_diff": round(fees_min5_diff, 2),
+        "fees_backtest_equiv": round(fees_backtest_equiv, 2),
         "nav": nav,
         "cash": cash,
+        "receivable_cash": receivable_cash,
         "market_value": total_mv,
         "unit_nav": unit_nav,
         "rebal_orders": rebal_orders,
@@ -1620,7 +1829,9 @@ def step_portfolio(
     return {**last, **totals,
             "fees": round(sum(r["fees"] for r in results), 2),
             "fees_min5_diff": round(sum(r["fees_min5_diff"] for r in results), 2),
+            "fees_backtest_equiv": round(sum(r["fees_backtest_equiv"] for r in results), 2),
             "dividend_cash": round(sum(r["dividend_cash"] for r in results), 2),
+            "settled_dividend_cash": round(sum(r["settled_dividend_cash"] for r in results), 2),
             "stepped_days": [r["trading_date"] for r in results]}
 
 
@@ -1676,7 +1887,7 @@ def list_portfolios(db_path: Path | str | None = None) -> list[dict]:
         )
         latest_navs: dict[str, dict] = {}
         for row in conn.execute(
-            """SELECT n.account_id, n.trading_date, n.nav, n.cash, n.market_value, n.unit_nav
+            """SELECT n.account_id, n.trading_date, n.nav, n.cash, n.receivable_cash, n.market_value, n.unit_nav
                FROM port_paper_nav n
                JOIN (SELECT account_id, MAX(trading_date) AS mx FROM port_paper_nav GROUP BY account_id) m
                  ON n.account_id = m.account_id AND n.trading_date = m.mx"""
@@ -1691,6 +1902,7 @@ def list_portfolios(db_path: Path | str | None = None) -> list[dict]:
         ending_nav = float(nav_row["nav"]) if nav_row else float(a["cash"])
         mv = float(nav_row["market_value"]) if nav_row else 0.0
         cash = float(nav_row["cash"]) if nav_row else float(a["cash"])
+        receivable = float(nav_row["receivable_cash"]) if nav_row else float(a["receivable_cash"] if "receivable_cash" in a.keys() else 0.0)
         total_return = (ending_nav / opening - 1.0) if opening > 0 else 0.0
         is_default = aid in DEFAULT_ORDER_INDEX
         items.append({
@@ -1701,6 +1913,7 @@ def list_portfolios(db_path: Path | str | None = None) -> list[dict]:
             "strategy_ref": a["strategy_ref"],
             "opening_cash": opening,
             "cash": cash,
+            "receivable_cash": receivable,
             "market_value": mv,
             "ending_nav": ending_nav,
             "unit_nav": float(nav_row["unit_nav"]) if nav_row else 1.0,
@@ -1792,8 +2005,17 @@ def portfolio_detail(account_id: str, db_path: Path | str | None = None) -> dict
     last_nav = nav_rows[-1] if nav_rows else None
     ending_nav = float(last_nav["nav"]) if last_nav else float(acct["cash"])
     cash = float(last_nav["cash"]) if last_nav else float(acct["cash"])
+    receivable = float(last_nav["receivable_cash"]) if last_nav and "receivable_cash" in last_nav else float(
+        acct["receivable_cash"] if "receivable_cash" in acct.keys() else 0.0
+    )
     mv = float(last_nav["market_value"]) if last_nav else 0.0
     total_return = (ending_nav / opening - 1.0) if opening > 0 else 0.0
+
+    nn_stale_warning = ""
+    if acct["strategy_kind"] == "nn_shadow" or acct["strategy_ref"] == "dual_core_nn_balanced":
+        ref_day = date.fromisoformat(str(acct["current_day"] or acct["start_day"]))
+        nn_meta = adaptive_snapshot_asof(ref_day)["snapshot_meta"]
+        nn_stale_warning = nn_meta.get("stale_warning", "")
 
     # 为净值曲线补充同期沪深 300 基准归一化净值
     bench_map: dict[str, float] = {}
@@ -1814,6 +2036,7 @@ def portfolio_detail(account_id: str, db_path: Path | str | None = None) -> dict
             "date": r["trading_date"],
             "nav": float(r["nav"]),
             "cash": float(r["cash"]),
+            "receivable_cash": float(r.get("receivable_cash") or 0.0),
             "market_value": float(r["market_value"]),
             "normalized_nav": float(r["unit_nav"]),
             "benchmark_normalized": bench_map.get(r["trading_date"]),
@@ -1839,9 +2062,11 @@ def portfolio_detail(account_id: str, db_path: Path | str | None = None) -> dict
         "account": dict(acct),
         "ending_nav": ending_nav,
         "cash": cash,
+        "receivable_cash": receivable,
         "market_value": mv,
         "total_return": total_return,
         "position_ratio": (mv / ending_nav) if ending_nav > 0 else 0.0,
+        "nn_stale_warning": nn_stale_warning,
         "holdings": positions,
         "pending_orders": pending_orders,
         "buy_pending_count": buy_pending,

@@ -23,17 +23,22 @@
   <div class="kpi"><div class="k">分红送转</div><div class="v">{{ s.actions_count }} 只</div><div class="n">含 A 股与 ETF 分红除权</div></div>
 </div>
 
+{% if s.sample_notice %}
+<div class="note" role="status">{{ s.sample_notice }}</div>
+{% endif %}
+
 {% if s.watermarks is defined and s.watermarks %}
 <h2>全库数据集与核心指数新鲜度水位表 <span class="hint">期望闭市交易日 {{ s.expected_day }}</span></h2>
 <div class="tablewrap">
 <table>
-  <thead><tr><th class="l">数据集 / 核心指数</th><th>最新日期</th><th>期望日期</th><th class="l">状态</th><th class="l">失败原因摘要</th><th class="l">受影响页面</th></tr></thead>
+  <thead><tr><th class="l">数据集 / 核心指数</th><th>最新日期</th><th>期望日期</th><th>落盘 / 期望</th><th class="l">状态</th><th class="l">失败原因摘要</th><th class="l">受影响页面</th></tr></thead>
   <tbody>
   {% for w in s.watermarks %}
   <tr>
     <td class="l">{{ w.name }}</td>
     <td class="num {{ 'up' if w.alert else '' }}">{{ w.latest }}</td>
     <td class="num">{{ w.expected }}</td>
+    <td class="num {{ 'up' if w.alert else '' }}">{{ w.coverage|default('—') }}</td>
     <td class="l">{% if w.alert %}<span class="verdict dear">{{ w.status }}</span>{% else %}<span class="verdict cheap">{{ w.status }}</span>{% endif %}</td>
     <td class="l wrap"><span class="s">{{ w.reason }}</span></td>
     <td class="l wrap"><span class="s">{{ w.affected }}</span></td>

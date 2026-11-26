@@ -91,8 +91,11 @@
   </section>
 
   {% if alpha_groups %}
+    {% set ns = namespace(open_cnt=0) %}
     {% for g in alpha_groups %}
-    <details class="panel rule-card" id="{{ g.rule }}" {{ 'open' if g.rows else '' }}>
+    {% set should_open = g.rows and ns.open_cnt < 2 %}
+    {% if should_open %}{% set ns.open_cnt = ns.open_cnt + 1 %}{% endif %}
+    <details class="panel rule-card" id="{{ g.rule }}" {{ 'open' if should_open else '' }}>
       <summary>
         <span>{{ g.label }} <span class="chip {{ 'APPLIED' if g.rows else '' }}">{{ g.rows|length }} 只</span></span>
         <span class="rule-meta">

@@ -8,7 +8,7 @@
 .rb-mode-tab { display: inline-flex; align-items: center; gap: 6px; padding: 6px 13px; border-radius: 999px; border: 1px solid var(--line); background: var(--page); color: var(--ink-2); font-size: 13px; cursor: pointer; transition: all .15s; }
 .rb-mode-tab:hover { border-color: var(--clay); color: var(--clay-deep); }
 .rb-mode-tab.on { background: var(--rail); border-color: var(--rail); color: #fff; font-weight: 600; }
-.rb-form-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; align-items: end; }
+.rb-form-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(210px, 1fr)); gap: 12px; align-items: end; }
 .rb-manual-box { display: grid; grid-template-columns: minmax(260px, 2fr) minmax(180px, 1fr); gap: 12px; margin-top: 12px; padding-top: 12px; border-top: 1px dashed var(--line); }
 .rb-manual-box textarea { width: 100%; min-height: 86px; font-family: Consolas, "Cascadia Mono", monospace; font-size: 13px; line-height: 1.5; padding: 8px 10px; border: 1px solid var(--line); border-radius: 6px; background: var(--page); color: var(--ink); resize: vertical; }
 .rb-manual-box textarea:focus { outline: 2px solid var(--clay-soft); border-color: var(--clay); }
@@ -25,9 +25,15 @@
 .rb-step-badge.sell { background: #e3eef6; color: #1c4e73; border: 1px solid #b8d2e5; }
 .rb-step-badge.buy { background: #f8e3de; color: #9c2b1e; border: 1px solid #e3b9b0; }
 .rb-step-badge.hold { background: var(--ok-soft); color: #365224; border: 1px solid #c5d2b3; }
+.rb-step-badge.warn { background: #f6dcd3; color: #8c2318; border: 1px solid #d9a08f; }
 .rb-side-sell { display: inline-block; padding: 2px 8px; border-radius: 4px; background: #1e5680; color: #fff; font-weight: 700; font-size: 12px; }
 .rb-side-buy { display: inline-block; padding: 2px 8px; border-radius: 4px; background: #b23a2a; color: #fff; font-weight: 700; font-size: 12px; }
 .rb-side-hold { display: inline-block; padding: 2px 8px; border-radius: 4px; background: #4f6b3a; color: #fff; font-weight: 600; font-size: 12px; }
+.rb-side-freeze { display: inline-block; padding: 2px 8px; border-radius: 4px; background: #6b665d; color: #fff; font-weight: 600; font-size: 12px; }
+.rb-risk-pill { display: inline-block; font-size: 11px; padding: 1px 6px; border-radius: 4px; margin: 2px 3px 0 0; font-weight: 600; background: #fbf1e6; color: #8c4a12; border: 1px solid #e4c69c; white-space: nowrap; }
+.rb-risk-pill.red { background: #f6dcd3; color: #8c2318; border-color: #d9a08f; }
+.rb-prem-pill { display: inline-block; font-size: 11px; padding: 1px 6px; border-radius: 4px; margin-top: 2px; background: #eef3f7; color: #2c5270; border: 1px solid #c7d7e5; white-space: nowrap; }
+.rb-prem-pill.red { background: #f6dcd3; color: #8c2318; border-color: #d9a08f; font-weight: 700; }
 .rb-qty-strong { font-weight: 700; font-size: 14.5px; color: var(--ink); }
 .rb-foot-row td { background: var(--head); font-weight: 600; border-top: 1px solid var(--line); }
 .rb-conserve { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; padding: 11px 14px; border-radius: 8px; border: 1px solid #c5d2b3; background: var(--ok-soft); color: #243b1b; font-size: 13px; margin-top: 12px; }
@@ -82,7 +88,7 @@
   <div>
     <h1>实盘差额调仓指令单</h1>
     <p class="sub">
-      真实持仓与目标策略精确逐只对账 · 严格先卖后买、现金守恒不透支 · <strong>真钱实盘由您在券商 App 人工确认下单</strong>
+      分户持仓与目标策略精确逐只对账 · 严守单户现金、T+1 可卖与停牌边界 · <strong>真钱实盘由您在券商 App 人工确认下单</strong>
     </p>
   </div>
   <div class="actions rb-no-print">
@@ -97,8 +103,14 @@
 </div>
 {% endif %}
 
+{% if plan.small_capital_alert %}
+<div class="note err">
+  <strong>极小资金拦截提示：</strong>当前资金基数（{{ "{:,.2f}".format(s.post_deposit_assets) }} 元）过小，不适用场内整手方案（100 股/份门槛易导致严重配偏或无法建仓）。<a href="/allocation?mode=otc">改用场外按金额申购模式 →</a>
+</div>
+{% endif %}
+
 {% for w in plan.warnings %}
-<div class="note err rb-no-print">{{ w }}</div>
+<div class="note err">{{ w }}</div>
 {% endfor %}
 
 <section class="rb-card rb-no-print" aria-label="调仓参数与持仓来源配置">
@@ -123,10 +135,10 @@
 
     <div class="rb-form-grid">
       <label class="f" id="rb-real-wrap" {% if plan.resolved_source_mode != 'real' %}hidden{% endif %}>
-        选择真实账户
+        选择真实账户（多户视图按户独立核算）
         <select name="source_id" id="rb-real-select" {% if plan.resolved_source_mode != 'real' %}disabled{% endif %}>
           {% if sources.real_accounts %}
-          <option value="ALL" {% if plan.resolved_source_id in ('', 'ALL') %}selected{% endif %}>全部真实账户合并（{{ sources.real_accounts|length }} 个）</option>
+          <option value="ALL" {% if plan.resolved_source_id in ('', 'ALL') %}selected{% endif %}>全部真实账户分户闭合视图（{{ sources.real_accounts|length }} 个）</option>
           {% for a in sources.real_accounts %}
           <option value="{{ a.source_id }}" {% if plan.resolved_source_id == a.source_id %}selected{% endif %}>{{ a.label }}</option>
           {% endfor %}
@@ -149,7 +161,7 @@
         </select>
       </label>
 
-      <label class="f" style="grid-column: span 1;">
+      <label class="f">
         目标对齐策略（共 19 套）
         <select name="strategy">
           <optgroup label="跨资产配置方案（9 套 · 默认实盘主锚）">
@@ -182,6 +194,15 @@
           <button type="button" class="rb-pill" onclick="document.getElementById('rb-extra-cash').value='{{ amt }}'">{{ lbl }}</button>
           {% endfor %}
         </div>
+      </label>
+
+      <label class="f">
+        现有现金配置策略
+        <select name="cash_policy">
+          {% for val, lbl in cash_policy_options %}
+          <option value="{{ val }}" {% if plan.cash_policy == val %}selected{% endif %}>{{ lbl }}</option>
+          {% endfor %}
+        </select>
       </label>
 
       <label class="f">
@@ -222,12 +243,12 @@
   <div>
     <h2>《明日开盘调仓指令单》 · {{ sm.name }}</h2>
     <div class="meta">
-      持仓来源：{{ plan.source_label }} · 参考行情日：{{ plan.as_of }} · 计划执行日：<strong>{{ plan.exec_day }} 开盘集合竞价/开盘后</strong>
+      持仓来源：{{ plan.source_label }} · 逐券行情日：{% if plan.price_dates_mixed %}{{ plan.price_date_min }} ～ {{ plan.price_date_max }}（含非同日/停牌券，详见每行价格日期）{% else %}{{ plan.as_of }}{% endif %} · 计划执行日：<strong>{{ plan.exec_day }} 开盘集合竞价/开盘后</strong>
     </div>
   </div>
   <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;">
     <span class="tag-pill">{{ '定投不卖 · 无税模式' if plan.incremental_only else '标准先卖后买再平衡' }}</span>
-    <span class="tag-pill">卖 {{ s.sell_count }} 笔 / 买 {{ s.buy_count }} 笔 / 保留 {{ s.hold_count }} 只</span>
+    <span class="tag-pill">卖 {{ s.sell_count }} 笔 / 买 {{ s.buy_count }} 笔 / 保留 {{ s.hold_count }} 只{% if s.unexecutable_count %} / 冻结 {{ s.unexecutable_count }} 项{% endif %}</span>
   </div>
 </div>
 
@@ -263,16 +284,64 @@
     <div class="n">留存现金 <strong>{{ "{:,.2f}".format(s.ending_cash) }} 元</strong>（占比 {{ "%.2f%%"|format(s.ending_cash / s.ending_total_assets * 100 if s.ending_total_assets > 0 else 0) }}）</div>
   </div>
   <div class="kpi">
-    <div class="k">单边换手率 / 预计总税费</div>
+    <div class="k">单边换手率 / 双口径预计费用</div>
     <div class="v">{{ "%.1f%%"|format(s.turnover_one_way * 100) }}</div>
-    <div class="n">总费用 <strong>{{ "{:,.2f}".format(s.total_fees) }} 元</strong>（佣金 {{ "{:,.2f}".format(s.total_commission) }} + 印花税 {{ "{:,.2f}".format(s.total_stamp_duty) }}）</div>
+    <div class="n">
+      免五口径 <strong>{{ "{:,.2f}".format(s.total_fees) }} 元</strong>（佣 {{ "{:,.2f}".format(s.total_commission) }} + 税 {{ "{:,.2f}".format(s.total_stamp_duty) }}）<br>
+      传统最低 5 元口径 <strong>{{ "{:,.2f}".format(s.total_fees_min5) }} 元</strong>（多 {{ "{:,.2f}".format(s.total_fees_min5_diff) }} 元）
+    </div>
   </div>
 </div>
+
+{% if plan.account_plans and plan.account_plans|length > 1 %}
+<section class="rb-card" aria-label="多真实账户逐户资金与执行闭合总览">
+  <div class="rb-order-head">
+    <h2>分户资金闭合总览<span class="hint">各券商账户独立核算资金与可卖股数，绝不跨户挪用</span></h2>
+    <span class="rb-step-badge hold">共 {{ plan.account_plans|length }} 个独立账户</span>
+  </div>
+  <div class="tablewrap">
+    <table>
+      <thead>
+        <tr>
+          <th class="l">账户名称</th>
+          <th>期初市值</th>
+          <th>期初现金</th>
+          <th>新增转入</th>
+          <th>卖出净回笼</th>
+          <th>本户可用买单资金</th>
+          <th>本户买单实付</th>
+          <th>本户留存现金</th>
+          <th>免五 / 最低5元费</th>
+          <th class="l">闭合状态</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for ap in plan.account_plans %}
+        <tr>
+          <td class="l"><strong>{{ ap.account_id }}</strong></td>
+          <td class="num">{{ "{:,.2f}".format(ap.current_market_value) }}</td>
+          <td class="num">{{ "{:,.2f}".format(ap.current_cash) }}</td>
+          <td class="num">{{ "{:,.2f}".format(ap.extra_cash) }}</td>
+          <td class="num">+{{ "{:,.2f}".format(ap.sell_net_proceeds) }}</td>
+          <td class="num">{{ "{:,.2f}".format(ap.available_cash_for_buy) }}</td>
+          <td class="num">-{{ "{:,.2f}".format(ap.buy_total_cost) }}</td>
+          <td class="num"><strong>{{ "{:,.2f}".format(ap.ending_cash) }}</strong></td>
+          <td class="num">{{ "{:,.2f}".format(ap.total_fees) }} / {{ "{:,.2f}".format(ap.total_fees_min5) }}</td>
+          <td class="l"><span class="chip CONFIRMED">{{ '分户闭合' if ap.cash_conserved else '异常' }}</span></td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</section>
+{% endif %}
+
+{% set show_acct_col = plan.account_plans and plan.account_plans|length > 1 %}
 
 <!-- 第一步 · 先卖清单 -->
 <section class="rb-card" aria-label="第一步 先卖清单">
   <div class="rb-order-head">
-    <h2>第一步 · 先卖清单<span class="hint">按卖出金额降序 · 卖出成交释放资金后再执行第二步买入</span></h2>
+    <h2>第一步 · 先卖清单<span class="hint">按卖出金额降序 · 仅含当日可卖股数，卖出成交释放资金后再执行第二步买入</span></h2>
     <span class="rb-step-badge sell">共 {{ s.sell_count }} 笔 · 预计净回笼 {{ "{:,.2f}".format(s.sell_net_proceeds) }} 元</span>
   </div>
   {% if plan.sell_orders %}
@@ -281,6 +350,7 @@
       <thead>
         <tr>
           <th class="rb-check-cell">已下</th>
+          {% if show_acct_col %}<th class="l">所属账户</th>{% endif %}
           <th class="l">方向</th>
           <th class="l">代码</th>
           <th class="l">名称</th>
@@ -288,17 +358,18 @@
           <th>现持仓(股)</th>
           <th>目标股数</th>
           <th>需卖整手(股)</th>
-          <th>参考价(元)</th>
+          <th>参考价(日期)</th>
           <th>卖出金额(元)</th>
-          <th>佣金+印花税</th>
+          <th>免五/最低5元费</th>
           <th>预计净回笼(元)</th>
-          <th class="l">调仓原因</th>
+          <th class="l">调仓原因与风控</th>
         </tr>
       </thead>
       <tbody>
         {% for o in plan.sell_orders %}
         <tr>
           <td class="rb-check-cell"><input type="checkbox" aria-label="标记已下单" onchange="this.closest('tr').classList.toggle('rb-row-done', this.checked)"></td>
+          {% if show_acct_col %}<td class="l">{{ o.account_id }}</td>{% endif %}
           <td class="l"><span class="rb-side-sell">卖出</span></td>
           <td class="l">{{ o.code|stock }}</td>
           <td class="l"><strong>{{ o.name }}</strong></td>
@@ -306,19 +377,24 @@
           <td class="num">{{ "{:,}".format(o.held_qty) }}</td>
           <td class="num">{{ "{:,}".format(o.target_qty) }}</td>
           <td class="num"><span class="rb-qty-strong">{{ "{:,}".format(o.trade_qty) }}</span></td>
-          <td class="num">{{ "%.3f"|format(o.price) if o.instrument_type == 'ETF' else "%.2f"|format(o.price) }}</td>
+          <td class="num">{{ "%.3f"|format(o.price) if o.instrument_type == 'ETF' else "%.2f"|format(o.price) }}<span class="s">{{ o.price_date or '—' }}</span></td>
           <td class="num">{{ "{:,.2f}".format(o.trade_amount) }}</td>
-          <td class="num">{{ "{:,.2f}".format(o.fee) }}<span class="s">税 {{ "{:,.2f}".format(o.stamp_duty) }}</span></td>
+          <td class="num">{{ "{:,.2f}".format(o.fee) }} / {{ "{:,.2f}".format(o.fee_min5) }}<span class="s">税 {{ "{:,.2f}".format(o.stamp_duty) }}</span></td>
           <td class="num"><strong>+{{ "{:,.2f}".format(o.cash_impact) }}</strong></td>
-          <td class="l wrap sub">{{ o.reason }}</td>
+          <td class="l wrap sub">
+            {{ o.reason }}
+            {% for rt in o.risk_tags %}
+            <span class="rb-risk-pill {{ 'red' if '跌停' in rt or '溢价' in rt else '' }}">{{ rt }}</span>
+            {% endfor %}
+          </td>
         </tr>
         {% endfor %}
         <tr class="rb-foot-row">
-          <td class="l" colspan="9">第一步卖出合计（{{ s.sell_count }} 笔）</td>
+          <td class="l" colspan="{{ 10 if show_acct_col else 9 }}">第一步卖出合计（{{ s.sell_count }} 笔）</td>
           <td class="num">{{ "{:,.2f}".format(s.sell_gross) }}</td>
-          <td class="num">{{ "{:,.2f}".format(s.sell_fee) }}</td>
+          <td class="num">{{ "{:,.2f}".format(s.sell_fee) }} / {{ "{:,.2f}".format(s.sell_fee_min5) }}</td>
           <td class="num">+{{ "{:,.2f}".format(s.sell_net_proceeds) }}</td>
-          <td class="l">股票卖 0.08%（含 0.05% 印花税），ETF 卖 0.02% 免税</td>
+          <td class="l">免五口径：股票卖 0.08%（含 0.05% 印花税），ETF 卖 0.02% 免税；另并列单笔最低 5 元佣金对照</td>
         </tr>
       </tbody>
     </table>
@@ -337,7 +413,7 @@
 <!-- 第二步 · 后买清单 -->
 <section class="rb-card" aria-label="第二步 后买清单">
   <div class="rb-order-head">
-    <h2>第二步 · 后买清单<span class="hint">按买入金额降序 · 严格由“现有现金 + 新增转入 + 卖出净回笼”覆盖，绝不透支</span></h2>
+    <h2>第二步 · 后买清单<span class="hint">按买入金额降序 · 严格由各账户“现有现金 + 新增转入 + 卖出净回笼”覆盖，绝不透支</span></h2>
     <span class="rb-step-badge buy">共 {{ s.buy_count }} 笔 · 实付含佣 {{ "{:,.2f}".format(s.buy_total_cost) }} 元</span>
   </div>
   {% if plan.buy_orders %}
@@ -346,6 +422,7 @@
       <thead>
         <tr>
           <th class="rb-check-cell">已下</th>
+          {% if show_acct_col %}<th class="l">所属账户</th>{% endif %}
           <th class="l">方向</th>
           <th class="l">代码</th>
           <th class="l">名称</th>
@@ -353,17 +430,18 @@
           <th>现持仓(股)</th>
           <th>目标股数</th>
           <th>需买整手(股)</th>
-          <th>参考价(元)</th>
+          <th>参考价(日期)</th>
           <th>买入金额(元)</th>
-          <th>预计佣金</th>
+          <th>免五/最低5元费</th>
           <th>预计实付(元)</th>
-          <th class="l">调仓原因</th>
+          <th class="l">调仓原因与买前风控</th>
         </tr>
       </thead>
       <tbody>
         {% for o in plan.buy_orders %}
         <tr>
           <td class="rb-check-cell"><input type="checkbox" aria-label="标记已下单" onchange="this.closest('tr').classList.toggle('rb-row-done', this.checked)"></td>
+          {% if show_acct_col %}<td class="l">{{ o.account_id }}</td>{% endif %}
           <td class="l"><span class="rb-side-buy">买入</span></td>
           <td class="l">{{ o.code|stock }}</td>
           <td class="l"><strong>{{ o.name }}</strong></td>
@@ -371,19 +449,27 @@
           <td class="num">{{ "{:,}".format(o.held_qty) }}</td>
           <td class="num">{{ "{:,}".format(o.target_qty) }}</td>
           <td class="num"><span class="rb-qty-strong">{{ "{:,}".format(o.trade_qty) }}</span></td>
-          <td class="num">{{ "%.3f"|format(o.price) if o.instrument_type == 'ETF' else "%.2f"|format(o.price) }}</td>
+          <td class="num">{{ "%.3f"|format(o.price) if o.instrument_type == 'ETF' else "%.2f"|format(o.price) }}<span class="s">{{ o.price_date or '—' }}</span></td>
           <td class="num">{{ "{:,.2f}".format(o.trade_amount) }}</td>
-          <td class="num">{{ "{:,.2f}".format(o.fee) }}</td>
+          <td class="num">{{ "{:,.2f}".format(o.fee) }} / {{ "{:,.2f}".format(o.fee_min5) }}</td>
           <td class="num"><strong>-{{ "{:,.2f}".format(o.cash_impact) }}</strong></td>
-          <td class="l wrap sub">{{ o.reason }}</td>
+          <td class="l wrap sub">
+            {{ o.reason }}
+            {% if o.is_cross_border and o.premium is not none %}
+            <span class="rb-prem-pill {{ 'red' if o.premium_alert else '' }}">溢价 {{ "%+.2f%%"|format(o.premium * 100) }}（{{ o.nav_date or '—' }}）</span>
+            {% endif %}
+            {% for rt in o.risk_tags %}
+            <span class="rb-risk-pill {{ 'red' if '涨停' in rt or '溢价' in rt else '' }}">{{ rt }}</span>
+            {% endfor %}
+          </td>
         </tr>
         {% endfor %}
         <tr class="rb-foot-row">
-          <td class="l" colspan="9">第二步买入合计（{{ s.buy_count }} 笔）</td>
+          <td class="l" colspan="{{ 10 if show_acct_col else 9 }}">第二步买入合计（{{ s.buy_count }} 笔）</td>
           <td class="num">{{ "{:,.2f}".format(s.buy_gross) }}</td>
-          <td class="num">{{ "{:,.2f}".format(s.buy_fee) }}</td>
+          <td class="num">{{ "{:,.2f}".format(s.buy_fee) }} / {{ "{:,.2f}".format(s.buy_fee_min5) }}</td>
           <td class="num">-{{ "{:,.2f}".format(s.buy_total_cost) }}</td>
-          <td class="l">主板/创业板/ETF 100 股整手，科创板 688 开头 200 股起</td>
+          <td class="l">费用按券商免五比例（股票买 0.03%/卖 0.08%、ETF 0.02%）估算，并列传统单笔最低 5 元佣金对照</td>
         </tr>
       </tbody>
     </table>
@@ -402,7 +488,7 @@
       = 留存现金 <strong>{{ "{:,.2f}".format(s.ending_cash) }} 元</strong>
     </div>
     <div>
-      资产恒等：调仓后市值 {{ "{:,.2f}".format(s.ending_market_value) }} + 留存现金 {{ "{:,.2f}".format(s.ending_cash) }} + 总费用 {{ "{:,.2f}".format(s.total_fees) }} = <strong>{{ "{:,.2f}".format(s.post_deposit_assets) }} 元</strong>
+      资产恒等：调仓后市值 {{ "{:,.2f}".format(s.ending_market_value) }} + 留存现金 {{ "{:,.2f}".format(s.ending_cash) }} + 免五总费 {{ "{:,.2f}".format(s.total_fees) }} = <strong>{{ "{:,.2f}".format(s.post_deposit_assets) }} 元</strong>（传统最低 5 元口径总费 {{ "{:,.2f}".format(s.total_fees_min5) }} 元）
     </div>
   </div>
 
@@ -414,7 +500,7 @@
         <thead>
           <tr>
             <th class="l">代码</th><th class="l">名称</th><th class="l">类别</th>
-            <th>目标权重</th><th>参考价(元)</th><th>最小 1 手金额(元)</th><th class="l">未生成买单说明</th>
+            <th>目标权重</th><th>参考价(日期)</th><th>最小 1 手金额(元)</th><th class="l">未生成买单说明</th>
           </tr>
         </thead>
         <tbody>
@@ -424,7 +510,7 @@
             <td class="l">{{ sk.name }}</td>
             <td class="l">{{ sk.board_label }}</td>
             <td class="num">{{ "%.2f%%"|format(sk.target_weight * 100) }}</td>
-            <td class="num">{{ "%.2f"|format(sk.price) }}</td>
+            <td class="num">{{ "%.2f"|format(sk.price) }}<span class="s">{{ sk.price_date or '—' }}</span></td>
             <td class="num">{{ "{:,.2f}".format(sk.min_lot_amount) }}</td>
             <td class="l wrap sub">{{ sk.reason }}</td>
           </tr>
@@ -435,6 +521,52 @@
   </details>
   {% endif %}
 </section>
+
+{% if plan.unexecutable_items %}
+<!-- 受限 / 停牌 / 缺价不可执行明细 -->
+<section class="rb-card" aria-label="受限、停牌或未匹配不可执行持仓">
+  <div class="rb-order-head">
+    <h2>冻结与不可执行持仓明细<span class="hint">受限 T+1 锁定、停牌、缺最新收盘价或未匹配标的，严禁纳入明日可卖/可买数量</span></h2>
+    <span class="rb-step-badge warn">共 {{ plan.unexecutable_items|length }} 项不可交易</span>
+  </div>
+  <div class="tablewrap">
+    <table>
+      <thead>
+        <tr>
+          {% if show_acct_col %}<th class="l">所属账户</th>{% endif %}
+          <th class="l">状态</th>
+          <th class="l">代码</th>
+          <th class="l">名称</th>
+          <th class="l">类别</th>
+          <th>总持仓(股)</th>
+          <th>可卖股数</th>
+          <th>受限/冻结股数</th>
+          <th>参考价(日期)</th>
+          <th>参考市值(元)</th>
+          <th class="l">不可执行原因</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for u in plan.unexecutable_items %}
+        <tr>
+          {% if show_acct_col %}<td class="l">{{ u.account_id }}</td>{% endif %}
+          <td class="l"><span class="rb-side-freeze">{{ u.status }}</span></td>
+          <td class="l">{{ u.code|stock }}</td>
+          <td class="l"><strong>{{ u.name }}</strong></td>
+          <td class="l">{{ u.board_label }}</td>
+          <td class="num">{{ "{:,}".format(u.held_qty) }}</td>
+          <td class="num">{{ "{:,}".format(u.sellable_qty) }}</td>
+          <td class="num"><strong>{{ "{:,}".format(u.restricted_qty) }}</strong></td>
+          <td class="num">{{ "—" if u.price is none else ("%.3f"|format(u.price) if u.instrument_type == 'ETF' else "%.2f"|format(u.price)) }}<span class="s">{{ u.price_date or '—' }}</span></td>
+          <td class="num">{{ "待核价" if u.market_value is none else "{:,.2f}".format(u.market_value) }}</td>
+          <td class="l wrap sub">{{ u.reason }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</section>
+{% endif %}
 
 <!-- 第三步 · 保留不动清单 -->
 <section class="rb-card" aria-label="第三步 保留不动清单">
@@ -447,13 +579,14 @@
     <table>
       <thead>
         <tr>
+          {% if show_acct_col %}<th class="l">所属账户</th>{% endif %}
           <th class="l">动作</th>
           <th class="l">代码</th>
           <th class="l">名称</th>
           <th class="l">类别</th>
           <th>现持仓(股)</th>
           <th>参考目标股数</th>
-          <th>参考价(元)</th>
+          <th>参考价(日期)</th>
           <th>当前市值(元)</th>
           <th>当前权重</th>
           <th>目标权重</th>
@@ -464,13 +597,14 @@
       <tbody>
         {% for h in plan.hold_items %}
         <tr>
+          {% if show_acct_col %}<td class="l">{{ h.account_id }}</td>{% endif %}
           <td class="l"><span class="rb-side-hold">保留</span></td>
           <td class="l">{{ h.code|stock }}</td>
           <td class="l"><strong>{{ h.name }}</strong></td>
           <td class="l"><span class="chip">{{ h.board_label }}</span></td>
           <td class="num">{{ "{:,}".format(h.held_qty) }}</td>
           <td class="num">{{ "{:,}".format(h.target_qty) }}</td>
-          <td class="num">{{ "%.3f"|format(h.price) if h.instrument_type == 'ETF' else "%.2f"|format(h.price) }}</td>
+          <td class="num">{{ "%.3f"|format(h.price) if h.instrument_type == 'ETF' else "%.2f"|format(h.price) }}<span class="s">{{ h.price_date or '—' }}</span></td>
           <td class="num">{{ "{:,.2f}".format(h.market_value) }}</td>
           <td class="num">{{ "%.2f%%"|format(h.current_weight * 100) }}</td>
           <td class="num">{{ "%.2f%%"|format(h.target_weight * 100) }}</td>
@@ -479,7 +613,7 @@
         </tr>
         {% endfor %}
         <tr class="rb-foot-row">
-          <td class="l" colspan="7">保留不动持仓合计（{{ s.hold_count }} 只）</td>
+          <td class="l" colspan="{{ 8 if show_acct_col else 7 }}">保留不动持仓合计（{{ s.hold_count }} 只）</td>
           <td class="num">{{ "{:,.2f}".format(s.hold_value) }}</td>
           <td class="num">{{ "%.2f%%"|format(s.hold_value / s.post_deposit_assets * 100 if s.post_deposit_assets > 0 else 0) }}</td>
           <td class="l" colspan="3">0 笔交易，0 元佣金与印花税</td>
@@ -527,7 +661,7 @@
 {% endif %}
 
 <div class="rb-print-only" style="margin-top:16px;padding-top:10px;border-top:1px solid #999;font-size:11px;color:#444;">
-  打印时间：{{ now }}（北京时间） · 本指令单按 {{ plan.as_of }} 收盘参考价生成，请于 {{ plan.exec_day }} 盘中在券商 App 内核对实时价格与可用资金后人工确认下单。
+  打印时间：{{ now }}（北京时间） · 本指令单按各证券最新收盘参考价生成，请于 {{ plan.exec_day }} 盘中在券商 App 内核对实时价格与可用资金后人工确认下单。
 </div>
 
 <script>

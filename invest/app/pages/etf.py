@@ -11,6 +11,9 @@ import csv
 import io
 import json
 import math
+import subprocess
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timedelta, timezone
 
 from fastapi import APIRouter, File, Form, Request, UploadFile
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
@@ -19,11 +22,19 @@ from invest.app import kit
 from invest.modules.data import otc_funds
 from invest.modules.industry import analytics, etf, store
 
+BJ = timezone(timedelta(hours=8))
+
 router = APIRouter()
 NAV = [dict(group="行情", title="场内外基金", path="/etf", section="etf", order=20,
             icon='<rect x="2" y="3" width="12" height="10" rx="1.5"/><path d="M2 6h12M5 10l2-3 2 2 2-4"/>')]
 
 DEFAULT_CODES = ["510300", "510500", "512890"]
+CROSS_BORDER_ETFS = {"513100", "513500", "513030", "513520", "159920"}
+MONITOR_ETF_CODES = [
+    "510300", "510310", "510500", "512890", "510050", "159915", "588000", "159919",
+    "513100", "513500", "513030", "513520", "159920",
+    "518880", "511010", "510880", "511260", "511220", "511380", "511880",
+]
 
 
 def _redirect(path: str = "/etf", **params) -> RedirectResponse:
@@ -61,6 +72,109 @@ def _clean_rows_pct(rows: list[dict], keys: tuple[str, ...]) -> list[dict]:
     return out
 
 
+def _reconcile_premium(raw_premium: dict) -> dict:
+    """严格用各 ETF 本地最新交易日收盘价核对净值日：落后于最新收盘日一律标红『净值滞后』，不再拿旧净值自比。"""
+    end = datetime.now(BJ).date()
+    start = end - timedelta(days=20)
+    rows = []
+    for row in raw_premium.get("rows", []):
+        patched = dict(row)
+        code = patched["code"]
+        sec = kit.find_security(code)
+        bars = kit.daily_bars(sec["security_id"], start, end, adjust="none") if sec else None
+        if bars is not None and not bars.empty:
+            bar = bars.iloc[-1]
+            latest_close = float(bar["close"])
+            latest_close_date = str(bar["trading_date"])
+            nav = patched.get("nav")
+            iopv = patched.get("iopv")
+            prem = (latest_close / float(nav) - 1.0) if nav else None
+            iopv_prem = (latest_close / float(iopv) - 1.0) if iopv else None
+            patched["close"] = latest_close
+            patched["close_date"] = latest_close_date
+            patched["premium"] = _zero_pct(prem)
+            patched["iopv_premium"] = _zero_pct(iopv_prem)
+            patched["stale"] = str(patched["nav_date"]) < latest_close_date
+            flags = [v for v in (prem, iopv_prem) if v is not None]
+            thresh = 0.02 if code in CROSS_BORDER_ETFS else 0.01
+            patched["warning"] = any(v >= thresh or v <= -thresh for v in flags)
+        else:
+            patched["premium"] = _zero_pct(patched.get("premium"))
+            patched["iopv_premium"] = _zero_pct(patched.get("iopv_premium"))
+        patched["is_cross_border"] = code in CROSS_BORDER_ETFS
+        rows.append(patched)
+
+    rows.sort(key=lambda r: (r.get("premium") is None, -(r.get("premium") or 0)))
+    present = {r["code"] for r in rows}
+    return {
+        **raw_premium,
+        "rows": rows,
+        "missing": [c for c in MONITOR_ETF_CODES if c not in present],
+        "rules": "A股ETF溢价 ≥ +1% 或跨境ETF溢价 ≥ +2% 标红预警；净值日期落后于最新交易日收盘日一律标红『净值滞后』",
+    }
+
+
+def _fetch_lsjz_pages(code: str, pages: int = 2) -> dict:
+    """快速并发抓取单只 ETF 的天天基金 lsjz 净值（优先 curl.exe，避免 requests SSL 挂起 20s）。"""
+    saved = 0
+    error = None
+    for page_idx in range(1, pages + 1):
+        url = f"{etf.NAV_URL}?fundCode={code}&pageIndex={page_idx}&pageSize=20"
+        res = subprocess.run(
+            ["curl.exe", "--silent", "--show-error", "--max-time", "12",
+             "-H", "User-Agent: Mozilla/5.0", "-H", "Referer: https://fundf10.eastmoney.com/", url],
+            capture_output=True,
+        )
+        if res.returncode != 0:
+            error = res.stderr.decode("utf-8", "replace").strip() or f"curl exit {res.returncode}"
+            break
+        try:
+            payload = json.loads(res.stdout.decode("utf-8", "replace"))
+        except Exception as exc:
+            error = f"{type(exc).__name__}: {exc}"
+            break
+        items = ((payload.get("Data") or {}).get("LSJZList")) or []
+        for item in items:
+            nav = item.get("DWJZ")
+            day = item.get("FSRQ")
+            if not nav or not day:
+                continue
+            chg = item.get("JZZZL")
+            store.save_nav(
+                code, day, float(nav),
+                "天天基金 api.fund.eastmoney.com/f10/lsjz（自动刷新）",
+                nav_chg=float(chg) / 100 if chg not in (None, "", "--") else None,
+            )
+            saved += 1
+        if len(items) < 20:
+            break
+    return {"code": code, "ok": saved > 0, "saved": saved, "error": None if saved else (error or "接口未返回净值")}
+
+
+def refresh_etf_nav_daily(codes: list[str] | None = None, pages: int = 2) -> dict:
+    """每日/按需刷新场内核心与配置跨境 ETF 单位净值，写入 `etf_nav` 并清理分析缓存。"""
+    store.init_schema()
+    target_codes = list(codes) if codes else list(MONITOR_ETF_CODES)
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        results = list(pool.map(lambda c: _fetch_lsjz_pages(c, pages=pages), target_codes))
+    analytics.bump()
+    ok_rows = [r for r in results if r["ok"]]
+    failed_rows = [r for r in results if not r["ok"]]
+    latest_rows = store.navs(target_codes)
+    latest_nav_date = max((r["as_of"] for r in latest_rows), default="")
+    return {
+        "ok": len(failed_rows) == 0,
+        "updated_at": datetime.now(BJ).strftime("%Y-%m-%d %H:%M:%S"),
+        "total": len(target_codes),
+        "ok_count": len(ok_rows),
+        "failed_count": len(failed_rows),
+        "saved_rows": sum(r.get("saved", 0) for r in results),
+        "latest_nav_date": latest_nav_date,
+        "errors": [f"{r['code']}：{r['error']}" for r in failed_rows],
+        "results": results,
+    }
+
+
 def _json(value) -> str:
     """图表数据内联：日期转字符串、NaN 转 null。"""
     def clean(item):
@@ -77,15 +191,15 @@ def _json(value) -> str:
 
 
 def _build_compare_pairs(funds: list[dict]) -> list[dict]:
-    """按对应场内 ETF 聚合生成「场内 ETF ↔ 场外 A/C 联接」实操对照表。"""
+    """按同指数场内参考 ETF 聚合生成「场内 ETF ↔ 场外 A/C 联接」实操对照表，并明示法定合同标的。"""
     groups: dict[str, dict] = {}
     for f in funds:
-        etf_code = f.get("etf_code") or ""
-        if not etf_code:
+        sub_code = f.get("index_substitute_etf") or f.get("etf_code") or ""
+        if not sub_code:
             continue
-        grp = groups.setdefault(etf_code, {
-            "etf_code": etf_code,
-            "etf_name": f.get("etf_name") or etf_code,
+        grp = groups.setdefault(sub_code, {
+            "etf_code": sub_code,
+            "etf_name": f.get("index_substitute_name") or f.get("etf_name") or sub_code,
             "category_label": f.get("category_label") or "",
             "role": f.get("role") or "",
             "a_fund": None,
@@ -105,12 +219,14 @@ def _build_compare_pairs(funds: list[dict]) -> list[dict]:
         primary = grp["a_fund"] or grp["c_fund"] or grp["other_fund"]
         if primary is None:
             continue
-        status = primary["purchase_status"]
+        status = primary.get("purchase_status") or "未知"
         limit_val = primary.get("daily_limit")
+        contract_code = primary.get("contract_etf") or ""
         if primary["is_money"]:
             tip = "余额宝/天天理财零申赎费，小额随存随取优先场外；股票账户闲置保证金选场内 511880"
-        elif status == "暂停申购" or (limit_val is not None and limit_val <= 1000):
-            tip = f"场外当前{primary['daily_limit_text']}：小额定投选场外，大额一次性建仓优先场内 {grp['etf_code']}（注意看折溢价）"
+        elif status == "暂停申购" or status == "未知" or (limit_val is not None and limit_val <= 1000):
+            alt_target = contract_code or grp["etf_code"]
+            tip = f"场外当前{primary['daily_limit_text']}：小额定投选场外，大额一次性建仓优先场内 {alt_target}（注意看折溢价）"
         else:
             tip = "场外开放不限额：定投/无券商账户选场外联接（长持选A、短持选C）；已有证券账户大额选场内 ETF 省运作费"
         rows.append({**grp, "primary": primary, "tip": tip})
@@ -133,13 +249,14 @@ def etf_page(
     active_tab = tab if tab in ("etf", "otc", "compare") else "etf"
     selected = _codes(codes)
     limit = float(max_double_low) if max_double_low.strip() else None
+    premium_codes = list(dict.fromkeys([*MONITOR_ETF_CODES, *(row["code"] for row in store.navs())]))
 
     # 场内六块重计算并行跑（命中 kit.cached）
     valuation, tracking, premium, activity, flows, cb, overlap = analytics.gather(
-        etf.valuation_temperature, etf.tracking_error, etf.premium_monitor,
+        etf.valuation_temperature, etf.tracking_error, lambda: etf.premium_monitor(premium_codes),
         etf.activity_ranking, etf.share_flow_view, lambda: etf.cb_view(limit),
         lambda: etf.holdings_overlap(selected))
-    premium = {**premium, "rows": _clean_rows_pct(premium["rows"], ("premium", "iopv_premium"))}
+    premium = _reconcile_premium(premium)
     activity = {**activity, "rows": _clean_rows_pct(activity["rows"], ("chg",))}
     tracking = {**tracking, "rows": _clean_rows_pct(tracking["rows"], ("tracking_diff", "cum_deviation", "cum_etf", "cum_idx"))}
     tracking_chart = next((row["series"] for row in tracking["rows"] if row.get("series")), [])
@@ -154,7 +271,7 @@ def etf_page(
         cat_counts[item["category"]] = cat_counts.get(item["category"], 0) + 1
 
     open_count = sum(1 for f in all_otc if f["purchase_status"] == "开放申购" and f.get("daily_limit") is None)
-    limited_count = sum(1 for f in all_otc if f["purchase_status"] == "限大额" or (f.get("daily_limit") is not None and f["purchase_status"] != "暂停申购"))
+    limited_count = sum(1 for f in all_otc if f["purchase_status"] == "限大额" or (f.get("daily_limit") is not None and f["purchase_status"] not in ("暂停申购", "未知")))
     paused_count = sum(1 for f in all_otc if f["purchase_status"] == "暂停申购")
 
     default_otc = next((f for f in all_otc if f["code"] == fund), None)
@@ -201,7 +318,14 @@ def api_otc_funds(cat: str = "", code: str = "", q: str = "", include_history: i
         funds = [f for f in funds if f["code"] == code.strip()]
     if q.strip():
         kw = q.strip().lower()
-        funds = [f for f in funds if kw in f["code"].lower() or kw in f["name"].lower() or kw in f.get("etf_code", "").lower()]
+        funds = [
+            f for f in funds
+            if kw in f["code"].lower()
+            or kw in f["name"].lower()
+            or kw in f.get("contract_etf", "").lower()
+            or kw in f.get("index_substitute_etf", "").lower()
+            or kw in f.get("etf_code", "").lower()
+        ]
     payload = {
         "updated_at": catalog.get("updated_at", ""),
         "as_of": catalog.get("as_of", ""),
@@ -311,14 +435,14 @@ def import_share(file: UploadFile = File(...)):
 # ---------------------------------------------------------------- 05-04 净值与折溢价
 @router.post("/etf/nav/fetch")
 def fetch_nav(codes: str = Form("")):
-    selected = _codes(codes) if codes.strip() else list(etf.ETF_UNIVERSE)
-    results = etf.fetch_nav(selected)
-    analytics.bump()
-    failed = [f"{item['code']}：{item['error']}" for item in results if not item["ok"]]
-    saved = sum(item.get("saved", 0) for item in results)
-    if failed:
-        return _redirect(error="抓取部分失败（原文）：" + "；".join(failed), anchor="premium")
-    return _redirect(msg=f"已抓取 {len(selected)} 只 ETF 的 {saved} 条单位净值", anchor="premium")
+    selected = _codes(codes) if codes.strip() else list(MONITOR_ETF_CODES)
+    res = refresh_etf_nav_daily(selected, pages=6)
+    if res["errors"]:
+        return _redirect(error="抓取部分失败（原文）：" + "；".join(res["errors"]), anchor="premium")
+    return _redirect(
+        msg=f"已抓取 {res['total']} 只 ETF 的 {res['saved_rows']} 条单位净值（最新净值日 {res['latest_nav_date']}）",
+        anchor="premium",
+    )
 
 
 @router.post("/etf/nav")

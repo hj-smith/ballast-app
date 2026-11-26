@@ -35,7 +35,9 @@ SRC_KEY = {
     "新浪": "sina",
     "东财": "eastmoney",
     "通达信(mootdx)": "tdx",
+    "通达信(打补丁)": "tdx",
     "中证指数": "csindex",
+    "申万(swsresearch)": "sw",
     "上交所": "sse",
     "深交所": "szse",
     "巨潮资讯": "cninfo",
@@ -103,9 +105,23 @@ def fetch_with_retry(fn, *, retries: int = 2, wait: float = 90.0):
 
 # ---------------------------------------------------------------- 探针
 def _tdx_client():
+    """跳 SetupCmd3 补丁（同机另一路已定位：原装 mootdx 卡在 tdxpy 1→2→3 握手的第三步，
+    之后服务器对所有 K 线请求只回 2 字节错误码 800）。服务器必须写死，bestip() 在本机返回 None。"""
+    import mootdx.quotes as mq
+    from tdxpy.hq import TdxHq_API
+    from tdxpy.parser.setup_commands import SetupCmd1, SetupCmd2
+
+    class HqNoSetup3(TdxHq_API):
+        def setup(self):
+            SetupCmd1(self.client).call_api()
+            SetupCmd2(self.client).call_api()
+
+    mq.TdxHq_API = HqNoSetup3
     from mootdx.quotes import Quotes
 
-    return Quotes.factory(market="std", multithread=False, heartbeat=False)
+    return Quotes.factory(
+        market="std", multithread=False, heartbeat=False, server=("124.70.199.56", 7709)
+    )
 
 
 def p_min_sina_1m():
@@ -146,10 +162,21 @@ def p_min_em_5m():
 
 def _tdx_bars(freq: int) -> pd.DataFrame:
     c = _tdx_client()
-    df = c.bars(symbol="600000", frequency=freq, offset=40000)
-    if df is None or len(df) == 0:
-        raise RuntimeError("通达信服务器连接成功但返回 0 根 K 线（offset=40000），该源当前不可用")
-    return df
+    frames = []
+    start = 0
+    while start < 40000:
+        df = c.bars(symbol="600000", frequency=freq, start=start, offset=800)
+        if df is None or len(df) == 0:
+            break
+        frames.append(df)
+        if len(df) < 800:
+            break
+        start += 800
+        time.sleep(0.2)
+    if not frames:
+        raise RuntimeError(f"通达信返回 0 根 K 线（frequency={freq}，已打跳 SetupCmd3 补丁）")
+    out = pd.concat(frames)
+    return out[~out.index.duplicated(keep="first")].sort_index()
 
 
 def p_min_tdx_1m():
@@ -438,6 +465,37 @@ def p_zygc_em():
         return df
 
 
+def p_flow_individual_em_direct():
+    from em_direct import fetch_fund_flow
+
+    return fetch_fund_flow("600000")
+
+
+def p_min_em_1m_direct():
+    from em_direct import fetch_min_kline
+
+    return fetch_min_kline("600000", period="1")
+
+
+def p_min_em_5m_direct():
+    from em_direct import fetch_min_kline
+
+    return fetch_min_kline("600000", period="5")
+
+
+def p_min_em_5m_2020():
+    """重要：向 2020 年推，看 5 分钟到底能回溯多深。"""
+    from em_direct import fetch_min_kline
+
+    return fetch_min_kline("600000", period="5", beg="20200101")
+
+
+def p_min_em_1m_2025():
+    from em_direct import fetch_min_kline
+
+    return fetch_min_kline("600000", period="1", beg="20251101")
+
+
 # ---------------------------------------------------------------- 探针表
 # sleep：抓完这个探针后歇多久（东财 push2 用大值，其他源 1.5s）
 PROBES: dict[str, dict] = {
@@ -462,18 +520,42 @@ PROBES: dict[str, dict] = {
         fetch=p_min_em_5m, sleep=6.0, note="同上",
     ),
     "min_tdx_1m": dict(
-        cat="分钟K线", src="通达信(mootdx)", api="mootdx Quotes.bars(frequency=8)",
-        params={"symbol": "600000", "frequency": 8, "offset": 40000}, fetch=p_min_tdx_1m, sleep=1.5,
-        note="通达信协议，看一次最多能翻到多少根",
+        cat="分钟K线", src="通达信(打补丁)", api="mootdx Quotes.bars(frequency=8)",
+        params={"symbol": "600000", "frequency": 8, "batch": 800}, fetch=p_min_tdx_1m, sleep=1.5,
+        note="跳 SetupCmd3 + 写死服务器，分批向前翻看能回多少根",
     ),
     "min_tdx_5m": dict(
-        cat="分钟K线", src="通达信(mootdx)", api="mootdx Quotes.bars(frequency=0)",
-        params={"symbol": "600000", "frequency": 0, "offset": 40000}, fetch=p_min_tdx_5m, sleep=1.5,
+        cat="分钟K线", src="通达信(打补丁)", api="mootdx Quotes.bars(frequency=0)",
+        params={"symbol": "600000", "frequency": 0, "batch": 800}, fetch=p_min_tdx_5m, sleep=1.5,
         note="同上",
     ),
     "flow_individual_em": dict(
         cat="个股资金流", src="东财", api="akshare.stock_fund_flow_individual_hist_em",
         params={"stock": "600000", "market": "sh"}, fetch=p_flow_individual_em, sleep=6.0, note="",
+    ),
+    "flow_individual_em_direct": dict(
+        cat="个股资金流", src="东财", api="push2his fflow/daykline (直连)",
+        params={"secid": "1.600000", "lmt": 0}, fetch=p_flow_individual_em_direct, sleep=8.0,
+        note="同一接口直连——AKShare 封装在本机稳定抛限流错",
+    ),
+    "min_em_1m_direct": dict(
+        cat="分钟K线", src="东财", api="push2his kline klt=1 (直连)",
+        params={"secid": "1.600000", "klt": 1}, fetch=p_min_em_1m_direct, sleep=20.0,
+        note="默认 beg=0：看单次能回多少根",
+    ),
+    "min_em_5m_direct": dict(
+        cat="分钟K线", src="东财", api="push2his kline klt=5 (直连)",
+        params={"secid": "1.600000", "klt": 5}, fetch=p_min_em_5m_direct, sleep=20.0, note="同上",
+    ),
+    "min_em_5m_2020": dict(
+        cat="分钟K线", src="东财", api="push2his kline klt=5 beg=20200101 (直连)",
+        params={"secid": "1.600000", "klt": 5, "beg": "20200101"}, fetch=p_min_em_5m_2020, sleep=20.0,
+        note="往 2020 年推，测 5 分钟真实深度",
+    ),
+    "min_em_1m_2025": dict(
+        cat="分钟K线", src="东财", api="push2his kline klt=1 beg=20251101 (直连)",
+        params={"secid": "1.600000", "klt": 1, "beg": "20251101"}, fetch=p_min_em_1m_2025, sleep=20.0,
+        note="一个整月范围，测 1 分钟能否跨日",
     ),
     "board_concept_cons_em": dict(
         cat="概念板块成分", src="东财", api="akshare.stock_board_concept_cons_em",
@@ -509,7 +591,7 @@ PROBES: dict[str, dict] = {
         params={"symbol": "000300"}, fetch=p_index_cons_sina, sleep=1.5, note="无日期参数",
     ),
     "index_component_sw": dict(
-        cat="行业板块成分", src="中证指数", api="akshare.index_component_sw",
+        cat="申万行业成分", src="申万(swsresearch)", api="akshare.index_component_sw",
         params={"symbol": "801001"}, fetch=p_index_component_sw, sleep=1.5,
         note="申万一级成分，看是否带日期维度",
     ),
@@ -618,6 +700,7 @@ def run_one(pid: str) -> dict:
     spec = PROBES[pid]
     cap = RawSession()
     df = None
+    df_to_save = None
     summary: dict = {}
     status = "ok"
     error = None
@@ -651,6 +734,7 @@ def run_one(pid: str) -> dict:
             row_count=summary.get("rows"),
             status="ok",
             parser="probe/v0",
+            df=df_to_save,
         )
     except Exception as e:  # noqa: BLE001
         status = "fail"

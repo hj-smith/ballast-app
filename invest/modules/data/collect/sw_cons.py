@@ -10,7 +10,7 @@ import time
 import akshare as ak
 
 
-def _retry(fn, attempts: int = 3, pause: float = 1.5):
+def _retry(fn, attempts: int = 4, pause: float = 2.0):
     last = None
     for i in range(attempts):
         try:
