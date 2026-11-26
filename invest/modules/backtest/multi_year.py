@@ -726,16 +726,25 @@ def _build_clean_financial_panels(
     ext_cal = pd.DatetimeIndex(
         pd.to_datetime(pd.read_parquet(STD_ROOT / "calendar" / "exchange=CN")["trading_date"])
     ).sort_values()
-    ext_days = ext_cal[(ext_cal >= pd.Timestamp("2012-01-01")) & (ext_cal <= days[-1])]
-    split_mult_ext = np.ones((len(ext_days), len(ids)), dtype=np.float64)
-    if not share_actions.empty:
+    ext_days = ext_cal[(ext_cal >= pd.Timestamp("2012-01-01")) & (ext_cal <= days[-1])] if len(days) > 0 else pd.DatetimeIndex([])
+    if len(ext_days) > 0:
+        share_actions = share_actions[share_actions["ex_date"] <= ext_days[-1]]
+    else:
+        share_actions = share_actions.iloc[0:0]
+    split_mult_ext = np.ones((max(len(ext_days), 1), len(ids)), dtype=np.float64)
+    if not share_actions.empty and len(ext_days) > 0:
         sr = np.clip(ext_days.searchsorted(share_actions["ex_date"]), 0, len(ext_days) - 1)
         sc_idx = ids.get_indexer(share_actions["security_id"])
         ok = sc_idx >= 0
         np.multiply.at(split_mult_ext, (sr[ok], sc_idx[ok]), 1.0 + share_actions["shares"].to_numpy()[ok])
     cum_split_ext = np.cumprod(split_mult_ext, axis=0)
     if len(ext_days) > 0 and len(days) > 0:
-        cum_split_days = cum_split_ext[np.clip(ext_days.searchsorted(days), 0, len(ext_days) - 1)]  # shape (n_days, n_sec)
+        d_ext_pos = ext_days.searchsorted(days, side="right") - 1
+        cum_split_days = np.where(
+            (d_ext_pos >= 0)[:, None],
+            cum_split_ext[np.clip(d_ext_pos, 0, len(ext_days) - 1)],
+            1.0,
+        )
     else:
         cum_split_days = np.ones(shape, dtype=np.float64)
 
@@ -743,11 +752,11 @@ def _build_clean_financial_panels(
     eps_ttm = piv_df["eps_basic_ttm"].to_numpy(dtype=np.float64)
     sec_num_arr = piv_df["_sec_num"].to_numpy()
     if len(ext_days) > 0:
-        rep_ext_pos_all = np.clip(ext_days.searchsorted(rep_idx), 0, len(ext_days) - 1)
-        avail_ext_pos_all = np.clip(ext_days.searchsorted(pd.DatetimeIndex(piv_df["avail_day"])), 0, len(ext_days) - 1)
+        rep_ext_pos_all = ext_days.searchsorted(rep_idx, side="right") - 1
+        avail_ext_pos_all = ext_days.searchsorted(pd.DatetimeIndex(piv_df["avail_day"]), side="right") - 1
     else:
-        rep_ext_pos_all = np.zeros(len(piv_df), dtype=np.int64)
-        avail_ext_pos_all = np.zeros(len(piv_df), dtype=np.int64)
+        rep_ext_pos_all = np.full(len(piv_df), -1, dtype=np.int64)
+        avail_ext_pos_all = np.full(len(piv_df), -1, dtype=np.int64)
 
     with np.errstate(divide="ignore", invalid="ignore"):
         raw_imp_ratio = np.abs(ni_ttm / eps_ttm) / share_cap
@@ -755,11 +764,33 @@ def _build_clean_financial_panels(
     imp_df = pd.DataFrame({"sec_num": sec_num_arr, "imp_ratio": np.where(valid_imp, raw_imp_ratio, np.nan)})
     hist_med_map = imp_df.groupby("sec_num")["imp_ratio"].median().to_dict()
 
-    tq_snaps = _load_tencent_shares_by_dt(str(days[-1].date()))
+    tq_snaps = _load_tencent_shares_by_dt(str(days[-1].date())) if len(days) > 0 else []
     tq_latest_map: dict[str, float] = tq_snaps[-1][1] if tq_snaps else {}
 
+    def _cum_split_at(ext_pos: np.ndarray, sec_col: np.ndarray) -> np.ndarray:
+        if len(ext_days) == 0:
+            return np.ones(len(ext_pos), dtype=np.float64)
+        safe = np.clip(ext_pos, 0, len(ext_days) - 1)
+        vals = cum_split_ext[safe, sec_col]
+        return np.where(ext_pos >= 0, vals, 1.0)
+
     shares_rep_calibrated = share_cap.copy()
-    rep_split_base_arr = cum_split_ext[rep_ext_pos_all, sec_num_arr].copy()
+    rep_split_base_arr = _cum_split_at(rep_ext_pos_all, sec_num_arr)
+    avail_split_arr = _cum_split_at(avail_ext_pos_all, sec_num_arr)
+    ni_ytd_arr = piv_df["net_income_parent"].to_numpy(dtype=np.float64)
+    eps_ytd_arr = piv_df["eps_basic"].to_numpy(dtype=np.float64)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        imp_ytd = np.where(
+            np.isfinite(ni_ytd_arr) & np.isfinite(eps_ytd_arr) & (np.abs(eps_ytd_arr) >= 0.01) & (np.abs(ni_ytd_arr) > 5e6),
+            np.abs(ni_ytd_arr / eps_ytd_arr),
+            np.nan,
+        )
+        imp_ttm_only = np.where(
+            np.isfinite(ni_ttm) & np.isfinite(eps_ttm) & (np.abs(eps_ttm) >= 0.02) & (np.abs(ni_ttm) > 1e7),
+            np.abs(ni_ttm / eps_ttm),
+            np.nan,
+        )
+        imp_shares_all = np.where(np.isfinite(imp_ytd), imp_ytd, imp_ttm_only)
 
     row_groups: dict[int, np.ndarray] = {}
     for sec_num_val, grp_idx in piv_df.groupby("_sec_num", sort=False).groups.items():
@@ -781,8 +812,24 @@ def _build_clean_financial_panels(
         sc_last = float(share_cap[last_pos])
         r_ext_last = int(rep_ext_pos_all[last_pos])
         a_ext_last = int(avail_ext_pos_all[last_pos])
-        ca_rep = float(cum_split_ext[-1, j] / max(cum_split_ext[r_ext_last, j], 1e-12))
-        ca_avail = float(cum_split_ext[-1, j] / max(cum_split_ext[a_ext_last, j], 1e-12))
+        if len(ext_days) > 0:
+            ca_rep = float(cum_split_ext[-1, j] / max(float(cum_split_ext[r_ext_last, j]) if r_ext_last >= 0 else 1.0, 1e-12))
+            ca_avail = float(cum_split_ext[-1, j] / max(float(cum_split_ext[a_ext_last, j]) if a_ext_last >= 0 else 1.0, 1e-12))
+        else:
+            ca_rep = 1.0
+            ca_avail = 1.0
+
+        # 通用识别“报告日后、公告日前送转已被当期财报股本提前吸收”（如 688110 末期、600681 2019Q1）
+        prev_valid_sc = np.nan
+        for pos_i in idxs:
+            sc_i = float(share_cap[pos_i])
+            if not (np.isfinite(sc_i) and sc_i > 0):
+                continue
+            sp_gap = avail_split_arr[pos_i] / max(rep_split_base_arr[pos_i], 1e-12)
+            if (avail_ext_pos_all[pos_i] > rep_ext_pos_all[pos_i]) and (sp_gap > 1.02):
+                if np.isfinite(prev_valid_sc) and (sc_i / prev_valid_sc) >= 1.0 + (sp_gap - 1.0) * 0.80:
+                    rep_split_base_arr[pos_i] = avail_split_arr[pos_i]
+            prev_valid_sc = sc_i
 
         use_avail_base = False
         if tq_val and sc_last > 0:
@@ -794,9 +841,9 @@ def _build_clean_financial_panels(
 
         if use_avail_base:
             post_mask = (avail_ext_pos_all[idxs] > rep_ext_pos_all[idxs]) & (
-                cum_split_ext[avail_ext_pos_all[idxs], j] > cum_split_ext[rep_ext_pos_all[idxs], j] * 1.02
+                avail_split_arr[idxs] > rep_split_base_arr[idxs] * 1.02
             )
-            rep_split_base_arr[idxs[post_mask]] = cum_split_ext[avail_ext_pos_all[idxs[post_mask]], j]
+            rep_split_base_arr[idxs[post_mask]] = avail_split_arr[idxs[post_mask]]
 
         if tq_val and sc_last > 0:
             rat = float(tq_val / (sc_last * max(ca_last, 1e-12)))
@@ -805,7 +852,10 @@ def _build_clean_financial_panels(
                 or rat < 0.25
                 or (abs(rat - round(rat)) / max(rat, 1e-9) < 0.005 and round(rat) in (4, 5, 10))
             )
-            is_rev_merger = (not is_par) and (rat > 1.25 or rat < 0.80)
+            in_strong_band = (rat > 1.30 or rat < 0.70)
+            in_mid_band = (0.70 <= rat < 0.80) or (1.25 < rat <= 1.30)
+            h_med_matches_dir = np.isfinite(h_med) and ((rat < 0.80 and h_med < 0.83) or (rat > 1.25 and h_med > 1.20))
+            is_rev_merger = (not is_par) and (in_strong_band or (in_mid_band and h_med_matches_dir))
             if is_par:
                 shares_rep_calibrated[idxs] = sc_sub * rat
             elif is_rev_merger:
@@ -814,11 +864,14 @@ def _build_clean_financial_panels(
                 uniq_reps, uniq_inv = np.unique(sub_reps, return_inverse=True)
                 sc_u = np.full(len(uniq_reps), np.nan, dtype=np.float64)
                 cum_sp_u = np.ones(len(uniq_reps), dtype=np.float64)
+                imp_u = np.full(len(uniq_reps), np.nan, dtype=np.float64)
                 for u_i, idx_r in enumerate(idxs):
                     ui = int(uniq_inv[u_i])
                     if np.isfinite(share_cap[idx_r]) and share_cap[idx_r] > 0:
                         sc_u[ui] = float(share_cap[idx_r])
                     cum_sp_u[ui] = float(rep_split_base_arr[idx_r])
+                    if np.isfinite(imp_shares_all[idx_r]):
+                        imp_u[ui] = float(imp_shares_all[idx_r])
 
                 sh_u = np.full(len(uniq_reps), np.nan, dtype=np.float64)
                 valid_u = np.where(np.isfinite(sc_u) & (sc_u > 0))[0]
@@ -838,7 +891,18 @@ def _build_clean_financial_panels(
                             sh_u[k - 1] = max(sh_u[k] / sp_k, floor_k)
                         elif 0.90 <= (sc_c / sc_p) <= 2.50:
                             delta_sc = (sc_c - sc_p) if sp_k <= 1.05 else 0.0
-                            sh_u[k - 1] = max(sh_u[k] / max(sp_k, 1e-12) - delta_sc, floor_k)
+                            cand_sub = sh_u[k] / max(sp_k, 1e-12) - delta_sc
+                            # 若无送转下 sc 发生 >15% 剧变但前一期 |NI/EPS| 仍紧贴 sh_u[k]（纯实收资本记账跳变如 600179 2021），不扣 delta_sc
+                            if (
+                                sp_k <= 1.05
+                                and abs(delta_sc) / sc_p > 0.15
+                                and np.isfinite(imp_u[k - 1])
+                                and imp_u[k - 1] > 0
+                                and abs(sh_u[k] / imp_u[k - 1] - 1.0) < 0.12
+                                and abs(cand_sub / imp_u[k - 1] - 1.0) > 0.25
+                            ):
+                                cand_sub = sh_u[k] / max(sp_k, 1e-12)
+                            sh_u[k - 1] = max(cand_sub, floor_k)
                         else:
                             sh_u[k - 1] = max(sh_u[k] / max(sp_k, 1e-12), floor_k)
                     shares_rep_calibrated[idxs] = sh_u[uniq_inv]
