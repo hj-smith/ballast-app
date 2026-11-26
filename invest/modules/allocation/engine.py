@@ -1,4 +1,4 @@
-"""跨资产配置实时引擎：基于本地标准日线计算 8 套静态与活态自适应跨资产配置方案今日目标权重。"""
+"""跨资产配置实时引擎：基于本地标准日线计算 9 套实盘主锚、静态经典与活态辅助/观察跨资产配置方案今日目标权重。"""
 from __future__ import annotations
 
 import json
@@ -50,49 +50,71 @@ HMM_STATE_WEIGHTS = {
 }
 
 SCHEMES = {
-    "hmm_regime_adaptive": {
-        "name": "隐马尔可夫宏观择态配置（活态总冠军）",
-        "short": "隐马尔可夫宏观择态",
-        "category": "活态自适应",
+    "core_band_rebal": {
+        "name": "核卫固定权重 + 5% 偏离带再平衡（实盘主锚推荐）",
+        "short": "核卫固定权重 + 5% 偏离带",
+        "category": "实盘主锚",
         "period_label": "11 年",
-        "style": "活态总冠军 · 夏普 1.28",
-        "desc": "基于近 2 年 A 股趋势与波动、黄金趋势及股债相关性 4 维宏观观测序列，在线拟合 3 态对角高斯混合模型，实时输出顺风态 / 均衡态 / 防守态概率并连续平滑混合目标权重。",
+        "style": "实盘主锚推荐 · ±5%偏离带",
+        "desc": "以 45% 五项基本面组合 + 20% 黄金（518880）+ 15% 美股（纳指 513100 7.5% + 标普 513500 7.5%）+ 20% 五年国债（511010）作为固定锚定权重；仅在任一资产权重偏离目标超过 ±5 个百分点时触发调仓，免去频繁噪声换手。11 年回测年化 +10.00%、夏普(rf=2%) 0.96、最大回撤 −10.06%；扣除过去十一年黄金/美股超级顺风贝塔后，未来 5–10 年个人实盘最可能预期：年化 5.5%–6.0%（范围 4%–7.5%）、最大回撤 −14% 至 −15%。",
+        "forward_expect": "年化 5.5%–6.0%（4%–7.5%） / 回撤 −14%～−15%",
+        "raw_note": "11 年回测 +10.00% / 夏普(rf=2%) 0.96 / 回撤 −10.06%",
         "metrics_11y": {
-            "cagr": 0.1045, "sharpe": 1.28, "calmar": 1.10, "max_dd": -0.0955,
-            "win_years": "10/12", "roll_3y": 1.000, "is_cagr": 0.0961, "oos_cagr": 0.1128, "oos_dd": -0.091,
+            "cagr": 0.1000, "sharpe": 0.96, "calmar": 0.99, "max_dd": -0.1006,
+            "win_years": "10/12", "roll_3y": 1.000, "is_cagr": 0.0901, "oos_cagr": 0.1094, "oos_dd": -0.094,
         },
     },
-    "dual_core_nn_balanced": {
-        "name": "静活双核核卫平衡（22.5% 五项基本面 + 22.5% 小神经网络 + 20% 黄金 + 15% 美股 + 20% 国债）",
-        "short": "静活双核核卫平衡",
-        "category": "活态自适应",
-        "period_label": "9 年纯样本外",
-        "style": "9 年纯样本外年化 +12.05%",
-        "desc": "股票进攻核心由静态五项基本面组合与三小神经网络引擎各占一半（各 22.5%），利用静活约 0.58 的低相关性对冲风格轮动，再搭配 20% 黄金、15% 美股与 20% 国债作为跨周期防守底座。",
+    "hmm_regime_adaptive": {
+        "name": "三态高斯混合宏观择态（GMM，辅助参考）",
+        "short": "三态高斯混合择态（GMM）",
+        "category": "活态辅助",
+        "period_label": "9 年严格重放",
+        "style": "辅助参考 · 严格重放夏普 1.05",
+        "desc": "基于近 2 年 A 股 60 日趋势与 40 日波动、黄金趋势及股债相关性 4 维宏观观测，在线拟合无状态转移矩阵的三态对角协方差高斯混合模型（GMM），平滑混合顺风/均衡/防守权重。统一 rf=2% 严格重放（基本面 1.5x 费率 + 月内漂移 + 次日收盘执行）九年年化 +11.35%、夏普 1.05、最大回撤 −9.98%（原 11 年 +10.45% / 夏普 1.04 / 回撤 −9.55%）。相对固定权重 +0.9%/年增量统计显著性弱（t=1.17）且对月内调仓相位敏感，未来 5–10 年实盘最可能年化约 5.5%（4%–7.5%）、最大回撤约 −15%，仅作辅助参考。",
+        "forward_expect": "年化约 5.5%（4%–7.5%） / 回撤约 −15%",
+        "raw_note": "原 11 年 +10.45% / 夏普(rf=2%) 1.04 / 回撤 −9.55%",
         "metrics_11y": {
-            "cagr": 0.1205, "sharpe": 1.17, "calmar": 0.95, "max_dd": -0.1273,
-            "win_years": "7/9", "roll_3y": 1.000, "is_cagr": None, "oos_cagr": 0.1154, "oos_dd": -0.127,
+            "cagr": 0.1135, "sharpe": 1.05, "calmar": 1.14, "max_dd": -0.0998,
+            "win_years": "10/12", "roll_3y": 1.000, "is_cagr": 0.0961, "oos_cagr": 0.1127, "oos_dd": -0.0998,
         },
     },
     "hrp_graph_12y": {
-        "name": "图论层次风险平价（HRP，连续 12 年正收益）",
-        "short": "图论层次风险平价",
-        "category": "活态自适应",
-        "period_label": "11 年",
-        "style": "连续 12 年正收益 · OOS回撤仅4.7%",
-        "desc": "对本地 9 类跨资产最近 120 日真实协方差与相关矩阵执行距离转换、Ward 层次聚类与递归二分逆方差配权（国债与城投债合计上限 45%），避开协方差求逆不稳定问题。",
+        "name": "45% 债券封顶层次风险平价（防守型）",
+        "short": "45% 债券封顶层次风险平价",
+        "category": "活态辅助",
+        "period_label": "9 年严格重放",
+        "style": "防守型 · 100%触发45%债上限",
+        "desc": "对本地 9 类跨资产最近 120 日协方差与相关矩阵执行 Ward 层次聚类与递归二分逆方差配权（国债与城投债合计上限 45%）。统一 rf=2% 严格重放九年年化 +7.94%、夏普 1.03、最大回撤 −8.72%（原 11 年 +7.59% / 夏普 0.92 / 回撤 −8.98%）。实证查明 100% 月份触发 45% 债券上限约束，不设上限时债券占约 94%、年化仅 3.62%；未来 5–10 年实盘最可能年化约 4.0%（3%–5.5%）、最大回撤约 −12%。",
+        "forward_expect": "年化约 4.0%（3%–5.5%） / 回撤约 −12%",
+        "raw_note": "原 11 年 +7.59% / 夏普(rf=2%) 0.92 / 回撤 −8.98%",
         "metrics_11y": {
-            "cagr": 0.0759, "sharpe": 1.23, "calmar": 0.85, "max_dd": -0.0898,
-            "win_years": "12/12", "roll_3y": 1.000, "is_cagr": 0.0642, "oos_cagr": 0.0871, "oos_dd": -0.047,
+            "cagr": 0.0794, "sharpe": 1.03, "calmar": 0.91, "max_dd": -0.0872,
+            "win_years": "12/12", "roll_3y": 1.000, "is_cagr": 0.0642, "oos_cagr": 0.0842, "oos_dd": -0.0472,
+        },
+    },
+    "dual_core_nn_balanced": {
+        "name": "静活双核核卫平衡（影子盘观察，暂不推荐实盘）",
+        "short": "静活双核核卫（影子盘观察）",
+        "category": "影子盘观察",
+        "period_label": "9 年严格重放",
+        "style": "影子盘观察 · 暂不推荐实盘",
+        "desc": "股票核心由静态五项基本面组合（22.5%）与三小神经网络集成（22.5%）各占一半，再搭配 20% 黄金、15% 美股与 20% 国债。统一 rf=2% 严格重放（基本面 1.5x / 神经网络 3x 费率）九年年化 +11.43%、夏普 0.93、最大回撤 −12.99%（原基准费率 +12.05% / 夏普 0.98 / 回撤 −12.73%）。风险提示：小神经网络存在 2020 单年集中（+85%）与 2021 后微盘暴露风险、单策略容量约 500 万元，未来 5–10 年实盘最可能年化约 5.5%（3.5%–8%）、最大回撤约 −20%，建议先用虚拟影子盘观察 12 个月，暂不推荐实盘。",
+        "forward_expect": "年化约 5.5%（3.5%–8%） / 回撤约 −20%",
+        "raw_note": "原 9 年 1x 费率 +12.05% / 夏普(rf=2%) 0.98 / 回撤 −12.73%",
+        "metrics_11y": {
+            "cagr": 0.1143, "sharpe": 0.93, "calmar": 0.88, "max_dd": -0.1299,
+            "win_years": "7/9", "roll_3y": 1.000, "is_cagr": None, "oos_cagr": 0.1074, "oos_dd": -0.1299,
         },
     },
     "core_balanced": {
-        "name": "核卫平衡配置（45% 五项基本面组合 + 20% 黄金 + 15% 美股 + 20% 国债）",
-        "short": "核卫平衡",
+        "name": "核卫平衡配置（45% 五项基本面组合 + 20% 黄金 + 15% 美股 + 20% 国债 · 月度再平衡）",
+        "short": "核卫平衡（月度再平衡）",
         "category": "静态经典",
         "period_label": "11 年",
-        "style": "核心推荐 · 攻守兼备",
-        "desc": "以 11 年全周期验证通过的 A 股五项基本面组合作为进攻核心，配比黄金、纳指标普与国债形成四维正交保护，每月再平衡一次，无需复杂择时。",
+        "style": "静态对照 · 月度固定再平衡",
+        "desc": "以 A 股五项基本面组合（45%）搭配黄金（20%）、美股（纳指 10% + 标普 5%）与国债（20%）形成四维保护，每月定期再平衡。实盘执行建议优先采用置顶的“核卫固定权重 + 5% 偏离带再平衡”以减少月度噪声换手。",
+        "forward_expect": "年化 5.5%–6.0%（4%–7.5%） / 回撤 −14%～−15%",
+        "raw_note": "11 年回测 +10.00% / 夏普(rf=2%) 0.96 / 回撤 −10.06%",
         "metrics_11y": {
             "cagr": 0.1000, "sharpe": 0.96, "calmar": 0.99, "max_dd": -0.1006,
             "win_years": "10/12", "roll_3y": 1.000, "is_cagr": 0.0901, "oos_cagr": 0.1094, "oos_dd": -0.094,
@@ -104,7 +126,9 @@ SCHEMES = {
         "category": "静态经典",
         "period_label": "11 年",
         "style": "极简零参数 · 免挑个股",
-        "desc": "完全使用场内高流动性 ETF，无需个股研究，覆盖繁荣、滞胀、通缩与汇率四象限，月度等权再平衡吸收资产间再平衡红利。",
+        "desc": "完全使用场内高流动性 ETF，无需个股研究，覆盖繁荣、滞胀、通缩与汇率四象限，按固定配比再平衡吸收资产间波动红利。",
+        "forward_expect": "年化约 4.5%–5.0% / 回撤 −14%～−16%",
+        "raw_note": "11 年回测 +9.35% / 夏普(rf=2%) 0.87 / 回撤 −10.84%",
         "metrics_11y": {
             "cagr": 0.0935, "sharpe": 0.87, "calmar": 0.86, "max_dd": -0.1084,
             "win_years": "9/12", "roll_3y": 1.000, "is_cagr": 0.0849, "oos_cagr": 0.1014, "oos_dd": -0.091,
@@ -115,8 +139,10 @@ SCHEMES = {
         "short": "全球16资产风险平价",
         "category": "静态经典",
         "period_label": "11 年",
-        "style": "极致平滑 · 11/12年正收益",
+        "style": "多资产分散 · 11/12年正收益",
         "desc": "覆盖 A 股、港股、美欧日权益、黄金、豆粕有色能化商品、国债信用债与可转债六大簇，先按大类逆波风险平价（债上限 35%），跌破 120 日均线权益温和减仓至 55% 转配债金。",
+        "forward_expect": "年化约 3.5%–4.5% / 回撤 −12%～−15%",
+        "raw_note": "11 年回测 +7.40% / 夏普(rf=2%) 1.02 / 回撤 −10.06%",
         "metrics_11y": {
             "cagr": 0.0740, "sharpe": 1.02, "calmar": 0.74, "max_dd": -0.1006,
             "win_years": "11/12", "roll_3y": 1.000, "is_cagr": 0.0832, "oos_cagr": 0.0650, "oos_dd": -0.081,
@@ -127,8 +153,10 @@ SCHEMES = {
         "short": "核卫稳健风险平价",
         "category": "静态经典",
         "period_label": "11 年",
-        "style": "极低回撤 · OOS回撤仅5.4%",
+        "style": "稳健防守 · 近6年回撤5.4%",
         "desc": "将 A 股五项基本面组合与黄金、国债、纳指、德国 DAX 按 60 日波动率倒数动态平衡风险预算，单类上限 40%，适合低回撤稳健资金。",
+        "forward_expect": "年化约 3.8%–4.5% / 回撤 −12%～−15%",
+        "raw_note": "11 年回测 +7.30% / 夏普(rf=2%) 0.98 / 回撤 −10.97%",
         "metrics_11y": {
             "cagr": 0.0730, "sharpe": 0.98, "calmar": 0.67, "max_dd": -0.1097,
             "win_years": "10/12", "roll_3y": 1.000, "is_cagr": 0.0651, "oos_cagr": 0.0807, "oos_dd": -0.054,
@@ -140,7 +168,9 @@ SCHEMES = {
         "category": "静态经典",
         "period_label": "11 年",
         "style": "高弹性 · 11年年化10.64%",
-        "desc": "提高 A 股五项基本面组合权重至 55%，同时保留 45% 黄金、美股与国债作为跨周期安全垫。",
+        "desc": "提高 A 股五项基本面组合权重至 55%，同时保留 45% 黄金、美股与国债作为跨周期安全垫，适合能承受较大净值波动的长期资金。",
+        "forward_expect": "年化约 6.0%–6.5% / 回撤 −17%～−20%",
+        "raw_note": "11 年回测 +10.64% / 夏普(rf=2%) 0.91 / 回撤 −12.89%",
         "metrics_11y": {
             "cagr": 0.1064, "sharpe": 0.91, "calmar": 0.83, "max_dd": -0.1289,
             "win_years": "10/12", "roll_3y": 1.000, "is_cagr": 0.0944, "oos_cagr": 0.1179, "oos_dd": -0.105,
@@ -437,7 +467,7 @@ def _compute_risk_gauge(piv: pd.DataFrame, as_of: str) -> dict:
 
 
 def _load_recent_etfs() -> dict:
-    """从本地标准库读取 16 只跨资产 ETF 近 3 年日线，实时算收盘价、波动、趋势、HMM 状态、HRP 与吸收率。"""
+    """从本地标准库读取 16 只跨资产 ETF 近 3 年日线，实时算收盘价、波动、趋势、三态 GMM 状态、HRP 与吸收率。"""
     sec = pd.read_parquet(paths.STD_ROOT / "securities" / "securities.parquet")
     sec = sec.sort_values("valid_from").drop_duplicates("security_id", keep="last")
     codes = [c for c, _, _, _ in GLOBAL_ETFS]
@@ -495,7 +525,7 @@ def _load_recent_etfs() -> dict:
 def compute_live_allocation(scheme_id: str, capital: float = 1_000_000.0) -> dict:
     """计算指定方案今日各资产实时目标权重与参考买入金额/手数。"""
     if scheme_id not in SCHEMES:
-        scheme_id = "core_balanced"
+        scheme_id = "core_band_rebal"
     market = cached("alloc-etf-snap", 300, _load_recent_etfs)
     etfs = market["etfs"]
     hmm_regime = market["hmm_regime"]
@@ -533,7 +563,17 @@ def compute_live_allocation(scheme_id: str, capital: float = 1_000_000.0) -> dic
             "note": note, "is_stock_sleeve": True, "href": href,
         })
 
-    if scheme_id == "hmm_regime_adaptive":
+    if scheme_id == "core_band_rebal":
+        add_stock_sleeve(
+            0.45,
+            "45% 固定目标主锚（仅当权重偏离超 ±5% 偏离带触发调仓）：中大盘低波(25%)+低换手现金流红利(25%)+持续红利(15%)+毛利质量低应计(20%)+F分价值(15%)",
+            href="/alpha-rules#alpha-live",
+        )
+        add_etf("518880", 0.20, "20% 固定目标锚，黄金避险，偏离超 ±5% 触发再平衡")
+        add_etf("513100", 0.075, "7.5% 固定目标锚，纳指科技出海（美股合计 15%）")
+        add_etf("513500", 0.075, "7.5% 固定目标锚，标普大盘出海（美股合计 15%）")
+        add_etf("511010", 0.20, "20% 固定目标锚，五年国债利率防守，偏离超 ±5% 触发再平衡")
+    elif scheme_id == "hmm_regime_adaptive":
         hw = hmm_regime["weights"]
         probs = hmm_regime["probs"]
         state_note = (
@@ -542,15 +582,15 @@ def compute_live_allocation(scheme_id: str, capital: float = 1_000_000.0) -> dic
         )
         add_stock_sleeve(
             hw["A股选股"],
-            f"HMM 宏观概率平滑核定股票核心权重 · {state_note}",
+            f"三态 GMM 宏观概率平滑核定股票核心权重（辅助参考） · {state_note}",
             code="五项基本面组合",
-            name="A股五项基本面组合（可替换为静活双核）",
+            name="A股五项基本面组合",
             href="/alpha-rules",
         )
-        add_etf("518880", hw["黄金"], "HMM 宏观择态动态黄金防守锚")
-        add_etf("513100", hw["美股"] * 0.5, "HMM 宏观择态美股科技出海")
-        add_etf("513500", hw["美股"] * 0.5, "HMM 宏观择态美股大盘出海")
-        add_etf("511010", hw["国债"], "HMM 宏观择态利率债防守仓")
+        add_etf("518880", hw["黄金"], "三态 GMM 宏观择态动态黄金防守锚")
+        add_etf("513100", hw["美股"] * 0.5, "三态 GMM 宏观择态美股科技出海")
+        add_etf("513500", hw["美股"] * 0.5, "三态 GMM 宏观择态美股大盘出海")
+        add_etf("511010", hw["国债"], "三态 GMM 宏观择态利率债防守仓")
     elif scheme_id == "dual_core_nn_balanced":
         add_stock_sleeve(
             0.225,
@@ -563,12 +603,12 @@ def compute_live_allocation(scheme_id: str, capital: float = 1_000_000.0) -> dic
         )
         add_stock_sleeve(
             0.225,
-            "股票核心活态一半：残差门控 + 时序 1D-CNN + GRU 三小神经网络集成，与五项基本面相关性约 0.58",
+            "股票核心活态一半（影子盘观察，暂不推荐实盘；单策略容量约 500 万，存在 2020 集中与微盘暴露风险）",
             code="小神经网络选股",
-            name="三小神经网络活态选股引擎（活态半核）",
+            name="三小神经网络选股引擎（影子盘观察）",
             ann_vol=0.224,
             href="/alpha-rules#adaptive-ml",
-            trend="查看最新 25 只候选名单",
+            trend="查看最新 25 只观察名单",
         )
         add_etf("518880", 0.20, "滞胀与信用避险锚")
         add_etf("513100", 0.10, "全球科技出海")
@@ -581,11 +621,11 @@ def compute_live_allocation(scheme_id: str, capital: float = 1_000_000.0) -> dic
     elif scheme_id == "hrp_graph_12y":
         for code, wt in sorted(hrp_live["weights"].items(), key=lambda kv: -kv[1]):
             if code == "510300":
-                tag = "Ward 层次聚类 + 递归二分（A股权益簇，可替换为五项基本面/双核选股）"
+                tag = "Ward 层次聚类 + 递归二分（A股权益簇，可替换为五项基本面组合）"
             elif code in HRP_BOND_CODES:
-                tag = f"Ward 层次聚类 + 递归二分（债券合计上限 45%，当前 {hrp_live['bond_total']*100:.1f}%）"
+                tag = f"Ward 层次聚类 + 递归二分（历史 100% 触发 45% 债券上限，当前 {hrp_live['bond_total']*100:.1f}%）"
             else:
-                tag = "Ward 层次聚类 + 递归二分逆方差配权"
+                tag = "Ward 层次聚类 + 递归二分逆方差配权（45% 债券封顶约束）"
             add_etf(code, wt, tag)
     elif scheme_id == "core_balanced":
         add_stock_sleeve(0.45, "中大盘低波(25%)+低换手现金流红利(25%)+持续红利(15%)+毛利质量低应计(20%)+F分价值(15%)")

@@ -2,37 +2,70 @@
   "as_of_rebal": "2026-11-02",
   "as_of_close": "2026-11-26",
   "meta": {
-    "oos_window": "2018-01 至 2026-11（9 年纯滚动样本外）",
-    "recent_window": "2021-01 至 2026-11（近 6 年样本外终考）",
-    "base_cost": "单回合 0.35% 保守成本（含滑点与 T+1 涨跌停阻塞）",
-    "stress_cost": "单回合 0.70% 双倍费率压测",
-    "universe_note": "纳入 239 只历史退市股，财务报表严格按公告日滞后处理，无未来信息泄露"
+    "oos_window": "2018-01 至 2026-11（9 年滚动样本外，含 2021–2026 嵌套窗口）",
+    "recent_window": "2021-01 至 2026-11（近 6 年窗口，与 9 年窗口嵌套）",
+    "sharpe_rf": 0.02,
+    "sharpe_note": "全页夏普比率统一按无风险利率 rf = 2.0% 计算",
+    "base_cost": "单回合 0.35% 基础费率（含滑点与 T+1 涨跌停阻塞）",
+    "stress_cost": "单回合 0.70%（2x）与 1.05%（3x，长老严格重放小神经中心费率）压测",
+    "universe_note": "样本池含 5,562 只沪深 A 股（登记退市 257 只、区间有行情 255 只）；小神经网络与静活双核现阶段定位于研究与影子盘观察，暂不建议真金白银重仓",
+    "data_caveats": [
+      "【底层数据待修 1：2025 前财报 available_at 滞后一年】2025 年三季报以前约 92%–98% 的财报行 available_at 记录为下一年同期报告披露日（数值为现行表重述值），另查明 4,120 份报告的 TTM 科目引用了更晚可见的上年年报项；回测检验的是滞后一年旧财报口径，待重建真实公告日后重跑。",
+      "【底层数据待修 2：退市股缺财报】255 只已退市且有行情股票中仅 2 只有财报记录，2018–2020 年财务全缺样本有 79% 后续退市，模型几乎不选退市股；原“严格时点”“零幸存者偏差”表述暂不成立，待补齐退市股财报后重跑。"
+    ],
+    "elder_audit_summary": {
+      "nn4_stress3x_cagr": 0.1278,
+      "nn4_stress3x_retrain_cagr": 0.129,
+      "nn4_stress3x_cagr_range": "12.78%–12.90%",
+      "nn4_stress3x_sharpe_rf2": 0.533,
+      "nn4_stress3x_dd": -0.4092,
+      "nn4_size_neutral_ic": 0.1216,
+      "nn4_ex2020_cagr": 0.091,
+      "static_five_ex2020_cagr": 0.1,
+      "nn4_post2021_ex_micro_alpha": 0.015,
+      "nn4_post2021_ex_micro_t": 0.26,
+      "nn4_capacity_rmb": "约 500 万元",
+      "dual_strict_9y_cagr": 0.1143,
+      "dual_strict_9y_sharpe_rf2": 0.931,
+      "dual_strict_9y_dd": -0.1299,
+      "dual_forward_cagr": "约 5.5%（3.5%–8%）",
+      "dual_forward_dd": "约 −20%（−15%～−28%）",
+      "conclusion": "三小神经网络在三倍费率（1.05%）下九年年化 12.78%–12.90%（夏普 rf=2% 为 0.53），同市值十分组中性化 IC 仍达 0.1216；但对五项基本面的优势集中于 2020 单年（+85%，剔除 2020 年后 9.1% 低于基本面 10.0%），2021 年后剔除微盘暴露的超额仅 +1.5%（t=0.26），单策略容量约 500 万元。现阶段作研究与虚拟影子盘观察 12 个月，暂不建议真金白银重仓。"
+    }
   },
   "highlights": {
     "nn4_all_cagr_9y": 0.1545,
+    "nn4_all_sharpe_9y": 0.626,
+    "nn4_all_stress3x_cagr": 0.1278,
+    "nn4_all_stress3x_retrain_cagr": 0.129,
+    "nn4_all_stress3x_sharpe": 0.533,
     "nn4_all_ic": 0.1288,
+    "nn4_all_size_neutral_ic": 0.1216,
     "nn4_all_icir": 3.483,
     "nn4_all_stress2x": 0.1411,
     "dual_cagr_9y": 0.132,
-    "dual_sharpe_9y": 0.79,
+    "dual_sharpe_9y": 0.682,
     "ai_large_win_6y": "6/6",
     "nn4_large_cagr_9y": 0.1143,
-    "dual_core_bal_cagr_9y": 0.1205,
-    "dual_core_bal_sharpe_9y": 1.168,
-    "dual_core_bal_dd_9y": -0.1273
+    "nn4_large_sharpe_9y": 0.525,
+    "dual_core_bal_cagr_9y": 0.1143,
+    "dual_core_bal_sharpe_9y": 0.931,
+    "dual_core_bal_dd_9y": -0.1299,
+    "dual_core_bal_raw_cagr_9y": 0.1205,
+    "dual_core_bal_raw_sharpe_9y": 0.979
   },
   "stock_models": [
     {
       "id": "nn4_all",
-      "name": "三小神经网络集成（全市场）",
-      "category": "小神经网络集成",
+      "name": "三小神经网络集成（全市场 · 影子盘观察）",
+      "category": "研究/影子盘观察",
       "params": "3网络等权",
       "ic_mean": 0.1288,
       "icir": 3.483,
       "pos_ic_rate": 0.875,
       "y9": {
         "cagr": 0.1545,
-        "sharpe": 0.703,
+        "sharpe": 0.626,
         "max_dd": -0.4073,
         "calmar": 0.379,
         "win_years": "7/9",
@@ -40,7 +73,7 @@
       },
       "y6": {
         "cagr": 0.1225,
-        "sharpe": 0.577,
+        "sharpe": 0.504,
         "max_dd": -0.4073,
         "calmar": 0.301,
         "win_years": "5/6",
@@ -48,23 +81,29 @@
       },
       "stress_2x": {
         "cagr": 0.1411,
-        "sharpe": 0.656,
+        "sharpe": 0.58,
         "max_dd": -0.4082
       },
+      "stress_3x": {
+        "cagr": 0.1278,
+        "cagr_retrain": 0.129,
+        "sharpe": 0.533,
+        "max_dd": -0.4092
+      },
       "annual_turnover": 6.72,
-      "note": "残差门控 + 时序 1D-CNN + GRU 截面秩融合，9 年年化与 ICIR 均居前列。"
+      "note": "三倍费率(1.05%)九年年化 12.78%–12.90%（夏普 rf=2% 0.53）；市值中性化 IC 0.1216；剔除 2020 年(+85%)后年化 9.1% 低于基本面 10.0%，2021 后剔微盘超额 +1.5%（t=0.26），单策略容量约 500 万，现阶段仅作研究与影子盘观察。"
     },
     {
       "id": "nn3_gru",
       "name": "GRU 循环时序融合小网络",
-      "category": "小神经网络",
+      "category": "研究观察",
       "params": 12401,
       "ic_mean": 0.1265,
       "icir": 3.447,
       "pos_ic_rate": 0.875,
       "y9": {
         "cagr": 0.1555,
-        "sharpe": 0.7,
+        "sharpe": 0.624,
         "max_dd": -0.4328,
         "calmar": 0.359,
         "win_years": "7/9",
@@ -72,7 +111,7 @@
       },
       "y6": {
         "cagr": 0.129,
-        "sharpe": 0.589,
+        "sharpe": 0.518,
         "max_dd": -0.4328,
         "calmar": 0.298,
         "win_years": "5/6",
@@ -80,23 +119,23 @@
       },
       "stress_2x": {
         "cagr": 0.1416,
-        "sharpe": 0.652,
+        "sharpe": 0.577,
         "max_dd": -0.4335
       },
       "annual_turnover": 6.96,
-      "note": "1.24 万参数轻量 GRU 编码多期价量状态，双倍费率下仍达 +14.16%。"
+      "note": "1.24 万参数轻量 GRU；八模型同水平内较高值，存在 2020 集中与微盘暴露，最大回撤 −43.28%，仅作研究观察。"
     },
     {
       "id": "nn1_resgate",
       "name": "残差门控排序小网络",
-      "category": "小神经网络",
+      "category": "研究观察",
       "params": 21078,
       "ic_mean": 0.1252,
       "icir": 3.451,
       "pos_ic_rate": 0.8654,
       "y9": {
         "cagr": 0.1456,
-        "sharpe": 0.662,
+        "sharpe": 0.588,
         "max_dd": -0.4125,
         "calmar": 0.353,
         "win_years": "6/9",
@@ -104,7 +143,7 @@
       },
       "y6": {
         "cagr": 0.1032,
-        "sharpe": 0.506,
+        "sharpe": 0.434,
         "max_dd": -0.4125,
         "calmar": 0.25,
         "win_years": "4/6",
@@ -112,23 +151,23 @@
       },
       "stress_2x": {
         "cagr": 0.131,
-        "sharpe": 0.612,
+        "sharpe": 0.537,
         "max_dd": -0.4136
       },
       "annual_turnover": 7.38,
-      "note": "2.11 万参数门控残差 MLP + 截面排序损失，捕捉因子非线性交互。"
+      "note": "2.11 万参数门控残差 MLP + 截面排序损失；高换手（7.38x）且 2021 后偏微盘风格，仅作研究观察。"
     },
     {
       "id": "nn2_cnn",
       "name": "时序 1D-CNN 融合小网络",
-      "category": "小神经网络",
+      "category": "研究观察",
       "params": 12466,
       "ic_mean": 0.1263,
       "icir": 3.432,
       "pos_ic_rate": 0.875,
       "y9": {
         "cagr": 0.1387,
-        "sharpe": 0.662,
+        "sharpe": 0.583,
         "max_dd": -0.3889,
         "calmar": 0.357,
         "win_years": "7/9",
@@ -136,7 +175,7 @@
       },
       "y6": {
         "cagr": 0.1248,
-        "sharpe": 0.595,
+        "sharpe": 0.52,
         "max_dd": -0.3889,
         "calmar": 0.321,
         "win_years": "5/6",
@@ -144,23 +183,23 @@
       },
       "stress_2x": {
         "cagr": 0.1256,
-        "sharpe": 0.614,
+        "sharpe": 0.535,
         "max_dd": -0.3898
       },
       "annual_turnover": 6.62,
-      "note": "1.25 万参数一维时序卷积提取量价波形，近 6 年波动相对克制。"
+      "note": "1.25 万参数一维时序卷积提取量价波形，换手 6.62x、最大回撤 −38.89%，仅作研究观察。"
     },
     {
       "id": "dual_all",
-      "name": "静活双核选股（50% 五项基本面 + 50% 小神经网络）",
-      "category": "静活双核",
+      "name": "静活双核选股（50% 五项基本面 + 50% 小神经网络 · 影子盘观察）",
+      "category": "研究/影子盘观察",
       "params": "资金层 50/50",
       "ic_mean": null,
       "icir": null,
       "pos_ic_rate": null,
       "y9": {
         "cagr": 0.132,
-        "sharpe": 0.79,
+        "sharpe": 0.682,
         "max_dd": -0.2923,
         "calmar": 0.452,
         "win_years": "7/9",
@@ -168,7 +207,7 @@
       },
       "y6": {
         "cagr": 0.1263,
-        "sharpe": 0.77,
+        "sharpe": 0.66,
         "max_dd": -0.2183,
         "calmar": 0.579,
         "win_years": "5/6",
@@ -176,19 +215,19 @@
       },
       "stress_2x": null,
       "annual_turnover": null,
-      "note": "利用静态基本面与小神经网络 0.58 低相关性对冲风格切换，夏普提升至 0.79。"
+      "note": "静态基本面与小神经网络 50/50 对冲（相关性约 0.58），rf=2% 夏普 0.68；叠加核卫严格重放（基本面 1.5x / 神经 3x 费率）9 年年化 11.43%、夏普 0.93，建议先影子盘观察 12 个月。"
     },
     {
       "id": "nn4_large",
-      "name": "三小神经网络集成（中大盘流动性保护版）",
-      "category": "小神经网络集成",
+      "name": "三小神经网络集成（中大盘过滤对照）",
+      "category": "研究观察",
       "params": "剔除后50%市值",
       "ic_mean": null,
       "icir": null,
       "pos_ic_rate": null,
       "y9": {
         "cagr": 0.1143,
-        "sharpe": 0.614,
+        "sharpe": 0.525,
         "max_dd": -0.3119,
         "calmar": 0.366,
         "win_years": "7/9",
@@ -196,7 +235,7 @@
       },
       "y6": {
         "cagr": 0.0558,
-        "sharpe": 0.37,
+        "sharpe": 0.277,
         "max_dd": -0.2856,
         "calmar": 0.195,
         "win_years": "5/6",
@@ -204,23 +243,23 @@
       },
       "stress_2x": {
         "cagr": 0.1023,
-        "sharpe": 0.564,
+        "sharpe": 0.475,
         "max_dd": -0.3164
       },
       "annual_turnover": 6.21,
-      "note": "仅在全市场市值前 50% 中大盘内选股，防范微盘流动性踩踏，最大回撤收窄约 10 个百分点。"
+      "note": "仅在市值前 50% 选股以剔除微盘暴露，9 年年化由 15.45% 降至 11.43%，近 6 年年化仅 5.58%（夏普 rf=2% 0.28）。"
     },
     {
       "id": "ai_large",
       "name": "中大盘全景活态引擎（树模型 + 神经网络 + 卡尔曼）",
-      "category": "多模型集成",
+      "category": "研究观察",
       "params": "多模型融合",
       "ic_mean": 0.1134,
       "icir": 2.281,
       "pos_ic_rate": 0.75,
       "y9": {
         "cagr": 0.1145,
-        "sharpe": 0.652,
+        "sharpe": 0.555,
         "max_dd": -0.3112,
         "calmar": 0.368,
         "win_years": "8/9",
@@ -228,7 +267,7 @@
       },
       "y6": {
         "cagr": 0.088,
-        "sharpe": 0.543,
+        "sharpe": 0.442,
         "max_dd": -0.2627,
         "calmar": 0.335,
         "win_years": "6/6",
@@ -236,23 +275,23 @@
       },
       "stress_2x": {
         "cagr": 0.1017,
-        "sharpe": 0.593,
+        "sharpe": 0.496,
         "max_dd": -0.3186
       },
       "annual_turnover": 6.64,
-      "note": "近 6 年 6/6 年全正收益，8/9 年盈利，兼顾流动性容量与风格稳定性。"
+      "note": "中大盘多模型集成，近 6 年 6/6 年正收益、rf=2% 夏普 0.44，受财报滞后口径影响待重跑复核。"
     },
     {
       "id": "dual_large",
       "name": "中大盘静活双核（50% 五项基本面 + 50% 中大盘小神经）",
-      "category": "静活双核",
+      "category": "研究/影子盘观察",
       "params": "资金层 50/50",
       "ic_mean": null,
       "icir": null,
       "pos_ic_rate": null,
       "y9": {
         "cagr": 0.1095,
-        "sharpe": 0.71,
+        "sharpe": 0.595,
         "max_dd": -0.2779,
         "calmar": 0.394,
         "win_years": "6/9",
@@ -260,7 +299,7 @@
       },
       "y6": {
         "cagr": 0.0884,
-        "sharpe": 0.623,
+        "sharpe": 0.5,
         "max_dd": -0.1699,
         "calmar": 0.52,
         "win_years": "4/6",
@@ -268,19 +307,19 @@
       },
       "stress_2x": null,
       "annual_turnover": null,
-      "note": "大资金容量友好，近 6 年最大回撤仅 −16.99%。"
+      "note": "大资金容量对照，近 6 年最大回撤 −16.99%、夏普(rf=2%) 0.50（低于纯五项基本面近 6 年 0.73）。"
     },
     {
       "id": "ml_ridge",
       "name": "时间衰减自适应岭回归",
-      "category": "自适应线性模型",
+      "category": "研究对照",
       "params": "指数半衰期加权",
       "ic_mean": 0.119,
       "icir": 2.963,
       "pos_ic_rate": 0.8462,
       "y9": {
         "cagr": 0.1089,
-        "sharpe": 0.575,
+        "sharpe": 0.49,
         "max_dd": -0.3578,
         "calmar": 0.304,
         "win_years": "7/9",
@@ -288,7 +327,7 @@
       },
       "y6": {
         "cagr": 0.1018,
-        "sharpe": 0.541,
+        "sharpe": 0.458,
         "max_dd": -0.3578,
         "calmar": 0.284,
         "win_years": "5/6",
@@ -296,23 +335,23 @@
       },
       "stress_2x": {
         "cagr": 0.0943,
-        "sharpe": 0.517,
+        "sharpe": 0.432,
         "max_dd": -0.3616
       },
       "annual_turnover": 7.57,
-      "note": "给近期样本更高权重，结构简洁透明，历史滚动 3 年正收益比例 100%。"
+      "note": "线性时间衰减对照；与小神经网络的年化差异统计显著性弱（t 约 1.2–1.3）。"
     },
     {
       "id": "ml_lgb_reg",
       "name": "LightGBM 非线性回归",
-      "category": "树模型",
+      "category": "研究对照",
       "params": "滚动重训 GBDT",
       "ic_mean": 0.1358,
       "icir": 3.398,
       "pos_ic_rate": 0.8462,
       "y9": {
         "cagr": 0.1009,
-        "sharpe": 0.531,
+        "sharpe": 0.449,
         "max_dd": -0.4578,
         "calmar": 0.221,
         "win_years": "7/9",
@@ -320,7 +359,7 @@
       },
       "y6": {
         "cagr": 0.0971,
-        "sharpe": 0.513,
+        "sharpe": 0.432,
         "max_dd": -0.3445,
         "calmar": 0.282,
         "win_years": "5/6",
@@ -328,23 +367,23 @@
       },
       "stress_2x": {
         "cagr": 0.0836,
-        "sharpe": 0.463,
+        "sharpe": 0.382,
         "max_dd": -0.4668
       },
       "annual_turnover": 9.1,
-      "note": "单模型 60 日截面 IC 最高（0.1358），换手偏高但非线性因子捕捉能力强。"
+      "note": "60 日截面 IC 0.1358（月度重叠标签 ICIR 不可按独立月份显著性解读），换手偏高（9.10x）、回撤 −45.78%。"
     },
     {
       "id": "ml_kalman",
       "name": "控制论卡尔曼滤波动态因子",
-      "category": "控制论动态估计",
+      "category": "研究对照",
       "params": "状态空间递推",
       "ic_mean": 0.0838,
       "icir": 1.942,
       "pos_ic_rate": 0.7788,
       "y9": {
         "cagr": 0.1002,
-        "sharpe": 0.531,
+        "sharpe": 0.449,
         "max_dd": -0.3472,
         "calmar": 0.289,
         "win_years": "7/9",
@@ -352,7 +391,7 @@
       },
       "y6": {
         "cagr": 0.0878,
-        "sharpe": 0.482,
+        "sharpe": 0.4,
         "max_dd": -0.3472,
         "calmar": 0.253,
         "win_years": "5/6",
@@ -360,23 +399,23 @@
       },
       "stress_2x": {
         "cagr": 0.0848,
-        "sharpe": 0.471,
+        "sharpe": 0.389,
         "max_dd": -0.3491
       },
       "annual_turnover": 8.08,
-      "note": "逐月在线追踪 37 个因子收益率漂移，自动压低失效因子权重。"
+      "note": "逐月在线追踪 37 个因子收益漂移，9 年年化 10.02%、夏普(rf=2%) 0.45。"
     },
     {
       "id": "ml_lgb_rank",
       "name": "LightGBM LambdaRank 排序",
-      "category": "树模型",
+      "category": "研究对照",
       "params": "列表排序目标",
       "ic_mean": 0.0836,
       "icir": 2.042,
       "pos_ic_rate": 0.75,
       "y9": {
         "cagr": 0.0689,
-        "sharpe": 0.528,
+        "sharpe": 0.398,
         "max_dd": -0.276,
         "calmar": 0.25,
         "win_years": "7/9",
@@ -384,7 +423,7 @@
       },
       "y6": {
         "cagr": 0.0728,
-        "sharpe": 0.565,
+        "sharpe": 0.431,
         "max_dd": -0.276,
         "calmar": 0.264,
         "win_years": "4/6",
@@ -392,23 +431,23 @@
       },
       "stress_2x": {
         "cagr": 0.0615,
-        "sharpe": 0.482,
+        "sharpe": 0.352,
         "max_dd": -0.2843
       },
       "annual_turnover": 3.96,
-      "note": "换手率最低（年化 3.96 倍），波动仅 15.3%，抗 2026 风格回撤表现突出。"
+      "note": "换手率最低（3.96x），波动 15.3%，9 年年化 6.89%、夏普(rf=2%) 0.40。"
     },
     {
       "id": "static_five",
-      "name": "静态五项基本面组合（对照组）",
-      "category": "静态基本面标杆",
+      "name": "静态五项基本面组合（实盘股票基石）",
+      "category": "实盘基本面基石",
       "params": "零机器学习参数",
       "ic_mean": null,
       "icir": null,
       "pos_ic_rate": null,
       "y9": {
         "cagr": 0.0978,
-        "sharpe": 0.718,
+        "sharpe": 0.585,
         "max_dd": -0.2446,
         "calmar": 0.4,
         "win_years": "7/9",
@@ -416,7 +455,7 @@
       },
       "y6": {
         "cagr": 0.1144,
-        "sharpe": 0.871,
+        "sharpe": 0.729,
         "max_dd": -0.1439,
         "calmar": 0.795,
         "win_years": "5/6",
@@ -424,7 +463,7 @@
       },
       "stress_2x": null,
       "annual_turnover": null,
-      "note": "纯 A 股五项基本面组合，近 6 年年化 +11.44%、最大回撤 −14.39%，与小神经网络高度互补。"
+      "note": "纯 A 股五项基本面基石，剔除 2020 年后 9 年年化 10.0%（高于小神经 9.1%），近 6 年年化 +11.44%、夏普(rf=2%) 0.73、最大回撤 −14.39%；注：受 2025 前财报滞后口径影响，修复后待重跑。"
     },
     {
       "id": "benchmark_300",
@@ -436,7 +475,7 @@
       "pos_ic_rate": null,
       "y9": {
         "cagr": -0.0031,
-        "sharpe": 0.08,
+        "sharpe": -0.024,
         "max_dd": -0.456,
         "calmar": -0.007,
         "win_years": "4/9",
@@ -444,7 +483,7 @@
       },
       "y6": {
         "cagr": -0.0466,
-        "sharpe": -0.184,
+        "sharpe": -0.294,
         "max_dd": -0.456,
         "calmar": -0.102,
         "win_years": "2/6",
@@ -452,7 +491,7 @@
       },
       "stress_2x": null,
       "annual_turnover": null,
-      "note": "同期宽基对照，9 年年化 −0.31%、最大回撤 −45.60%。"
+      "note": "同期宽基价格指数对照，9 年年化 −0.31%（补齐末七日约 −0.54%）、夏普(rf=2%) −0.02、最大回撤 −45.60%。"
     }
   ],
   "static_active_corr": {

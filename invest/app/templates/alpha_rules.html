@@ -89,72 +89,84 @@
     </section>
   {% endfor %}
 {% else %}
-<div class="head"><div><h1>实证选股规则中心（3 年 + 11 年跨牛熊验证）</h1><div class="sub">覆盖 {{ rules|length }} 条在册实证规则（含 3 条 2015–2026 年 11 年全周期新增基本面规则）与 2018–2026 机器学习 / 小神经网络活态引擎 · 单回合保守成本 0.35%</div></div>
-<div class="actions"><a class="btn" href="#adaptive-ml">机器学习与小神经网络</a><a class="btn" href="#alpha-live">今日实时选股</a><a class="btn" href="/allocation">跨资产配置中心</a><a class="btn" href="/api/alpha-rules">JSON API</a></div></div>
+<div class="head"><div><h1>实证选股规则中心（3 年 + 11 年跨牛熊验证）</h1><div class="sub">覆盖 {{ rules|length }} 条在册实证规则与 2018–2026 机器学习 / 小神经网络研究引擎 · 全页夏普统一按 rf = 2.0% 计算</div></div>
+<div class="actions"><a class="btn" href="#adaptive-ml">机器学习与小神经网络（观察）</a><a class="btn" href="#alpha-live">今日实时选股</a><a class="btn" href="/allocation?scheme=core_band_rebal">跨资产主锚配置</a><a class="btn" href="/api/alpha-rules">JSON API</a></div></div>
+<div class="note" style="margin-bottom:14px;border-left:4px solid #b55a3c;background:#fbf4ec;">
+  <strong>底层数据说明（已查明待修，当前回测口径均受以下两项影响）</strong>
+  <ul style="margin:6px 0 0;padding-left:18px;font-size:13.5px;">
+    {% for item in adaptive_ml.meta.data_caveats %}
+    <li>{{ item }}</li>
+    {% endfor %}
+  </ul>
+</div>
 {% set six = evidence.combinations.six %}{% set five = evidence.combinations.five %}
 <div class="alpha-grid">
-  <div class="card"><span>在册实证规则</span><strong>{{ rules|length }} 条</strong><span class="sub">含 3 条 11 年新增核心规则</span></div>
-  <div class="card"><span>11 年五项基本面组合年化</span><strong>+9.20%</strong><span class="sub">历史滚动 3 年正收益比例 100%（同期沪深300 −0.59%）</span></div>
-  <div class="card"><span>核卫平衡 11 年年化</span><strong>+10.00%</strong><span class="sub">最大回撤 −10.06% · 夏普 0.96</span></div>
-  <div class="card"><span>静活双核核卫 9 年年化</span><strong>{{ pct(adaptive_ml.highlights.dual_core_bal_cagr_9y, 2) }}</strong><span class="sub">夏普 {{ '%.2f'|format(adaptive_ml.highlights.dual_core_bal_sharpe_9y) }} · 最大回撤 {{ pct(adaptive_ml.highlights.dual_core_bal_dd_9y, 2) }}</span></div>
+  <div class="card"><span>在册实证规则</span><strong>{{ rules|length }} 条</strong><span class="sub">含 3 条 11 年新增核心规则（实盘股票基石）</span></div>
+  <div class="card"><span>11 年五项基本面组合年化</span><strong>+9.20%</strong><span class="sub">夏普(rf=2%) 0.57 · 剔除 2020 后 9 年 10.0%（同期沪深300 −0.59%）</span></div>
+  <div class="card"><span>核卫固定权重 + 5%偏离带（实盘主锚）</span><strong>+10.00%</strong><span class="sub">夏普(rf=2%) 0.96 · 回撤 −10.06% · 未来实盘预期 5.5%–6.0%</span></div>
+  <div class="card"><span>静活双核核卫（影子盘观察）</span><strong>{{ pct(adaptive_ml.highlights.dual_core_bal_cagr_9y, 2) }}</strong><span class="sub">严格重放夏普(rf=2%) {{ '%.2f'|format(adaptive_ml.highlights.dual_core_bal_sharpe_9y) }} · 回撤 {{ pct(adaptive_ml.highlights.dual_core_bal_dd_9y, 2) }} · 暂不推荐实盘</span></div>
 </div>
 
+{% set aud = adaptive_ml.meta.elder_audit_summary %}
 <section id="adaptive-ml" class="ml-card">
-  <h2>机器学习与小神经网络活态选股（2018–2026 严格清洗滚动样本外）</h2>
-  <p class="sub">{{ adaptive_ml.meta.universe_note }}。所有模型均采用逐期滚动训练与严格样本外预测，基础成本为{{ adaptive_ml.meta.base_cost }}，并同步施加{{ adaptive_ml.meta.stress_cost }}。</p>
+  <h2>机器学习与小神经网络活态选股（研究与影子盘观察 · 暂不建议真金白银重仓）</h2>
+  <p class="sub">{{ adaptive_ml.meta.universe_note }}。{{ adaptive_ml.meta.sharpe_note }}；基础费率为{{ adaptive_ml.meta.base_cost }}，同步提供{{ adaptive_ml.meta.stress_cost }}。</p>
+  <div class="note" style="margin:10px 0;border-left:4px solid #b55a3c;background:#fbf4ec;">
+    <strong>审稿定论（研究与影子盘观察）</strong>：{{ aud.conclusion }}
+  </div>
   <div class="kpis" style="margin:12px 0;">
     <div class="kpi">
-      <div class="k">三小神经网络集成（全市场）</div>
-      <div class="v">{{ pct(adaptive_ml.highlights.nn4_all_cagr_9y, 2) }}</div>
-      <div class="n">60日IC {{ '%.4f'|format(adaptive_ml.highlights.nn4_all_ic) }} · ICIR {{ '%.2f'|format(adaptive_ml.highlights.nn4_all_icir) }} · 双倍费率 {{ pct(adaptive_ml.highlights.nn4_all_stress2x, 2) }}</div>
+      <div class="k">三小神经网络（3x 费率 1.05%）</div>
+      <div class="v">{{ aud.nn4_stress3x_cagr_range }}</div>
+      <div class="n">夏普(rf=2%) {{ '%.2f'|format(aud.nn4_stress3x_sharpe_rf2) }} · 回撤 {{ pct(aud.nn4_stress3x_dd, 2) }} · 市值十分组中性化 IC {{ '%.4f'|format(aud.nn4_size_neutral_ic) }}</div>
     </div>
     <div class="kpi">
-      <div class="k">静活双核选股（50%静态+50%小神经）</div>
-      <div class="v">{{ pct(adaptive_ml.highlights.dual_cagr_9y, 2) }}</div>
-      <div class="n">9年夏普 {{ '%.2f'|format(adaptive_ml.highlights.dual_sharpe_9y) }} · 静活日收益相关性仅 0.58–0.64</div>
+      <div class="k">剔除 2020 年与微盘暴露检验</div>
+      <div class="v">{{ '%.1f%%'|format(aud.nn4_ex2020_cagr * 100) }} vs {{ '%.1f%%'|format(aud.static_five_ex2020_cagr * 100) }}</div>
+      <div class="n">剔除 2020(+85%)后低于基本面 · 2021 后剔微盘超额 {{ pct(aud.nn4_post2021_ex_micro_alpha, 1) }}（t={{ '%.2f'|format(aud.nn4_post2021_ex_micro_t) }}）</div>
     </div>
     <div class="kpi">
-      <div class="k">中大盘流动性保护版</div>
+      <div class="k">中大盘过滤对照（剔除后 50%）</div>
       <div class="v">{{ pct(adaptive_ml.highlights.nn4_large_cagr_9y, 2) }}</div>
-      <div class="n">剔除后 50% 小市值防微盘踩踏 · 全景中大盘近 6 年 {{ adaptive_ml.highlights.ai_large_win_6y }} 年全正</div>
+      <div class="n">夏普(rf=2%) {{ '%.2f'|format(adaptive_ml.highlights.nn4_large_sharpe_9y) }} · 近 6 年仅 +5.58% · 单策略容量 {{ aud.nn4_capacity_rmb }}</div>
     </div>
     <div class="kpi">
-      <div class="k">静活双核核卫平衡</div>
+      <div class="k">静活双核核卫（严格重放 · 观察）</div>
       <div class="v">{{ pct(adaptive_ml.highlights.dual_core_bal_cagr_9y, 2) }}</div>
-      <div class="n">夏普 {{ '%.2f'|format(adaptive_ml.highlights.dual_core_bal_sharpe_9y) }} · 最大回撤 {{ pct(adaptive_ml.highlights.dual_core_bal_dd_9y, 2) }} · <a href="/allocation?scheme=dual_core_nn_balanced&account={{ account or '' }}">去配置页查看</a></div>
+      <div class="n">夏普(rf=2%) {{ '%.2f'|format(adaptive_ml.highlights.dual_core_bal_sharpe_9y) }} · 回撤 {{ pct(adaptive_ml.highlights.dual_core_bal_dd_9y, 2) }} · 未来预期 {{ aud.dual_forward_cagr }} · <a href="/allocation?scheme=dual_core_nn_balanced&account={{ account or '' }}">去配置页查看</a></div>
     </div>
   </div>
 
-  <h3>全模型滚动样本外实证对照表（含双倍 0.70% 费率压测）</h3>
+  <h3>全模型滚动样本外实证对照表（全表统一夏普 rf=2.0%，含双倍/三倍费率压测）</h3>
   <div class="tablewrap">
     <table>
       <thead>
         <tr>
           <th class="l">模型 / 策略</th>
-          <th class="l">类别</th>
+          <th class="l">定位</th>
           <th>60日IC / ICIR</th>
           <th>9年年化(18–26)</th>
-          <th>9年夏普</th>
+          <th>9年夏普(rf=2%)</th>
           <th>9年最大回撤</th>
           <th>近6年年化(21–26)</th>
           <th>盈利年份</th>
-          <th>双倍费率(0.70%)</th>
+          <th>2x / 3x 费率年化</th>
           <th>年换手率</th>
-          <th class="l">核心机理与实盘特点</th>
+          <th class="l">审稿结论与风险说明</th>
         </tr>
       </thead>
       <tbody>
         {% for row in adaptive_ml.stock_models %}
-        <tr class="{% if row.id in ('nn4_all', 'dual_all', 'nn4_large') %}ml-highlight{% elif row.id == 'benchmark_300' %}ml-bench{% endif %}">
+        <tr class="{% if row.id in ('static_five', 'nn4_all', 'dual_all') %}ml-highlight{% elif row.id == 'benchmark_300' %}ml-bench{% endif %}">
           <td class="l"><strong>{{ row.name }}</strong></td>
-          <td class="l"><span class="ml-tag {% if '神经' in row.category %}nn{% elif row.category == '静活双核' %}dual{% endif %}">{{ row.category }}</span></td>
+          <td class="l"><span class="ml-tag {% if '基石' in row.category %}nn{% elif '影子盘' in row.category %}dual{% endif %}">{{ row.category }}</span></td>
           <td class="num">{% if row.ic_mean is not none %}{{ '%.4f'|format(row.ic_mean) }} / {{ '%.2f'|format(row.icir) }}{% else %}—{% endif %}</td>
           <td class="num">{{ pct(row.y9.cagr, 2) }}</td>
           <td class="num">{{ '%.2f'|format(row.y9.sharpe) }}</td>
           <td class="num">{{ pct(row.y9.max_dd, 2) }}</td>
           <td class="num">{{ pct(row.y6.cagr, 2) }}</td>
           <td class="num">{{ row.y9.win_years }}</td>
-          <td class="num">{% if row.stress_2x %}{{ pct(row.stress_2x.cagr, 2) }}{% else %}—{% endif %}</td>
+          <td class="num">{% if row.stress_3x is defined and row.stress_3x %}{{ pct(row.stress_2x.cagr, 2) }} / {{ '%.2f%%'|format(row.stress_3x.cagr * 100) }}–{{ '%.2f%%'|format(row.stress_3x.cagr_retrain * 100) }}{% elif row.stress_2x %}{{ pct(row.stress_2x.cagr, 2) }}{% else %}—{% endif %}</td>
           <td class="num">{% if row.annual_turnover is not none %}{{ '%.2f'|format(row.annual_turnover) }}x{% else %}—{% endif %}</td>
           <td class="l wrap sub">{{ row.note }}</td>
         </tr>
@@ -163,11 +175,11 @@
     </table>
   </div>
 
-  <h3>最新一期（{{ adaptive_ml.as_of_rebal }} 截面）三小神经网络实盘候选清单 Top 25</h3>
-  <p class="sub">由残差门控排序小网络、时序 1D-CNN 与 GRU 融合小网络截面秩等权集成，单行业上限 3 只；收盘价截至 {{ adaptive_ml.as_of_close }}，点击股票名称可直达个股详情页。</p>
-  <div class="tabs" role="tablist" aria-label="切换三小神经网络实盘候选清单">
-    <button type="button" class="tab on" role="tab" aria-selected="true" data-ml-tab="nn4_all">全市场三小神经网络（Top 25）</button>
-    <button type="button" class="tab" role="tab" aria-selected="false" data-ml-tab="nn4_large">中大盘流动性保护版（Top 25 · 防微盘踩踏）</button>
+  <h3>最新一期（{{ adaptive_ml.as_of_rebal }} 截面）三小神经网络影子盘观察清单 Top 25</h3>
+  <p class="sub">仅供研究与虚拟影子盘跟踪（暂不建议真金白银重仓）；由残差门控排序小网络、时序 1D-CNN 与 GRU 融合小网络截面秩等权集成，单行业上限 3 只；收盘价截至 {{ adaptive_ml.as_of_close }}，点击股票名称可直达个股详情页。</p>
+  <div class="tabs" role="tablist" aria-label="切换三小神经网络影子盘观察清单">
+    <button type="button" class="tab on" role="tab" aria-selected="true" data-ml-tab="nn4_all">全市场三小神经网络（Top 25 · 影子盘观察）</button>
+    <button type="button" class="tab" role="tab" aria-selected="false" data-ml-tab="nn4_large">中大盘过滤对照（Top 25 · 观察）</button>
   </div>
   <div id="ml-pane-nn4_all" class="ml-pick-pane" style="margin-top:10px;">
     {{ picks_table(adaptive_ml.latest_picks.nn4_all) }}
@@ -227,9 +239,9 @@
   </details>
 </section>
 
-<section class="card"><h2>11 年跨牛熊新增规则（2015–2026 纳入 239 只历史退市股验证）</h2>
-<p class="sub">2015–2020 样本内定型、2021–2026 样本外终考；完整纳入历史退市股与 T+1 涨跌停阻塞。下方三条新增规则已接入实时扫描。</p>
-<div class="alpha-table"><table><thead><tr><th>规则</th><th>11年年化</th><th>夏普</th><th>最大回撤</th><th>样本内(15-20)</th><th>样本外(21-26)</th><th>核心机理与互补定位</th></tr></thead><tbody>
+<section class="card"><h2>11 年跨牛熊新增规则（2015–2026 历史实证 · 夏普 rf=2.0%）</h2>
+<p class="sub">2015–2020 样本内定型、2021–2026 样本外检验，含 T+1 涨跌停阻塞；下方三条新增规则已接入实时扫描。注：当前历史数字受顶部所述“2025 前财报滞后一年”与“退市股缺财报”两项待修口径影响。</p>
+<div class="alpha-table"><table><thead><tr><th>规则</th><th>11年年化</th><th>夏普(rf=2%)</th><th>最大回撤</th><th>样本内(15-20)</th><th>样本外(21-26)</th><th>核心机理与互补定位</th></tr></thead><tbody>
 <tr><th><a href="{{ url('/alpha-rules', rule='lowturn_fcf_dividend@1', day=day, account=account) }}#alpha-live">低换手现金流红利</a></th><td>+9.71%</td><td>0.60</td><td>−25.89%</td><td>+2.97%</td><td>+16.45%（6年全正）</td><td class="alpha-risk">真实换手率沉淀 + 自由现金流覆盖 + 持续分红 ≥ 2 年 + 单行业 ≤ 2 只防全押银行。</td></tr>
 <tr><th><a href="{{ url('/alpha-rules', rule='gross_quality_accrual@1', day=day, account=account) }}#alpha-live">毛利质量与低应计</a></th><td>+6.92%</td><td>0.34</td><td>−48.33%</td><td>+11.09%</td><td>+3.06%</td><td class="alpha-risk">Novy-Marx 毛利效率 + Sloan 低应计排雷 + 自由现金流，在成长牛市与红利低波强互补。</td></tr>
 <tr><th><a href="{{ url('/alpha-rules', rule='fscore_deep_value@1', day=day, account=account) }}#alpha-live">财务健康 F 分深度价值</a></th><td>+6.39%</td><td>0.33</td><td>−34.57%</td><td>+5.39%</td><td>+7.33%</td><td class="alpha-risk">连续财务健康改善（ΔROE + 低资产膨胀）叠加深度估值低波，与持续红利相关性仅 0.52。</td></tr>
@@ -240,7 +252,7 @@
 <script id="alpha-chart-data" type="application/json">{{ {'dates':evidence.dates,'series':evidence.series,'labels':evidence.labels,'years':evidence.year_starts,'event':evidence.event_924}|tojson }}</script></section>
 <section class="card"><h2>六条规则验真总表</h2>
 <p class="sub">年度收益采用各研究验收报告口径。剔除 924 和成本压力列显示三年收益。持续红利低波的原研究以 12M 股息率作门槛，实时扫描另要求混合股息率达到同一门槛。</p>
-<div class="alpha-table"><table><thead><tr><th>规则</th><th>3Y</th><th>年化</th><th>夏普</th><th>最大回撤</th><th>Y1</th><th>Y2</th><th>Y3</th><th>盈利季</th><th>月胜率</th><th>单笔胜率 / 笔数</th><th>剔除 924</th><th>0.45% 成本</th><th>各年全正邻域</th><th>证据与风险</th></tr></thead><tbody>
+<div class="alpha-table"><table><thead><tr><th>规则</th><th>3Y</th><th>年化</th><th>夏普(原始 / rf=2%)</th><th>最大回撤</th><th>Y1</th><th>Y2</th><th>Y3</th><th>盈利季</th><th>月胜率</th><th>单笔胜率 / 笔数</th><th>剔除 924</th><th>0.45% 成本</th><th>各年全正邻域</th><th>证据与风险</th></tr></thead><tbody>
 {% for key, item in rules.items() if key in evidence.rules %}{% set m = evidence.rules[key] %}
 <tr><th><a href="{{ url('/alpha-rules', rule=key, day=day, account=account) }}#alpha-live">{{ item.name }}</a><div class="sub">{{ item.source }}</div></th>
 <td>{{ pct(m.total) }}</td><td>{{ pct(m.annual) }}</td><td>{{ '%.2f'|format(m.sharpe) }}{% if m.sharpe_rf is defined %} / {{ '%.2f'|format(m.sharpe_rf) }}（扣无风险）{% endif %}</td><td>{{ pct(m.drawdown) }}</td>

@@ -12,12 +12,12 @@ NAV = [dict(group='线 2 · 选股', title='跨资产配置', path='/allocation'
 
 
 @router.get('/allocation')
-def allocation_page(request: Request, scheme: str = 'core_balanced', capital: float = 1000000.0, account: str = ''):
+def allocation_page(request: Request, scheme: str = 'core_band_rebal', capital: float = 1000000.0, account: str = ''):
     cap = max(10000.0, min(float(capital or 1000000.0), 1_000_000_000.0))
     data = alloc.compute_live_allocation(scheme, capital=cap)
     return page(request, 'allocation.html', account=account, data=data, schemes=alloc.SCHEMES)
 
 
 @router.get('/api/allocation')
-def allocation_api(scheme: str = 'core_balanced', capital: float = 1000000.0):
+def allocation_api(scheme: str = 'core_band_rebal', capital: float = 1000000.0):
     return alloc.compute_live_allocation(scheme, capital=capital)

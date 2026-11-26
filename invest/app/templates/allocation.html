@@ -22,19 +22,31 @@
 .regime-track b.bear { background: #b23a2a; }
 .alloc-active-row td { background: #f7efe4; }
 .alloc-tag { display: inline-block; font-size: 11px; padding: 1px 6px; border-radius: 4px; background: var(--head); color: var(--ink-2); margin-right: 4px; }
-.alloc-tag.live { background: #e6efe8; color: #2b5a3f; font-weight: 600; }
+.alloc-tag.anchor { background: #e3f0e5; color: #1f5435; font-weight: 600; }
+.alloc-tag.live { background: #e9eff4; color: #2d5575; font-weight: 600; }
+.alloc-tag.shadow { background: var(--clay-soft); color: var(--clay-deep); font-weight: 600; }
+.alloc-warn-box { background: #fbf4ec; border: 1px solid #e2c3b4; border-left: 4px solid #b55a3c; border-radius: 6px; padding: 10px 14px; margin: 10px 0; font-size: 13.5px; }
 </style>
 {% endblock %}
 {% block main %}
 <div class="head">
   <div>
     <h1>跨资产与核卫配置中心</h1>
-    <p class="sub">基于 2015–2026 年（11 年完整两轮牛熊、纳入 239 只历史退市股）全市场实证验证，内置 3 套活态自适应配置与 5 套静态经典配置。数据截至 {{ data.as_of }}（已覆盖 {{ data.etf_count }} 只场内跨资产 ETF）。</p>
+    <p class="sub">全页夏普统一按无风险利率 <strong>rf = 2.0%</strong> 计算，内置 1 套实盘主锚推荐、3 套活态辅助/影子盘观察方案与 5 套静态经典方案。数据截至 {{ data.as_of }}（已覆盖 {{ data.etf_count }} 只场内跨资产 ETF）。</p>
   </div>
   <div class="actions">
-    <a class="btn" href="/alpha-rules#adaptive-ml">小神经网络选股名单</a>
+    <a class="btn" href="/alpha-rules#adaptive-ml">小神经网络观察名单</a>
     <a class="btn" href="/alpha-rules">实证选股规则</a>
   </div>
+</div>
+
+<div class="note ok" style="margin-bottom:16px;">
+  <strong>实盘主锚推荐：核卫固定权重 + 5% 偏离带再平衡</strong>（45% 五项基本面 + 20% 黄金 518880 + 15% 美股 513100/513500 各 7.5% + 20% 五年国债 511010，仅在任一资产偏离目标超 ±5 个百分点时调仓）。11 年回测年化 +10.00%、夏普(rf=2%) 0.96、回撤 −10.06%；扣除过去十一年黄金/美股超级顺风贝塔后，未来 5–10 年个人实盘最可能预期为 <strong>年化 5.5%–6.0%（范围 4%–7.5%）、最大回撤 −14% 至 −15%</strong>。
+  {% if data.scheme_id != 'core_band_rebal' %}
+  <a href="/allocation?scheme=core_band_rebal&capital={{ data.capital|int }}&account={{ account or '' }}"><strong>立即切换至实盘主锚方案 →</strong></a>
+  {% else %}
+  <span>（当前已选中该实盘主锚方案）</span>
+  {% endif %}
 </div>
 
 {% set rg = data.risk_gauge %}
@@ -62,10 +74,10 @@
     <p class="sub" style="margin:6px 0 0;">基于本地 {{ rg.asset_count }} 类跨资产近 120 日相关系数矩阵实时测算（截至 {{ rg.as_of }}）。{{ rg.advice }}</p>
   </section>
 
-  <section class="alloc-card" style="margin-bottom:0;" aria-label="隐马尔可夫实时宏观状态">
+  <section class="alloc-card" style="margin-bottom:0;" aria-label="三态高斯混合实时宏观择态">
     <h3>
-      <span>当前宏观状态 · 隐马尔可夫（HMM）实时择态</span>
-      <span class="alloc-badge live">主态：{{ hm.state }}</span>
+      <span>当前宏观状态 · 三态高斯混合（GMM）实时择态</span>
+      <span class="alloc-badge live">主态：{{ hm.state }} · 辅助参考</span>
     </h3>
     <div class="regime-bars">
       <span>顺风态</span>
@@ -84,8 +96,9 @@
       {% if hm.obs %}
       近 60 日 A股趋势 {{ "%+.1f%%"|format(hm.obs.eq_tr * 100) }} · 40 日波动 {{ "%.1f%%"|format(hm.obs.eq_vol * 100) }} · 黄金趋势 {{ "%+.1f%%"|format(hm.obs.gold_tr * 100) }} · 股债相关 {{ "%+.2f"|format(hm.obs.sb_corr) }}。
       {% endif %}
+      无状态转移矩阵的对角协方差 GMM；相对固定权重 +0.9%/年增量统计显著性弱（t=1.17）且对月内调仓相位敏感，仅作辅助参考。
       {% if data.scheme_id != 'hmm_regime_adaptive' %}
-      <a href="/allocation?scheme=hmm_regime_adaptive&capital={{ data.capital|int }}&account={{ account or '' }}">切至隐马尔可夫宏观择态方案</a>
+      <a href="/allocation?scheme=hmm_regime_adaptive&capital={{ data.capital|int }}&account={{ account or '' }}">查看三态 GMM 方案</a>
       {% else %}
       当前已应用该实时状态概率混合权重。
       {% endif %}
@@ -97,13 +110,18 @@
   <form method="get" action="/allocation" style="display:flex;flex-wrap:wrap;gap:12px;align-items:end;">
     <label class="f">选择配置方案（共 {{ schemes|length }} 套）
       <select name="scheme">
-        <optgroup label="活态自适应方案（3 套）">
-          {% for sid, s in schemes.items() if s.category == '活态自适应' %}
+        <optgroup label="实盘主锚推荐（1 套）">
+          {% for sid, s in schemes.items() if s.category == '实盘主锚' %}
+          <option value="{{ sid }}" {% if sid == data.scheme_id %}selected{% endif %}>{{ s.short }}（{{ s.style }}）</option>
+          {% endfor %}
+        </optgroup>
+        <optgroup label="活态辅助与影子盘观察（3 套）">
+          {% for sid, s in schemes.items() if s.category in ('活态辅助', '影子盘观察') %}
           <option value="{{ sid }}" {% if sid == data.scheme_id %}selected{% endif %}>{{ s.short }}（{{ s.style }}）</option>
           {% endfor %}
         </optgroup>
         <optgroup label="静态经典方案（5 套）">
-          {% for sid, s in schemes.items() if s.category != '活态自适应' %}
+          {% for sid, s in schemes.items() if s.category == '静态经典' %}
           <option value="{{ sid }}" {% if sid == data.scheme_id %}selected{% endif %}>{{ s.short }}（{{ s.style }}）</option>
           {% endfor %}
         </optgroup>
@@ -120,27 +138,35 @@
 <div class="alloc-card">
   <h2>{{ data.scheme.name }}</h2>
   <p>{{ data.scheme.desc }}</p>
-  {% if data.scheme_id == 'dual_core_nn_balanced' %}
+  {% if data.scheme_id == 'core_band_rebal' %}
   <div class="note ok">
-    股票核心（45%）由 <strong>五项基本面组合（22.5%）</strong> 与 <strong>三小神经网络选股引擎（22.5%）</strong> 各占一半；
-    <a href="/alpha-rules#adaptive-ml">直达实证选股页查看小神经网络最新 25 只实盘候选名单 →</a>
+    <strong>执行纪律</strong>：目标锚定 45% 五项基本面 + 20% 黄金 + 15% 美股（纳指/标普各 7.5%）+ 20% 五年国债；仅当任一资产实际权重偏离目标超过 <strong>±5 个百分点</strong>时触发再平衡，免去频繁噪声换手。未来 5–10 年个人实盘最可能预期：<strong>年化 5.5%–6.0%（范围 4%–7.5%）、最大回撤 −14% 至 −15%</strong>。
+  </div>
+  {% elif data.scheme_id == 'hmm_regime_adaptive' %}
+  <div class="note">
+    <strong>核验口径说明</strong>：严格重放九年（基本面 1.5x 费率 + 月内漂移 + 次日收盘执行）年化 <strong>+11.35%</strong> / 夏普(rf=2%) <strong>1.05</strong> / 回撤 <strong>−9.98%</strong>（原 11 年回测 +10.45% / 夏普 1.04）。相对固定权重 +0.9%/年增量统计显著性弱（t=1.17）且对调仓相位敏感，未来实盘最可能年化约 <strong>5.5%</strong>、回撤约 <strong>−15%</strong>。
   </div>
   {% elif data.scheme_id == 'hrp_graph_12y' %}
   <div class="note">
-    实时 Ward 层次聚类叶序（近 {{ data.hrp_summary.window_days }} 个交易日）：{{ data.hrp_summary.cluster_order|join(' → ') }}；国债与城投债合计权重 {{ "%.1f%%"|format(data.hrp_summary.bond_total * 100) }}（上限 45%）。
+    <strong>约束与核验说明</strong>：实时 Ward 层次聚类叶序（近 {{ data.hrp_summary.window_days }} 个交易日）：{{ data.hrp_summary.cluster_order|join(' → ') }}；国债与城投债合计权重 {{ "%.1f%%"|format(data.hrp_summary.bond_total * 100) }}（上限 45%）。历史 <strong>100% 月份触发 45% 债券上限约束</strong>（不设上限时债券占约 94%、年化仅 3.62%）；原 11 年 +7.59% / 夏普(rf=2%) 0.92；未来实盘最可能年化约 <strong>4.0%</strong>、回撤约 <strong>−12%</strong>。
+  </div>
+  {% elif data.scheme_id == 'dual_core_nn_balanced' %}
+  <div class="alloc-warn-box">
+    <strong>影子盘观察，暂不推荐实盘</strong>：统一 rf=2% 严格重放（基本面 1.5x / 神经 3x 费率）九年年化 <strong>+11.43%</strong> / 夏普 <strong>0.93</strong> / 回撤 <strong>−12.99%</strong>。小神经网络存在 2020 单年集中（+85%）与 2021 后微盘暴露风险、单策略容量约 500 万元，未来实盘最可能年化约 <strong>5.5%</strong> / 回撤约 <strong>−20%</strong>，建议先用虚拟影子盘观察 12 个月；
+    <a href="/alpha-rules#adaptive-ml">前往实证选股页查看小神经网络研究详情与观察名单 →</a>
   </div>
   {% endif %}
   {% set m = data.scheme.metrics_11y %}
   {% set pl = data.scheme.period_label %}
-  <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:10px;margin:12px 0;">
+  <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(145px,1fr));gap:10px;margin:12px 0;">
     <div class="kpi"><div class="k">{{ pl }}年化收益</div><div class="v">{{ "%+.2f%%"|format(m.cagr * 100) }}</div></div>
-    <div class="kpi"><div class="k">{{ pl }}夏普比率</div><div class="v">{{ "%.2f"|format(m.sharpe) }}</div></div>
+    <div class="kpi"><div class="k">{{ pl }}夏普(rf=2%)</div><div class="v">{{ "%.2f"|format(m.sharpe) }}</div></div>
     <div class="kpi"><div class="k">{{ pl }}最大回撤</div><div class="v">{{ "%.2f%%"|format(m.max_dd * 100) }}</div></div>
     <div class="kpi"><div class="k">年度正收益</div><div class="v">{{ m.win_years }} 年</div></div>
-    <div class="kpi"><div class="k">历史滚动 3 年正收益比例</div><div class="v">{{ "%.1f%%"|format(m.roll_3y * 100) }}</div></div>
-    <div class="kpi"><div class="k">近 6 年样本外年化</div><div class="v">{{ "%+.2f%%"|format(m.oos_cagr * 100) }}</div></div>
+    <div class="kpi"><div class="k">近 6 年年化(21–26)</div><div class="v">{{ "%+.2f%%"|format(m.oos_cagr * 100) }}</div></div>
+    <div class="kpi"><div class="k">未来 5–10 年实盘预期</div><div class="v" style="font-size:13.5px;line-height:1.35;">{{ data.scheme.forward_expect }}</div></div>
   </div>
-  <p class="sub">对照基准：同期沪深 300 指数 11 年年化 −0.59%，最大回撤 −45.60%，仅 5/12 年正收益，历史滚动 3 年正收益比例 63.8%。</p>
+  <p class="sub">历史口径注记：{{ data.scheme.raw_note }}。对照基准：沪深 300 价格指数 11 年年化 −0.59%（夏普(rf=2%) −0.02）、最大回撤 −45.60%；9 年（2018–2026）年化 −0.31%（补齐末七日约 −0.54%）、夏普(rf=2%) −0.02。</p>
 </div>
 
 <div class="alloc-card">
@@ -176,29 +202,30 @@
 </div>
 
 <div class="alloc-card">
-  <h2>八大跨资产配置方案实证横向对照（含 3 套活态自适应 + 5 套静态经典）</h2>
+  <h2>九大跨资产配置方案实证横向对照（全表统一夏普 rf=2.0%，含未来 5–10 年实盘预期）</h2>
+  <p class="sub">三套活态方案主列采用长老严格重放九年中心值（基本面 1.5x / 神经 3x 费率、月内自然漂移、次日收盘执行），静态经典与实盘主锚采用 11 年全周期基准；未来 5–10 年实盘预期已扣除过去十一年黄金与美股超额顺风贝塔。</p>
   <div class="tablewrap">
     <table>
       <thead>
         <tr>
-          <th class="l">方案名称</th><th class="l">检验周期</th><th class="l">定位</th><th>区间年化</th><th>夏普</th><th>卡玛</th><th>最大回撤</th>
-          <th>样本内(15-20)</th><th>样本外(21-26)</th><th>样本外回撤</th><th>盈利年份</th><th>操作</th>
+          <th class="l">方案名称</th><th class="l">检验口径</th><th class="l">定位</th><th>区间年化</th><th>夏普(rf=2%)</th><th>卡玛</th><th>最大回撤</th>
+          <th>近6年(21–26)</th><th>近6年回撤</th><th>盈利年份</th><th class="l">未来 5–10 年实盘最可能预期</th><th>操作</th>
         </tr>
       </thead>
       <tbody>
         {% for sid, s in schemes.items() %}{% set mm = s.metrics_11y %}
         <tr {% if sid == data.scheme_id %}class="alloc-active-row"{% endif %}>
-          <td class="l"><span class="alloc-tag {{ 'live' if s.category == '活态自适应' else '' }}">{{ s.category }}</span><strong>{{ s.short }}</strong></td>
+          <td class="l"><span class="alloc-tag {% if s.category == '实盘主锚' %}anchor{% elif s.category == '活态辅助' %}live{% elif s.category == '影子盘观察' %}shadow{% endif %}">{{ s.category }}</span><strong>{{ s.short }}</strong></td>
           <td class="l">{{ s.period_label }}</td>
           <td class="l">{{ s.style }}</td>
           <td class="num">{{ "%+.2f%%"|format(mm.cagr * 100) }}</td>
           <td class="num">{{ "%.2f"|format(mm.sharpe) }}</td>
           <td class="num">{{ "%.2f"|format(mm.calmar) }}</td>
           <td class="num">{{ "%.2f%%"|format(mm.max_dd * 100) }}</td>
-          <td class="num">{% if mm.is_cagr is not none %}{{ "%+.2f%%"|format(mm.is_cagr * 100) }}{% else %}纯样本外{% endif %}</td>
           <td class="num">{{ "%+.2f%%"|format(mm.oos_cagr * 100) }}</td>
           <td class="num">{{ "%.1f%%"|format(mm.oos_dd * 100) }}</td>
           <td class="num">{{ mm.win_years }}</td>
+          <td class="l wrap sub">{{ s.forward_expect }}</td>
           <td><a href="/allocation?scheme={{ sid }}&capital={{ data.capital|int }}&account={{ account or '' }}">{% if sid == data.scheme_id %}当前方案{% else %}切换查看{% endif %}</a></td>
         </tr>
         {% endfor %}
