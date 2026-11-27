@@ -18,7 +18,8 @@
 ⑦ 持仓估值：正式账本里 account_type = 'REAL' 的账户的持仓 `value_many`；
 ⑧ 每日结论：每个 REAL 账户 `daily_view`（模型调用，记 token）；没有 REAL 账户记“未建真实户”，有账户无持仓记“无持仓”；
 ⑨ 候选评级：LLM-3 的 `candidate_review.review_candidates` 在就按每规则前 10 只跑一次，不在就记“待 LLM-3”；
-⑩ 写 `数据\\runlog\\research_<day>.json`：每步开始 / 结束时刻、成功与否、关键条数、原文错误、步骤指纹。
+⑩ 策略快照刷新：轻量刷新第 1–2 期全部 6 个新策略模块（A1/A2/A3/B1/B2/B3）的当日实时快照，单模块容错隔离并原子写回；
+⑪ 写 `数据\\runlog\\research_<day>.json`：每步开始 / 结束时刻、成功与否、关键条数、原文错误、步骤指纹。
 
 同一天重跑：runlog 里已成功且步骤指纹（人工修订号 + 实现源码哈希）和现在一致的步骤跳过；失败的、指纹变了的重做，
 旧版成功日志不会再顶掉新增的 ALPHA 扫描和 18 盘模拟；`--skip 步骤名…` 按步骤名跳过，`--wait-minutes` 改等采集的上限。
@@ -39,6 +40,7 @@ from pathlib import Path
 from invest.modules.data.disclosures import fetch_disclosures, ingest_new_disclosures
 from invest.modules.data.index_bars import IndexBarsGap, ingest_index_bars, load_index_daily
 from invest.modules.data.rates import ingest_treasury_yield
+from invest.modules.jobs.phase12_live_refresh import run_phase12_live_refresh
 from invest.modules.ledger import init_schema, load_seed, load_state
 from invest.modules.research.daily_view import daily_view
 from invest.modules.screening import alpha_rules
@@ -78,6 +80,7 @@ STEP_MODULE_FILES = {
     "scan": ("invest/modules/screening/alpha_rules.py", "invest/modules/screening/scan.py"),
     "paper": ("invest/modules/simulation/portfolio_paper.py", "invest/modules/allocation/engine.py"),
     "candidate_review": ("invest/modules/research/candidate_review.py", "invest/modules/screening/alpha_rules.py"),
+    "phase12_live_refresh": ("invest/modules/jobs/phase12_live_refresh.py",),
 }
 
 # 强依赖上游：前一步失败时直接阻断下游，不在缺行情/缺扫描上盲跑
@@ -85,6 +88,7 @@ STEP_DEPS = {
     "scan": ("wait_collect",),
     "paper": ("wait_collect",),
     "candidate_review": ("scan",),
+    "phase12_live_refresh": ("wait_collect",),
 }
 
 # 步骤实现修订号
@@ -93,6 +97,7 @@ STEP_REVISIONS = {
     "scan": "4",       # 4：规则生命周期（停用亏 80%–99.7% 旧短线）+ 输入数据指纹
     "paper": "6",      # 6：ETF 双源分红去重 + 缩股合份与相反取整规则 + 浓缩补齐
     "valuation": "2", "daily_view": "2", "candidate_review": "4",
+    "phase12_live_refresh": "1",
 }
 
 
@@ -384,6 +389,22 @@ def step_candidate_review(day, options):
     return STATUS_OK, detail
 
 
+def step_phase12_live_refresh(day, options):
+    """盘后轻量刷新第 1–2 期全部 6 个新策略模块（A1/A2/A3/B1/B2/B3）当日快照，单模块容错隔离。"""
+    if not is_trading_day("SSE", day):
+        return STATUS_SKIPPED, {"说明": "非交易日，跳过第 1–2 期盘后快照刷新"}
+    summary = run_phase12_live_refresh(day)
+    if summary["failed_count"] > 0:
+        failed_desc = "; ".join(
+            f"{m}={summary['modules'][m]['error']}" for m in summary["failed_modules"]
+        )
+        raise StepFailed(
+            f"第 1–2 期快照刷新部分失败（成功 {summary['ok_count']}/{summary['total_modules']}）：{failed_desc}",
+            summary,
+        )
+    return STATUS_OK, summary
+
+
 STEPS = (
     ("wait_collect", "等采集完成", step_wait_collect),
     ("treasury", "国债增量", step_treasury),
@@ -394,6 +415,7 @@ STEPS = (
     ("valuation", "持仓估值", step_valuation),
     ("daily_view", "每日结论", step_daily_view),
     ("candidate_review", "候选评级", step_candidate_review),
+    ("phase12_live_refresh", "策略快照刷新", step_phase12_live_refresh),
 )
 
 
@@ -402,9 +424,9 @@ def _input_stamp(key: str, day: date | None) -> str:
     if day is None:
         return ""
     parts = [day.isoformat()]
-    if key in ("wait_collect", "scan", "paper"):
+    if key in ("wait_collect", "scan", "paper", "phase12_live_refresh"):
         parts.append(f"bars={portfolio_paper.market_day_rows(day)}")
-    if key in ("index_bars", "scan"):
+    if key in ("index_bars", "scan", "phase12_live_refresh"):
         try:
             idx = load_index_daily("000300", day - timedelta(days=10), day)
             parts.append(f"idx300={idx.trading_date.max() if not idx.empty else 'none'}")
