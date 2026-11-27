@@ -946,13 +946,22 @@ def _extract_state_from_cache(data: dict, target_str: str | None) -> dict | None
     return _row_to_live_state(dates[idx], row, source="cached_pit_panel")
 
 
-def compute_live_erp_state(as_of_day: date | datetime | str | None = None) -> dict:
+_LIVE_ERP_STATE_CACHE: dict[tuple[str, bool], dict] = {}
+
+
+def compute_live_erp_state(
+    as_of_day: date | datetime | str | None = None,
+    *,
+    allow_slow_rebuild: bool = False,
+) -> dict:
     """返回指定交易日（默认最新交易日）的实时 ERP 状态，直接供 `/allocation` 估值温度计消费。
 
     严格 PIT 原则：
     - 若 `phase1_a2_erp_allocation.json` 已覆盖 `as_of_day`（含 `as_of_day=None` 且最新交易日一致），
       直接 O(log N) 读取当日可见切片返回；
-    - 若行情已推进到 JSON 截止日之后（或 JSON 尚未构建），实时重算截至 `as_of_day` 的严格 PIT 面板。
+    - 若行情刚推进到 JSON 截止日之后且 `allow_slow_rebuild=False`（在线 Web 默认），直接返回最近一次
+      已落盘严格 PIT 快照（保留真实 `as_of` 日期绝不伪造当日），避免在线请求阻塞重算 11 年全市场面板；
+    - 当 `allow_slow_rebuild=True` 或尚未构建 JSON 时，实时重算截至 `as_of_day` 的严格 PIT 面板并做进程缓存。
     """
     req_str = _as_date_str(as_of_day)
     latest_mkt = my._latest_market_date()
@@ -965,12 +974,22 @@ def compute_live_erp_state(as_of_day: date | datetime | str | None = None) -> di
             st = _extract_state_from_cache(cached, effective_target)
             if st is not None:
                 return st
+        elif not allow_slow_rebuild and cutoff:
+            st = _extract_state_from_cache(cached, cutoff)
+            if st is not None:
+                return st
+
+    cache_key = (effective_target, bool(allow_slow_rebuild))
+    if cache_key in _LIVE_ERP_STATE_CACHE:
+        return dict(_LIVE_ERP_STATE_CACHE[cache_key])
 
     panel = build_pit_erp_panel("2015-01-01", effective_target)
     if panel.empty:
         raise ValueError(f"无法计算截至 {effective_target} 的 PIT ERP 面板")
     last_dt = panel.index[-1].strftime("%Y-%m-%d")
-    return _row_to_live_state(last_dt, panel.iloc[-1], source="live_recomputed_pit")
+    res = _row_to_live_state(last_dt, panel.iloc[-1], source="live_recomputed_pit")
+    _LIVE_ERP_STATE_CACHE[cache_key] = dict(res)
+    return res
 
 
 def _build_weights_dict(

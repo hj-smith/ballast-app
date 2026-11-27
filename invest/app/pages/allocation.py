@@ -110,7 +110,7 @@ def _build_phase1_insights(as_of: str = '') -> dict:
     """聚合 A2 全市场 PIT ERP 温度计、A3 免卖出定投实证摘要与分数凯利（504D/252D）风险预算诊断。"""
     req_day = as_of.strip() or None
     erp_state = erp_allocation.compute_live_erp_state(as_of_day=req_day)
-    erp_weights = erp_allocation.compute_erp_gravity_weights(as_of_day=req_day, mode='a2_2')
+    erp_weights = erp_allocation._build_weights_dict(erp_state, mode='a2_2', non_eq_mode='bond_absorb')
     erp_doc = erp_allocation._load_erp_model_json() or {}
     quintiles = (erp_doc.get('quintile_forward_1y_test') or {}).get('mcap_pit', [])
     a2_strat = next(
