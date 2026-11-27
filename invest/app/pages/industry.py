@@ -2,9 +2,10 @@
 - 页签 1 · 宏观利率与跨资产温度计（默认首屏）：4 大宏观 KPI + 中债国债收益率曲线（当前/1年前/3年前）+ 21 国内期货主连 & 16 全球跨资产 ETF 多周期强弱热力表
 - 页签 2 · 31 个申万一级行业全景矩阵：ECharts 行业象限散点图 + 可排序/按风格筛选的 31 行业矩阵 + 展开行业龙头直链 /stock/{code}
 - 页签 3 · 重点产业链利润池与卡脖子图谱：5 条中国核心高价值产业链上中下游图谱、利润分配重心、卡脖子分与真实本地估值财务明细 + 个股供应链透视与台账维护
+- 页签 4 · 龙头传导雷达（B2）：5 条核心产业链 & 31 申万行业当日龙头异动→滞涨二线传导雷达（对接 A1 排雷护盾）+ B2-1 纯统计溢出与 B2-2 轻量化 GNN vs 无图 MLP 同场公平对决档案
 
-数据全部来自本机 std（国债曲线、21 期货主连、全市场日线、财报、公司行动、申万一级映射）与业务库，
-计算走 macro_radar 内存+当日磁盘缓存，确保响应时间 < 3 秒、零 NaN。
+数据全部来自本机 std（国债曲线、21 期货主连、全市场日线、财报、公司行动、申万一级映射）、业务库与 B2 实证档案，
+计算走 macro_radar / kit 内存缓存，确保响应迅速、零 NaN。
 """
 from __future__ import annotations
 
@@ -18,6 +19,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 
 from invest.app import kit
 from invest.modules.industry import analytics, macro_radar, store
+from invest.modules.research import chain_gnn
 
 router = APIRouter()
 NAV = [dict(group="研究", title="行业与宏观", path="/industry", section="industry", order=30,
@@ -78,6 +80,197 @@ def _ordered_industries() -> list[dict]:
     return items
 
 
+_B2_MODEL_ORDER = [
+    ("baseline_ridge", "Ridge 线性基线（无图）"),
+    ("baseline_mlp", "Residual-MLP（同结构无图基准）"),
+    ("gnn_graphsage_pit", "GraphSAGE-PIT（动态残差图）"),
+    ("gnn_resgat_pit", "ResGAT-PIT（动态残差图）"),
+    ("gnn_resgat_fused", "ResGAT-Fused（动态图+行业+产业链）"),
+]
+
+
+def _load_b2_research() -> dict:
+    """只读加载 B2 产业链传导与轻量化 GNN 实证档案（随文件 mtime 自动刷新内存缓存）。"""
+    path = chain_gnn.MODEL_JSON_PATH
+    mtime = path.stat().st_mtime
+
+    def _read():
+        raw = json.loads(path.read_text(encoding="utf-8"))
+        return macro_radar.clean_json_data(raw)
+
+    return kit.cached(("b2_chain_gnn_research", mtime), 1800, _read)
+
+
+def _format_gnn_horizon(h_data: dict) -> dict:
+    models_raw = h_data.get("models") or {}
+    inc_raw = h_data.get("gnn_vs_mlp_pure_increment") or {}
+    rows = []
+    for mkey, short_name in _B2_MODEL_ORDER:
+        mv = models_raw.get(mkey)
+        if not mv:
+            continue
+        inc = inc_raw.get(mkey)
+        ic_m = mv.get("ic_metrics") or {}
+        f1 = mv.get("fee_1x") or {}
+        f2 = mv.get("fee_2x") or {}
+        rows.append({
+            "key": mkey,
+            "short_name": short_name,
+            "label": mv.get("label") or short_name,
+            "is_mlp_baseline": mkey == "baseline_mlp",
+            "is_gnn": mkey.startswith("gnn_"),
+            "params": mv.get("params"),
+            "mean_ic": ic_m.get("mean_rank_ic_risk_adj"),
+            "mean_ic_raw": ic_m.get("mean_rank_ic_raw_ret"),
+            "ic_tstat": ic_m.get("ic_tstat"),
+            "ann_icir": ic_m.get("ann_icir"),
+            "pos_ic_rate": ic_m.get("pos_ic_rate"),
+            "n_months": ic_m.get("n_months"),
+            "ann_one_way_turnover": mv.get("ann_one_way_turnover"),
+            "cagr_1x": f1.get("cagr"),
+            "sharpe_1x": f1.get("sharpe"),
+            "max_dd_1x": f1.get("max_dd"),
+            "oos_cagr_1x": f1.get("oos_2021_2026_cagr"),
+            "oos_sharpe_1x": f1.get("oos_2021_2026_sharpe"),
+            "oos_max_dd_1x": f1.get("oos_2021_2026_max_dd"),
+            "cagr_2x": f2.get("cagr"),
+            "sharpe_2x": f2.get("sharpe"),
+            "max_dd_2x": f2.get("max_dd"),
+            "delta_ic_vs_mlp": inc.get("delta_mean_ic") if inc else None,
+            "paired_tstat": inc.get("paired_tstat") if inc else None,
+            "paired_pvalue": inc.get("paired_pvalue") if inc else None,
+            "delta_sharpe_1x": inc.get("delta_sharpe_1x") if inc else None,
+            "delta_sharpe_2x": inc.get("delta_sharpe_2x") if inc else None,
+            "pred_corr_with_mlp": inc.get("pred_corr_with_mlp") if inc else None,
+        })
+    return {
+        "oos_window": h_data.get("oos_window"),
+        "benchmark_hs300": h_data.get("benchmark_hs300") or {},
+        "models": rows,
+        "gnn_vs_mlp_pure_increment": inc_raw,
+        "five_core_blend_85_15": h_data.get("five_core_blend_85_15") or {},
+    }
+
+
+def _load_chain_spillover(as_of_day: str | None = None, refresh: bool = False) -> dict:
+    """整合 B2 实证档案与当日实时龙头传导雷达（零硬编码，严格清洗 NaN/Inf）。
+
+    当未指定历史日期且未强制刷新时，若实证 JSON 内自带的当日实时雷达截点已同步至最新交易日，
+    直接毫秒级复用；进入新交易日或指定 as_of / refresh=True 时自动调用
+    chain_gnn.compute_live_chain_spillover 实时重算并写入进程缓存。
+    """
+    from invest.modules.backtest.multi_year import _latest_market_date
+
+    research = _load_b2_research()
+    latest_day = _latest_market_date()
+    target_day = as_of_day or latest_day
+    cached_live = research.get("live_chain_spillover_radar")
+
+    if (
+        not refresh
+        and isinstance(cached_live, dict)
+        and cached_live.get("as_of_day") == target_day
+        and cached_live.get("core_chains_radar")
+    ):
+        live = cached_live
+    else:
+        live = kit.cached(
+            ("b2_live_chain_spillover", target_day),
+            1800,
+            lambda: chain_gnn.compute_live_chain_spillover(as_of_day=as_of_day),
+        )
+
+    b2_1 = research.get("b2_1_statistical_spillover") or {}
+    ic_q = b2_1.get("ic_and_quintiles") or {}
+    core_es_raw = b2_1.get("core_5_chains_event_study") or {}
+
+    core_es_list = []
+    for cid, cobj in core_es_raw.items():
+        hz = cobj.get("horizons") or {}
+        h5, h10, h20 = hz.get("5D") or {}, hz.get("10D") or {}, hz.get("20D") or {}
+        core_es_list.append({
+            "chain_id": cid,
+            "name": cobj.get("name") or cid,
+            "covered_stocks": cobj.get("covered_stocks"),
+            "n_signals": h20.get("n_signals") or h5.get("n_signals"),
+            "excess_5d": h5.get("mean_excess_vs_hs300"),
+            "win_5d": h5.get("win_rate_vs_hs300"),
+            "excess_10d": h10.get("mean_excess_vs_hs300"),
+            "win_10d": h10.get("win_rate_vs_hs300"),
+            "excess_20d": h20.get("mean_excess_vs_hs300"),
+            "win_20d": h20.get("win_rate_vs_hs300"),
+        })
+    core_es_list.sort(key=lambda x: -(x["excess_20d"] if x["excess_20d"] is not None else -9.0))
+    core_es_map = {x["chain_id"]: x for x in core_es_list}
+
+    # 为实时核心产业链雷达补充各自历史实证 20D 超额，便于卡片直观对照
+    live_core_chains = []
+    for item in live.get("core_chains_radar") or []:
+        es = core_es_map.get(item.get("chain_id")) or {}
+        live_core_chains.append({
+            **item,
+            "hist_excess_20d": es.get("excess_20d"),
+            "hist_win_20d": es.get("win_20d"),
+            "hist_n_signals": es.get("n_signals"),
+        })
+
+    b2_2_raw = research.get("b2_2_gnn_vs_mlp") or {}
+    hz_raw = b2_2_raw.get("horizons") or {}
+    hz_60 = _format_gnn_horizon(hz_raw.get("60d") or {})
+    hz_20 = _format_gnn_horizon(hz_raw.get("20d") or {})
+
+    inc_60_deltas = [
+        v["delta_mean_ic"] for v in (hz_60.get("gnn_vs_mlp_pure_increment") or {}).values()
+        if v.get("delta_mean_ic") is not None
+    ]
+    inc_20_deltas = [
+        v["delta_mean_ic"] for v in (hz_20.get("gnn_vs_mlp_pure_increment") or {}).values()
+        if v.get("delta_mean_ic") is not None
+    ]
+
+    orth_5d = ((ic_q.get("L5_H5") or {}).get("corr_graph_leader_orth")) or {}
+    orth_10d = ((ic_q.get("L10_H10") or {}).get("corr_graph_leader_orth")) or {}
+    gap_5d = ((ic_q.get("L5_H5") or {}).get("corr_graph_gap")) or {}
+    pos_chains = [x for x in core_es_list if (x.get("excess_20d") or 0) > 0]
+
+    highlights = {
+        "orth_5d": orth_5d,
+        "orth_10d": orth_10d,
+        "gap_5d": gap_5d,
+        "core_5_positive_count": len(pos_chains),
+        "core_5_total_count": len(core_es_list),
+        "core_5_best": core_es_list[0] if core_es_list else None,
+        "gnn_60d_delta_ic_best": max(inc_60_deltas) if inc_60_deltas else None,
+        "gnn_60d_delta_ic_worst": min(inc_60_deltas) if inc_60_deltas else None,
+        "gnn_20d_delta_ic_best": max(inc_20_deltas) if inc_20_deltas else None,
+        "gnn_20d_delta_ic_worst": min(inc_20_deltas) if inc_20_deltas else None,
+    }
+
+    return macro_radar.clean_json_data({
+        "research_meta": {
+            "schema_version": research.get("schema_version"),
+            "generated_at": research.get("generated_at"),
+            "data_cutoff": research.get("data_cutoff"),
+            "graph_sources": research.get("graph_sources") or {},
+            "verdict": research.get("verdict") or {},
+        },
+        "highlights": highlights,
+        "live": {
+            **live,
+            "core_chains_radar": live_core_chains,
+        },
+        "b2_1": {
+            "graph_topology_summary": b2_1.get("graph_topology_summary") or {},
+            "ic_and_quintiles": ic_q,
+            "core_5_chains_event_study": core_es_list,
+        },
+        "b2_2": {
+            "training_meta": b2_2_raw.get("training_meta") or {},
+            "horizons": {"60d": hz_60, "20d": hz_20},
+        },
+    })
+
+
 @router.get("/industry", response_class=HTMLResponse)
 def industry_page(request: Request, account: str = "", tab: str = "macro",
                   industry_id: str = "", code: str = "", msg: str = "", error: str = ""):
@@ -92,10 +285,14 @@ def industry_page(request: Request, account: str = "", tab: str = "macro",
 
     if code.strip() and "tab" not in request.query_params:
         tab = "chains"
-    if tab not in ("macro", "sw", "chains"):
+    if tab not in ("macro", "sw", "chains", "spillover"):
         tab = "macro"
 
-    macro, sw_matrix = analytics.gather(macro_radar.macro_overview, macro_radar.sw_industry_matrix)
+    macro, sw_matrix, spillover = analytics.gather(
+        macro_radar.macro_overview,
+        macro_radar.sw_industry_matrix,
+        _load_chain_spillover,
+    )
     chain = _sanitize_chain(analytics.chain_view(selected))
     matrix = analytics.chain_matrix(selected)
     splc = analytics.splc(code) if code.strip() else None
@@ -107,6 +304,7 @@ def industry_page(request: Request, account: str = "", tab: str = "macro",
         active_tab=tab,
         macro=macro,
         sw=sw_matrix,
+        spillover=spillover,
         industries=industries,
         selected_industry=selected,
         chain=chain,
@@ -120,6 +318,7 @@ def industry_page(request: Request, account: str = "", tab: str = "macro",
         today=datetime.now(analytics.BJ).date(),
         macro_json=_json(macro),
         sw_json=_json(sw_matrix),
+        spillover_json=_json(spillover),
         chain_json=_json([
             {k: node[k] for k in ("node_id", "name", "tier", "depth", "status", "choke", "gross_margin", "profit_share")}
             for node in chain["nodes"]
@@ -138,6 +337,12 @@ def macro_api():
 @router.get("/api/industry/sw-matrix")
 def sw_matrix_api():
     return JSONResponse(macro_radar.sw_industry_matrix())
+
+
+@router.get("/api/industry/chain-spillover")
+def chain_spillover_api(as_of: str = "", refresh: bool = False):
+    target = as_of.strip() or None
+    return JSONResponse(macro_radar.clean_json_data(_load_chain_spillover(as_of_day=target, refresh=refresh)))
 
 
 @router.get("/api/industry/chain/{industry_id}")
