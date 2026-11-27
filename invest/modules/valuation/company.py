@@ -434,6 +434,29 @@ DEFAULT_PARAMS = {
 }
 
 
+def effective_terminal_params(
+    settings: dict,
+    treasury: Decimal | None,
+    *,
+    explicit_g: bool = False,
+    explicit_grid: bool = False,
+) -> tuple[Decimal, tuple[Decimal, ...], bool]:
+    """默认永续增长率不高于当期 10 年国债无风险利率；敏感性网格同步压至不高于无风险利率。"""
+    raw_g = Decimal(str(settings["g"]))
+    raw_grid = tuple(Decimal(str(x)) for x in settings["g_sensitivity"])
+    capped = bool(treasury is not None and not explicit_g and raw_g > treasury)
+    eff_g = treasury if capped else raw_g
+    if explicit_grid:
+        eff_grid = raw_grid
+    elif treasury is not None and any(x > treasury for x in raw_grid):
+        step = Decimal("0.005")
+        pts = [max(ZERO, eff_g - step * 2), max(ZERO, eff_g - step), eff_g]
+        eff_grid = tuple(dict.fromkeys(pts))
+    else:
+        eff_grid = raw_grid
+    return eff_g, eff_grid, capped
+
+
 def _bank_methods(book, category, add, policy):
     refs, settings = book.refs, book.settings
     keys = ("bvps", "eps", "roe_ttm", "roe1", "dividend_ttm", "discount")
@@ -548,8 +571,9 @@ def _industrial_methods(book, add, policy):
             sensitivity.append({"explicit_growth": growth, "g": terminal_g, "per_share": per_share,
                                 "status": result.status, "rule_id": result.rule_id, "reason": result.reason})
     # 辅证网格不重复进入主锚价格区间。
+    g_txt = "/".join(f"{Decimal(str(x)) * 100:.2f}%" for x in settings["g_sensitivity"])
     add("FCFF_SENSITIVITY", "辅证", OperatorResult(None, "TABLE", intermediates={"grid": sensitivity},
-        formula="显式0/5/10%×永续2/3/4%；同一增长再投资耦合函数"))
+        formula=f"显式0/5/10%×永续{g_txt}；同一增长再投资耦合函数"))
 
 
 def _cyclical_methods(book, add, policy):
@@ -606,10 +630,23 @@ def _cyclical_methods(book, add, policy):
 
 def value_company(security_id, as_of, params=None):
     """组装本地研究输入、计算适用方法并落库；返回run及results方法表。"""
-    settings = {**DEFAULT_PARAMS, **(params or {})}
+    explicit = params or {}
+    settings = {**DEFAULT_PARAMS, **explicit}
     instant = _instant(as_of)
     classification = asset_class(security_id, instant, settings)
     book = _assemble(security_id, instant, settings, classification)
+    discount_ref = book.refs.get("discount") or {}
+    discount_op = discount_ref.get("operator")
+    treasury = discount_op.intermediates["treasury"]["value"] if discount_op is not None and "treasury" in discount_op.intermediates else None
+    eff_g, eff_grid, capped = effective_terminal_params(
+        settings,
+        treasury,
+        explicit_g=("g" in explicit),
+        explicit_grid=("g_sensitivity" in explicit),
+    )
+    settings["g"] = eff_g
+    settings["g_sensitivity"] = eff_grid
+    settings["g_capped_by_rf"] = capped
     rows = _method_rows(book, classification)
     run = freeze({"run_id": uuid4().hex, "security_id": security_id, "as_of": instant.isoformat(),
         "asset_class": classification["asset_class"], "asset_basis": classification["basis"],

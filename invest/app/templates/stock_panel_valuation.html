@@ -160,7 +160,7 @@ research-panel{display:block}research-panel .rp-grid{display:grid;grid-template-
   <form method="post" action="{{ path }}/recalculate" onsubmit="stockResearch(this,event);return false">
     {% if run.asset_class in ('BANK','INSURER','GENERIC','CYCLICAL') %}<label>{{ 'CoE' if run.asset_class in ('BANK','INSURER') else 'WACC' }}（%）<input name="rate" type="number" min="0.001" step="any" value="{{ num(model.params.rate * 100,8) if model.params.rate is not none else '' }}"></label>
     {% if run.asset_class != 'CYCLICAL' %}<label>显式期增长（%）<input name="growth" type="number" min="-99.999" step="any" value="{{ num(model.params.growth * 100,8) if model.params.growth is not none else '' }}"></label>
-    <label>永续增长（%）<input name="terminal" type="number" min="2" max="4" step="any" value="{{ num(model.params.terminal * 100,4) }}"></label>{% endif %}
+    <label>永续增长（%）<input name="terminal" type="number" min="0" max="5" step="any" value="{{ num(model.params.terminal * 100,4) }}"></label>{% endif %}
     {% if run.asset_class in ('BANK','INSURER') %}<label>显式期派息率（%）<input name="payout" type="number" min="0" max="100" step="any" value="{{ num(model.params.payout * 100,8) if model.params.payout is not none else '' }}"></label>{% endif %}
     <button type="submit">重算</button>{% endif %}
     <button type="submit" value="snapshot">冻结当前估值快照</button><output></output>

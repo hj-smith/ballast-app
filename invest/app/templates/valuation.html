@@ -45,7 +45,7 @@
   <div class="kpi">
     <div class="k">永续增长</div>
     <div class="v">{{ basis.g|pct }}</div>
-    <div class="n">敏感性看下表 2% / 3% / 4%</div>
+    <div class="n">{% if basis.g_capped %}不高于 10 年国债 {{ basis.rf|pct }} · {% endif %}敏感性看下表 {{ basis.g_grid|join(' / ') if basis.g_grid else '2% / 3% / 4%' }}</div>
   </div>
   {% endif %}
 </div>

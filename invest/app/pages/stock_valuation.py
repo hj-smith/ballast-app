@@ -21,7 +21,7 @@ kit.STOCK_PANELS.append(dict(key="valuation", title="估值与同行", order=10)
 class Assumptions(BaseModel):
     rate: Decimal | None = Field(default=None, gt=0)
     growth: Decimal | None = Field(default=None, gt=-100)
-    terminal: Decimal | None = Field(default=None, ge=2, le=4)
+    terminal: Decimal | None = Field(default=None, ge=0, le=5)
     payout: Decimal | None = Field(default=None, ge=0, le=100)
 
 

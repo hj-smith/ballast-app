@@ -78,7 +78,7 @@ METHOD_LABELS = {
     "JUSTIFIED_PB": "合理市净率（PB-ROE）", "RI": "剩余收益模型",
     "DDM_STEADY": "多阶段股利折现 · 终期按稳态派息", "DDM_0.80": "多阶段股利折现 · 终期派息 80%",
     "EQUITY_BRIDGE_STEADY": "权益桥检查 · 稳态派息", "EQUITY_BRIDGE_0.80": "权益桥检查 · 80% 派息",
-    "PB_RI_SENSITIVITY": "永续增长敏感性（2% / 3% / 4%）", "IMPLIED_ROE": "现价隐含长期 ROE",
+    "PB_RI_SENSITIVITY": "永续增长敏感性", "IMPLIED_ROE": "现价隐含长期 ROE",
     "DIVIDEND_YIELD": "近 12 个月股息率", "PB": "市净率", "PE": "市盈率（TTM）",
     "REVERSE_DCF": "反向 DCF：现价隐含未来 5 年增长", "FCFF_DCF_0": "自由现金流折现 · 显式期增长 0%",
     "FCFF_DCF_0.05": "自由现金流折现 · 显式期增长 5%", "FCFF_DCF_0.10": "自由现金流折现 · 显式期增长 10%",
@@ -1196,10 +1196,13 @@ def _discount_basis(run):
     coe = item.get("value")
     raw_coe = (parts.get("coe_scenarios") or {}).get(run["params"].get("beta_choice", "ONE"))
     floored = bool(coe is not None and raw_coe is not None and coe > raw_coe)
+    g_sens = run["params"].get("g_sensitivity") or ()
+    g_grid = [f"{Decimal(str(x)) * 100:.2f}%" for x in g_sens]
     return {"coe": coe, "raw_coe": raw_coe, "floored": floored,
             "rf": (parts.get("treasury") or {}).get("value"),
             "erp": erp.get("total_erp", erp.get("value")), "beta": run["params"].get("beta_choice"),
-            "g": run["params"].get("g"), "erp_date": erp.get("data_date")}
+            "g": run["params"].get("g"), "g_capped": bool(run["params"].get("g_capped_by_rf")),
+            "g_grid": g_grid, "erp_date": erp.get("data_date")}
 
 
 def _verdict(summary):

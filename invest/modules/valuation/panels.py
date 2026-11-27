@@ -338,9 +338,10 @@ def defaults(run, values):
     payout = ratio(values.get("dividend_ttm"), values.get("eps"))
     roe = values.get("roe_ttm")
     historical_growth = roe * (ONE - payout) if roe is not None and payout is not None else None
+    eff_g, _, _ = company.effective_terminal_params(run["params"], values.get("treasury"))
     return {"rate": values.get("discount" if bank else "wacc"),
             "growth": historical_growth if bank else run["params"]["fcff_growths"][1],
-            "terminal": run["params"]["g"], "payout": payout if bank else None}
+            "terminal": eff_g, "payout": payout if bank else None}
 
 
 def scenario(run, values, params):
@@ -348,6 +349,7 @@ def scenario(run, values, params):
     v = values.get
     rate, growth, terminal, payout = (params[k] for k in ("rate", "growth", "terminal", "payout"))
     policy = {"government_bond": v("treasury")}
+    _, eff_grid, _ = company.effective_terminal_params(settings, v("treasury"))
     anchors, support, grid = [], [], []
     implied = None
 
@@ -387,7 +389,7 @@ def scenario(run, values, params):
             elif raw_coe is not None:
                 support.append({"name": "折现率口径", "value": None, "status": "SOLVED",
                                 "reason": f"采用折现率 {rate:.2%}（模型原始无风险+ERP估算 {raw_coe:.2%}）"})
-        for g in settings["g_sensitivity"]:
+        for g in eff_grid:
             grid.append({"terminal": g, "cells": [point("PB–ROE / 剩余收益", residual(g)), point("DDM", ddm(g))]})
     elif category in ("GENERIC", "CYCLICAL"):
         bridge = models.equity_bridge(ZERO, v("debt"), v("cash_addable"), v("minority_equity"),
@@ -412,7 +414,7 @@ def scenario(run, values, params):
             implied = point("股价隐含显式期增长", models.reverse_coupled_dcf(v("price"), v("shares"), v("nopat"),
                 settings["industrial_years"], v("roic"), rate, terminal, common_equity_adjustment=bridge.value,
                 lower=settings["growth_lower"], upper=settings["growth_upper"], policy=policy))
-            for g in settings["g_sensitivity"]:
+            for g in eff_grid:
                 grid.append({"terminal": g, "cells": [{**forward(x, g), "name": f"显式增长 {x:.1%}"}
                                                                       for x in settings["fcff_growths"]]})
     sensitivity = [cell for row in grid for cell in row["cells"]] if category == "GENERIC" else []
