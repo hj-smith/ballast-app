@@ -1,0 +1,933 @@
+{% extends "base.html" %}
+{% block title %}衍生品工具箱：期现贴水与期权保护 · B3 · 投资工作台{% endblock %}
+{% block headextra %}
+<style>
+.deriv-card {
+  background: var(--paper); border: 1px solid var(--line); border-radius: 8px;
+  padding: 16px 18px; margin-bottom: 16px; min-width: 0; max-width: 100%;
+}
+.deriv-card h2 { margin-top: 0; flex-wrap: wrap; }
+.deriv-card h3 {
+  margin: 0 0 8px; font-size: 15px; display: flex; align-items: center;
+  justify-content: space-between; gap: 8px; flex-wrap: wrap;
+}
+.deriv-guardrail {
+  background: linear-gradient(180deg, #fcf6ee 0%, var(--paper) 100%);
+  border: 1px solid #e2c3b4; border-left: 4px solid var(--clay);
+  border-radius: 8px; padding: 12px 16px; margin-bottom: 16px;
+}
+.deriv-guardrail-head {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+  gap: 8px; margin-bottom: 6px; font-size: 14px; font-weight: 700; color: var(--clay-deep);
+}
+.deriv-guardrail-grid {
+  display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; margin-top: 8px;
+}
+.deriv-guardrail-grid > * { min-width: 0; max-width: 100%; }
+.deriv-guardrail-item {
+  background: var(--page); border: 1px solid var(--line-soft); border-radius: 6px;
+  padding: 8px 10px; font-size: 12.5px; line-height: 1.55; color: var(--ink-2);
+}
+.deriv-guardrail-item strong { color: var(--ink); display: block; margin-bottom: 2px; font-size: 12.5px; }
+
+.deriv-badge {
+  display: inline-block; font-size: 11.5px; font-weight: 600; padding: 2px 9px;
+  border-radius: 999px; border: 1px solid var(--line); white-space: nowrap; max-width: 100%;
+}
+.deriv-badge.ok { background: var(--ok-soft); border-color: #c5d2b3; color: var(--ok); }
+.deriv-badge.warn { background: var(--clay-soft); border-color: #e2c3b4; color: var(--clay-deep); }
+.deriv-badge.alert { background: #f6dcd3; border-color: #d9a08f; color: var(--up); }
+.deriv-badge.live { background: #e9eff4; border-color: #bfd0de; color: #2d5575; }
+
+/* 模块一：四大股指期货卡片 */
+.deriv-fut-grid {
+  display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; margin-bottom: 16px;
+}
+.deriv-fut-grid > * { min-width: 0; max-width: 100%; }
+.deriv-fut-card {
+  background: var(--page); border: 1px solid var(--line); border-radius: 8px;
+  padding: 14px 16px; display: flex; flex-direction: column; gap: 10px; min-width: 0; max-width: 100%;
+}
+.deriv-fut-card.tone-ok { border-top: 3px solid var(--ok); }
+.deriv-fut-card.tone-warn { border-top: 3px solid var(--clay); }
+.deriv-fut-card.tone-alert { border-top: 3px solid var(--up); background: #fdf8f5; }
+.deriv-fut-card.tone-live { border-top: 3px solid #2d5575; }
+.deriv-fut-top {
+  display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: 8px;
+}
+.deriv-fut-title { font-size: 15.5px; font-weight: 700; color: var(--ink); line-height: 1.3; }
+.deriv-fut-title small { display: block; font-size: 12px; font-weight: 400; color: var(--ink-2); margin-top: 2px; }
+.deriv-fut-hero {
+  display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between;
+  gap: 6px 12px; padding: 10px 12px; background: var(--paper);
+  border: 1px solid var(--line-soft); border-radius: 6px;
+}
+.deriv-fut-hero .sym { font-size: 13px; font-weight: 600; color: var(--ink-2); }
+.deriv-fut-hero .val { font-size: 22px; font-weight: 700; letter-spacing: -.01em; }
+.deriv-fut-hero .pct { font-size: 12px; color: var(--ink-2); }
+.deriv-mini-grid {
+  display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px;
+}
+.deriv-mini-grid > * { min-width: 0; max-width: 100%; }
+.deriv-mini {
+  background: var(--paper); border: 1px solid var(--line-soft); border-radius: 6px; padding: 7px 10px;
+}
+.deriv-mini .k { font-size: 11.5px; color: var(--ink-2); }
+.deriv-mini .v { font-size: 15px; font-weight: 700; margin-top: 2px; color: var(--ink); }
+.deriv-mini .n { font-size: 11px; color: var(--ink-3); margin-top: 1px; }
+.deriv-verdict {
+  font-size: 12.5px; line-height: 1.55; color: var(--ink-2);
+  padding: 8px 10px; border-radius: 6px; background: var(--paper); border-left: 3px solid var(--line);
+}
+.deriv-fut-card.tone-ok .deriv-verdict { border-left-color: var(--ok); }
+.deriv-fut-card.tone-warn .deriv-verdict { border-left-color: var(--clay); }
+.deriv-fut-card.tone-alert .deriv-verdict { border-left-color: var(--up); color: #6e261d; background: #fbf1ed; }
+
+.deriv-subhead {
+  display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between;
+  gap: 8px; margin: 18px 0 8px;
+}
+.deriv-subhead h3 { margin: 0; font-size: 14.5px; }
+.deriv-row-anchor td { background: #eef4ec; font-weight: 600; }
+.deriv-row-blend td { background: #fbf6eb; }
+.deriv-row-warn td { background: #fdf3ee; }
+.deriv-row-bh td { background: #f4f0e6; font-weight: 600; }
+.deriv-pos { color: #1f643e; font-weight: 600; }
+.deriv-neg { color: var(--up); font-weight: 600; }
+
+/* 模块二：交互式期权计算器 */
+.deriv-calc-layout {
+  display: grid; grid-template-columns: minmax(280px, 355px) minmax(0, 1fr);
+  gap: 16px; align-items: start;
+}
+.deriv-calc-layout > * { min-width: 0; max-width: 100%; }
+.deriv-form-box {
+  background: var(--page); border: 1px solid var(--line); border-radius: 8px;
+  padding: 14px 16px; display: flex; flex-direction: column; gap: 12px;
+}
+.deriv-field-label {
+  font-size: 12.5px; font-weight: 600; color: var(--ink); margin-bottom: 5px; display: block;
+}
+.deriv-chip-group { display: flex; flex-wrap: wrap; gap: 6px; }
+.deriv-chip-btn {
+  padding: 5px 10px; border-radius: 6px; border: 1px solid var(--line);
+  background: var(--paper); color: var(--ink); font-size: 12.5px; cursor: pointer;
+  transition: border-color .15s, background .15s;
+}
+.deriv-chip-btn:hover { border-color: var(--clay); color: var(--clay-deep); }
+.deriv-chip-btn.on { background: var(--clay); border-color: var(--clay); color: #fff; font-weight: 600; }
+.deriv-chip-btn small { display: block; font-size: 10.5px; opacity: .82; font-weight: 400; }
+.deriv-under-grid {
+  display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px;
+}
+.deriv-under-grid > * { min-width: 0; max-width: 100%; }
+.deriv-under-grid .deriv-chip-btn {
+  text-align: left; display: flex; flex-direction: column; align-items: flex-start; gap: 1px;
+  padding: 7px 9px; width: 100%;
+}
+.deriv-input-row { display: flex; gap: 8px; align-items: center; }
+.deriv-input-row input { flex: 1; min-width: 0; width: 100%; }
+
+.deriv-res-box {
+  background: var(--page); border: 1px solid var(--line); border-radius: 8px;
+  padding: 14px 16px; display: flex; flex-direction: column; gap: 12px;
+}
+.deriv-res-head {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px;
+  padding-bottom: 10px; border-bottom: 1px solid var(--line-soft);
+}
+.deriv-res-kpis {
+  display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px;
+}
+.deriv-res-kpis > * { min-width: 0; max-width: 100%; }
+.deriv-res-kpi {
+  background: var(--paper); border: 1px solid var(--line-soft); border-radius: 7px; padding: 10px 12px;
+}
+.deriv-res-kpi.lead { background: var(--rail); border-color: var(--rail); color: #f4f0e8; }
+.deriv-res-kpi.lead .k, .deriv-res-kpi.lead .n { color: #c7c2b8; }
+.deriv-res-kpi.lead .v { color: #fff; }
+.deriv-res-kpi .k { font-size: 12px; color: var(--ink-2); }
+.deriv-res-kpi .v { font-size: 19px; font-weight: 700; margin: 3px 0 2px; line-height: 1.25; }
+.deriv-res-kpi .n { font-size: 11.5px; color: var(--ink-2); line-height: 1.45; }
+
+.deriv-warn-box {
+  background: #fbf4ec; border: 1px solid #e2c3b4; border-left: 4px solid var(--clay);
+  border-radius: 6px; padding: 10px 13px; font-size: 13px; line-height: 1.55; color: var(--ink);
+}
+.deriv-warn-box.alert {
+  background: #fdf1ec; border-color: #dfada0; border-left-color: var(--up);
+}
+.deriv-decl-bar {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 8px;
+  font-size: 12.5px; color: var(--ink-2); padding: 8px 12px;
+  background: var(--page); border: 1px solid var(--line-soft); border-radius: 6px; margin-bottom: 12px;
+}
+.deriv-anchor-links { display: flex; flex-wrap: wrap; gap: 6px; }
+.deriv-anchor-links a {
+  padding: 4px 10px; border-radius: 999px; border: 1px solid var(--line);
+  background: var(--paper); color: var(--ink); font-size: 12.5px; text-decoration: none;
+}
+.deriv-anchor-links a:hover { border-color: var(--clay); color: var(--clay-deep); }
+.tablewrap { max-width: 100%; overflow-x: auto; -webkit-overflow-scrolling: touch; }
+details.deriv-fold { margin-top: 12px; }
+details.deriv-fold summary {
+  font-size: 13px; font-weight: 600; color: var(--clay-deep); padding: 6px 0;
+}
+
+@media (max-width: 980px) {
+  .deriv-guardrail-grid { grid-template-columns: minmax(0, 1fr); }
+  .deriv-fut-grid { grid-template-columns: minmax(0, 1fr); }
+  .deriv-calc-layout { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 640px) {
+  .deriv-card { padding: 13px 12px; }
+  .deriv-mini-grid { grid-template-columns: minmax(0, 1fr); }
+  .deriv-res-kpis { grid-template-columns: minmax(0, 1fr); }
+  .deriv-under-grid { grid-template-columns: minmax(0, 1fr); }
+  .deriv-fut-hero .val { font-size: 19px; }
+  .deriv-res-kpi .v { font-size: 17px; }
+}
+</style>
+{% endblock %}
+
+{% block main %}
+<div class="head" style="margin-bottom:14px;">
+  <div>
+    <h1>衍生品工具箱：期现贴水与期权保护 · B3</h1>
+    <p class="sub">
+      中金所期指实时行情截至 <strong>{{ live_dash.as_of_day }}</strong> · 11 年真实合约与期权实证生成于 {{ model_meta.generated_at_bj or live_dash.generated_at_bj }} · 全页夏普统一按 <strong>rf = 2.0%</strong>
+    </p>
+  </div>
+  <div class="deriv-anchor-links">
+    <a href="#futures-basis">股指期货贴水看板</a>
+    <a href="#futures-backtest">11 年展期实证</a>
+    <a href="#option-calculator">期权备兑/领口计算器</a>
+    <a href="#option-backtest">期权与黑天鹅实证</a>
+  </div>
+</div>
+
+<!-- ==================== 顶部权限与人工底线提示条 ==================== -->
+<section class="deriv-guardrail" aria-label="投资者适当性门槛与人工确认下单底线">
+  <div class="deriv-guardrail-head">
+    <span>准入门槛与人工复核底线（50 万元验资 · 非自动下单）</span>
+    <span class="deriv-badge alert">本页仅作客观基差监控与合约测算 · 所有下单须在券商端人工确认</span>
+  </div>
+  <p class="sub" style="margin:0;color:var(--ink);">
+    国内股指期货与 ETF 期权均需 <strong>50 万元验资</strong>及券商专项权限（期权备兑开仓需一级、买认沽需二级、领口组合保证金需三级权限）；所有贴水替代与期权策略严禁放大杠杆，须在券商交易端人工核对合约代码与限价后确认下单。
+  </p>
+  <div class="deriv-guardrail-grid">
+    <div class="deriv-guardrail-item">
+      <strong>中金所股指期货（IF / IC / IM / IH）</strong>
+      {{ eligibility.futures.requirement }} {{ eligibility.futures.contract_notional_note }}
+    </div>
+    <div class="deriv-guardrail-item">
+      <strong>上交所股票 ETF 期权（50 / 300 / 500）</strong>
+      {{ eligibility.etf_options.requirement }} {{ eligibility.etf_options.permission_levels }}
+    </div>
+    <div class="deriv-guardrail-item">
+      <strong>黄金期权口径与人工底线</strong>
+      {{ eligibility.etf_options.gold_option_note }}
+    </div>
+  </div>
+</section>
+
+<!-- ==================== 模块一：四大股指期货实时年化贴水看板 ==================== -->
+<section class="deriv-card" id="futures-basis" aria-label="四大股指期货实时年化贴水看板">
+  <h2>模块一：四大股指期货实时年化贴水看板（IF / IC / IM / IH）
+    <span class="hint">交易所真实日线 · 截至 {{ live_dash.as_of_day }} · 20% 保证金 + 80% 闲置短债(2.0%) · 1:1 零杠杆口径</span>
+  </h2>
+
+  <div class="deriv-fut-grid">
+    {% for c in variety_cards %}
+    {% set far = c.far_contract %}
+    {% set main = c.main_contract %}
+    <article class="deriv-fut-card tone-{{ c.badge_tone }}">
+      <div class="deriv-fut-top">
+        <div class="deriv-fut-title">
+          {{ c.variety }} · {{ c.name }}
+          <small>标的指数 {{ c.index_code }}（现价 {{ "%.2f"|format(c.spot_close) }}） · 对应 ETF {{ c.etf_code|stock }}</small>
+        </div>
+        <span class="deriv-badge {{ c.badge_tone }}">{{ c.badge_label }}</span>
+      </div>
+
+      <div class="deriv-fut-hero">
+        <div>
+          <div class="sym">远季合约 <strong>{{ far.symbol }}</strong>（剩余 {{ far.days_to_expiry }} 天 · 到期 {{ far.expiry_date }}）</div>
+          <div class="pct">
+            严格 PIT 5 年分位：<strong>{% if c.far_pit_pct is not none %}{{ "%.1f%%"|format(c.far_pit_pct * 100) }}{% else %}—{% endif %}</strong>
+            <span class="muted">（近 {{ c.pit_window_days }} 交易日，分位越低贴水越深）</span>
+          </div>
+        </div>
+        <div class="val num {{ 'deriv-pos' if (far.ann_basis_pct or 0) < 0 else 'deriv-neg' }}">
+          {% if far.ann_basis_pct is not none %}{{ "%+.2f%%"|format(far.ann_basis_pct * 100) }}{% else %}—{% endif %}
+        </div>
+      </div>
+
+      <div class="deriv-mini-grid">
+        <div class="deriv-mini">
+          <div class="k">主力合约实时年化贴水</div>
+          <div class="v num">{{ main.symbol }} · {% if main.ann_basis_pct is not none %}{{ "%+.2f%%"|format(main.ann_basis_pct * 100) }}{% else %}—{% endif %}</div>
+          <div class="n">PIT 5 年 {% if c.main_pit_pct is not none %}{{ "%.1f%%"|format(c.main_pit_pct * 100) }}{% else %}—{% endif %} 分位 · 剩余 {{ main.days_to_expiry }} 天</div>
+        </div>
+        <div class="deriv-mini">
+          <div class="k">预估净展期年化超额（远季）</div>
+          <div class="v num {{ 'deriv-pos' if (far.div_adj_net_carry_est or 0) > 0 and c.variety != 'IH' else 'deriv-neg' if c.variety == 'IH' else '' }}">
+            {% if far.div_adj_net_carry_est is not none %}{{ "%+.2f%%"|format(far.div_adj_net_carry_est * 100) }}{% else %}—{% endif %}
+          </div>
+          <div class="n">扣滚动分红 {{ "%.2f%%"|format(c.rolling_252d_div_yield * 100) }} + 80% 闲置短债 +1.60%</div>
+        </div>
+        <div class="deriv-mini">
+          <div class="k">11 年实证净超额（vs 全收益）</div>
+          <div class="v num">
+            远季 {% if c.far_1x_excess_11y is not none %}{{ "%+.2f%%"|format(c.far_1x_excess_11y * 100) }}{% else %}—{% endif %}
+          </div>
+          <div class="n">主力 {% if c.main_1x_excess_11y is not none %}{{ "%+.2f%%"|format(c.main_1x_excess_11y * 100) }}{% else %}—{% endif %} · 11年均分红 {% if c.avg_div_11y is not none %}{{ "%.2f%%"|format(c.avg_div_11y * 100) }}{% else %}—{% endif %}</div>
+        </div>
+        <div class="deriv-mini">
+          <div class="k">远季单手名义市值与保证金</div>
+          <div class="v num">{{ "{:,.0f}".format(far.notional_1lot_rmb) }} 元</div>
+          <div class="n">20% 保证金约 {{ "{:,.0f}".format(far.margin_20pct_1lot_rmb) }} 元（须留足 80% 缓冲）</div>
+        </div>
+      </div>
+
+      <div class="deriv-verdict">{{ c.verdict_text }}</div>
+    </article>
+    {% endfor %}
+  </div>
+
+  <!-- 全部在市合约明细表 -->
+  <details class="deriv-fold" open>
+    <summary>展开 / 收起：当日四大品种全挂牌合约基差明细（共 {{ variety_cards|map(attribute='contracts')|map('length')|sum }} 条中金所实时合约）</summary>
+    <div class="tablewrap" style="margin-top:8px;">
+      <table>
+        <thead>
+          <tr>
+            <th class="l">品种</th>
+            <th class="l">合约代码</th>
+            <th class="l">角色</th>
+            <th>到期日</th>
+            <th>剩余天数</th>
+            <th>收盘价</th>
+            <th>基差（点）</th>
+            <th>基差率</th>
+            <th>年化基差率</th>
+            <th>预估净展期超额</th>
+            <th>单手名义市值（元）</th>
+            <th>成交量 / 持仓量</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for c in variety_cards %}
+          {% for ct in c.contracts %}
+          <tr {% if c.variety == 'IH' %}class="deriv-row-warn"{% endif %}>
+            <td class="l"><strong>{{ c.variety }}</strong><span class="s">{{ c.name }}</span></td>
+            <td class="l"><strong>{{ ct.symbol }}</strong></td>
+            <td class="l">
+              {% if ct.is_main %}<span class="deriv-badge live">主力</span>{% endif %}
+              {% if ct.contract_rank == 4 %}<span class="deriv-badge ok">远季</span>{% elif not ct.is_main %}<span class="muted">第{{ ct.contract_rank }}月</span>{% endif %}
+            </td>
+            <td class="num">{{ ct.expiry_date }}</td>
+            <td class="num">{{ ct.days_to_expiry }} 天</td>
+            <td class="num">{{ "%.2f"|format(ct.close) }}</td>
+            <td class="num">{{ "%+.2f"|format(ct.basis_points) }}</td>
+            <td class="num">{{ "%+.2f%%"|format(ct.basis_pct * 100) }}</td>
+            <td class="num {{ 'deriv-pos' if (ct.ann_basis_pct or 0) < 0 else 'deriv-neg' }}">
+              {% if ct.ann_basis_pct is not none %}{{ "%+.2f%%"|format(ct.ann_basis_pct * 100) }}{% else %}—{% endif %}
+            </td>
+            <td class="num {{ 'deriv-pos' if (ct.div_adj_net_carry_est or 0) > 0 and c.variety != 'IH' else '' }}">
+              {% if ct.div_adj_net_carry_est is not none %}{{ "%+.2f%%"|format(ct.div_adj_net_carry_est * 100) }}{% else %}—{% endif %}
+            </td>
+            <td class="num">{{ "{:,.0f}".format(ct.notional_1lot_rmb) }}</td>
+            <td class="num">{{ "{:,}".format(ct.volume) }} / {{ "{:,}".format(ct.open_interest) }}</td>
+          </tr>
+          {% endfor %}
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </details>
+
+  <!-- 11 年中金所单合约真实回测对照表 -->
+  <div class="deriv-subhead" id="futures-backtest">
+    <h3>2015–2026 中金所 143 个月真实单合约 11 年展期回测对照（1× / 2× 费率压测）</h3>
+    <span class="sub">严格单合约逐日盯市（零拼接跳空） · 1× 单边 {{ b3_1_assumptions.futures_oneway_cost_1x_bps }} bps / 2× {{ b3_1_assumptions.futures_oneway_cost_2x_bps }} bps · 80% 闲置短债 {{ "%.1f%%"|format((b3_1_assumptions.idle_cash_annual_yield or 0.02) * 100) }}</span>
+  </div>
+  <div class="tablewrap">
+    <table>
+      <thead>
+        <tr>
+          <th class="l">品种与实证窗口</th>
+          <th class="l">展期与风控模式</th>
+          <th>全周期年化</th>
+          <th>全周期净超额<span class="s">vs 全收益(扣分红)</span></th>
+          <th>常态 10 年净超额<span class="s">2017–2026</span></th>
+          <th>样本外净超额<span class="s">2021–2026</span></th>
+          <th>夏普(rf=2%)</th>
+          <th>最大回撤</th>
+          <th>年均换仓 / 成本</th>
+          <th class="l">收益拆解 / 结论</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for r in futures_bt_rows %}
+        <tr {% if r.not_recommended %}class="deriv-row-warn"{% endif %}>
+          <td class="l">
+            {% if r.is_first %}
+            <strong>{{ r.variety }} · {{ r.variety_name }}</strong>
+            <span class="s">{{ r.date_range }} · 均分红 {{ "%.2f%%"|format((r.avg_div or 0) * 100) }}</span>
+            {% else %}
+            <span class="muted">{{ r.variety }}</span>
+            {% endif %}
+          </td>
+          <td class="l">{{ r.strategy_label }}</td>
+          <td class="num">{{ "%+.2f%%"|format(r.full_cagr * 100) if r.full_cagr is not none else '—' }}</td>
+          <td class="num {{ 'deriv-pos' if (r.excess_vs_tri or 0) > 0.015 else 'deriv-neg' if (r.excess_vs_tri or 0) <= 0 else '' }}">
+            {{ "%+.2f%%"|format(r.excess_vs_tri * 100) if r.excess_vs_tri is not none else '—' }}
+          </td>
+          <td class="num {{ 'deriv-pos' if (r.norm_excess or 0) > 0.015 else 'deriv-neg' if (r.norm_excess or 0) <= 0 else '' }}">
+            {{ "%+.2f%%"|format(r.norm_excess * 100) if r.norm_excess is not none else '—' }}
+          </td>
+          <td class="num {{ 'deriv-pos' if (r.oos_excess or 0) > 0.015 else 'deriv-neg' if (r.oos_excess or 0) <= 0 else '' }}">
+            {{ "%+.2f%%"|format(r.oos_excess * 100) if r.oos_excess is not none else '—' }}
+          </td>
+          <td class="num">{{ "%.3f"|format(r.sharpe) if r.sharpe is not none else '—' }}</td>
+          <td class="num">{{ "%.2f%%"|format(r.max_dd * 100) if r.max_dd is not none else '—' }}</td>
+          <td class="num">{{ "%.2f"|format(r.rolls_per_year) }} 次 / {{ "%.2f%%"|format((r.ann_cost_drag or 0) * 100) }}</td>
+          <td class="l wrap tiny">
+            {% if r.not_recommended and r.is_first %}
+              <strong style="color:var(--up);">不推荐替代现货</strong>：分红 3.02% 吞噬贴水，样本外净超额转负
+            {% elif r.idle_contrib is not none %}
+              纯贴水(扣分红/摩擦) <strong>{{ "%+.2f%%"|format(r.pure_basis_contrib * 100) }}</strong> + 80% 闲置短债 <strong>{{ "%+.2f%%"|format(r.idle_contrib * 100) }}</strong>
+            {% else %}
+              <span class="muted">—</span>
+            {% endif %}
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+
+  <!-- 融入主锚 core_band_rebal 的战术替代对比 -->
+  <div class="deriv-subhead">
+    <h3>融入实盘主锚（core_band_rebal）战术替代 11 年组合实证（2015-07–2026-11）</h3>
+    <span class="sub">对比「45% 宽基 ETF → 期指贴水替代」与「30% 五项基本面 + 15% IC 贴水融合」</span>
+  </div>
+  <div class="tablewrap">
+    <table>
+      <thead>
+        <tr>
+          <th class="l">组合方案（黄金 20% + 美股 15% + 国债 20% + ±5% 偏离带）</th>
+          <th>11 年年化</th>
+          <th>相对主锚</th>
+          <th>夏普(rf=2%)</th>
+          <th>最大回撤</th>
+          <th>近 6 年年化(21–26)</th>
+          <th>近 6 年回撤</th>
+          <th>再平衡次数</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for row in core_int_rows %}
+        <tr class="{{ 'deriv-row-anchor' if row.is_anchor else 'deriv-row-blend' if row.is_blend else '' }}">
+          <td class="l wrap">{{ row.label }}</td>
+          <td class="num"><strong>{{ "%+.2f%%"|format(row.full_cagr * 100) }}</strong></td>
+          <td class="num {{ 'deriv-pos' if (row.diff_vs_anchor or 0) > 0.0005 else 'deriv-neg' if (row.diff_vs_anchor or 0) < -0.0005 else '' }}">
+            {% if row.is_anchor %}主锚基准{% else %}{{ "%+.2f%%"|format(row.diff_vs_anchor * 100) }}{% endif %}
+          </td>
+          <td class="num">{{ "%.3f"|format(row.sharpe) }}</td>
+          <td class="num">{{ "%.2f%%"|format(row.max_dd * 100) }}</td>
+          <td class="num">{{ "%+.2f%%"|format(row.oos_cagr * 100) }}</td>
+          <td class="num">{{ "%.2f%%"|format(row.oos_dd * 100) }}</td>
+          <td class="num">{{ row.rebal_count if row.rebal_count is not none else '—' }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</section>
+
+<!-- ==================== 模块二：交互式 ETF 期权备兑与零成本领口计算器 ==================== -->
+<section class="deriv-card" id="option-calculator" aria-label="ETF 期权备兑开仓与零成本领口计算器">
+  <h2>模块二：ETF 期权备兑开仓（Covered Call）与零成本领口（Collar）计算器
+    <span class="hint">优先匹配上交所实盘期权链合约 · 黄金 518880 自动回退 BSM 校准并附 SHFE AU 期货期权参考</span>
+  </h2>
+
+  <div class="deriv-calc-layout">
+    <!-- 左侧表单 -->
+    <form class="deriv-form-box" id="opt-calc-form" data-no-busy>
+      <div>
+        <span class="deriv-field-label">1. 选择底层 ETF 标的</span>
+        <div class="deriv-under-grid" id="opt-underlying-group">
+          {% for code, name, tag in option_underlyings %}
+          <button type="button" class="deriv-chip-btn {% if code == initial_overlay.underlying_code %}on{% endif %}" data-opt-code="{{ code }}">
+            <span><strong>{{ code }}</strong> {{ name }}</span>
+            <small>{{ tag }}</small>
+          </button>
+          {% endfor %}
+        </div>
+        <input type="hidden" id="opt-code" name="underlying_code" value="{{ initial_overlay.underlying_code }}">
+      </div>
+
+      <div>
+        <label class="deriv-field-label" for="opt-pos-val">2. 底层持仓市值（元）</label>
+        <div class="deriv-input-row">
+          <input type="number" id="opt-pos-val" name="position_value" min="1000" max="1000000000" step="10000" value="{{ initial_overlay.position_value_rmb|int }}">
+        </div>
+        <div class="deriv-chip-group" style="margin-top:6px;">
+          {% for amt, lbl in quick_positions %}
+          <button type="button" class="deriv-chip-btn {% if initial_overlay.position_value_rmb|int == amt %}on{% endif %}" data-opt-pos="{{ amt }}">{{ lbl }}</button>
+          {% endfor %}
+        </div>
+      </div>
+
+      <div>
+        <span class="deriv-field-label">3. 卖认购虚值幅度（Covered Call 上行封顶）</span>
+        <div class="deriv-chip-group" id="opt-call-group">
+          {% for val, lbl in otm_options %}
+          <button type="button" class="deriv-chip-btn {% if val == 0.05 %}on{% endif %}" data-opt-call="{{ val }}">{{ lbl }}</button>
+          {% endfor %}
+        </div>
+        <input type="hidden" id="opt-call-otm" name="otm_call_pct" value="0.05">
+      </div>
+
+      <div>
+        <span class="deriv-field-label">4. 买认沽保护虚值幅度（Collar 下行止损）</span>
+        <div class="deriv-chip-group" id="opt-put-group">
+          {% for val, lbl in otm_options %}
+          <button type="button" class="deriv-chip-btn {% if val == 0.08 %}on{% endif %}" data-opt-put="{{ val }}">{{ lbl }}</button>
+          {% endfor %}
+        </div>
+        <input type="hidden" id="opt-put-otm" name="otm_put_pct" value="0.08">
+      </div>
+
+      <div>
+        <label class="deriv-field-label" for="opt-days">5. 目标到期期限（天）</label>
+        <div class="deriv-input-row">
+          <input type="number" id="opt-days" name="days" min="7" max="180" step="1" value="30">
+          <button type="button" class="deriv-chip-btn on" data-opt-days="30">30 天</button>
+          <button type="button" class="deriv-chip-btn" data-opt-days="60">60 天</button>
+        </div>
+      </div>
+
+      <button type="submit" class="primary" id="opt-submit-btn" style="justify-content:center;">实时重算期权方案</button>
+      <div id="opt-status" class="sub" style="margin:0;font-size:12px;">已预加载 50 万沪深 300ETF（510300）上交所实盘期权链测算结果。</div>
+    </form>
+
+    <!-- 右侧实时测算结果（首屏服务端直出） -->
+    {% set ov = initial_overlay %}
+    {% set cl = ov.call_leg %}
+    {% set pl = ov.put_leg %}
+    {% set cc = ov.covered_call_estimate %}
+    {% set co = ov.collar_estimate %}
+    <div class="deriv-res-box" id="opt-result-panel">
+      <div class="deriv-res-head">
+        <div>
+          <strong id="res-title" style="font-size:15.5px;">{{ ov.underlying_code }} {{ ov.underlying_name }}</strong>
+          <span class="sub" id="res-spot" style="margin-left:6px;">
+            现价 {{ "%.4f"|format(ov.spot_price) }} 元 · 参考 ATM IV {{ "%.2f%%"|format(ov.atm_iv_ref * 100) }} · 截至 {{ ov.as_of_day }}
+          </span>
+        </div>
+        <span id="res-mode-badge" class="deriv-badge {{ 'ok' if ov.pricing_mode == 'exchange_real_option_chain' else 'warn' }}">
+          {% if ov.pricing_mode == 'exchange_real_option_chain' %}上交所真实期权链直连匹配{% else %}BSM 保守 VRP 校准仿真{% endif %}
+        </span>
+      </div>
+
+      <div id="res-au-box" class="deriv-warn-box" {% if not ov.shfe_au_reference %}style="display:none;"{% endif %}>
+        {% if ov.shfe_au_reference %}
+        <strong>国内无黄金 ETF（518880）场内期权 · 已回退 BSM 保守校准</strong>：{{ ov.shfe_au_reference.note }} 当前本地快照含上期所 AU 黄金期货期权 <strong>{{ ov.shfe_au_reference.listed_contracts_snapshot }}</strong> 张合约（代表到期月：{{ ov.shfe_au_reference.sample_expiries|join('、') }}）。
+        {% endif %}
+      </div>
+
+      <div id="res-short-box" class="deriv-warn-box alert" {% if not ov.insufficient_for_1_contract %}style="display:none;"{% endif %}>
+        当前持仓市值不足 1 张标准期权合约（1 张 = 10,000 份，约需 {{ "{:,.0f}".format(ov.notional_per_contract_rmb) }} 元），建议提高持仓金额后再测算整张备兑或领口。
+      </div>
+
+      <div class="deriv-res-kpis">
+        <div class="deriv-res-kpi lead">
+          <div class="k">建议合约张数（1 张 = 10,000 份）</div>
+          <div class="v num" id="res-contracts">{{ ov.recommended_contracts }} 张</div>
+          <div class="n" id="res-coverage">覆盖市值 {{ "{:,.0f}".format(ov.covered_value_rmb) }} 元（覆盖率 {{ "%.1f%%"|format(ov.coverage_ratio * 100) }} · 单张 {{ "{:,.0f}".format(ov.notional_per_contract_rmb) }} 元）</div>
+        </div>
+        <div class="deriv-res-kpi">
+          <div class="k">备兑认购（Covered Call）当期净权利金</div>
+          <div class="v num deriv-pos" id="res-cc-net">{{ "{:,.2f}".format(cc.period_net_premium_rmb) }} 元</div>
+          <div class="n" id="res-cc-sub">年化增厚 <strong>{{ "%+.2f%%"|format(cc.est_annualized_yield_enhancement * 100) }}</strong> · 毛权利金 {{ "{:,.2f}".format(cc.period_gross_premium_rmb) }} 元 · 上行封顶 {{ "%+.2f%%"|format(cc.cap_upside_pct * 100) }}</div>
+        </div>
+        <div class="deriv-res-kpi">
+          <div class="k">领口保护（Collar）当期净现金流</div>
+          <div class="v num {{ 'deriv-pos' if co.period_net_cashflow_rmb >= 0 else 'deriv-neg' }}" id="res-collar-net">{{ "{:+,.2f}".format(co.period_net_cashflow_rmb) }} 元</div>
+          <div class="n" id="res-collar-sub">年化净 Carry <strong>{{ "%+.2f%%"|format(co.est_annualized_net_carry * 100) }}</strong> · 上行封顶 {{ "%+.2f%%"|format(co.max_upside_cap_pct * 100) }}</div>
+        </div>
+        <div class="deriv-res-kpi">
+          <div class="k">领口最大下行保护止损点（含期权净成本）</div>
+          <div class="v num deriv-neg" id="res-collar-floor">{{ "%.2f%%"|format(co.max_downside_floor_pct * 100) }}（{{ "{:+,.0f}".format(co.max_downside_floor_rmb) }} 元）</div>
+          <div class="n" id="res-zcc-solve">
+            {% if co.zero_cost_solved_put_strike %}
+            严格零成本领口反解认沽行权价 <strong>{{ "%.4f"|format(co.zero_cost_solved_put_strike) }}</strong>（保护位 {{ "%.2f%%"|format(co.zero_cost_solved_floor_pct * 100) }}）
+            {% else %}
+            当前卖购权利金较薄，无法全额覆盖 30% 以内虚值认沽
+            {% endif %}
+          </div>
+        </div>
+      </div>
+
+      <!-- 匹配合约明细表 -->
+      <div class="tablewrap">
+        <table>
+          <thead>
+            <tr>
+              <th class="l">期权腿</th>
+              <th class="l">合约代码 / 名称</th>
+              <th>到期日（剩余）</th>
+              <th>行权价（实测虚值）</th>
+              <th>参考权利金（元/份）</th>
+              <th>买一 / 卖一</th>
+              <th>持仓量</th>
+              <th>隐含波动率 / Delta</th>
+            </tr>
+          </thead>
+          <tbody id="res-legs-tbody">
+            <tr>
+              <td class="l"><span class="deriv-badge ok">卖出认购 Call</span></td>
+              <td class="l">
+                <strong>{{ cl.trading_code or cl.contract_name }}</strong>
+                <span class="s">{% if cl.trading_code %}{{ cl.contract_name }} · 合约ID {{ cl.contract_id }}{% else %}BSM 保守校准仿真合约{% endif %}</span>
+              </td>
+              <td class="num">{{ cl.expiry_date }}<span class="s">{{ cl.days_to_expiry }} 天</span></td>
+              <td class="num"><strong>{{ "%.4f"|format(cl.strike) }}</strong><span class="s">+{{ "%.2f%%"|format(cl.actual_otm_pct * 100) }}</span></td>
+              <td class="num"><strong>{{ "%.4f"|format(cl.ref_price) }}</strong></td>
+              <td class="num">{% if cl.bid is not none and cl.ask is not none %}{{ "%.4f"|format(cl.bid) }} / {{ "%.4f"|format(cl.ask) }}{% else %}—{% endif %}</td>
+              <td class="num">{{ "{:,}".format(cl.open_interest) if cl.open_interest is defined and cl.open_interest is not none else '—' }}</td>
+              <td class="num">{% if cl.iv is not none %}{{ "%.2f%%"|format(cl.iv * 100) }}{% else %}—{% endif %} / {% if cl.delta is not none %}{{ "%+.3f"|format(cl.delta) }}{% else %}—{% endif %}</td>
+            </tr>
+            <tr>
+              <td class="l"><span class="deriv-badge live">买入认沽 Put</span></td>
+              <td class="l">
+                <strong>{{ pl.trading_code or pl.contract_name }}</strong>
+                <span class="s">{% if pl.trading_code %}{{ pl.contract_name }} · 合约ID {{ pl.contract_id }}{% else %}BSM 保守校准仿真合约{% endif %}</span>
+              </td>
+              <td class="num">{{ pl.expiry_date }}<span class="s">{{ pl.days_to_expiry }} 天</span></td>
+              <td class="num"><strong>{{ "%.4f"|format(pl.strike) }}</strong><span class="s">-{{ "%.2f%%"|format(pl.actual_otm_pct * 100) }}</span></td>
+              <td class="num"><strong>{{ "%.4f"|format(pl.ref_price) }}</strong></td>
+              <td class="num">{% if pl.bid is not none and pl.ask is not none %}{{ "%.4f"|format(pl.bid) }} / {{ "%.4f"|format(pl.ask) }}{% else %}—{% endif %}</td>
+              <td class="num">{{ "{:,}".format(pl.open_interest) if pl.open_interest is defined and pl.open_interest is not none else '—' }}</td>
+              <td class="num">{% if pl.iv is not none %}{{ "%.2f%%"|format(pl.iv * 100) }}{% else %}—{% endif %} / {% if pl.delta is not none %}{{ "%+.3f"|format(pl.delta) }}{% else %}—{% endif %}</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <div class="sub" id="res-footnote" style="margin:0;font-size:12px;">
+        {% if cl.snapshot_time_bj %}交易所期权链快照时间（北京）：{{ cl.snapshot_time_bj }} · {% endif %}测算已扣除单边 2.5 元/张固定费用与 1.5% 保守买卖价差滑点；实际下单请以券商端盘口限价为准。
+      </div>
+    </div>
+  </div>
+
+  <!-- 2015–2026 备兑与零成本领口实证对照表 -->
+  <div class="deriv-subhead" id="option-backtest">
+    <h3>2015–2026 备兑开仓与零成本领口 11 年全周期实证对照</h3>
+    <span class="sub">逐日 BSM 盯市仿真 + 2020–2026 真实 QVIX 交叉核对</span>
+  </div>
+  <div class="deriv-decl-bar">
+    <span class="deriv-badge live">数据口径严格区分</span>
+    <span>{{ b3_2_decl }}</span>
+  </div>
+  <div class="deriv-warn-box alert" style="margin-bottom:12px;">
+    <strong>趋势标的机械卖近虚值备兑踏空警示</strong>：对于长期单边趋势标的（如 11 年年化 <strong>+9.72%</strong> 的黄金 ETF <code>518880</code>），常年机械卖出 5% 近虚值备兑认购会导致年化收益降至 <strong>+7.82%（净拖累 -1.90%/年）</strong>——年化牛市踏空成本 <strong>5.56%</strong> 远超实收净权利金 <strong>3.40%</strong>。备兑与领口更适用于<strong>震荡/高波宽基（300ETF/500ETF）</strong>或在极端风险窗口按需开启领口保护。
+  </div>
+
+  <div class="tablewrap">
+    <table>
+      <thead>
+        <tr>
+          <th class="l">底层 ETF</th>
+          <th class="l">期权叠层策略</th>
+          <th>11 年年化</th>
+          <th>相对持有超额</th>
+          <th>夏普(rf=2%)</th>
+          <th>最大回撤</th>
+          <th>样本外(21–26)</th>
+          <th>年化净权利金</th>
+          <th>年化踏空成本</th>
+          <th>认购行权率</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for r in option_bt_rows %}
+        <tr class="{{ 'deriv-row-bh' if r.is_bh else 'deriv-row-warn' if r.is_trend_warn else '' }}">
+          <td class="l">
+            {% if r.is_bh %}
+            <strong>{{ r.code }} · {{ r.label }}</strong>
+            <span class="s">{{ r.exchange_status }}</span>
+            {% else %}
+            <span class="muted">{{ r.code }}</span>
+            {% endif %}
+          </td>
+          <td class="l">{{ r.strategy_label }}</td>
+          <td class="num">{{ "%+.2f%%"|format(r.full_cagr * 100) if r.full_cagr is not none else '—' }}</td>
+          <td class="num {{ 'deriv-pos' if (r.excess_vs_bh or 0) > 0.001 else 'deriv-neg' if (r.excess_vs_bh or 0) < -0.005 else '' }}">
+            {% if r.is_bh %}基准{% else %}{{ "%+.2f%%"|format(r.excess_vs_bh * 100) }}{% endif %}
+          </td>
+          <td class="num">{{ "%.3f"|format(r.sharpe) if r.sharpe is not none else '—' }}</td>
+          <td class="num">{{ "%.2f%%"|format(r.max_dd * 100) if r.max_dd is not none else '—' }}</td>
+          <td class="num">{{ "%+.2f%%"|format(r.oos_cagr * 100) if r.oos_cagr is not none else '—' }}</td>
+          <td class="num">{{ "%.2f%%"|format(r.ann_net_prem * 100) if r.ann_net_prem is not none else '—' }}</td>
+          <td class="num">{{ "%.2f%%"|format(r.ann_opp_cost * 100) if r.ann_opp_cost is not none else '—' }}</td>
+          <td class="num">{{ "%.1f%%"|format(r.assign_rate * 100) if r.assign_rate is not none else '—' }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+
+  <!-- 四大黑天鹅极端窗口压力测试 -->
+  <div class="deriv-subhead">
+    <h3>四大极端黑天鹅窗口回撤封顶对比（零成本领口尾部保护实证）</h3>
+    <span class="sub">突出验证：2015 股灾 -45.4%/-53.4% → -15.8%/-17.9% · 2026 黄金深调 -39.8% → -24.1%</span>
+  </div>
+  <div class="tablewrap">
+    <table>
+      <thead>
+        <tr>
+          <th class="l">极端压力窗口</th>
+          <th class="l">标的 ETF</th>
+          <th>现货买入持有回撤</th>
+          <th>备兑 5% 回撤</th>
+          <th>备兑 8% 回撤</th>
+          <th>零成本领口 5% 回撤</th>
+          <th>零成本领口 8% 回撤</th>
+          <th>对称领口 8%/8% 回撤</th>
+          <th>5% 领口减震幅度</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for b in black_swan_rows %}
+        <tr {% if b.window_id in ('crash_2015', 'gold_2026') %}class="deriv-row-blend"{% endif %}>
+          <td class="l"><strong>{{ b.window_label }}</strong><span class="s">{{ b.period }}</span></td>
+          <td class="l"><strong>{{ b.code }}</strong> {{ b.name }}</td>
+          <td class="num deriv-neg">{{ "%.1f%%"|format(b.bh_dd * 100) if b.bh_dd is not none else '—' }}</td>
+          <td class="num">{{ "%.1f%%"|format(b.cc5_dd * 100) if b.cc5_dd is not none else '—' }}</td>
+          <td class="num">{{ "%.1f%%"|format(b.cc8_dd * 100) if b.cc8_dd is not none else '—' }}</td>
+          <td class="num deriv-pos"><strong>{{ "%.1f%%"|format(b.zcc5_dd * 100) if b.zcc5_dd is not none else '—' }}</strong></td>
+          <td class="num">{{ "%.1f%%"|format(b.zcc8_dd * 100) if b.zcc8_dd is not none else '—' }}</td>
+          <td class="num">{{ "%.1f%%"|format(b.fxc8_dd * 100) if b.fxc8_dd is not none else '—' }}</td>
+          <td class="num deriv-pos">
+            {% if b.dd_saved_pp is not none %}少跌 {{ "%.1f"|format(b.dd_saved_pp * 100) }} pp{% else %}—{% endif %}
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</section>
+
+<script>
+(function () {
+  var form = document.getElementById('opt-calc-form');
+  if (!form) return;
+
+  var codeEl = document.getElementById('opt-code');
+  var posEl = document.getElementById('opt-pos-val');
+  var callEl = document.getElementById('opt-call-otm');
+  var putEl = document.getElementById('opt-put-otm');
+  var daysEl = document.getElementById('opt-days');
+  var btnEl = document.getElementById('opt-submit-btn');
+  var statusEl = document.getElementById('opt-status');
+
+  function fmtMoney(v, digits) {
+    var d = digits == null ? 2 : digits;
+    return Number(v || 0).toLocaleString('zh-CN', { minimumFractionDigits: d, maximumFractionDigits: d });
+  }
+  function fmtSignedMoney(v, digits) {
+    var n = Number(v || 0);
+    return (n >= 0 ? '+' : '-') + fmtMoney(Math.abs(n), digits);
+  }
+  function fmtPct(v, digits, signed) {
+    if (v == null || !isFinite(Number(v))) return '—';
+    var n = Number(v) * 100;
+    var s = (signed && n >= 0 ? '+' : '') + n.toFixed(digits == null ? 2 : digits) + '%';
+    return s;
+  }
+  function fmtNum(v, digits, signed) {
+    if (v == null || !isFinite(Number(v))) return '—';
+    var n = Number(v);
+    return (signed && n >= 0 ? '+' : '') + n.toFixed(digits == null ? 4 : digits);
+  }
+  function esc(str) {
+    return String(str == null ? '' : str)
+      .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  }
+
+  function buildLegRow(leg, isCall) {
+    var badge = isCall
+      ? '<span class="deriv-badge ok">卖出认购 Call</span>'
+      : '<span class="deriv-badge live">买入认沽 Put</span>';
+    var title = leg.trading_code || leg.contract_name || '—';
+    var sub = leg.trading_code
+      ? (esc(leg.contract_name) + ' · 合约ID ' + esc(leg.contract_id))
+      : 'BSM 保守校准仿真合约';
+    var otmSign = isCall ? '+' : '-';
+    var ba = (leg.bid != null && leg.ask != null)
+      ? (fmtNum(leg.bid, 4) + ' / ' + fmtNum(leg.ask, 4))
+      : '—';
+    var oi = (leg.open_interest != null) ? Number(leg.open_interest).toLocaleString('zh-CN') : '—';
+    var ivDelta = fmtPct(leg.iv, 2, false) + ' / ' + fmtNum(leg.delta, 3, true);
+    return '<tr>' +
+      '<td class="l">' + badge + '</td>' +
+      '<td class="l"><strong>' + esc(title) + '</strong><span class="s">' + sub + '</span></td>' +
+      '<td class="num">' + esc(leg.expiry_date || '—') + '<span class="s">' + esc(leg.days_to_expiry) + ' 天</span></td>' +
+      '<td class="num"><strong>' + fmtNum(leg.strike, 4) + '</strong><span class="s">' + otmSign + fmtPct(leg.actual_otm_pct, 2, false) + '</span></td>' +
+      '<td class="num"><strong>' + fmtNum(leg.ref_price, 4) + '</strong></td>' +
+      '<td class="num">' + ba + '</td>' +
+      '<td class="num">' + oi + '</td>' +
+      '<td class="num">' + ivDelta + '</td>' +
+      '</tr>';
+  }
+
+  function renderResult(d) {
+    var cc = d.covered_call_estimate || {};
+    var co = d.collar_estimate || {};
+    var cl = d.call_leg || {};
+    var pl = d.put_leg || {};
+
+    document.getElementById('res-title').textContent = d.underlying_code + ' ' + d.underlying_name;
+    document.getElementById('res-spot').textContent =
+      '现价 ' + fmtNum(d.spot_price, 4) + ' 元 · 参考 ATM IV ' + fmtPct(d.atm_iv_ref, 2, false) + ' · 截至 ' + d.as_of_day;
+
+    var modeBadge = document.getElementById('res-mode-badge');
+    if (d.pricing_mode === 'exchange_real_option_chain') {
+      modeBadge.className = 'deriv-badge ok';
+      modeBadge.textContent = '上交所真实期权链直连匹配';
+    } else {
+      modeBadge.className = 'deriv-badge warn';
+      modeBadge.textContent = 'BSM 保守 VRP 校准仿真';
+    }
+
+    var auBox = document.getElementById('res-au-box');
+    if (d.shfe_au_reference) {
+      var au = d.shfe_au_reference;
+      auBox.innerHTML =
+        '<strong>国内无黄金 ETF（518880）场内期权 · 已回退 BSM 保守校准</strong>：' + esc(au.note) +
+        ' 当前本地快照含上期所 AU 黄金期货期权 <strong>' + esc(au.listed_contracts_snapshot) +
+        '</strong> 张合约（代表到期月：' + esc((au.sample_expiries || []).join('、')) + '）。';
+      auBox.style.display = '';
+    } else {
+      auBox.style.display = 'none';
+    }
+
+    var shortBox = document.getElementById('res-short-box');
+    if (d.insufficient_for_1_contract) {
+      shortBox.textContent =
+        '当前持仓市值不足 1 张标准期权合约（1 张 = 10,000 份，约需 ' + fmtMoney(d.notional_per_contract_rmb, 0) + ' 元），建议提高持仓金额后再测算整张备兑或领口。';
+      shortBox.style.display = '';
+    } else {
+      shortBox.style.display = 'none';
+    }
+
+    document.getElementById('res-contracts').textContent = (d.recommended_contracts || 0) + ' 张';
+    document.getElementById('res-coverage').textContent =
+      '覆盖市值 ' + fmtMoney(d.covered_value_rmb, 0) + ' 元（覆盖率 ' + fmtPct(d.coverage_ratio, 1, false) +
+      ' · 单张 ' + fmtMoney(d.notional_per_contract_rmb, 0) + ' 元）';
+
+    document.getElementById('res-cc-net').textContent = fmtMoney(cc.period_net_premium_rmb, 2) + ' 元';
+    document.getElementById('res-cc-sub').innerHTML =
+      '年化增厚 <strong>' + fmtPct(cc.est_annualized_yield_enhancement, 2, true) +
+      '</strong> · 毛权利金 ' + fmtMoney(cc.period_gross_premium_rmb, 2) +
+      ' 元 · 上行封顶 ' + fmtPct(cc.cap_upside_pct, 2, true);
+
+    var collarNetEl = document.getElementById('res-collar-net');
+    collarNetEl.textContent = fmtSignedMoney(co.period_net_cashflow_rmb, 2) + ' 元';
+    collarNetEl.className = 'v num ' + ((co.period_net_cashflow_rmb || 0) >= 0 ? 'deriv-pos' : 'deriv-neg');
+    document.getElementById('res-collar-sub').innerHTML =
+      '年化净 Carry <strong>' + fmtPct(co.est_annualized_net_carry, 2, true) +
+      '</strong> · 上行封顶 ' + fmtPct(co.max_upside_cap_pct, 2, true);
+
+    document.getElementById('res-collar-floor').textContent =
+      fmtPct(co.max_downside_floor_pct, 2, false) + '（' + fmtSignedMoney(co.max_downside_floor_rmb, 0) + ' 元）';
+
+    var zccEl = document.getElementById('res-zcc-solve');
+    if (co.zero_cost_solved_put_strike != null) {
+      zccEl.innerHTML =
+        '严格零成本领口反解认沽行权价 <strong>' + fmtNum(co.zero_cost_solved_put_strike, 4) +
+        '</strong>（保护位 ' + fmtPct(co.zero_cost_solved_floor_pct, 2, false) + '）';
+    } else {
+      zccEl.textContent = '当前卖购权利金较薄，无法全额覆盖 30% 以内虚值认沽';
+    }
+
+    document.getElementById('res-legs-tbody').innerHTML = buildLegRow(cl, true) + buildLegRow(pl, false);
+    document.getElementById('res-footnote').textContent =
+      (cl.snapshot_time_bj ? ('交易所期权链快照时间（北京）：' + cl.snapshot_time_bj + ' · ') : '') +
+      '测算已扣除单边 2.5 元/张固定费用与 1.5% 保守买卖价差滑点；实际下单请以券商端盘口限价为准。';
+  }
+
+  function runCalc() {
+    var payload = {
+      underlying_code: codeEl.value,
+      position_value: Math.max(1000, parseFloat(posEl.value) || 500000),
+      otm_call_pct: parseFloat(callEl.value) || 0.05,
+      otm_put_pct: parseFloat(putEl.value) || 0.08,
+      days: Math.max(7, parseInt(daysEl.value, 10) || 30)
+    };
+    statusEl.textContent = '正在匹配交易所期权链并重算…';
+    btnEl.disabled = true;
+    fetch('/api/derivatives/option-overlay', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload)
+    })
+      .then(function (r) {
+        if (!r.ok) throw new Error('HTTP ' + r.status);
+        return r.json();
+      })
+      .then(function (d) {
+        renderResult(d);
+        statusEl.textContent = '已更新 ' + d.underlying_code + ' ' + d.underlying_name + ' 实时测算结果。';
+      })
+      .catch(function (err) {
+        statusEl.textContent = '测算失败：' + err.message;
+      })
+      .finally(function () {
+        btnEl.disabled = false;
+      });
+  }
+
+  function bindGroup(selector, hiddenEl, dataAttr) {
+    document.querySelectorAll(selector).forEach(function (b) {
+      b.addEventListener('click', function () {
+        document.querySelectorAll(selector).forEach(function (x) { x.classList.remove('on'); });
+        b.classList.add('on');
+        hiddenEl.value = b.dataset[dataAttr];
+        runCalc();
+      });
+    });
+  }
+
+  bindGroup('[data-opt-code]', codeEl, 'optCode');
+  bindGroup('[data-opt-call]', callEl, 'optCall');
+  bindGroup('[data-opt-put]', putEl, 'optPut');
+
+  document.querySelectorAll('[data-opt-pos]').forEach(function (b) {
+    b.addEventListener('click', function () {
+      document.querySelectorAll('[data-opt-pos]').forEach(function (x) { x.classList.remove('on'); });
+      b.classList.add('on');
+      posEl.value = b.dataset.optPos;
+      runCalc();
+    });
+  });
+
+  document.querySelectorAll('[data-opt-days]').forEach(function (b) {
+    b.addEventListener('click', function () {
+      document.querySelectorAll('[data-opt-days]').forEach(function (x) { x.classList.remove('on'); });
+      b.classList.add('on');
+      daysEl.value = b.dataset.optDays;
+      runCalc();
+    });
+  });
+
+  form.addEventListener('submit', function (e) {
+    e.preventDefault();
+    runCalc();
+  });
+})();
+</script>
+{% endblock %}

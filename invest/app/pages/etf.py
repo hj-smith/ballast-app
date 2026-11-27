@@ -1,7 +1,8 @@
-"""场内外基金与指数中心（IND-1 + 场外开放式/联接基金）：
-- 页签 1：场内 ETF 与指数（估值温度、持仓穿透重叠、份额申赎、折溢价/IOPV、跟踪误差与费率、可转债双低）
+"""场内外基金与指数中心（IND-1 + 场外开放式/联接基金 + B1 单券可转债工作台）：
+- 页签 1：场内 ETF 与指数（估值温度、持仓穿透重叠、份额申赎、折溢价/IOPV、跟踪误差与费率、手工可转债台账）
 - 页签 2：场外开放式与 ETF 联接基金（按大类筛选、净值走势、近1月/3月/1年/3年收益、限购状态与费率）
 - 页签 3：场内 ETF vs 场外联接实操对照
+- 页签 4：可转债双低与下修（B1）（全市场转债温度计、8年无幸存者偏差实证、当日实时四分区扫描）
 
 重计算走 kit.cached(600)；场外基金首屏直读本地 std/otc_funds/ 落盘文件，仅在点「刷新场外净值」时联网采集。
 """
@@ -21,6 +22,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from invest.app import kit
 from invest.modules.data import otc_funds
 from invest.modules.industry import analytics, etf, store
+from invest.modules.research import cb_strategy
 
 BJ = timezone(timedelta(hours=8))
 
@@ -175,19 +177,145 @@ def refresh_etf_nav_daily(codes: list[str] | None = None, pages: int = 2) -> dic
     }
 
 
+def _clean_json(value):
+    """递归清洗：非有限浮点转 None，日期转 ISO 字符串，确保严格合法 JSON。"""
+    if isinstance(value, float):
+        return value if math.isfinite(value) else None
+    if isinstance(value, dict):
+        return {str(key): _clean_json(val) for key, val in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_clean_json(val) for val in value]
+    if hasattr(value, "isoformat"):
+        return value.isoformat()
+    return value
+
+
 def _json(value) -> str:
     """图表数据内联：日期转字符串、NaN 转 null。"""
-    def clean(item):
-        if isinstance(item, float):
-            return item if math.isfinite(item) else None
-        if isinstance(item, dict):
-            return {str(key): clean(val) for key, val in item.items()}
-        if isinstance(item, (list, tuple)):
-            return [clean(val) for val in item]
-        if hasattr(item, "isoformat"):
-            return item.isoformat()
-        return item
-    return json.dumps(clean(value), ensure_ascii=False)
+    return json.dumps(_clean_json(value), ensure_ascii=False)
+
+
+def _load_b1_live_scan(as_of_day: str | None = None, top_n: int = 30) -> dict:
+    """缓存调用 B1 实时可转债双低扫描（10 分钟内复用，避免重复 DuckDB 扫描）。"""
+    key = ("b1_cb_live_scan", as_of_day or "", int(top_n))
+    return kit.cached(
+        key,
+        600,
+        lambda: _clean_json(cb_strategy.scan_live_cb_double_low(as_of_day=as_of_day or None, top_n=int(top_n))),
+    )
+
+
+def _build_b1_view_context(report: dict) -> dict:
+    """从 phase2_b1_cb_strategy.json 动态组装第 4 页签实证指标、8 年对照表与周频净值曲线。"""
+    bm = report["benchmarks"]
+    b11 = report["b1_1_double_low"]
+    b12 = report["b1_2_downward_revision"]["strategies"]
+    b13 = report["b1_3_core_portfolio_integration"]
+    ev = report["b1_2_downward_revision"]["event_study"]
+    cov = report["data_coverage"]
+    meta = report["meta"]
+
+    def _row(group: str, tag: str, name: str, entry: dict, note: str = "", highlight: bool = False) -> dict:
+        m = entry["metrics_full"]
+        mi = entry.get("metrics_is_2018_2021") or {}
+        mo = entry.get("metrics_oos_2022_2026") or {}
+        s2 = (entry.get("stress_2x") or {}).get("metrics_full") or {}
+        c24 = entry.get("crisis_2024_may_jul") or {}
+        return {
+            "group": group,
+            "tag": tag,
+            "name": name,
+            "cagr": m.get("cagr"),
+            "sharpe": m.get("sharpe"),
+            "max_dd": m.get("max_dd"),
+            "ann_vol": m.get("ann_vol"),
+            "is_cagr": mi.get("cagr"),
+            "oos_cagr": mo.get("cagr"),
+            "stress_2x_cagr": s2.get("cagr"),
+            "stress_2x_sharpe": s2.get("sharpe"),
+            "turnover": entry.get("ann_turnover_twoway"),
+            "crisis_2024_ret": c24.get("return"),
+            "crisis_2024_dd": c24.get("max_dd"),
+            "win_years": entry.get("win_years", ""),
+            "note": note,
+            "highlight": highlight,
+        }
+
+    comparison_rows = [
+        _row("单券策略", "高收益主推", "双周双低 Top10（完整 PIT 排雷）", b11["dl_biweekly_top10_pit"],
+             "高弹性单券轮动；强赎次日开盘强制退出", highlight=True),
+        _row("单券策略", "低换手主推", "月度双低 Top20（完整 PIT 排雷）", b11["dl_monthly_top20_pit"],
+             "月度换手 9.8x，2x 费率压测仍稳健", highlight=True),
+        _row("单券策略", "平衡分散", "双周双低 Top20（完整 PIT 排雷）", b11["dl_biweekly_top20_pit"],
+             "20 只分散度更高，容量友好"),
+        _row("下修与哑铃", "熊市高夏普", "B1-2c 低价高溢价临期债底下修（月度 Top15）", b12["b1_2c_bond_floor_short_m_top15"],
+             "债底到期/回售双保护，OOS 22–26 年化领先", highlight=True),
+        _row("下修与哑铃", "对称哑铃", "对称哑铃（50% 月度双低 + 50% 临期债底下修）", b12["cb_barbell_50dl_50floor"],
+             "零参数 50/50 分散，最大回撤压至 -14.5%", highlight=True),
+        _row("被动基准", "反面对照", "中证转债指数（000832）", bm["csi_cb_000832"],
+             "含大量高价高溢价权重债，OOS 转负"),
+        _row("核卫并入", "基准主锚", "核卫官方基准 core_band_rebal（45股/20金/15美/20债）", bm["core_band_rebal_official"],
+             "±5% 偏离带再平衡主锚"),
+        _row("核卫并入", "三重帕累托", "核卫替权益 10% → 月度双低 Top20", b13["replace_stock_10_monthly"],
+             "收益↑、夏普↑、回撤↓ 同步改善", highlight=True),
+        _row("核卫并入", "哑铃增厚", "核卫股债各替 10% → 对称哑铃转债（20% 卫星）", b13["split_10_10_cb20_barbell"],
+             "年化抬升 +1.26pp、夏普达 0.958"),
+        _row("核卫并入", "被动拖累", "反面对照：核卫替国债 10% → 被动转债指数 000832", b13["passive_cb_idx_bond10"],
+             "并入主锚反而拖累夏普与回撤，绝不追买被动转债指数"),
+    ]
+
+    crisis_rows = [
+        _row("2024 信用危机", "无排雷基准", "裸双低 Top20（无 PIT 信用排雷）", b11["ablation_bare_no_veto"],
+             "2024-05-20 ~ 07-05 踩雷小盘低价违约风险"),
+        _row("2024 信用危机", "基础 PIT 盾", "仅正股 ST + 2 元面值排雷（双周 Top20）", b11["ablation_st_price_only"],
+             "危机跌幅与最大回撤直接腰斩"),
+        _row("2024 信用危机", "完整 PIT 盾", "完整 PIT 排雷（ST + 2元 + PIT 财报雷 · 双周 Top20）", b11["dl_biweekly_top20_pit"],
+             "严格零前视，危机跌幅较裸双低腰斩", highlight=True),
+        _row("2024 信用危机", "低换手 PIT", "完整 PIT 排雷（月度双低 Top20）", b11["dl_monthly_top20_pit"],
+             "低换手版本同样稳健抵御信用冲击"),
+        _row("2024 信用危机", "前视警示", "事后静态评级 ≥ AA-（含前视偏差，仅作警示对照）", b11["ablation_static_rating_warn"],
+             "使用事后下调结果存在前视偏差，严禁用于历史回测"),
+    ]
+
+    # 周频抽样（每 5 个交易日 + 尾日），轻量化渲染 8 年累计净值对比图
+    curves = report.get("curves_daily") or {}
+    dates = curves.get("dates") or []
+    step = 5
+    idxs = list(range(0, len(dates), step))
+    if dates and idxs[-1] != len(dates) - 1:
+        idxs.append(len(dates) - 1)
+    series_keys = (
+        "dl_biweekly_top10_pit",
+        "dl_monthly_top20_pit",
+        "core_replace_stock_10",
+        "core_band_rebal_official",
+        "csi_cb_000832",
+    )
+    chart_curves = {"dates": [dates[i] for i in idxs]}
+    for sk in series_keys:
+        arr = curves.get(sk) or []
+        chart_curves[sk] = [arr[i] for i in idxs] if len(arr) == len(dates) else []
+
+    return {
+        "meta": meta,
+        "coverage": cov,
+        "event_study": ev,
+        "kpis": {
+            "dl_bw10": b11["dl_biweekly_top10_pit"],
+            "dl_m20": b11["dl_monthly_top20_pit"],
+            "b12c": b12["b1_2c_bond_floor_short_m_top15"],
+            "barbell": b12["cb_barbell_50dl_50floor"],
+            "core_base": bm["core_band_rebal_official"],
+            "core_rep_stock10": b13["replace_stock_10_monthly"],
+            "passive_idx": bm["csi_cb_000832"],
+            "passive_core_drag": b13["passive_cb_idx_bond10"],
+            "bare_crisis": b11["ablation_bare_no_veto"].get("crisis_2024_may_jul") or {},
+            "pit_crisis": b11["dl_biweekly_top20_pit"].get("crisis_2024_may_jul") or {},
+        },
+        "comparison_rows": comparison_rows,
+        "crisis_rows": crisis_rows,
+        "chart_curves": chart_curves,
+    }
 
 
 def _build_compare_pairs(funds: list[dict]) -> list[dict]:
@@ -246,22 +374,26 @@ def etf_page(
     error: str = "",
 ):
     store.init_schema()
-    active_tab = tab if tab in ("etf", "otc", "compare") else "etf"
+    active_tab = tab if tab in ("etf", "otc", "compare", "cb") else "etf"
     selected = _codes(codes)
     limit = float(max_double_low) if max_double_low.strip() else None
     premium_codes = list(dict.fromkeys([*MONITOR_ETF_CODES, *(row["code"] for row in store.navs())]))
 
-    # 场内六块重计算并行跑（命中 kit.cached）
-    valuation, tracking, premium, activity, flows, cb, overlap = analytics.gather(
+    # 场内六块重计算 + B1 可转债实时扫描并行跑（均命中 kit.cached）
+    valuation, tracking, premium, activity, flows, cb, overlap, cb_b1_live = analytics.gather(
         etf.valuation_temperature, etf.tracking_error, lambda: etf.premium_monitor(premium_codes),
         etf.activity_ranking, etf.share_flow_view, lambda: etf.cb_view(limit),
-        lambda: etf.holdings_overlap(selected))
+        lambda: etf.holdings_overlap(selected), _load_b1_live_scan)
     premium = _reconcile_premium(premium)
     activity = {**activity, "rows": _clean_rows_pct(activity["rows"], ("chg",))}
     tracking = {**tracking, "rows": _clean_rows_pct(tracking["rows"], ("tracking_diff", "cum_deviation", "cum_etf", "cum_idx"))}
     tracking_chart = next((row["series"] for row in tracking["rows"] if row.get("series")), [])
     universe = [{"code": code, "name": (kit.find_security(code) or {}).get("name", code)}
                 for code in etf.ETF_UNIVERSE]
+
+    # B1 实证 JSON（mtime 内存缓存直读，零硬编码）
+    cb_b1_raw = cb_strategy.load_phase2_b1_report()
+    cb_b1 = _build_b1_view_context(cb_b1_raw)
 
     # 场外基金数据（离线直读本地 std/otc_funds/）
     otc_catalog = otc_funds.load_otc_catalog()
@@ -304,7 +436,41 @@ def etf_page(
             "history": otc_chart_history,
         }),
         compare_pairs=compare_pairs,
+        cb_b1=cb_b1,
+        cb_b1_live=cb_b1_live,
+        cb_b1_curve_json=_json(cb_b1["chart_curves"]),
     )
+
+
+# ---------------------------------------------------------------- B1 可转债双低与下修只读 API
+@router.get("/api/etf/cb-double-low")
+def api_etf_cb_double_low(as_of: str = "", top_n: int = 30, include_curves: int = 0):
+    """只读返回 B1 可转债实时温度计、四分区扫描（双低Top30/强赎红灯/下修观察/信用拦截）及 8 年实证摘要。"""
+    n = max(1, min(int(top_n), 100))
+    live = _load_b1_live_scan(as_of_day=as_of.strip() or None, top_n=n)
+    report = cb_strategy.load_phase2_b1_report()
+    summary = {
+        "meta": report.get("meta"),
+        "data_coverage": report.get("data_coverage"),
+        "calibration_check": report.get("calibration_check"),
+        "benchmarks": report.get("benchmarks"),
+        "cb_etf_511380_window_compare": report.get("cb_etf_511380_window_compare"),
+        "b1_1_double_low": report.get("b1_1_double_low"),
+        "b1_2_downward_revision": report.get("b1_2_downward_revision"),
+        "b1_3_core_portfolio_integration": report.get("b1_3_core_portfolio_integration"),
+    }
+    payload = {
+        "as_of_day": live.get("as_of_day"),
+        "market_temperature": live.get("market_temperature"),
+        "double_low_top30": live.get("double_low_top30", []),
+        "redeem_red_alerts": live.get("redeem_red_alerts", []),
+        "downward_revision_watchlist": live.get("downward_revision_watchlist", []),
+        "credit_veto_excluded": live.get("credit_veto_excluded", []),
+        "empirical_summary": summary,
+    }
+    if include_curves:
+        payload["curves_daily"] = report.get("curves_daily")
+    return JSONResponse(_clean_json(payload))
 
 
 # ---------------------------------------------------------------- 场外开放式基金 API 与刷新

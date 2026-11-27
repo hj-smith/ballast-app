@@ -1,0 +1,436 @@
+"""B3 衍生品工具箱工作台页面路由（期现贴水实时监控与 ETF 期权备兑/领口计算器）。"""
+from __future__ import annotations
+
+import json
+import math
+from typing import Any
+
+from fastapi import APIRouter, Request
+from pydantic import BaseModel
+
+from invest.app import kit
+from invest.app.kit import page
+from invest.modules.research import derivatives_hedging as dh
+
+router = APIRouter()
+
+# base.html 支持的侧栏分组定义在 kit.NAV_GROUPS；放在「线 1 · 持仓」order=56，紧接「实盘调仓指令」(order=55) 后。
+NAV = [dict(
+    group="线 1 · 持仓",
+    title="衍生品工具箱",
+    path="/derivatives",
+    section="derivatives",
+    order=56,
+    icon='<path d="M2.5 12.5 6.5 8l3 2.5 4-6M11 4.5h2.5V7M2.5 4.5h4M2.5 7.5h2.5"/>',
+)]
+
+VARIETY_ORDER = ("IF", "IC", "IM", "IH")
+
+OPTION_UNDERLYINGS = (
+    ("510300", "沪深300ETF", "上交所真实期权链"),
+    ("510500", "中证500ETF", "上交所真实期权链"),
+    ("510050", "上证50ETF", "上交所真实期权链"),
+    ("518880", "黄金ETF", "BSM校准 + 上期所AU参考"),
+)
+
+QUICK_POSITIONS = (
+    (200_000, "20万"),
+    (500_000, "50万"),
+    (1_000_000, "100万"),
+)
+
+OTM_OPTIONS = (
+    (0.05, "5% 虚值"),
+    (0.08, "8% 虚值"),
+    (0.10, "10% 虚值"),
+)
+
+_MODEL_JSON_CACHE: dict[str, Any] = {"mtime": None, "payload": None}
+
+
+class OptionOverlayRequest(BaseModel):
+    underlying_code: str = "510300"
+    position_value: float = 500_000.0
+    otm_call_pct: float = 0.05
+    otm_put_pct: float = 0.08
+    days: int = 30
+
+
+def _sanitize_json(obj: Any) -> Any:
+    """递归清洗 NaN / Infinity 为 None，确保 FastAPI JSON 序列化严格合规。"""
+    if isinstance(obj, float):
+        return obj if math.isfinite(obj) else None
+    if isinstance(obj, dict):
+        return {k: _sanitize_json(v) for k, v in obj.items()}
+    if isinstance(obj, (list, tuple)):
+        return [_sanitize_json(v) for v in obj]
+    return obj
+
+
+def _load_b3_model_json() -> dict[str, Any]:
+    path = dh.MODEL_JSON_PATH
+    mtime = path.stat().st_mtime
+    if _MODEL_JSON_CACHE["mtime"] == mtime and _MODEL_JSON_CACHE["payload"] is not None:
+        return _MODEL_JSON_CACHE["payload"]
+    data = _sanitize_json(json.loads(path.read_text(encoding="utf-8")))
+    _MODEL_JSON_CACHE["mtime"] = mtime
+    _MODEL_JSON_CACHE["payload"] = data
+    return data
+
+
+def _build_variety_cards(live_dash: dict[str, Any], model_doc: dict[str, Any]) -> list[dict[str, Any]]:
+    """结合实时贴水快照与 11 年中金所真实回测结论，构建四大股指期货状态卡片。"""
+    live_vars = live_dash.get("varieties") or {}
+    emp_vars = (model_doc.get("b3_1_futures_basis") or {}).get("varieties") or {}
+
+    cards: list[dict[str, Any]] = []
+    for var in VARIETY_ORDER:
+        lv = live_vars.get(var)
+        if not lv:
+            continue
+        ev = emp_vars.get(var) or {}
+        far = lv["far_quarter_contract"]
+        main = lv["main_contract"]
+        avg_div_11y = ev.get("avg_spot_dividend_yield")
+        ev_strats = ev.get("strategies") or {}
+        far_1x_ex = (ev_strats.get("far_quarter_1x") or {}).get("excess_cagr_vs_tri_net_div")
+        main_1x_ex = (ev_strats.get("main_roll_1x") or {}).get("excess_cagr_vs_tri_net_div")
+        far_ab = far.get("ann_basis_pct") or 0.0
+        far_carry = far.get("div_adj_net_carry_est") or 0.0
+        far_pct = lv.get("far_ann_basis_pit_5y_pct")
+
+        if var == "IH":
+            badge_label = "不推荐替代现货"
+            badge_tone = "alert"
+            verdict_text = (
+                f"IH 11 年平均现货分红高达 {(avg_div_11y or 0.0302) * 100:.2f}%（当前滚动 {lv['rolling_252d_div_yield'] * 100:.2f}%），"
+                f"扣除分红后 11 年远季净超额仅 {(far_1x_ex or 0.0) * 100:+.2f}%（样本外 21–26 为 -0.59%）。"
+                f"即便单日合约出现阶段贴水，长期净贴水红利微薄且盯市摩擦偏高，明确不推荐替代 510050 现货 ETF。"
+            )
+        elif var in ("IC", "IM"):
+            if far_ab <= -0.06 and far_carry >= 0.05:
+                badge_label = "深度贴水 · 适合替代宽基现货"
+                badge_tone = "ok"
+            elif far_ab <= -0.02 and far_carry >= 0.015:
+                badge_label = "温和贴水 · 可分批替代"
+                badge_tone = "warn"
+            else:
+                badge_label = "贴水收窄 · 观察持有现货"
+                badge_tone = "live"
+            verdict_text = (
+                f"{var} 远季 {far['symbol']} 实时年化贴水 {far_ab * 100:+.2f}%"
+                + (f"（PIT 5 年 {far_pct * 100:.1f}% 分位）" if far_pct is not None else "")
+                + f"，扣分红 + 计 80% 闲置短债利息后预估净展期年化超额 {far_carry * 100:+.2f}%。"
+                f"11 年实证净超额远季 {(far_1x_ex or 0.0) * 100:+.2f}% / 主力 {(main_1x_ex or 0.0) * 100:+.2f}%，"
+                f"满足 50 万验资且单品种市值 ≥ {far['notional_1lot_rmb']:,.0f} 元时，适合 1:1 零杠杆替代部分宽基现货（{lv['etf_code']}）。"
+            )
+        else:  # IF
+            if far_ab <= -0.06 and far_carry >= 0.05:
+                badge_label = "阶段深贴水 · 可小幅战术替代"
+                badge_tone = "warn"
+            elif far_ab >= 0.02:
+                badge_label = "升水 · 持有现货 ETF"
+                badge_tone = "alert"
+            else:
+                badge_label = "温和基差 · 持有现货为主"
+                badge_tone = "live"
+            verdict_text = (
+                f"IF 远季 {far['symbol']} 实时年化贴水 {far_ab * 100:+.2f}%，预估净展期超额 {far_carry * 100:+.2f}%。"
+                f"但沪深 300 历史分红率较高（11 年均值 {(avg_div_11y or 0.0234) * 100:.2f}%），"
+                f"11 年远季净超额 {(far_1x_ex or 0.0) * 100:+.2f}% / 主力 {(main_1x_ex or 0.0) * 100:+.2f}%，显著低于 IC/IM，仅在深度贴水窗口择机替代。"
+            )
+
+        cards.append({
+            "variety": var,
+            "name": lv["name"],
+            "index_code": lv["index_code"],
+            "etf_code": lv["etf_code"],
+            "spot_close": lv["spot_close"],
+            "rolling_252d_div_yield": lv["rolling_252d_div_yield"],
+            "avg_div_11y": avg_div_11y,
+            "main_contract": main,
+            "far_contract": far,
+            "main_pit_pct": lv.get("main_ann_basis_pit_5y_pct"),
+            "far_pit_pct": far_pct,
+            "pit_window_days": lv.get("pit_window_days"),
+            "regime": lv["regime"],
+            "badge_label": badge_label,
+            "badge_tone": badge_tone,
+            "verdict_text": verdict_text,
+            "far_1x_excess_11y": far_1x_ex,
+            "main_1x_excess_11y": main_1x_ex,
+            "contracts": lv.get("contracts") or [],
+        })
+    return cards
+
+
+def _build_futures_backtest_rows(model_doc: dict[str, Any]) -> list[dict[str, Any]]:
+    """从 phase2_b3_derivatives.json 动态提取 2015–2026 中金所真实单合约 11 年回测对照表。"""
+    varieties = (model_doc.get("b3_1_futures_basis") or {}).get("varieties") or {}
+    strat_labels = (
+        ("main_roll_1x", "主力展期（1× 费率）"),
+        ("main_roll_2x", "主力展期（2× 压测）"),
+        ("far_quarter_1x", "远季展期（1× 费率）"),
+        ("far_quarter_2x", "远季展期（2× 压测）"),
+        ("far_switch_2pct_1x", "远季+升水>2%切现货（1×）"),
+    )
+    rows: list[dict[str, Any]] = []
+    for var in ("IC", "IM", "IF", "IH"):
+        v = varieties.get(var)
+        if not v:
+            continue
+        tri_bm = (v.get("benchmarks") or {}).get("total_return_index") or {}
+        tri_norm = (tri_bm.get("norm_2017_2026") or {}).get("cagr")
+        tri_oos = (tri_bm.get("oos_2021_2026") or {}).get("cagr")
+        decomp = v.get("return_decomposition_far_quarter_1x") or {}
+        strats = v.get("strategies") or {}
+        for idx, (skey, slabel) in enumerate(strat_labels):
+            s = strats.get(skey)
+            if not s:
+                continue
+            mf = (s.get("metrics") or {}).get("full") or {}
+            mn = (s.get("metrics") or {}).get("norm_2017_2026") or {}
+            mo = (s.get("metrics") or {}).get("oos_2021_2026") or {}
+            rs = s.get("roll_stats") or {}
+            norm_ex = (mn["cagr"] - tri_norm) if (mn.get("cagr") is not None and tri_norm is not None) else None
+            oos_ex = (mo["cagr"] - tri_oos) if (mo.get("cagr") is not None and tri_oos is not None) else None
+            rows.append({
+                "variety": var,
+                "variety_name": v["name"],
+                "is_first": idx == 0,
+                "date_range": f"{v['date_range'][0][:7]}–{v['date_range'][1][:7]}",
+                "avg_div": v.get("avg_spot_dividend_yield"),
+                "strategy_key": skey,
+                "strategy_label": slabel,
+                "full_cagr": mf.get("cagr"),
+                "excess_vs_tri": s.get("excess_cagr_vs_tri_net_div"),
+                "norm_excess": norm_ex,
+                "oos_excess": oos_ex,
+                "sharpe": mf.get("sharpe"),
+                "max_dd": mf.get("max_dd"),
+                "rolls_per_year": rs.get("rolls_per_year"),
+                "ann_cost_drag": rs.get("ann_cost_drag"),
+                "idle_contrib": decomp.get("idle_cash_80pct_contribution") if skey == "far_quarter_1x" else None,
+                "pure_basis_contrib": decomp.get("pure_basis_roll_minus_div_and_cost") if skey == "far_quarter_1x" else None,
+                "not_recommended": var == "IH",
+            })
+    return rows
+
+
+def _build_core_integration_rows(model_doc: dict[str, Any]) -> list[dict[str, Any]]:
+    """提取融入主锚 core_band_rebal 的战术替代实证对比。"""
+    ci = (model_doc.get("b3_1_futures_basis") or {}).get("core_band_rebal_integration") or {}
+    order = (
+        "official_core_band_rebal",
+        "passive_500etf_band_1x",
+        "passive_ic_main_band_1x",
+        "passive_ic_main_band_2x",
+        "passive_ic_far_band_1x",
+        "passive_ic_far_band_2x",
+        "passive_300etf_band_1x",
+        "passive_if_main_band_1x",
+        "passive_if_far_band_1x",
+        "core_plus_15pct_ic_main_1x",
+        "core_plus_15pct_ic_main_2x",
+        "core_plus_15pct_ic_far_1x",
+        "core_plus_15pct_ic_dyn_1x",
+    )
+    anchor_cagr = ((ci.get("official_core_band_rebal") or {}).get("metrics") or {}).get("full", {}).get("cagr")
+    rows: list[dict[str, Any]] = []
+    for key in order:
+        item = ci.get(key)
+        if not item:
+            continue
+        mf = (item.get("metrics") or {}).get("full") or {}
+        mo = (item.get("metrics") or {}).get("oos_2021_2026") or {}
+        rm = item.get("rebal_meta") or {}
+        cagr = mf.get("cagr")
+        rows.append({
+            "key": key,
+            "label": item["label"],
+            "is_anchor": key == "official_core_band_rebal",
+            "is_blend": key.startswith("core_plus_"),
+            "full_cagr": cagr,
+            "diff_vs_anchor": (cagr - anchor_cagr) if (cagr is not None and anchor_cagr is not None) else None,
+            "sharpe": mf.get("sharpe"),
+            "max_dd": mf.get("max_dd"),
+            "oos_cagr": mo.get("cagr"),
+            "oos_dd": mo.get("max_dd"),
+            "rebal_count": rm.get("rebal_count"),
+        })
+    return rows
+
+
+def _build_option_backtest_rows(model_doc: dict[str, Any]) -> list[dict[str, Any]]:
+    """从 phase2_b3_derivatives.json 动态提取 2015–2026 备兑与零成本领口实证对照表。"""
+    etfs = (model_doc.get("b3_2_option_overlay") or {}).get("etfs") or {}
+    strat_keys = (
+        ("cc_5pct_1x", "备兑认购 5% 虚值（1×）"),
+        ("cc_5pct_2x", "备兑认购 5% 虚值（2×压测）"),
+        ("cc_8pct_1x", "备兑认购 8% 虚值（1×）"),
+        ("cc_10pct_1x", "备兑认购 10% 虚值（1×）"),
+        ("zcc_5pct_1x", "零成本领口 卖5%认购+买认沽（1×）"),
+        ("zcc_8pct_1x", "零成本领口 卖8%认购+买认沽（1×）"),
+        ("fxc_8c_8p_1x", "对称领口 卖8%认购+买8%认沽（1×）"),
+    )
+    rows: list[dict[str, Any]] = []
+    for code in ("510300", "510500", "518880"):
+        ev = etfs.get(code)
+        if not ev:
+            continue
+        bh_full = (ev.get("buy_and_hold") or {}).get("full") or {}
+        bh_oos = (ev.get("buy_and_hold") or {}).get("oos_2021_2026") or {}
+        rows.append({
+            "code": code,
+            "label": ev["label"],
+            "exchange_status": ev.get("exchange_option_status"),
+            "is_bh": True,
+            "strategy_label": "现货买入持有（基准）",
+            "full_cagr": bh_full.get("cagr"),
+            "excess_vs_bh": 0.0,
+            "sharpe": bh_full.get("sharpe"),
+            "max_dd": bh_full.get("max_dd"),
+            "oos_cagr": bh_oos.get("cagr"),
+            "ann_net_prem": None,
+            "ann_opp_cost": None,
+            "assign_rate": None,
+            "is_trend_warn": False,
+        })
+        strats = ev.get("strategies") or {}
+        for skey, slabel in strat_keys:
+            s = strats.get(skey)
+            if not s:
+                continue
+            mf = (s.get("metrics") or {}).get("full") or {}
+            mo = (s.get("metrics") or {}).get("oos_2021_2026") or {}
+            dec = s.get("decomposition") or {}
+            ex = s.get("excess_cagr_vs_bh")
+            rows.append({
+                "code": code,
+                "label": ev["label"],
+                "exchange_status": ev.get("exchange_option_status"),
+                "is_bh": False,
+                "strategy_label": slabel,
+                "full_cagr": mf.get("cagr"),
+                "excess_vs_bh": ex,
+                "sharpe": mf.get("sharpe"),
+                "max_dd": mf.get("max_dd"),
+                "oos_cagr": mo.get("cagr"),
+                "ann_net_prem": dec.get("ann_net_call_premium"),
+                "ann_opp_cost": dec.get("ann_bull_opp_cost"),
+                "assign_rate": dec.get("call_assignment_rate"),
+                "is_trend_warn": code == "518880" and skey.startswith("cc_5pct"),
+            })
+    return rows
+
+
+def _build_black_swan_rows(model_doc: dict[str, Any]) -> list[dict[str, Any]]:
+    """提取四大极端黑天鹅压力测试窗口的回撤封顶对比。"""
+    bs = (model_doc.get("b3_2_option_overlay") or {}).get("black_swan_stress") or {}
+    code_names = {"510300": "沪深300ETF", "510500": "中证500ETF", "518880": "黄金ETF"}
+    rows: list[dict[str, Any]] = []
+    for wid in ("crash_2015", "bear_2018", "drop_2022", "gold_2026"):
+        w = bs.get(wid)
+        if not w:
+            continue
+        period = f"{w['period'][0]} 至 {w['period'][1]}"
+        for code, res in (w.get("results") or {}).items():
+            bh_dd = (res.get("buy_and_hold") or {}).get("max_dd")
+            zcc5_dd = (res.get("zcc_5pct_1x") or {}).get("max_dd")
+            rows.append({
+                "window_id": wid,
+                "window_label": w["label"],
+                "period": period,
+                "code": code,
+                "name": code_names.get(code, code),
+                "bh_dd": bh_dd,
+                "cc5_dd": (res.get("cc_5pct_1x") or {}).get("max_dd"),
+                "cc8_dd": (res.get("cc_8pct_1x") or {}).get("max_dd"),
+                "zcc5_dd": zcc5_dd,
+                "zcc8_dd": (res.get("zcc_8pct_1x") or {}).get("max_dd"),
+                "fxc8_dd": (res.get("fxc_8c_8p_1x") or {}).get("max_dd"),
+                "dd_saved_pp": (zcc5_dd - bh_dd) if (zcc5_dd is not None and bh_dd is not None) else None,
+            })
+    return rows
+
+
+def _get_live_dashboard_payload(as_of: str = "") -> dict[str, Any]:
+    req_day = as_of.strip() or None
+    if req_day is None:
+        raw = kit.cached(("derivatives-live-dashboard",), 120, dh.compute_live_derivatives_dashboard)
+    else:
+        raw = dh.compute_live_derivatives_dashboard(as_of_day=req_day)
+    model_doc = _load_b3_model_json()
+    cards = _build_variety_cards(raw, model_doc)
+    enriched_verdicts = {
+        c["variety"]: {
+            "badge_label": c["badge_label"],
+            "badge_tone": c["badge_tone"],
+            "verdict_text": c["verdict_text"],
+            "avg_div_11y": c["avg_div_11y"],
+            "far_1x_excess_11y": c["far_1x_excess_11y"],
+            "main_1x_excess_11y": c["main_1x_excess_11y"],
+        }
+        for c in cards
+    }
+    return _sanitize_json({**raw, "empirical_verdicts": enriched_verdicts})
+
+
+@router.get("/derivatives")
+def derivatives_page(request: Request, account: str = ""):
+    live_dash = kit.cached(("derivatives-live-dashboard",), 120, dh.compute_live_derivatives_dashboard)
+    model_doc = _load_b3_model_json()
+    variety_cards = _build_variety_cards(live_dash, model_doc)
+    futures_bt_rows = _build_futures_backtest_rows(model_doc)
+    core_int_rows = _build_core_integration_rows(model_doc)
+    option_bt_rows = _build_option_backtest_rows(model_doc)
+    black_swan_rows = _build_black_swan_rows(model_doc)
+
+    initial_overlay = kit.cached(
+        ("derivatives-default-overlay-510300-500k",),
+        120,
+        lambda: _sanitize_json(
+            dh.calculate_option_overlay("510300", 500_000.0, otm_call_pct=0.05, otm_put_pct=0.08, days=30)
+        ),
+    )
+
+    return page(
+        request,
+        "derivatives.html",
+        account=account,
+        live_dash=_sanitize_json(live_dash),
+        model_meta=model_doc.get("meta") or {},
+        eligibility=model_doc.get("investor_eligibility") or dh.INVESTOR_ELIGIBILITY,
+        b3_1_assumptions=(model_doc.get("b3_1_futures_basis") or {}).get("assumptions") or {},
+        b3_2_decl=(model_doc.get("b3_2_option_overlay") or {}).get("pricing_basis_declaration") or "",
+        variety_cards=variety_cards,
+        futures_bt_rows=futures_bt_rows,
+        core_int_rows=core_int_rows,
+        option_bt_rows=option_bt_rows,
+        black_swan_rows=black_swan_rows,
+        initial_overlay=initial_overlay,
+        option_underlyings=OPTION_UNDERLYINGS,
+        quick_positions=QUICK_POSITIONS,
+        otm_options=OTM_OPTIONS,
+    )
+
+
+@router.get("/api/derivatives/dashboard")
+def derivatives_dashboard_api(as_of: str = ""):
+    return _get_live_dashboard_payload(as_of=as_of)
+
+
+@router.post("/api/derivatives/option-overlay")
+def derivatives_option_overlay_api(req: OptionOverlayRequest):
+    pos_val = max(1_000.0, min(float(req.position_value), 1_000_000_000.0))
+    call_otm = max(0.01, min(float(req.otm_call_pct), 0.30))
+    put_otm = max(0.01, min(float(req.otm_put_pct), 0.30))
+    days = max(5, min(int(req.days), 365))
+    result = dh.calculate_option_overlay(
+        underlying_code=req.underlying_code,
+        position_value=pos_val,
+        otm_call_pct=call_otm,
+        otm_put_pct=put_otm,
+        days=days,
+    )
+    return _sanitize_json(result)
