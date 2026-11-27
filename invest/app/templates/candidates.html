@@ -11,17 +11,35 @@
 .rule-card > summary .rule-meta {display:flex;flex-wrap:wrap;align-items:center;gap:8px;font-weight:400;font-size:12.5px;color:var(--ink-2)}
 .rule-formula {font-size:12.5px;color:var(--ink-2);margin:8px 0}
 .cand-pane[hidden] {display:none}
+.veto-bar {display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:12px 18px;background:var(--paper);border:1px solid var(--line);border-left:4px solid var(--ok);border-radius:8px;padding:12px 16px;margin:0 0 14px}
+.veto-bar.off {border-left-color:var(--clay)}
+.veto-bar-main {min-width:260px;flex:1}
+.veto-bar-title {display:flex;flex-wrap:wrap;align-items:center;gap:8px;font-size:14.5px;font-weight:600;color:var(--ink)}
+.veto-bar-sub {font-size:12.5px;color:var(--ink-2);margin-top:3px;line-height:1.5}
+.veto-pill {display:inline-block;font-size:11.5px;padding:1px 8px;border-radius:10px;white-space:nowrap;font-weight:600}
+.veto-pill.pass {background:var(--ok-soft);color:var(--ok);border:1px solid #c5d2b3}
+.veto-pill.hit {background:#f6e5e1;color:var(--up);border:1px solid #e6c0b8}
+.veto-pill.off {background:var(--clay-soft);color:var(--clay-deep);border:1px solid #e2c3b4}
+.veto-reason {font-size:11.5px;color:var(--ink-2);line-height:1.45;margin-top:3px;max-width:260px}
+.pos-events-box {margin-top:24px;border-top:2px solid var(--line);padding-top:18px}
+.pos-events-head {display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:10px;margin-bottom:10px}
+.pos-subtabs {display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:8px 0 10px}
+.pos-subtab {border:1px solid var(--line);background:var(--paper);color:var(--ink-2);padding:5px 12px;border-radius:6px;font-size:13px;cursor:pointer}
+.pos-subtab.on {border-color:var(--clay);background:var(--clay-soft);color:var(--clay-deep);font-weight:600}
+.pos-ev-pane[hidden] {display:none}
+.ev-title-cell {white-space:normal;min-width:240px;max-width:420px;line-height:1.45;font-size:12.5px}
 </style>
 {% endblock %}
 {% block main %}
 <div class="head">
   <div>
     <h1>今日候选</h1>
-    <div class="sub">{{ day }} · {{ '已 AI 评级优先，实证规则按实证排名、短线规则按成交额降序' if sort == 'rating' else '纯按成交额降序' }}</div>
+    <div class="sub">{{ day }} · {{ '已 AI 评级优先，实证规则按实证排名、短线规则按成交额降序' if sort == 'rating' else '纯按成交额降序' }}{% if veto %} · 已开启 A1 负面排雷过滤{% endif %}</div>
   </div>
   <div class="actions">
     <form method="get" action="/candidates" class="actions">
       <input type="hidden" name="account" value="{{ account or '' }}">
+      {% if veto %}<input type="hidden" name="veto" value="1">{% endif %}
       <label class="f">交易日<input type="date" name="day" value="{{ day }}" onchange="this.form.submit()"></label>
       <label class="f">排序<select name="sort" onchange="this.form.submit()">
         <option value="rating" {{ 'selected' if sort == 'rating' }}>按评分优先</option>
@@ -36,18 +54,67 @@
   </div>
 </div>
 {% if message %}<div class="note" role="status">{{ message }}
-  {% if latest and latest != day %}<a href="{{ url('/candidates', account=account, day=latest, sort=sort, rating=rating) }}">最近有效扫描交易日（{{ latest }}）</a>{% endif %}
+  {% if latest and latest != day %}<a href="{{ url('/candidates', account=account, day=latest, sort=sort, rating=rating, veto=1 if veto else None) }}">最近有效扫描交易日（{{ latest }}）</a>{% endif %}
 </div>{% endif %}
+
+{% if veto_summary and veto_summary.available %}
+<section class="veto-bar {{ '' if veto else 'off' }}" aria-label="A1 负面排雷护盾">
+  <div class="veto-bar-main">
+    <div class="veto-bar-title">
+      <span>A1 负面排雷护盾（V0–V7）</span>
+      {% if veto %}<span class="veto-pill pass">过滤已开启</span>{% else %}<span class="veto-pill off">仅标示徽章 · 未过滤</span>{% endif %}
+      {% if veto_summary.core_vetoed_unique == 0 and veto_summary.alpha_vetoed_unique == 0 %}
+        <span class="veto-pill pass">今日核心候选全部通过 A1 负面排雷护盾</span>
+      {% else %}
+        <span class="veto-pill hit">主力实证触雷 {{ veto_summary.alpha_vetoed_rows }} 条</span>
+      {% endif %}
+      {% if veto_summary.classic_vetoed_rows > 0 %}
+        <span class="veto-pill hit">{% if veto %}已过滤短线触雷 {{ veto_summary.classic_filtered_rows }} 条{% else %}短线形态含触雷 {{ veto_summary.classic_vetoed_rows }} 条{% endif %}</span>
+      {% endif %}
+    </div>
+    <div class="veto-bar-sub">
+      排雷快照截至 {{ veto_summary.as_of_day }}：全市场拦截 {{ veto_summary.market_vetoed_count }} / {{ veto_summary.total_active_a_shares }} 只（{{ '%.1f%%'|format(veto_summary.market_veto_rate * 100) }}，含 V7 公告流 {{ veto_summary.v7_count }} 只）
+      {% if veto_summary.combo_base_cagr is not none and veto_summary.combo_adap_cagr is not none %}
+        · 11 年五项组合叠加 VETO_ADAPTIVE 年化 {{ '%+.2f%%'|format(veto_summary.combo_base_cagr * 100) }} → {{ '%+.2f%%'|format(veto_summary.combo_adap_cagr * 100) }}（夏普 {{ '%.3f'|format(veto_summary.combo_base_sharpe) }} → {{ '%.3f'|format(veto_summary.combo_adap_sharpe) }}）
+      {% endif %}
+      {% if veto %}
+        · 当前页面已自动过滤触雷记录 <b>{{ veto_summary.total_filtered_rows }}</b> 条（主力实证 {{ veto_summary.alpha_filtered_rows }} 条，早期短线 {{ veto_summary.classic_filtered_rows }} 条）。
+      {% else %}
+        · 当前页面共检出触雷记录 <b>{{ veto_summary.total_vetoed_rows }}</b> 条（主力实证 {{ veto_summary.alpha_vetoed_rows }} 条，早期短线 {{ veto_summary.classic_vetoed_rows }} 条），点击右侧按钮可一键开启过滤。
+      {% endif %}
+    </div>
+  </div>
+  <div class="actions">
+    {% if veto %}
+      <a class="btn" href="{{ url('/candidates', account=account, day=day, sort=sort, rating=rating) }}">关闭排雷过滤（显示全部）</a>
+    {% else %}
+      <a class="btn primary" href="{{ url('/candidates', account=account, day=day, sort=sort, rating=rating, veto=1) }}">一键开启负面排雷过滤</a>
+    {% endif %}
+    <a class="btn" href="{{ url('/alpha-rules', account=account) }}#veto">A1 实证详情</a>
+  </div>
+</section>
+{% endif %}
 
 {% macro candidate_table(g, factor_col) %}
 {% if g.rows %}
 <div class="tablewrap" style="margin-top:8px">
 <table>
-  <thead><tr><th class="l">名称</th><th class="l">模型评级</th><th>收盘</th><th>当日涨跌</th><th>成交额</th><th class="l">{{ factor_col }}</th><th class="l"></th></tr></thead>
+  <thead><tr><th class="l">名称</th><th class="l">A1 排雷护盾</th><th class="l">模型评级</th><th>收盘</th><th>当日涨跌</th><th>成交额</th><th class="l">{{ factor_col }}</th><th class="l"></th></tr></thead>
   <tbody>
   {% for r in g.rows[:50] %}
   <tr>
     <td class="l">{{ r.code|stock(r.name) }}{% if r.industry %}<span class="s">{{ r.industry }}</span>{% endif %}</td>
+    <td class="l wrap">
+      {% if r.veto and r.veto.vetoed %}
+        <span class="veto-pill hit" title="{{ r.veto.reasons|join('；') }}">触雷 · {{ r.veto.rule_tags|join('/') }}</span>
+        <div class="veto-reason">{{ r.veto.summary }}</div>
+        {% if r.veto.reasons|length > 1 %}
+        <details><summary class="s">其余 {{ r.veto.reasons|length - 1 }} 条风险</summary><div class="cand-hits">{% for x in r.veto.reasons[1:] %}{{ x }}<br>{% endfor %}</div></details>
+        {% endif %}
+      {% else %}
+        <span class="veto-pill pass" title="通过 A1 负面排雷护盾（V0–V7 均未触发）">通过护盾</span>
+      {% endif %}
+    </td>
     <td class="l wrap">{% if r.rating == '评级失败' %}{% set o = r.review.output %}<span class="verdict dear">评级失败</span>
       {% if o.error %}<details><summary class="s">失败原因</summary><div class="cand-hits">{{ o.error|truncate(120) }}</div></details>{% endif %}
     {% elif r.review %}{% set o = r.review.output %}<span class="verdict {{ RATING_KIND.get(o.rating, 'none') }}">{{ o.rating }}</span><span class="s">信心 {{ o.confidence }}{% if o.holding_days %} · 观察 {{ o.holding_days }} 天{% endif %}</span>
@@ -63,7 +130,7 @@
 </table>
 </div>
 {% if g.rows|length > 50 %}<p class="muted">按当前排序显示前 50 只，共 {{ g.rows|length }} 只。</p>{% endif %}
-{% else %}<p class="muted" style="margin:8px 0 0">{{ g.message or ('没有符合所选评级的候选。' if g.hit_count else '这条规则当日零命中。') }}</p>{% endif %}
+{% else %}<p class="muted" style="margin:8px 0 0">{{ g.message or ('已由 A1 负面排雷护盾过滤全部 ' ~ g.filtered_count ~ ' 只触雷候选。' if (veto and g.filtered_count) else ('没有符合所选评级的候选。' if g.hit_count else '这条规则当日零命中。')) }}</p>{% endif %}
 {% endmacro %}
 
 <div class="tabs" role="tablist" aria-label="规则分组">
@@ -97,7 +164,10 @@
     {% if should_open %}{% set ns.open_cnt = ns.open_cnt + 1 %}{% endif %}
     <details class="panel rule-card" id="{{ g.rule }}" {{ 'open' if should_open else '' }}>
       <summary>
-        <span>{{ g.label }} <span class="chip {{ 'APPLIED' if g.rows else '' }}">{{ g.rows|length }} 只</span></span>
+        <span>{{ g.label }} <span class="chip {{ 'APPLIED' if g.rows else '' }}">{{ g.rows|length }} 只</span>
+          {% if veto and g.filtered_count %}<span class="veto-pill pass">已滤 {{ g.filtered_count }} 雷</span>
+          {% elif g.vetoed_count %}<span class="veto-pill hit">含 {{ g.vetoed_count }} 雷</span>{% endif %}
+        </span>
         <span class="rule-meta">
           {% if g.source %}<span class="chip">{{ g.source }}</span>{% endif %}
           {% if g.evidence %}<span>{{ g.evidence }}</span>{% endif %}
@@ -149,13 +219,108 @@
   {% for g in classic_groups %}
   <details class="panel rule-card" id="{{ g.rule }}">
     <summary>
-      <span>{{ g.label }} <span class="chip">{{ g.rows|length }} 只</span></span>
+      <span>{{ g.label }} <span class="chip">{{ g.rows|length }} 只</span>
+        {% if veto and g.filtered_count %}<span class="veto-pill pass">已滤 {{ g.filtered_count }} 雷</span>
+        {% elif g.vetoed_count %}<span class="veto-pill hit">含 {{ g.vetoed_count }} 雷</span>{% endif %}
+      </span>
       <span class="rule-meta">点击展开命中清单</span>
     </summary>
     {{ candidate_table(g, '命中条件') }}
   </details>
   {% endfor %}
 </div>
+
+{% if positive_events %}
+<section class="pos-events-box" id="positive-events" aria-label="正向事件观察池">
+  <details class="panel" open>
+    <summary style="font-size:15.5px;font-weight:600;color:var(--ink);">
+      正向事件观察池（PEAD 财报超预期 / 注销式回购 / 重要股东增持）
+      <span class="veto-pill off" style="margin-left:6px;">辅助观察池，不替代五项基本面主锚</span>
+    </summary>
+    <div class="pos-events-head" style="margin-top:8px;">
+      <div class="sub">
+        截至 {{ positive_events.as_of_day }} · PEAD 披露窗 {{ positive_events.pead_window_start }} 起（{{ positive_events.counts.get('pead_sue_candidates', 0) }} 只） · 公告流 {{ positive_events.ann_window_start }} 起（注销式回购 {{ positive_events.counts.get('cancel_buyback', 0) }} 只 · 重要股东增持 {{ positive_events.counts.get('insider_increase', 0) }} 只）
+      </div>
+      <div class="actions">
+        <label class="kchk"><input type="checkbox" id="pos-ev-veto-only" {{ 'checked' if veto else '' }}> 仅显示通过 A1 排雷护盾标的</label>
+        <a class="btn small" href="{{ url('/alpha-rules', account=account) }}#veto">查看完整 A1 实证</a>
+      </div>
+    </div>
+
+    <div class="pos-subtabs" role="tablist" aria-label="正向事件池切换">
+      <button type="button" class="pos-subtab on" role="tab" aria-selected="true" data-pos-tab="pead">PEAD 财报超预期（{{ positive_events.pead_sue_pool|length }}）</button>
+      <button type="button" class="pos-subtab" role="tab" aria-selected="false" data-pos-tab="cancel">注销式回购（{{ positive_events.cancel_buyback_pool|length }}）</button>
+      <button type="button" class="pos-subtab" role="tab" aria-selected="false" data-pos-tab="insider">重要股东 / 高管增持（{{ positive_events.insider_increase_pool|length }}）</button>
+    </div>
+
+    <div class="pos-ev-pane" data-pos-pane="pead">
+      {% if positive_events.pead_sue_pool %}
+      <div class="tablewrap">
+        <table>
+          <thead><tr><th class="l">股票</th><th class="l">事件类型</th><th class="l">排雷标记</th><th class="l">报告期 / 披露日</th><th>经营利润 SUE_ROA</th><th>单季营收同比</th><th>披露日跳空 CAR1</th><th>综合分</th></tr></thead>
+          <tbody>
+            {% for it in positive_events.pead_sue_pool %}
+            <tr data-veto-passed="{{ '1' if it.veto_passed else '0' }}">
+              <td class="l">{{ it.code|stock(it.name) }}<span class="s">{{ it.industry }}</span></td>
+              <td class="l"><span class="chip">PEAD 财报超预期</span></td>
+              <td class="l">{% if it.veto_passed %}<span class="veto-pill pass">通过护盾</span>{% else %}<span class="veto-pill hit">触雷拦截</span>{% endif %}</td>
+              <td class="l">{{ it.report_date }}<span class="s">披露 {{ it.avail_day }}</span></td>
+              <td class="num">{{ '%+.2f%%'|format(it.sue_op_roa * 100) if it.sue_op_roa is not none else '—' }}</td>
+              <td class="num">{{ '%+.1f%%'|format(it.q_rev_yoy * 100) if it.q_rev_yoy is not none else '—' }}</td>
+              <td class="num">{{ '%+.2f%%'|format(it.evt_car1 * 100) if it.evt_car1 is not none else '—' }}</td>
+              <td class="num"><strong>{{ '%.3f'|format(it.score) if it.score is not none else '—' }}</strong></td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+      {% else %}<p class="muted">当前窗口暂无 PEAD 经营利润超预期标的。</p>{% endif %}
+    </div>
+
+    <div class="pos-ev-pane" data-pos-pane="cancel" hidden>
+      {% if positive_events.cancel_buyback_pool %}
+      <div class="tablewrap">
+        <table>
+          <thead><tr><th class="l">股票</th><th class="l">事件类型</th><th class="l">排雷标记</th><th class="l">公告日</th><th class="l">公告摘要</th></tr></thead>
+          <tbody>
+            {% for it in positive_events.cancel_buyback_pool %}
+            <tr data-veto-passed="{{ '1' if it.veto_passed else '0' }}">
+              <td class="l">{{ it.code|stock(it.name) }}<span class="s">{{ it.industry }}</span></td>
+              <td class="l"><span class="chip">{{ it.event_label or '注销式回购' }}</span></td>
+              <td class="l">{% if it.veto_passed %}<span class="veto-pill pass">通过护盾</span>{% else %}<span class="veto-pill hit">触雷拦截</span>{% endif %}</td>
+              <td class="l">{{ it.event_date }}</td>
+              <td class="l ev-title-cell">{% if it.url %}<a href="{{ it.url }}" target="_blank" rel="noopener">{{ it.title }}</a>{% else %}{{ it.title }}{% endif %}</td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+      {% else %}<p class="muted">当前窗口暂无注销式回购标的。</p>{% endif %}
+    </div>
+
+    <div class="pos-ev-pane" data-pos-pane="insider" hidden>
+      {% if positive_events.insider_increase_pool %}
+      <div class="tablewrap">
+        <table>
+          <thead><tr><th class="l">股票</th><th class="l">事件类型</th><th class="l">排雷标记</th><th class="l">公告日</th><th class="l">公告摘要</th></tr></thead>
+          <tbody>
+            {% for it in positive_events.insider_increase_pool %}
+            <tr data-veto-passed="{{ '1' if it.veto_passed else '0' }}">
+              <td class="l">{{ it.code|stock(it.name) }}<span class="s">{{ it.industry }}</span></td>
+              <td class="l"><span class="chip">{{ it.event_label or '重要股东增持' }}</span></td>
+              <td class="l">{% if it.veto_passed %}<span class="veto-pill pass">通过护盾</span>{% else %}<span class="veto-pill hit">触雷拦截</span>{% endif %}</td>
+              <td class="l">{{ it.event_date }}</td>
+              <td class="l ev-title-cell">{% if it.url %}<a href="{{ it.url }}" target="_blank" rel="noopener">{{ it.title }}</a>{% else %}{{ it.title }}{% endif %}</td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+      {% else %}<p class="muted">当前窗口暂无高管或重要股东增持标的。</p>{% endif %}
+    </div>
+  </details>
+</section>
+{% endif %}
 
 <p class="muted" style="margin-top:20px">候选是规则在当天收盘后的命中；模型评级（值得买 / 观望 / 剔除 / 评级失败）由大模型根据命中条件、行情位置、估值和规则历史表现给出。规则历史回测见左侧“实证选股规则”与“规则回测”。</p>
 
@@ -179,6 +344,31 @@
   tabs.forEach(function (t) {
     t.addEventListener('click', function () { window.switchCandTab(t.dataset.candTab); });
   });
+  var posTabs = document.querySelectorAll('[data-pos-tab]');
+  var posPanes = document.querySelectorAll('[data-pos-pane]');
+  posTabs.forEach(function (btn) {
+    btn.addEventListener('click', function () {
+      var name = btn.dataset.posTab;
+      posTabs.forEach(function (b) {
+        var on = b.dataset.posTab === name;
+        b.classList.toggle('on', on);
+        b.setAttribute('aria-selected', on ? 'true' : 'false');
+      });
+      posPanes.forEach(function (p) { p.hidden = p.dataset.posPane !== name; });
+    });
+  });
+  var vetoChk = document.getElementById('pos-ev-veto-only');
+  function applyPosVetoFilter() {
+    if (!vetoChk) return;
+    var onlyPass = vetoChk.checked;
+    document.querySelectorAll('#positive-events tr[data-veto-passed]').forEach(function (tr) {
+      tr.hidden = onlyPass && tr.dataset.vetoPassed !== '1';
+    });
+  }
+  if (vetoChk) {
+    vetoChk.addEventListener('change', applyPosVetoFilter);
+    applyPosVetoFilter();
+  }
   if (location.hash) {
     var target = document.getElementById(location.hash.slice(1));
     if (target) {

@@ -1,4 +1,4 @@
-"""跨资产配置实时引擎：基于本地标准日线计算 9 套实盘主锚、静态经典与活态辅助/观察跨资产配置方案今日目标权重。"""
+"""跨资产配置实时引擎：基于本地标准日线计算 10 套实盘主锚、估值重力增强、静态经典与活态辅助/观察跨资产配置方案今日目标权重。"""
 from __future__ import annotations
 
 import json
@@ -61,6 +61,7 @@ HMM_STATE_WEIGHTS = {
 
 _SCHEME_BASE_DESCS: dict[str, str] = {
     "core_band_rebal": "以 45% 五项基本面组合 + 20% 黄金（518880）+ 15% 美股（纳指 513100 7.5% + 标普 513500 7.5%）+ 20% 五年国债（511010）作为固定锚定权重；仅在任一资产权重偏离目标超过 ±5 个百分点时触发调仓，免去频繁噪声换手。扣除过去十一年黄金/美股超级顺风贝塔后，未来 5–10 年个人实盘最可能预期：年化 5.5%–6.0%（范围 4%–7.5%）、最大回撤 −14% 至 −15%。",
+    "erp_gravity_balanced": "在 45/20/15/20 核卫主锚基础上叠加全市场严格 PIT 滚动 5 年 ERP 估值重力（A2-2）：五项基本面股票核在 35%–55% 连续逆周期映射，黄金固定 20%、美股固定 15%（纳指/标普各 7.5%），五年国债 10%–30% 镜像吸收股债跷跷板，叠加 ±5% 偏离带再平衡。作为可选增强方案不替代置顶主锚，未来 5–10 年个人实盘最可能预期：年化 6.0%–6.5%（范围 4.5%–8.0%）、最大回撤 −13% 至 −15%。",
     "hmm_regime_adaptive": "基于近 2 年 A 股 60 日趋势与 40 日波动、黄金趋势及股债相关性 4 维宏观观测，在线拟合无状态转移矩阵的三态对角协方差高斯混合模型（GMM），平滑混合顺风/均衡/防守权重。相对固定权重增量统计显著性弱且对月内调仓相位敏感，未来 5–10 年实盘最可能年化约 5.5%（4%–7.5%）、最大回撤约 −15%，仅作辅助参考。",
     "hrp_graph_12y": "对本地 9 类跨资产最近 120 日协方差与相关矩阵执行 Ward 层次聚类与递归二分逆方差配权（国债与城投债合计上限 45%）。实证查明多数月份触发 45% 债券上限约束，未来 5–10 年实盘最可能年化约 4.0%（3%–5.5%）、最大回撤约 −12%。",
     "dual_core_nn_balanced": "股票核心由静态五项基本面组合（22.5%）与三小神经网络集成（22.5%）各占一半，再搭配 20% 黄金、15% 美股与 20% 国债。风险提示：小神经网络存在 2020 单年集中与 2021 后微盘暴露风险、单策略容量约 500 万元，未来 5–10 年实盘最可能年化约 5.5%（3.5%–8%）、最大回撤约 −20%，建议先用虚拟影子盘观察 12 个月，暂不推荐实盘。",
@@ -81,6 +82,20 @@ SCHEMES = {
         "style": "实盘主锚推荐 · ±5%偏离带",
         "desc": _SCHEME_BASE_DESCS["core_band_rebal"],
         "forward_expect": "年化 5.5%–6.0%（4%–7.5%） / 回撤 −14%～−15%",
+        "raw_note": "待读取干净回测文件",
+        "metrics_11y": {
+            "cagr": None, "sharpe": None, "calmar": None, "max_dd": None,
+            "win_years": "—", "roll_3y": None, "is_cagr": None, "oos_cagr": None, "oos_dd": None,
+        },
+    },
+    "erp_gravity_balanced": {
+        "name": "ERP 估值重力 × 核卫平衡增强（35%–55% 股债跷跷板 · 可选增强）",
+        "short": "ERP 估值重力增强（A2-2）",
+        "category": "可选增强",
+        "period_label": "11 年干净重算",
+        "style": "可选增强 · 35–55%股债跷跷板",
+        "desc": _SCHEME_BASE_DESCS["erp_gravity_balanced"],
+        "forward_expect": "年化 6.0%–6.5%（4.5%–8.0%） / 回撤 −13%～−15%",
         "raw_note": "待读取干净回测文件",
         "metrics_11y": {
             "cagr": None, "sharpe": None, "calmar": None, "max_dd": None,
@@ -262,6 +277,50 @@ def _sync_schemes_from_clean_metrics() -> dict[str, str]:
             f"{_SCHEME_BASE_DESCS[sid]} "
             f"{clean['period_label']}（截至 {data_cutoff}）年化 {cagr_s}、夏普(rf=2%) {sh_s}、最大回撤 {dd_s}、样本外年化 {oos_s}。"
         )
+
+    # 同步 A2-2 ERP 估值重力增强方案 11 年干净实证指标（来自 phase1_a2_erp_allocation.json）
+    from invest.modules.research import erp_allocation
+
+    erp_doc = erp_allocation._load_erp_model_json()
+    if erp_doc and "erp_gravity_balanced" in SCHEMES:
+        a2_strat = next(
+            (s for s in (erp_doc.get("backtest_11y") or {}).get("strategies", []) if s.get("id") == "erp_a2_2_core_tilt"),
+            None,
+        )
+        if a2_strat:
+            erp_meta = erp_doc.get("meta") or {}
+            erp_cutoff = str(erp_meta.get("data_cutoff") or data_cutoff)
+            erp_gen = str(erp_meta.get("generated_at") or computed_at)
+            mf = a2_strat["metrics_full"]
+            mi = a2_strat["metrics_is"]
+            mo = a2_strat["metrics_oos"]
+            sc = SCHEMES["erp_gravity_balanced"]
+            sc["period_label"] = "11 年干净重算"
+            sc["computed_at"] = erp_gen
+            sc["data_cutoff"] = erp_cutoff
+            sc["metrics_11y"] = {
+                "cagr": mf["cagr"],
+                "sharpe": mf["sharpe"],
+                "calmar": mf["calmar"],
+                "max_dd": mf["max_dd"],
+                "win_years": a2_strat["win_years"],
+                "roll_3y": a2_strat["roll_3y_win"],
+                "is_cagr": mi["cagr"],
+                "oos_cagr": mo["cagr"],
+                "oos_dd": mo["max_dd"],
+            }
+            cagr_s = f"{mf['cagr']:+.2%}"
+            sh_s3 = f"{mf['sharpe']:.3f}"
+            dd_s = _fmt_dd(mf["max_dd"])
+            oos_s = f"{mo['cagr']:+.2%}"
+            oos_dd_s = _fmt_dd(mo["max_dd"])
+            sc["raw_note"] = f"11 年干净重算 {cagr_s} / 夏普(rf=2%) {sh_s3} / 回撤 {dd_s} / OOS回撤 {oos_dd_s}（截至 {erp_cutoff}）"
+            sc["style"] = f"可选增强 · 35–55%股债跷跷板 · 夏普 {sh_s3}"
+            sc["desc"] = (
+                f"{_SCHEME_BASE_DESCS['erp_gravity_balanced']} "
+                f"11 年干净重算（截至 {erp_cutoff}）年化 {cagr_s}、夏普(rf=2%) {sh_s3}、最大回撤 {dd_s}、"
+                f"样本外年化 {oos_s}（OOS 最大回撤 {oos_dd_s}）。"
+            )
     return dict(_SYNCED_META)
 
 
@@ -931,6 +990,7 @@ def compute_live_allocation(scheme_id: str, capital: float = 1_000_000.0, as_of_
     rows = []
     five_weight = 0.0
     nn_weight = 0.0
+    erp_gravity = None
 
     def add_etf(code: str, weight: float, note: str = ""):
         info = etfs.get(code)
@@ -985,6 +1045,25 @@ def compute_live_allocation(scheme_id: str, capital: float = 1_000_000.0, as_of_
         add_etf("513100", 0.075, "7.5% 固定目标锚，纳指科技出海（美股合计 15%）")
         add_etf("513500", 0.075, "7.5% 固定目标锚，标普大盘出海（美股合计 15%）")
         add_etf("511010", 0.20, "20% 固定目标锚，五年国债利率防守，偏离超 ±5% 触发再平衡")
+    elif scheme_id == "erp_gravity_balanced":
+        from invest.modules.research import erp_allocation
+
+        erp_gravity = cached(
+            ("alloc-erp-a2-2", day_key),
+            300,
+            lambda: erp_allocation.compute_erp_gravity_weights(as_of_day=as_of_day, mode="a2_2"),
+        )
+        row_notes = {r["code"]: r["note"] for r in erp_gravity["rows"]}
+        etf_w = erp_gravity["etf_weights"]
+        add_stock_sleeve(
+            float(erp_gravity["stock_weight"]),
+            row_notes.get("五项基本面组合", "ERP 估值重力（A2-2）动态权益核心（35%–55%）"),
+            href="/alpha-rules#alpha-live",
+        )
+        add_etf("518880", float(etf_w["518880"]), row_notes.get("518880", "黄金避险锚（锁定 20%）"))
+        add_etf("513100", float(etf_w["513100"]), row_notes.get("513100", "美股科技出海分散锚（7.5%）"))
+        add_etf("513500", float(etf_w["513500"]), row_notes.get("513500", "美股大盘出海分散锚（7.5%）"))
+        add_etf("511010", float(etf_w["511010"]), row_notes.get("511010", "股债跷跷板镜像吸收仓（10%–30%）"))
     elif scheme_id == "hmm_regime_adaptive":
         hw = hmm_regime["weights"]
         probs = hmm_regime["probs"]
@@ -1181,6 +1260,7 @@ def compute_live_allocation(scheme_id: str, capital: float = 1_000_000.0, as_of_
         "etf_count": len(etfs),
         "risk_gauge": risk_gauge,
         "hmm_regime": hmm_regime,
+        "erp_gravity": erp_gravity,
         "hrp_summary": {
             "as_of": hrp_live["as_of"],
             "window_days": hrp_live["window_days"],

@@ -539,10 +539,462 @@ def home(request: Request, account: str | None = None):
                  status=_data_status(), VERDICT_KIND=VERDICT_KIND)
 
 
+def _sanitize_json_val(obj):
+    import math
+    if isinstance(obj, float):
+        return obj if math.isfinite(obj) else None
+    if isinstance(obj, dict):
+        return {k: _sanitize_json_val(v) for k, v in obj.items()}
+    if isinstance(obj, list):
+        return [_sanitize_json_val(v) for v in obj]
+    return obj
+
+
+def _load_event_veto_json() -> dict | None:
+    from invest.modules.research.event_veto import MODEL_JSON_PATH
+    if not MODEL_JSON_PATH.exists():
+        return None
+    mtime = MODEL_JSON_PATH.stat().st_mtime
+
+    def build():
+        raw = json.loads(MODEL_JSON_PATH.read_text(encoding="utf-8"))
+        return _sanitize_json_val(raw)
+
+    return kit.cached(("candidates_event_veto_json", mtime), 300, build)
+
+
+_VETO_SHORT_LABEL = {
+    "V0_ST_CURRENT": "V0·ST警示",
+    "V1_RISK_ALERT_COOLDOWN": "V1·风险警示/摘帽冷却",
+    "V2_LOSS_CASH_COLLAPSE": "V2·连亏/现金流崩塌",
+    "V3_HIGH_ACCRUAL_AR": "V3·高应计/应收膨胀",
+    "V4_DEBT_LIQUIDITY_CRISIS": "V4·高杠杆偿债压力",
+    "V5_EARNINGS_CLIFF": "V5·单季业绩断崖",
+    "V6_FINANCIAL_ANOMALY": "V6·财务异常/失血",
+    "V7_LIVE_ANNOUNCEMENT_RISK": "V7·负面公告流",
+}
+
+
+def _short_veto_code(rule_key: str) -> str:
+    return rule_key.split("_", 1)[0] if "_" in rule_key else rule_key
+
+
+def _lookup_extra_veto_reasons(missing_rows: list[dict], as_of_day: str) -> dict[str, dict]:
+    """仅针对候选页命中 vetoed_codes_all 但不在 sample_critical_top100 内的少量标的，毫秒级补齐 V0–V7 精准原因。"""
+    if not missing_rows:
+        return {}
+    sids = sorted({str(r["security_id"]) for r in missing_rows if r.get("security_id")})
+    codes_by_sid = {str(r["security_id"]): str(r["code"]).zfill(6) for r in missing_rows if r.get("security_id")}
+    ind_by_sid = {str(r["security_id"]): str(r.get("industry") or "") for r in missing_rows if r.get("security_id")}
+    cache_key = ("candidates_extra_veto_reasons", as_of_day, tuple(sids))
+
+    def build() -> dict[str, dict]:
+        import duckdb
+        import numpy as np
+        from invest.modules.backtest import multi_year as my
+        from invest.modules.research import event_veto as ev
+
+        target_ts = pd.Timestamp(as_of_day)
+        target_d = date.fromisoformat(as_of_day)
+        min_year = max(2015, target_d.year - 4)
+        fin_files = [
+            str(p) for p in sorted((STD_ROOT / "financials").glob("year=*/*.parquet"))
+            if p.parent.name.startswith("year=") and int(p.parent.name.split("=")[1]) >= min_year
+        ]
+        # 1. ST/摘帽/风险警示
+        nh = pd.read_parquet(STD_ROOT / "name_history" / "name_history.parquet")
+        nh = nh[nh["security_id"].isin(sids) & nh["valid_from"].notna()].copy()
+        nh["valid_from"] = pd.to_datetime(nh["valid_from"]).dt.normalize()
+        nh["valid_to"] = pd.to_datetime(nh["valid_to"]).dt.normalize()
+        st_cur, st_cool = {}, {}
+        for rec in nh.itertuples(index=False):
+            bad = (
+                rec.risk_status != "NORMAL"
+                or bool(rec.delisting_period)
+                or "退市" in str(rec.name)
+                or str(rec.name).upper().startswith(("ST", "*ST", "SST", "S*ST"))
+            )
+            if not bad:
+                continue
+            if rec.valid_from <= target_ts and (pd.isna(rec.valid_to) or rec.valid_to > target_ts):
+                st_cur[rec.security_id] = f"当前处于风险警示/退市整理状态({rec.name}/{rec.risk_status})"
+            elif pd.notna(rec.valid_to) and target_ts - pd.Timedelta(days=365) <= rec.valid_to <= target_ts:
+                st_cool[rec.security_id] = f"摘帽未满1年冷却期(原{rec.name}，撤销日{rec.valid_to.date()})"
+
+        cn_warn = {}
+        cn_path = STD_ROOT / "name_history" / "cninfo_announcement_index.parquet"
+        if cn_path.exists():
+            cn_ann = pd.read_parquet(cn_path)
+            cn_ann["announce_date"] = pd.to_datetime(cn_ann["announce_date"]).dt.normalize()
+            codes_set = set(codes_by_sid.values())
+            cn_sub = cn_ann[
+                cn_ann["code"].astype(str).str.zfill(6).isin(codes_set)
+                & cn_ann["keyword"].isin(["实施退市风险警示", "实施其他风险警示"])
+                & (cn_ann["announce_date"] <= target_ts)
+                & (cn_ann["announce_date"] >= target_ts - pd.Timedelta(days=30))
+            ]
+            for r in cn_sub.itertuples(index=False):
+                cn_warn[str(r.code).zfill(6)] = (str(r.announce_date.date()), str(r.title))
+
+        # 2. 仅查询这几只股票近 4 年财报（DuckDB 谓词下推）
+        latest_fin = pd.DataFrame()
+        if fin_files:
+            con = duckdb.connect(config={"threads": 4})
+            try:
+                placeholders = ",".join("?" for _ in sids)
+                items_sql = ",".join(f"'{it}'" for it in ev.EXT_FIN_ITEMS)
+                df_ext = con.execute(
+                    f"""SELECT security_id, report_date, available_at, version_seen_at, pit_evidence,
+                               accounting_standard, source, std_item, value::DOUBLE AS val
+                        FROM read_parquet(?)
+                        WHERE scope = '合并' AND value IS NOT NULL AND available_at IS NOT NULL
+                          AND security_id IN ({placeholders})
+                          AND std_item IN ({items_sql})""",
+                    [fin_files, *sids],
+                ).df()
+            finally:
+                con.close()
+            if not df_ext.empty:
+                df_ext["report_date"] = pd.to_datetime(df_ext["report_date"]).dt.normalize()
+                avail_ts = pd.to_datetime(df_ext["available_at"], utc=True).dt.tz_convert(BJ)
+                seen_ts = pd.to_datetime(df_ext["version_seen_at"], utc=True, errors="coerce").dt.tz_convert(BJ)
+                keep_pit = df_ext["pit_evidence"].eq("CURRENT_TABLE") | seen_ts.isna() | (seen_ts <= avail_ts + pd.Timedelta(hours=15))
+                df_ext = df_ext.loc[keep_pit].copy()
+                df_ext["avail_day"] = avail_ts.loc[keep_pit].dt.tz_localize(None).dt.normalize()
+                df_ext = df_ext[df_ext["avail_day"].notna() & (df_ext["avail_day"] <= target_ts)].copy()
+                if not df_ext.empty:
+                    df_ext["_std_rank"] = df_ext["accounting_standard"].fillna("CAS").map(lambda s: ev.STANDARD_PRIORITY.get(str(s), 3))
+                    df_ext["_src_rank"] = (df_ext["source"] != "sina").astype(int)
+                    df_ext = (
+                        df_ext.sort_values(
+                            ["security_id", "report_date", "std_item", "avail_day", "_std_rank", "_src_rank", "version_seen_at"],
+                            ascending=[True, True, True, True, True, True, False],
+                        )
+                        .drop_duplicates(["security_id", "report_date", "std_item", "avail_day"], keep="last")
+                    )
+                    piv = df_ext.pivot_table(index=["security_id", "report_date", "avail_day"], columns="std_item", values="val", aggfunc="last")
+                    piv = piv.reindex(columns=list(ev.EXT_FIN_ITEMS)).sort_index().groupby(level=[0, 1], sort=False).ffill()
+                    piv_df = piv.reset_index()
+                    sec_to_num = {s: i for i, s in enumerate(sids)}
+                    piv_df["_sec_num"] = piv_df["security_id"].map(sec_to_num).astype(np.int64)
+                    piv_df["_rep_ns"] = piv_df["report_date"].to_numpy(dtype="datetime64[ns]").view(np.int64)
+                    piv_df["_av_ns"] = piv_df["avail_day"].to_numpy(dtype="datetime64[ns]").view(np.int64)
+                    flows = [
+                        "revenue", "operating_income", "net_income_parent", "operating_cash_flow",
+                        "capital_expenditure", "finance_expense", "interest_expense",
+                        "investment_income", "fair_value_change_income",
+                    ]
+                    lookup_cols = flows + ["total_assets", "equity_parent", "accounts_receivable"]
+                    right_df = piv_df[["_sec_num", "_rep_ns", "_av_ns"] + lookup_cols].sort_values("_av_ns", kind="mergesort").reset_index(drop=True)
+
+                    def _asof(target_rep, cols):
+                        t_ns = pd.DatetimeIndex(target_rep).to_numpy(dtype="datetime64[ns]").view(np.int64)
+                        left = pd.DataFrame({
+                            "_orig": np.arange(len(piv_df), dtype=np.int64),
+                            "_sec_num": piv_df["_sec_num"].to_numpy(),
+                            "_rep_ns": t_ns,
+                            "_av_ns": piv_df["_av_ns"].to_numpy(),
+                        }).sort_values("_av_ns", kind="mergesort")
+                        merged = pd.merge_asof(left, right_df[["_sec_num", "_rep_ns", "_av_ns"] + cols], on="_av_ns", by=["_sec_num", "_rep_ns"], direction="backward").sort_values("_orig")
+                        return merged[cols].to_numpy(dtype=np.float64)
+
+                    rep_idx = pd.DatetimeIndex(piv_df["report_date"])
+                    prior_rep = rep_idx - pd.DateOffset(years=1)
+                    annual_rep = pd.to_datetime((rep_idx.year - 1).astype(str) + "-12-31")
+                    prior2_rep = rep_idx - pd.DateOffset(years=2)
+                    annual2_rep = pd.to_datetime((rep_idx.year - 2).astype(str) + "-12-31")
+                    prev_q = (rep_idx - pd.DateOffset(months=3)) + pd.offsets.MonthEnd(0)
+                    prev_q_py = (prior_rep - pd.DateOffset(months=3)) + pd.offsets.MonthEnd(0)
+                    is_q1 = np.asarray(rep_idx.month == 3)
+                    is_q4 = np.asarray(rep_idx.month == 12)
+
+                    cur_fl = piv_df[flows].to_numpy(dtype=np.float64)
+                    prior_fl = _asof(prior_rep, flows)
+                    ann_fl = _asof(annual_rep, flows)
+                    ttm_fl = np.where(is_q4[:, None], cur_fl, cur_fl + ann_fl - prior_fl)
+                    for k, col in enumerate(flows):
+                        piv_df[col + "_ttm"] = ttm_fl[:, k]
+                    prior2_fl = _asof(prior2_rep, ["net_income_parent", "operating_cash_flow", "revenue"])
+                    ann2_fl = _asof(annual2_rep, ["net_income_parent", "operating_cash_flow", "revenue"])
+                    ni_prev_ttm = np.where(is_q4, prior_fl[:, 2], prior_fl[:, 2] + ann2_fl[:, 0] - prior2_fl[:, 0])
+                    ocf_prev_ttm = np.where(is_q4, prior_fl[:, 3], prior_fl[:, 3] + ann2_fl[:, 1] - prior2_fl[:, 1])
+                    rev_prev_ttm = np.where(is_q4, prior_fl[:, 0], prior_fl[:, 0] + ann2_fl[:, 2] - prior2_fl[:, 2])
+                    pq_fl = _asof(prev_q, ["revenue", "operating_income", "net_income_parent"])
+                    pq_py = _asof(prev_q_py, ["revenue", "operating_income", "net_income_parent"])
+                    q_rev = np.where(is_q1, cur_fl[:, 0], cur_fl[:, 0] - pq_fl[:, 0])
+                    q_ni = np.where(is_q1, cur_fl[:, 2], cur_fl[:, 2] - pq_fl[:, 2])
+                    q_rev_py = np.where(is_q1, prior_fl[:, 0], prior_fl[:, 0] - pq_py[:, 0])
+                    q_ni_py = np.where(is_q1, prior_fl[:, 2], prior_fl[:, 2] - pq_py[:, 2])
+                    ar_py = _asof(prior_rep, ["accounts_receivable"])[:, 0]
+
+                    ta = piv_df["total_assets"].to_numpy(dtype=np.float64)
+                    tl = piv_df["total_liabilities"].to_numpy(dtype=np.float64)
+                    eq = piv_df["equity_parent"].to_numpy(dtype=np.float64)
+                    cash = piv_df["monetary_funds"].to_numpy(dtype=np.float64)
+                    ar = piv_df["accounts_receivable"].to_numpy(dtype=np.float64)
+                    st_valid = piv_df["short_term_borrowings"].notna().to_numpy() | piv_df["current_portion_noncurrent_liabilities"].notna().to_numpy()
+                    st_debt = np.where(st_valid, np.nan_to_num(piv_df["short_term_borrowings"].to_numpy(dtype=np.float64)) + np.nan_to_num(piv_df["current_portion_noncurrent_liabilities"].to_numpy(dtype=np.float64)), np.nan)
+                    lt_debt = np.nan_to_num(piv_df["long_term_borrowings"].to_numpy(dtype=np.float64)) + np.nan_to_num(piv_df["bonds_payable"].to_numpy(dtype=np.float64))
+                    ib_debt = np.where(st_valid, st_debt + lt_debt, np.nan)
+                    ni_ttm = piv_df["net_income_parent_ttm"].to_numpy(dtype=np.float64)
+                    ocf_ttm = piv_df["operating_cash_flow_ttm"].to_numpy(dtype=np.float64)
+                    capex_ttm = np.abs(piv_df["capital_expenditure_ttm"].to_numpy(dtype=np.float64))
+                    rev_ttm = piv_df["revenue_ttm"].to_numpy(dtype=np.float64)
+                    opinc_ttm = piv_df["operating_income_ttm"].to_numpy(dtype=np.float64)
+                    fin_exp = piv_df["finance_expense_ttm"].to_numpy(dtype=np.float64)
+                    int_exp = piv_df["interest_expense_ttm"].to_numpy(dtype=np.float64)
+                    inv_inc = np.nan_to_num(piv_df["investment_income_ttm"].to_numpy(dtype=np.float64))
+                    fv_inc = np.nan_to_num(piv_df["fair_value_change_income_ttm"].to_numpy(dtype=np.float64))
+                    fcf_ttm = ocf_ttm - capex_ttm
+
+                    with np.errstate(divide="ignore", invalid="ignore"):
+                        lev = np.where(ta > 0, tl / ta, np.nan)
+                        accr = np.where(ta > 0, (ni_ttm - ocf_ttm) / ta, np.nan)
+                        csc = np.where(st_debt > 1e6, cash / st_debt, np.nan)
+                        eff_int = np.where(np.isfinite(int_exp) & (int_exp > 1e6), int_exp, np.where(np.isfinite(fin_exp) & (fin_exp > 1e6), fin_exp, np.nan))
+                        icov = np.where(np.isfinite(eff_int), (opinc_ttm + eff_int) / eff_int, np.nan)
+                        ar_rev = np.where(rev_ttm > 1e7, ar / rev_ttm, np.nan)
+                        ar_chg = ar_rev - np.where(rev_prev_ttm > 1e7, ar_py / rev_prev_ttm, np.nan)
+                        q_ni_yoy = np.where(q_ni_py > 1e6, (q_ni - q_ni_py) / q_ni_py, np.nan)
+                        q_rev_yoy = np.where(q_rev_py > 1e7, (q_rev - q_rev_py) / q_rev_py, np.nan)
+                        ni_ttm_yoy = np.where(ni_prev_ttm > 1e6, (ni_ttm - ni_prev_ttm) / ni_prev_ttm, np.nan)
+                        non_op = np.where(ni_ttm > 1e6, (inv_inc + fv_inc) / ni_ttm, np.nan)
+                        cash_ta = np.where(ta > 0, cash / ta, np.nan)
+                        ib_ta = np.where(ta > 0, ib_debt / ta, np.nan)
+                        dcost = np.where(ib_debt > 1e7, eff_int / ib_debt, np.nan)
+                        fcf_ta = np.where(ta > 0, fcf_ttm / ta, np.nan)
+                        ocf_ta = np.where(ta > 0, ocf_ttm / ta, np.nan)
+
+                    piv_df["lev"], piv_df["accr"], piv_df["cash_st_cov"], piv_df["int_cov"] = lev, accr, csc, icov
+                    piv_df["ar_rev"], piv_df["q_ni_yoy"], piv_df["q_rev_yoy"] = ar_rev, q_ni_yoy, q_rev_yoy
+                    piv_df["v2"] = ((eq <= 0) | ((ni_ttm < 0) & (ni_prev_ttm < 0)) | ((ni_ttm < 0) & (ocf_ttm < 0)) | ((ocf_ttm < 0) & (ocf_prev_ttm < 0) & (ocf_ta < -0.05)))
+                    piv_df["v3"] = (((accr > 0.12) & (ocf_ttm < 0)) | ((ar_rev > 0.60) & (ar_chg > 0.15) & (ocf_ttm < ni_ttm * 0.5)))
+                    piv_df["v4"] = (((lev > 0.80) & (csc < 0.50)) | ((lev > 0.65) & (icov < 1.2) & (ocf_ttm < eff_int * 1.5)))
+                    piv_df["v5"] = (((q_ni_yoy < -0.60) & (q_ni < 0)) | ((q_rev_yoy < -0.35) & (q_ni_yoy < -0.50)) | ((ni_ttm_yoy < -0.60) & (q_ni < 0)))
+                    piv_df["v6"] = (((non_op > 0.85) & (ocf_ttm <= 0)) | ((cash_ta > 0.25) & (ib_ta > 0.30) & (dcost > 0.04) & (ocf_ttm < 0)) | ((fcf_ta < -0.15) & (lev > 0.70)))
+                    latest_fin = piv_df.sort_values(["security_id", "avail_day", "report_date"], kind="mergesort").drop_duplicates("security_id", keep="last").set_index("security_id")
+
+        # 3. 近期公告流（仅匹配这几只 code）
+        ann_df = ev._load_local_announcement_stream(target_d, lookback_cal_days=30)
+        codes_set = set(codes_by_sid.values())
+        ann_hits: dict[str, list[dict]] = {}
+        if not ann_df.empty:
+            for rec in ann_df[ann_df["code"].isin(codes_set)].itertuples(index=False):
+                for _, label, sev_a, pat, excl in ev.LIVE_NEG_PATTERNS:
+                    if pat.search(rec.title) and (excl is None or not excl.search(rec.title)):
+                        ann_hits.setdefault(rec.code, []).append({"label": label, "severity": sev_a, "event_date": rec.event_date, "title": rec.title})
+                        break
+
+        out: dict[str, dict] = {}
+        for sid in sids:
+            code = codes_by_sid[sid]
+            is_fin = ind_by_sid.get(sid, "") in my.FINANCIAL_INDUSTRIES
+            rules, reasons, sev = [], [], "HIGH"
+            if sid in st_cur:
+                rules.append("V0_ST_CURRENT")
+                reasons.append(st_cur[sid])
+                sev = "CRITICAL"
+            if code in cn_warn:
+                ad, ttl = cn_warn[code]
+                rules.append("V1_RISK_ALERT_COOLDOWN")
+                reasons.append(f"近30日巨潮风险警示公告({ad}): {ttl}")
+                sev = "CRITICAL"
+            elif sid in st_cool:
+                rules.append("V1_RISK_ALERT_COOLDOWN")
+                reasons.append(st_cool[sid])
+                sev = "CRITICAL"
+            if not latest_fin.empty and sid in latest_fin.index:
+                fr = latest_fin.loc[sid]
+                if not is_fin:
+                    if bool(fr["v2"]):
+                        rules.append("V2_LOSS_CASH_COLLAPSE")
+                        eq_v, ni_v, ocf_v = fr["equity_parent"], fr["net_income_parent_ttm"], fr["operating_cash_flow_ttm"]
+                        if pd.notna(eq_v) and eq_v <= 0:
+                            reasons.append(f"资不抵债(归母净资产 {eq_v/1e8:.2f}亿)")
+                        elif pd.notna(ni_v) and ni_v < 0 and pd.notna(ocf_v) and ocf_v < 0:
+                            reasons.append(f"盈利与现金流双负(TTM净利 {ni_v/1e8:.2f}亿, OCF {ocf_v/1e8:.2f}亿)")
+                        else:
+                            reasons.append(f"连续亏损或连续失血(TTM净利 {ni_v/1e8:.2f}亿, OCF {ocf_v/1e8:.2f}亿)")
+                        sev = "CRITICAL"
+                    if bool(fr["v3"]):
+                        rules.append("V3_HIGH_ACCRUAL_AR")
+                        reasons.append(f"高应计/应收膨胀(应计率 {fr['accr']*100:.1f}%, 应收/营收 {fr['ar_rev']*100:.1f}%)" if pd.notna(fr["accr"]) and pd.notna(fr["ar_rev"]) else "高应计或应收异常膨胀")
+                    if bool(fr["v4"]):
+                        rules.append("V4_DEBT_LIQUIDITY_CRISIS")
+                        lev_s = f"{fr['lev']*100:.1f}%" if pd.notna(fr["lev"]) else "N/A"
+                        csc_s = f"{fr['cash_st_cov']:.2f}x" if pd.notna(fr["cash_st_cov"]) else "N/A"
+                        ic_s = f"{fr['int_cov']:.2f}x" if pd.notna(fr["int_cov"]) else "N/A"
+                        reasons.append(f"高杠杆偿债压力(负债率 {lev_s}, 现金短债比 {csc_s}, 利息覆盖 {ic_s})")
+                        sev = "CRITICAL"
+                    if bool(fr["v6"]):
+                        rules.append("V6_FINANCIAL_ANOMALY")
+                        reasons.append("非经营利润虚胖/存贷双高/持续失血财务异常")
+                if bool(fr["v5"]):
+                    rules.append("V5_EARNINGS_CLIFF")
+                    qy_s = f"{fr['q_ni_yoy']*100:+.1f}%" if pd.notna(fr["q_ni_yoy"]) else "N/A"
+                    ry_s = f"{fr['q_rev_yoy']*100:+.1f}%" if pd.notna(fr["q_rev_yoy"]) else "N/A"
+                    reasons.append(f"最新单季业绩断崖恶化(单季净利同比 {qy_s}, 营收同比 {ry_s})")
+            if code in ann_hits:
+                rules.append("V7_LIVE_ANNOUNCEMENT_RISK")
+                for ah in ann_hits[code][:3]:
+                    reasons.append(f"[{ah['label']} {ah['event_date']}] {ah['title']}")
+                    if ah["severity"] == "CRITICAL":
+                        sev = "CRITICAL"
+            if rules:
+                out[code] = {"severity": sev, "triggered_rules": rules, "reasons": reasons}
+        return out
+
+    return kit.cached(cache_key, 600, build)
+
+
+def _attach_veto_and_events(groups: list[dict], veto_enabled: bool) -> tuple[dict, dict | None]:
+    """为 /candidates 候选股叠加 A1 负面排雷状态徽章、可选过滤触雷标的，并组装正向事件观察池。"""
+    payload = _load_event_veto_json()
+    if not payload:
+        for g in groups:
+            g["raw_count"] = len(g["rows"])
+            g["vetoed_count"] = 0
+            g["filtered_count"] = 0
+            for r in g["rows"]:
+                r["veto"] = {"vetoed": False, "severity": "NONE", "rules": [], "rule_tags": [], "reasons": [], "summary": ""}
+        return {"available": False, "enabled": veto_enabled}, None
+
+    lv = payload.get("live_veto_shield") or {}
+    lp = payload.get("live_positive_events") or {}
+    as_of_day = str(lv.get("as_of_day") or payload.get("data_cutoff") or "")
+    vetoed_set = {str(c).zfill(6) for c in (lv.get("vetoed_codes_all") or [])}
+    detail_map: dict[str, dict] = {}
+    for item in lv.get("sample_critical_top100") or []:
+        detail_map[str(item["code"]).zfill(6)] = item
+    for item in lv.get("core_alpha_top_intercepts") or []:
+        vi = item.get("veto_info")
+        if isinstance(vi, dict) and vi.get("code"):
+            detail_map[str(vi["code"]).zfill(6)] = vi
+
+    # 仅针对页面上命中排雷但不在 top100 的少量候选股，精准补齐原因
+    missing_rows = []
+    seen_missing = set()
+    for g in groups:
+        for r in g["rows"]:
+            code = str(r.get("code") or "").zfill(6)
+            if code in vetoed_set and code not in detail_map and code not in seen_missing:
+                seen_missing.add(code)
+                missing_rows.append(r)
+    if missing_rows and as_of_day:
+        detail_map.update(_lookup_extra_veto_reasons(missing_rows, as_of_day))
+
+    core_five_ids = {
+        "lowvol_cash_large@1", "lowturn_fcf_dividend@1", "dividend_lowvol_hold@1",
+        "gross_quality_accrual@1", "fscore_deep_value@1",
+    }
+    alpha_vetoed_codes: set[str] = set()
+    core_vetoed_codes: set[str] = set()
+    classic_vetoed_codes: set[str] = set()
+    alpha_filtered_rows = 0
+    classic_filtered_rows = 0
+    alpha_vetoed_rows = 0
+    classic_vetoed_rows = 0
+
+    for g in groups:
+        g["raw_count"] = len(g["rows"])
+        vetoed_in_group = 0
+        kept_rows = []
+        for r in g["rows"]:
+            code = str(r.get("code") or "").zfill(6)
+            is_vetoed = code in vetoed_set
+            info = detail_map.get(code) if is_vetoed else None
+            rules = list((info or {}).get("triggered_rules") or [])
+            reasons = list((info or {}).get("reasons") or [])
+            rule_tags = [_short_veto_code(k) for k in rules]
+            rule_labels = [_VETO_SHORT_LABEL.get(k, k) for k in rules]
+            if is_vetoed:
+                vetoed_in_group += 1
+                if g["group_tier"] == "alpha":
+                    alpha_vetoed_rows += 1
+                    alpha_vetoed_codes.add(code)
+                    if g["rule"] in core_five_ids:
+                        core_vetoed_codes.add(code)
+                else:
+                    classic_vetoed_rows += 1
+                    classic_vetoed_codes.add(code)
+                summary = reasons[0] if reasons else "命中 A1 负面排雷护盾"
+                r["veto"] = {
+                    "vetoed": True,
+                    "severity": (info or {}).get("severity") or "HIGH",
+                    "rules": rules,
+                    "rule_tags": rule_tags or ["VETO"],
+                    "rule_labels": rule_labels,
+                    "reasons": reasons or ["命中 A1 负面排雷护盾（财务或公告负面风险）"],
+                    "summary": summary,
+                }
+            else:
+                r["veto"] = {
+                    "vetoed": False,
+                    "severity": "NONE",
+                    "rules": [],
+                    "rule_tags": [],
+                    "rule_labels": [],
+                    "reasons": [],
+                    "summary": "通过 A1 负面排雷护盾（V0–V7 均未触发）",
+                }
+            if not (veto_enabled and is_vetoed):
+                kept_rows.append(r)
+
+        g["vetoed_count"] = vetoed_in_group
+        g["filtered_count"] = vetoed_in_group if veto_enabled else 0
+        if veto_enabled:
+            g["rows"] = kept_rows
+            if g["group_tier"] == "alpha":
+                alpha_filtered_rows += vetoed_in_group
+            else:
+                classic_filtered_rows += vetoed_in_group
+
+    vbc = payload.get("veto_backtest_comparison") or {}
+    combo_base = ((vbc.get("base") or {}).get("five_core_combo") or {}).get("fee_1x") or {}
+    combo_adap = ((vbc.get("veto_adaptive") or {}).get("five_core_combo") or {}).get("fee_1x") or {}
+
+    veto_summary = {
+        "available": True,
+        "enabled": veto_enabled,
+        "as_of_day": as_of_day,
+        "total_active_a_shares": lv.get("total_active_a_shares", 0),
+        "market_vetoed_count": lv.get("vetoed_count", 0),
+        "market_veto_rate": lv.get("veto_rate", 0.0),
+        "live_announcements_scanned": lv.get("live_announcements_scanned", 0),
+        "v7_count": (lv.get("by_rule_counts") or {}).get("V7_LIVE_ANNOUNCEMENT_RISK", 0),
+        "core_vetoed_unique": len(core_vetoed_codes),
+        "alpha_vetoed_unique": len(alpha_vetoed_codes),
+        "classic_vetoed_unique": len(classic_vetoed_codes),
+        "alpha_vetoed_rows": alpha_vetoed_rows,
+        "classic_vetoed_rows": classic_vetoed_rows,
+        "total_vetoed_rows": alpha_vetoed_rows + classic_vetoed_rows,
+        "alpha_filtered_rows": alpha_filtered_rows,
+        "classic_filtered_rows": classic_filtered_rows,
+        "total_filtered_rows": alpha_filtered_rows + classic_filtered_rows,
+        "combo_base_cagr": combo_base.get("cagr"),
+        "combo_adap_cagr": combo_adap.get("cagr"),
+        "combo_base_sharpe": combo_base.get("sharpe"),
+        "combo_adap_sharpe": combo_adap.get("sharpe"),
+    }
+
+    positive_events = {
+        "as_of_day": lp.get("as_of_day") or as_of_day,
+        "pead_window_start": lp.get("pead_window_start", ""),
+        "ann_window_start": lp.get("ann_window_start", ""),
+        "counts": lp.get("counts") or {},
+        "pead_sue_pool": (lp.get("pead_sue_pool") or [])[:25],
+        "cancel_buyback_pool": (lp.get("cancel_buyback_pool") or [])[:30],
+        "insider_increase_pool": (lp.get("insider_increase_pool") or [])[:30],
+    }
+    return veto_summary, positive_events
+
+
 @app.get("/candidates", response_class=HTMLResponse)
-def candidates_page(request: Request, account: str = "", day: str = "", sort: str = "rating", rating: str = ""):
+def candidates_page(request: Request, account: str = "", day: str = "", sort: str = "rating", rating: str = "", veto: str = ""):
     sort = "amount" if sort == "amount" else "rating"
+    veto_enabled = str(veto).strip().lower() in ("1", "true", "on", "yes")
     day, groups, latest = _scan_candidates(day or None, sort, rating)
+    veto_summary, positive_events = _attach_veto_and_events(groups, veto_enabled)
     alpha_groups = [g for g in groups if g["group_tier"] == "alpha"]
     classic_groups = [g for g in groups if g["group_tier"] == "classic"]
     message = ""
@@ -562,6 +1014,7 @@ def candidates_page(request: Request, account: str = "", day: str = "", sort: st
     return _page(request, "candidates.html", account or None, day=day or "", groups=groups,
                  alpha_groups=alpha_groups, classic_groups=classic_groups, latest=latest,
                  message=message, sort=sort, rating=rating, ratings=RATING_ORDER,
+                 veto=veto_enabled, veto_summary=veto_summary, positive_events=positive_events,
                  RATING_KIND={"值得买": "cheap", "观望": "fair", "剔除": "dear", "评级失败": "dear"})
 
 

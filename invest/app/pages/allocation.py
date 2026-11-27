@@ -8,12 +8,14 @@ import json
 import pandas as pd
 from fastapi import APIRouter, Request
 from fastapi.responses import Response
+from pydantic import BaseModel, Field
 
 from invest.app import kit
 from invest.app.kit import page
 from invest.modules.allocation import engine as alloc
 from invest.modules.data import otc_funds
 from invest.modules.industry import store as ind_store
+from invest.modules.research import dca_kelly, erp_allocation
 from invest.platform.runtime import paths
 
 router = APIRouter()
@@ -48,6 +50,159 @@ def _clamp_capital(capital: float, mode: str = 'etf') -> float:
 CROSS_BORDER_ETFS = {'513100', '513500', '513030', '513520', '159920'}
 CROSS_BORDER_HIGH_PREM = 0.02
 LOW_LIQUIDITY_YUAN = 50_000_000
+
+DEFAULT_DCA_NEW_CASH = 10_000.0
+DEFAULT_DCA_HOLDINGS: dict[str, float] = {
+    'stock': 40_000.0,
+    'gold': 26_000.0,
+    'us': 19_000.0,
+    'bond': 15_000.0,
+}
+
+_A3_JSON_CACHE: dict[str, object] = {'mtime': None, 'payload': None}
+
+
+class DcaPlanRequest(BaseModel):
+    new_cash: float = DEFAULT_DCA_NEW_CASH
+    current_holdings: dict[str, float] = Field(default_factory=lambda: dict(DEFAULT_DCA_HOLDINGS))
+    target_weights: dict[str, float] | None = None
+    scheme: str = 'core_band_rebal'
+    min_trade: float = 100.0
+    fee_scale: float = 1.0
+
+
+def _load_a3_model_json() -> dict | None:
+    p = dca_kelly.MODEL_JSON_PATH
+    if not p.exists():
+        return None
+    mtime = p.stat().st_mtime
+    if _A3_JSON_CACHE['mtime'] == mtime and _A3_JSON_CACHE['payload'] is not None:
+        return _A3_JSON_CACHE['payload']  # type: ignore[return-value]
+    data = json.loads(p.read_text(encoding='utf-8'))
+    _A3_JSON_CACHE['mtime'] = mtime
+    _A3_JSON_CACHE['payload'] = data
+    return data
+
+
+def _extract_4class_targets(data: dict) -> dict[str, float]:
+    """将配置方案行归并为定投分流四大类权重（stock / gold / us / bond）。"""
+    agg = {'stock': 0.0, 'gold': 0.0, 'us': 0.0, 'bond': 0.0}
+    for row in data.get('rows', []):
+        w = float(row.get('weight') or 0.0)
+        if w <= 0:
+            continue
+        grp = str(row.get('group') or '')
+        if row.get('is_stock_sleeve') or grp in ('STOCK_ALPHA', 'CN_EQ'):
+            agg['stock'] += w
+        elif grp == 'GOLD':
+            agg['gold'] += w
+        elif grp == 'GL_EQ':
+            agg['us'] += w
+        elif grp == 'BOND':
+            agg['bond'] += w
+    total = sum(agg.values())
+    if total <= 0:
+        return dict(dca_kelly.ANCHOR_WEIGHTS)
+    return {k: round(v / total, 6) for k, v in agg.items()}
+
+
+def _build_phase1_insights(as_of: str = '') -> dict:
+    """聚合 A2 全市场 PIT ERP 温度计、A3 免卖出定投实证摘要与分数凯利（504D/252D）风险预算诊断。"""
+    req_day = as_of.strip() or None
+    erp_state = erp_allocation.compute_live_erp_state(as_of_day=req_day)
+    erp_weights = erp_allocation.compute_erp_gravity_weights(as_of_day=req_day, mode='a2_2')
+    erp_doc = erp_allocation._load_erp_model_json() or {}
+    quintiles = (erp_doc.get('quintile_forward_1y_test') or {}).get('mcap_pit', [])
+    a2_strat = next(
+        (s for s in (erp_doc.get('backtest_11y') or {}).get('strategies', []) if s.get('id') == 'erp_a2_2_core_tilt'),
+        None,
+    )
+    erp_a2_2_metrics = None
+    if a2_strat:
+        mf = a2_strat['metrics_full']
+        mo = a2_strat['metrics_oos']
+        erp_a2_2_metrics = {
+            'cagr': mf['cagr'],
+            'sharpe': mf['sharpe'],
+            'calmar': mf['calmar'],
+            'max_dd': mf['max_dd'],
+            'oos_cagr': mo['cagr'],
+            'oos_dd': mo['max_dd'],
+            'win_years': a2_strat['win_years'],
+            'rebal_count': (a2_strat.get('trade_stats') or {}).get('rebal_count'),
+        }
+
+    a3_doc = _load_a3_model_json() or {}
+    a3_cutoff = str((a3_doc.get('meta') or {}).get('data_cutoff') or '')
+    snaps = a3_doc.get('live_api_snapshots') or {}
+    if req_day is None and snaps.get('kelly_504d_core5') and snaps.get('kelly_252d_core5') and a3_cutoff >= erp_state['as_of']:
+        kelly_504d = snaps['kelly_504d_core5']
+        kelly_252d = snaps['kelly_252d_core5']
+    else:
+        ds = dca_kelly._load_core_dataset(as_of_day=req_day)
+        kelly_504d = dca_kelly.compute_fractional_kelly_budget(as_of_day=req_day, fraction=0.25, window=504, _dataset=ds)
+        kelly_252d = dca_kelly.compute_fractional_kelly_budget(as_of_day=req_day, fraction=0.25, window=252, _dataset=ds)
+
+    k_study = ((a3_doc.get('fractional_kelly_study') or {}).get('pool_a_11y') or {}).get('results') or {}
+    kelly_backtest = {}
+    for key in ('w504_f25', 'w252_f25'):
+        item = k_study.get(key)
+        if item:
+            f1 = item['fee_1x']
+            kelly_backtest[key] = {
+                'cagr': f1['metrics_full']['cagr'],
+                'sharpe': f1['metrics_full']['sharpe'],
+                'max_dd': f1['metrics_full']['max_dd'],
+                'oos_cagr': f1['metrics_oos']['cagr'],
+                'oos_dd': f1['metrics_oos']['max_dd'],
+                'ann_turnover': f1['ann_turnover'],
+            }
+
+    dca_study = a3_doc.get('dca_xirr_study') or {}
+    dca_paths = dca_study.get('paths') or {}
+    p_pure = (dca_paths.get('init0_m1w') or {}).get('strategies') or {}
+    p_10w = (dca_paths.get('init10w_m1w') or {}).get('strategies') or {}
+    p_50w = (dca_paths.get('init50w_m2w') or {}).get('strategies') or {}
+    dca_empirical = {
+        'window': dca_study.get('window', '2015-07-01..2026-11-26'),
+        'pure_dca_xirr': ((p_pure.get('no_sell_gap_plus_band') or {}).get('fee_1x') or {}).get('xirr'),
+        'pure_dca_no_sell_xirr': ((p_pure.get('no_sell_gap') or {}).get('fee_1x') or {}).get('xirr'),
+        'fee_saved_band_min_pct': (p_pure.get('no_sell_gap_plus_band') or {}).get('fee_saved_pct_1x'),
+        'fee_saved_band_max_pct': (p_50w.get('no_sell_gap_plus_band') or {}).get('fee_saved_pct_1x'),
+        'fee_saved_nosell_min_pct': (p_pure.get('no_sell_gap') or {}).get('fee_saved_pct_1x'),
+        'fee_saved_nosell_max_pct': (p_50w.get('no_sell_gap') or {}).get('fee_saved_pct_1x'),
+        'fee_saved_10w_band_pct': (p_10w.get('no_sell_gap_plus_band') or {}).get('fee_saved_pct_1x'),
+    }
+
+    w504 = kelly_504d['quarter_kelly_025']['weights']
+    w252 = kelly_252d['quarter_kelly_025']['weights']
+    a252_map = {a['asset']: a for a in kelly_252d.get('assets', [])}
+    kelly_shift = {
+        'gold_504': w504.get('gold', 0.0),
+        'gold_252': w252.get('gold', 0.0),
+        'gold_252_excess': (a252_map.get('gold') or {}).get('trailing_excess_return'),
+        'bond_504': w504.get('bond', 0.0),
+        'bond_252': w252.get('bond', 0.0),
+        'stock_504': w504.get('stock', 0.0),
+        'stock_252': w252.get('stock', 0.0),
+        'us_504': w504.get('us', 0.0),
+        'us_252': w252.get('us', 0.0),
+        'cash_504': w504.get('cash', 0.0),
+        'cash_252': w252.get('cash', 0.0),
+    }
+
+    return {
+        'as_of': erp_state['as_of'],
+        'erp_state': erp_state,
+        'erp_weights_a2_2': erp_weights,
+        'erp_quintiles': quintiles,
+        'erp_a2_2_metrics': erp_a2_2_metrics,
+        'kelly_504d': kelly_504d,
+        'kelly_252d': kelly_252d,
+        'kelly_backtest': kelly_backtest,
+        'kelly_shift': kelly_shift,
+        'dca_empirical': dca_empirical,
+    }
 
 
 def _load_clean_bench() -> dict:
@@ -137,10 +292,11 @@ def allocation_page(
     scheme: str = 'core_band_rebal',
     capital: float = 1000000.0,
     mode: str = 'etf',
+    channel: str = '',
     share_class: str = 'A',
     account: str = '',
 ):
-    m = _norm_mode(mode)
+    m = _norm_mode(channel or mode)
     sc = _norm_share_class(share_class)
     cap = _clamp_capital(capital, mode=m)
     data = alloc.compute_live_allocation(scheme, capital=cap)
@@ -148,6 +304,20 @@ def allocation_page(
     etf_premiums = _etf_premiums(data['etf_rows'], data['as_of']) if m == 'etf' else {}
     etf_notes, stock_notes = _risk_notes(data, etf_premiums) if m == 'etf' else ({}, {})
     bench_metrics = _load_clean_bench()
+    insights = kit.cached(('alloc-phase1-insights',), 300, _build_phase1_insights)
+    scheme_4class = _extract_4class_targets(data)
+    erp_4class = {
+        'stock': float(insights['erp_weights_a2_2']['stock_weight']),
+        'gold': float(insights['erp_weights_a2_2']['etf_weights']['518880']),
+        'us': float(insights['erp_weights_a2_2']['etf_weights']['513100']) + float(insights['erp_weights_a2_2']['etf_weights']['513500']),
+        'bond': float(insights['erp_weights_a2_2']['etf_weights']['511010']),
+    }
+    initial_dca_plan = dca_kelly.plan_no_sell_dca(
+        new_cash=DEFAULT_DCA_NEW_CASH,
+        current_holdings=DEFAULT_DCA_HOLDINGS,
+        target_weights=scheme_4class,
+        min_trade=100.0,
+    )
     return page(
         request,
         'allocation.html',
@@ -157,6 +327,12 @@ def allocation_page(
         etf_notes=etf_notes,
         stock_notes=stock_notes,
         bench_metrics=bench_metrics,
+        insights=insights,
+        scheme_4class=scheme_4class,
+        erp_4class=erp_4class,
+        default_dca_new_cash=DEFAULT_DCA_NEW_CASH,
+        default_dca_holdings=DEFAULT_DCA_HOLDINGS,
+        initial_dca_plan=initial_dca_plan,
         mode=m,
         share_class=sc,
         otc_plan=otc_plan,
@@ -170,9 +346,10 @@ def allocation_api(
     scheme: str = 'core_band_rebal',
     capital: float = 1000000.0,
     mode: str = 'etf',
+    channel: str = '',
     share_class: str = 'A',
 ):
-    m = _norm_mode(mode)
+    m = _norm_mode(channel or mode)
     sc = _norm_share_class(share_class)
     cap = _clamp_capital(capital, mode=m)
     data = alloc.compute_live_allocation(scheme, capital=cap)
@@ -186,14 +363,57 @@ def allocation_api(
     return {**data, 'mode': 'etf', 'etf_premiums': _etf_premiums(data['etf_rows'], data['as_of'])}
 
 
+@router.get('/api/allocation/phase1-insights')
+def allocation_phase1_insights_api(as_of: str = ''):
+    if not as_of.strip():
+        return kit.cached(('alloc-phase1-insights',), 300, _build_phase1_insights)
+    return _build_phase1_insights(as_of=as_of)
+
+
+@router.post('/api/allocation/dca-plan')
+def allocation_dca_plan_api(req: DcaPlanRequest):
+    target_w = req.target_weights
+    target_label = '自定义目标权重'
+    if not target_w or sum(max(0.0, float(v)) for v in target_w.values()) <= 0:
+        if req.scheme == 'erp_gravity_balanced':
+            ew = erp_allocation.compute_erp_gravity_weights(mode='a2_2')
+            target_w = {
+                'stock': float(ew['stock_weight']),
+                'gold': float(ew['etf_weights']['518880']),
+                'us': float(ew['etf_weights']['513100']) + float(ew['etf_weights']['513500']),
+                'bond': float(ew['etf_weights']['511010']),
+            }
+            target_label = f"ERP 估值重力增强（A2-2，股票 {target_w['stock']*100:.1f}% / 国债 {target_w['bond']*100:.1f}%）"
+        elif req.scheme == 'core_band_rebal' or req.scheme not in alloc.SCHEMES:
+            target_w = dict(dca_kelly.ANCHOR_WEIGHTS)
+            target_label = '实盘主锚（45% 股票 / 20% 黄金 / 15% 美股 / 20% 国债）'
+        else:
+            live = alloc.compute_live_allocation(req.scheme, capital=1_000_000.0)
+            target_w = _extract_4class_targets(live)
+            target_label = f"{live['scheme']['short']}（四大类目标权重）"
+    plan = dca_kelly.plan_no_sell_dca(
+        new_cash=req.new_cash,
+        current_holdings=req.current_holdings,
+        target_weights=target_w,
+        min_trade=req.min_trade,
+        fee_scale=req.fee_scale,
+    )
+    return {
+        **plan,
+        'scheme': req.scheme,
+        'target_label': target_label,
+    }
+
+
 @router.get('/allocation/export.csv')
 def allocation_export_csv(
     scheme: str = 'core_band_rebal',
     capital: float = 1000000.0,
     mode: str = 'etf',
+    channel: str = '',
     share_class: str = 'A',
 ):
-    m = _norm_mode(mode)
+    m = _norm_mode(channel or mode)
     sc = _norm_share_class(share_class)
     cap = _clamp_capital(capital, mode=m)
     data = alloc.compute_live_allocation(scheme, capital=cap)

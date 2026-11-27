@@ -37,6 +37,15 @@
 .subtabs {display:flex;flex-wrap:wrap;gap:8px;margin:10px 0}
 .subtab {border:1px solid var(--line);background:var(--paper);color:var(--ink-2);padding:5px 12px;border-radius:6px;font-size:13px;cursor:pointer}
 .subtab.on {border-color:var(--clay);background:var(--clay-soft);color:var(--clay-deep);font-weight:600}
+.veto-badge {display:inline-block;font-size:11.5px;padding:1px 8px;border-radius:10px;white-space:nowrap;font-weight:600}
+.veto-badge.pass {background:var(--ok-soft);color:var(--ok);border:1px solid #c5d2b3}
+.veto-badge.hit {background:#f6e5e1;color:var(--up);border:1px solid #e6c0b8}
+.veto-badge.mild {background:var(--clay-soft);color:var(--clay-deep);border:1px solid #e2c3b4}
+.veto-badge.muted {background:var(--head);color:var(--ink-2);border:1px solid var(--line);font-weight:500}
+.veto-delta-pos {color:#23563f;font-weight:650}
+.veto-delta-neg {color:var(--up);font-weight:600}
+.ev-pool-pane[hidden] {display:none}
+.ev-title {white-space:normal;min-width:260px;max-width:440px;line-height:1.45;font-size:12.5px}
 </style>
 {% endblock %}{% endif %}
 {% macro pct(value, decimals=1) -%}
@@ -131,6 +140,7 @@
   <button type="button" class="alpha-tab" role="tab" aria-selected="false" data-main-tab="evidence">11 年与 3 年验真总表</button>
   <button type="button" class="alpha-tab" role="tab" aria-selected="false" data-main-tab="ml">机器学习与小神经网络（影子盘观察）</button>
   <button type="button" class="alpha-tab" role="tab" aria-selected="false" data-main-tab="caveats">数据口径与待修说明</button>
+  <button type="button" class="alpha-tab" role="tab" aria-selected="false" data-main-tab="veto">负面排雷与事件（A1）</button>
 </nav>
 
 <!-- 页签 1：默认首开，直达今日 9 条实证规则实时选股 -->
@@ -325,6 +335,286 @@
   </section>
 </div>
 
+<!-- 页签 5：负面排雷与事件（A1） -->
+<div id="pane-veto" class="alpha-pane" hidden>
+  {% if event_veto and event_veto.view %}
+  {% set evv = event_veto.view %}
+  {% set bw = event_veto.backtest_window %}
+  {% set cb1 = evv.combo_base.fee_1x %}
+  {% set ca1 = evv.combo_adaptive.fee_1x %}
+  {% set cb2 = evv.combo_base.fee_2x %}
+  {% set ca2 = evv.combo_adaptive.fee_2x %}
+  {% set cd = evv.combo_deltas %}
+  {% set lv = evv.live_veto %}
+  {% set pos = evv.positive %}
+  <section id="event-veto" class="ml-card">
+    <div class="head" style="margin-bottom:10px;align-items:center">
+      <div>
+        <h2 style="margin:0">负面排雷否决层（VETO_ADAPTIVE）与正向事件观察池（A1）</h2>
+        <div class="sub">严格 PIT 回测窗口 {{ bw.start_date }} — {{ bw.end_date }} · 统一夏普 rf = {{ '%.1f%%'|format((bw.rf_annual or 0.02) * 100) }} · {{ bw.execution }} · 生成于 {{ event_veto.generated_at|bj }}</div>
+      </div>
+      <div class="actions">
+        <a class="btn primary" href="{{ url('/candidates', account=account, veto=1) }}">开启排雷看今日候选</a>
+        <a class="btn" href="/api/alpha-rules/event-veto">A1 JSON API</a>
+      </div>
+    </div>
+
+    <div class="kpis" style="margin:12px 0 16px;">
+      <div class="kpi lead">
+        <div class="k">五项组合叠加 VETO_ADAPTIVE（11 年 1× 费率）</div>
+        <div class="v">{{ pct(cb1.cagr, 2) }} → {{ pct(ca1.cagr, 2) }}</div>
+        <div class="n">年化增厚 {{ '%+.2f'|format((cd.cagr_1x or 0) * 100) }} pct · 夏普 {{ '%.3f'|format(cb1.sharpe) }} → {{ '%.3f'|format(ca1.sharpe) }}（{{ '%+.3f'|format(cd.sharpe_1x or 0) }}） · 回撤 −{{ '%.2f%%'|format((cb1.max_dd|abs)*100) }} → −{{ '%.2f%%'|format((ca1.max_dd|abs)*100) }}</div>
+      </div>
+      <div class="kpi">
+        <div class="k">样本外（2021–2026）与 2× 费率压力</div>
+        <div class="v">{{ pct(ca1.oos_cagr, 2) }}</div>
+        <div class="n">样本外 {{ pct(cb1.oos_cagr, 2) }} → {{ pct(ca1.oos_cagr, 2) }} · 2× 费率 {{ pct(cb2.cagr, 2) }} → {{ pct(ca2.cagr, 2) }}（增厚 {{ '%+.2f'|format((cd.cagr_2x or 0) * 100) }} pct，未衰减）</div>
+      </div>
+      <div class="kpi">
+        <div class="k">当日全市场排雷拦截（{{ lv.as_of_day }}）</div>
+        <div class="v">{{ lv.vetoed_count }} / {{ lv.total_active_a_shares }} 只</div>
+        <div class="n">全市场拦截占比 {{ '%.2f%%'|format((lv.veto_rate or 0) * 100) }} · 公告扫描 {{ lv.live_announcements_scanned }} 条 · V7 公告流命中 {{ (lv.by_rule_counts or {}).get('V7_LIVE_ANNOUNCEMENT_RISK', 0) }} 只</div>
+      </div>
+      <div class="kpi">
+        <div class="k">既有五项核心候选触雷核查（{{ lv.as_of_day }}）</div>
+        <div class="v">{{ lv.core_alpha_top_intercepts|length }} 只</div>
+        <div class="n">{% if lv.core_alpha_top_intercepts|length == 0 %}<span class="veto-badge pass">今日五项核心候选全部通过 A1 护盾</span>{% else %}<span class="veto-badge hit">发现核心候选触雷，请先核查风险明细</span>{% endif %}</div>
+      </div>
+    </div>
+
+    {% if lv.core_alpha_top_intercepts %}
+    <div class="note err" style="margin-bottom:14px;">
+      <strong>当日核心候选触雷明细：</strong>
+      {% for it in lv.core_alpha_top_intercepts %}
+        {{ it.rule_name }} #{{ it.rank }} {{ it.code|stock(it.name) }}（{{ (it.veto_info.reasons or [])|join('；') }}）{% if not loop.last %}；{% endif %}
+      {% endfor %}
+    </div>
+    {% endif %}
+
+    <h3>11 年严格 PIT 负面排雷叠加前后对照表（全表统一 rf = 2.0%，区分工业核心、纯红利低波与观察级小盘）</h3>
+    <p class="sub">基准（BASE）vs 行业自适应排雷（VETO_ADAPTIVE）；1× 费率买 {{ '%.2f%%'|format(bw.fee_1x.buy*100) }} / 卖 {{ '%.2f%%'|format(bw.fee_1x.sell*100) }}，2× 费率双倍成本验证不衰减。</p>
+    <div class="ml-table">
+      <table>
+        <thead>
+          <tr>
+            <th class="l">规则 / 组合</th>
+            <th class="l">适配策略</th>
+            <th>1× 基准 → 叠加年化</th>
+            <th>年化增量</th>
+            <th>夏普(rf=2%) 基准 → 叠加</th>
+            <th>样本外(21–26) 基准 → 叠加</th>
+            <th>最大回撤 基准 → 叠加</th>
+            <th>2× 费率年化 基准 → 叠加</th>
+            <th>暴雷持仓数</th>
+            <th class="l">实证适配依据</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for row in evv.comparison_rows %}
+          <tr class="{% if row.row_kind == 'highlight' %}ml-highlight{% elif row.row_kind == 'observe' %}ml-bench{% endif %}">
+            <td class="l"><strong>{{ row.name }}</strong></td>
+            <td class="l"><span class="veto-badge {% if row.row_kind in ('highlight','core') %}pass{% elif row.row_kind == 'dividend' %}mild{% else %}muted{% endif %}">{{ row.shield_policy }}</span></td>
+            <td class="num">{{ pct(row.base_1x.cagr, 2) }} → <strong>{{ pct(row.adap_1x.cagr, 2) }}</strong></td>
+            <td class="num {% if (row.delta_cagr_1x or 0) > 0 %}veto-delta-pos{% elif (row.delta_cagr_1x or 0) < 0 %}veto-delta-neg{% endif %}">{{ '%+.2f pct'|format((row.delta_cagr_1x or 0) * 100) }}</td>
+            <td class="num">{{ '%.3f'|format(row.base_1x.sharpe) }} → <strong>{{ '%.3f'|format(row.adap_1x.sharpe) }}</strong></td>
+            <td class="num">{{ pct(row.base_1x.oos_cagr, 2) }} → <strong>{{ pct(row.adap_1x.oos_cagr, 2) }}</strong></td>
+            <td class="num">−{{ '%.2f%%'|format((row.base_1x.max_dd|abs)*100) }} → −{{ '%.2f%%'|format((row.adap_1x.max_dd|abs)*100) }}</td>
+            <td class="num">{{ pct(row.base_2x.cagr, 2) }} → <strong>{{ pct(row.adap_2x.cagr, 2) }}</strong></td>
+            <td class="num">{{ row.base_crash.crash_positions }} → {{ row.adap_crash.crash_positions }}</td>
+            <td class="l ml-note">{{ row.policy_reason }}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    <div class="note" style="margin:10px 0 16px;">
+      <strong>为什么采用 VETO_ADAPTIVE 而不「一刀切」全盾？</strong>
+      4 条非金融工业核心规则叠加 V1–V6 全盾全部实现收益与夏普双升；而纯红利低波规则（含银行及强周期高息股）原本暴雷持仓接近零，强加全盾（例如持续红利低波 1× 年化由 {{ pct(event_veto.veto_backtest_comparison.base['dividend_lowvol_hold@1'].fee_1x.cagr, 2) }} 降至 {{ pct(event_veto.veto_backtest_comparison.veto_full['dividend_lowvol_hold@1'].fee_1x.cagr, 2) }}）会误伤周期股正常单季波动；观察级小盘规则「行业分散低波现金流」受限于全市场小盘叠加单行业上限 3 只，强加全盾同样造成补位劣化（{{ pct(event_veto.veto_backtest_comparison.base['lowvol_cash_sectorcap@1'].fee_1x.cagr, 2) }} → {{ pct(event_veto.veto_backtest_comparison.veto_full['lowvol_cash_sectorcap@1'].fee_1x.cagr, 2) }}）。因此生产策略按实证证据严格分级：工业核心用全盾，纯红利仅守 V1 + 资不抵债底线，观察级小盘不强加全盾。
+    </div>
+
+    <h3>排雷规则抓雷密度（2015–2026 横截面）与实时 V7 公告流命中统计</h3>
+    <p class="sub">暴雷定义：{{ evv.crash_definition }} · 全市场流动非 ST 基准暴雷率 <b>{{ '%.2f%%'|format((evv.baseline_crash_rate or 0) * 100) }}</b> · 抓雷密度倍数 = 被拦截组暴雷率 ÷ 放行组暴雷率。</p>
+    <div class="ml-table">
+      <table>
+        <thead>
+          <tr>
+            <th class="l">子盾编号与名称</th>
+            <th class="l">覆盖范围</th>
+            <th>历史拦截占比</th>
+            <th>拦截组暴雷率</th>
+            <th>放行组暴雷率</th>
+            <th>抓雷密度倍数</th>
+            <th>20日收益差(放行−拦截)</th>
+            <th>当日实时命中({{ lv.as_of_day }})</th>
+            <th class="l">触发条件摘要</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for sr in evv.shield_rows %}
+          <tr class="{% if sr.short_code in ('FULL', 'V1', 'V4') %}ml-highlight{% endif %}">
+            <td class="l"><strong>{{ sr.short_code }}</strong> · {{ sr.name }}</td>
+            <td class="l"><span class="ml-tag {% if sr.scope_kind == 'COMBO_2015_2026' %}nn{% endif %}">2015–2026 全周期 PIT</span></td>
+            <td class="num">{{ '%.2f%%'|format((sr.blocked_ratio or 0) * 100) }}</td>
+            <td class="num">{{ '%.2f%%'|format((sr.crash_rate_vetoed or 0) * 100) }}</td>
+            <td class="num">{{ '%.2f%%'|format((sr.crash_rate_passed or 0) * 100) }}</td>
+            <td class="num"><strong>{{ '%.2f×'|format(sr.crash_lift_ratio or 0) }}</strong></td>
+            <td class="num">{{ pct(sr.fwd20_spread, 2) }}</td>
+            <td class="num">{% if sr.live_hit_count is not none %}{{ sr.live_hit_count }} 只{% else %}—{% endif %}</td>
+            <td class="l ml-note">{{ sr.desc }}</td>
+          </tr>
+          {% endfor %}
+          <tr>
+            <td class="l"><strong>{{ evv.v7_row.short_code }}</strong> · {{ evv.v7_row.name }}</td>
+            <td class="l"><span class="ml-tag dual">2026 实时公告流（无 11 年历史）</span></td>
+            <td class="num">—</td>
+            <td class="num">—</td>
+            <td class="num">—</td>
+            <td class="num">实时增补</td>
+            <td class="num">—</td>
+            <td class="num"><strong>{{ evv.v7_row.live_hit_count }} 只</strong><span class="s">扫描 {{ evv.v7_row.live_announcements_scanned }} 条</span></td>
+            <td class="l ml-note">{{ evv.v7_row.desc }}</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+
+    {% if evv.landmines %}
+    <details style="margin:12px 0 16px;">
+      <summary>查看历史 11 年中被排雷层拦截的五项核心真地雷样本（{{ evv.landmines|length }} 条）</summary>
+      <div class="alpha-table" style="margin-top:8px;">
+        <table>
+          <thead>
+            <tr><th class="l">拦截日期</th><th class="l">原触发规则</th><th class="l">股票</th><th class="l">申万一级</th><th class="l">命中子盾</th><th>后 20 日涨跌</th><th>后 60 日涨跌</th><th class="l">60 日内 ST/退市</th></tr>
+          </thead>
+          <tbody>
+            {% for lm in evv.landmines %}
+            <tr>
+              <td class="l">{{ lm.date }}</td>
+              <td class="l">{{ lm.rule_name }}</td>
+              <td class="l">{{ lm.code|stock(lm.name) }}</td>
+              <td class="l">{{ lm.industry }}</td>
+              <td class="l"><span class="veto-badge hit">{{ lm.veto_rules|join(' / ') }}</span></td>
+              <td class="num">{{ pct(lm.fwd20_ret, 1) }}</td>
+              <td class="num veto-delta-neg">{{ pct(lm.fwd60_ret, 1) }}</td>
+              <td class="l">{{ '是' if lm.future_st_or_delist_60d else '否' }}</td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </details>
+    {% endif %}
+
+    <h3>当日正向事件观察池（截至 {{ pos.as_of_day }} · 辅助观察池，不替代五项基本面主锚）</h3>
+    <p class="sub">PEAD 窗口 {{ pos.pead_window_start }} — {{ pos.as_of_day }}（{{ pos.counts.get('pead_sue_candidates', 0) }} 只） · 公告流窗口 {{ pos.ann_window_start }} — {{ pos.as_of_day }}（注销式回购 {{ pos.counts.get('cancel_buyback', 0) }} 只 · 高管/重要股东增持 {{ pos.counts.get('insider_increase', 0) }} 只 · 回购方案/首次回购 {{ pos.counts.get('buyback_plan_or_first', 0) }} 只）。点击股票名直达个股详情页。</p>
+    <div class="subtabs" role="tablist" aria-label="正向事件观察池分类">
+      <button type="button" class="subtab on" role="tab" aria-selected="true" data-ev-tab="pead">PEAD 经营利润超预期（Top {{ pos.pead_sue_pool|length }}）</button>
+      <button type="button" class="subtab" role="tab" aria-selected="false" data-ev-tab="cancel">注销式回购（{{ pos.cancel_buyback_pool|length }} / {{ pos.counts.get('cancel_buyback', 0) }}）</button>
+      <button type="button" class="subtab" role="tab" aria-selected="false" data-ev-tab="insider">高管 / 重要股东增持（{{ pos.insider_increase_pool|length }} / {{ pos.counts.get('insider_increase', 0) }}）</button>
+      {% if pos.buyback_plan_pool %}
+      <button type="button" class="subtab" role="tab" aria-selected="false" data-ev-tab="buyback">回购方案 / 首次回购（{{ pos.buyback_plan_pool|length }} / {{ pos.counts.get('buyback_plan_or_first', 0) }}）</button>
+      {% endif %}
+    </div>
+
+    <div id="ev-pane-pead" class="ev-pool-pane">
+      {% if pos.pead_sue_pool %}
+      <div class="alpha-table">
+        <table>
+          <thead>
+            <tr><th class="l">股票</th><th class="l">申万一级</th><th class="l">排雷护盾</th><th class="l">报告期 / 披露日</th><th>经营利润 SUE_ROA</th><th>SUE_Z</th><th>单季营收同比</th><th>披露日跳空 CAR1</th><th>20日均额</th><th>综合分</th></tr>
+          </thead>
+          <tbody>
+            {% for it in pos.pead_sue_pool %}
+            <tr>
+              <td class="l">{{ it.code|stock(it.name) }}</td>
+              <td class="l">{{ it.industry }}</td>
+              <td class="l">{% if it.veto_passed %}<span class="veto-badge pass">通过护盾</span>{% else %}<span class="veto-badge hit">触雷拦截</span>{% endif %}</td>
+              <td class="l">{{ it.report_date }} <span class="s">披露 {{ it.avail_day }}</span></td>
+              <td class="num">{{ pct(it.sue_op_roa, 2) }}</td>
+              <td class="num">{{ '%.2f'|format(it.sue_op_z) if it.sue_op_z is not none else '—' }}</td>
+              <td class="num">{{ pct(it.q_rev_yoy, 1) }}</td>
+              <td class="num">{{ pct(it.evt_car1, 2) }}</td>
+              <td class="num">{% if it.amt20 is not none %}{{ '%.2f 亿'|format(it.amt20 / 100000000) }}{% else %}—{% endif %}</td>
+              <td class="num"><strong>{{ '%.3f'|format(it.score) if it.score is not none else '—' }}</strong></td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+      {% else %}<p class="sub">当前窗口内暂无满足条件的 PEAD 经营利润超预期标的。</p>{% endif %}
+    </div>
+
+    <div id="ev-pane-cancel" class="ev-pool-pane" hidden>
+      {% if pos.cancel_buyback_pool %}
+      <div class="alpha-table">
+        <table>
+          <thead><tr><th class="l">股票</th><th class="l">申万一级</th><th class="l">排雷护盾</th><th class="l">公告日</th><th class="l">公告标题与原文</th></tr></thead>
+          <tbody>
+            {% for it in pos.cancel_buyback_pool %}
+            <tr>
+              <td class="l">{{ it.code|stock(it.name) }}</td>
+              <td class="l">{{ it.industry }}</td>
+              <td class="l">{% if it.veto_passed %}<span class="veto-badge pass">通过护盾</span>{% else %}<span class="veto-badge hit">触雷拦截</span>{% endif %}</td>
+              <td class="l">{{ it.event_date }}</td>
+              <td class="l ev-title">{% if it.url %}<a href="{{ it.url }}" target="_blank" rel="noopener">{{ it.title }}</a>{% else %}{{ it.title }}{% endif %}</td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+      {% else %}<p class="sub">当前窗口内暂无注销式回购公告。</p>{% endif %}
+    </div>
+
+    <div id="ev-pane-insider" class="ev-pool-pane" hidden>
+      {% if pos.insider_increase_pool %}
+      <div class="alpha-table">
+        <table>
+          <thead><tr><th class="l">股票</th><th class="l">申万一级</th><th class="l">排雷护盾</th><th class="l">公告日</th><th class="l">公告标题与原文</th></tr></thead>
+          <tbody>
+            {% for it in pos.insider_increase_pool %}
+            <tr>
+              <td class="l">{{ it.code|stock(it.name) }}</td>
+              <td class="l">{{ it.industry }}</td>
+              <td class="l">{% if it.veto_passed %}<span class="veto-badge pass">通过护盾</span>{% else %}<span class="veto-badge hit">触雷拦截</span>{% endif %}</td>
+              <td class="l">{{ it.event_date }}</td>
+              <td class="l ev-title">{% if it.url %}<a href="{{ it.url }}" target="_blank" rel="noopener">{{ it.title }}</a>{% else %}{{ it.title }}{% endif %}</td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+      {% else %}<p class="sub">当前窗口内暂无高管或重要股东增持公告。</p>{% endif %}
+    </div>
+
+    {% if pos.buyback_plan_pool %}
+    <div id="ev-pane-buyback" class="ev-pool-pane" hidden>
+      <div class="alpha-table">
+        <table>
+          <thead><tr><th class="l">股票</th><th class="l">申万一级</th><th class="l">排雷护盾</th><th class="l">公告日</th><th class="l">公告标题与原文</th></tr></thead>
+          <tbody>
+            {% for it in pos.buyback_plan_pool %}
+            <tr>
+              <td class="l">{{ it.code|stock(it.name) }}</td>
+              <td class="l">{{ it.industry }}</td>
+              <td class="l">{% if it.veto_passed %}<span class="veto-badge pass">通过护盾</span>{% else %}<span class="veto-badge hit">触雷拦截</span>{% endif %}</td>
+              <td class="l">{{ it.event_date }}</td>
+              <td class="l ev-title">{% if it.url %}<a href="{{ it.url }}" target="_blank" rel="noopener">{{ it.title }}</a>{% else %}{{ it.title }}{% endif %}</td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </div>
+    {% endif %}
+  </section>
+  {% else %}
+  <section class="panel">
+    <h2 style="margin-top:0">负面排雷与事件（A1）</h2>
+    <p class="sub">尚未检测到实证数据文件 <code>phase1_a1_event_veto.json</code>，生成后刷新即可自动载入。</p>
+  </section>
+  {% endif %}
+</div>
+
 <script>
 window.addEventListener('DOMContentLoaded', () => {
   let chart = null;
@@ -371,6 +661,21 @@ window.addEventListener('DOMContentLoaded', () => {
   if (location.hash === '#adaptive-ml') switchMainTab('ml');
   else if (location.hash === '#evidence') switchMainTab('evidence');
   else if (location.hash === '#caveats') switchMainTab('caveats');
+  else if (location.hash === '#veto' || location.hash === '#event-veto') switchMainTab('veto');
+
+  document.querySelectorAll('[data-ev-tab]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const target = btn.dataset.evTab;
+      document.querySelectorAll('[data-ev-tab]').forEach(b => {
+        const active = b.dataset.evTab === target;
+        b.classList.toggle('on', active);
+        b.setAttribute('aria-selected', active ? 'true' : 'false');
+      });
+      document.querySelectorAll('.ev-pool-pane').forEach(pane => {
+        pane.hidden = pane.id !== `ev-pane-${target}`;
+      });
+    });
+  });
 
   document.querySelectorAll('[data-ml-tab]').forEach(btn => {
     btn.addEventListener('click', () => {

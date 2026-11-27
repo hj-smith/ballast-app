@@ -28,9 +28,53 @@
 .alloc-active-row td { background: #f7efe4; }
 .alloc-tag { display: inline-block; font-size: 11px; padding: 1px 6px; border-radius: 4px; background: var(--head); color: var(--ink-2); margin: 1px 4px 1px 0; white-space: nowrap; }
 .alloc-tag.anchor { background: #e3f0e5; color: #1f5435; font-weight: 600; }
+.alloc-tag.enhance { background: #e4f1ef; color: #155c54; font-weight: 600; }
 .alloc-tag.live { background: #e9eff4; color: #2d5575; font-weight: 600; }
 .alloc-tag.shadow { background: var(--clay-soft); color: var(--clay-deep); font-weight: 600; }
 .alloc-tag.multi { background: #e3f0e5; color: #1f5435; }
+
+/* A2 ERP 估值重力温度计紧凑状态条 */
+.erp-strip { background: linear-gradient(180deg, #fbfaf7 0%, var(--paper) 100%); border: 1px solid var(--line); border-left: 4px solid #2b6f57; border-radius: 8px; padding: 13px 16px; margin-bottom: 14px; }
+.erp-strip.warn { border-left-color: var(--clay); }
+.erp-strip.alert { border-left-color: var(--up); }
+.erp-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px; margin-bottom: 10px; }
+.erp-title { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 14.5px; font-weight: 700; color: var(--ink); }
+.erp-kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 8px; margin-bottom: 10px; }
+.erp-kpi { background: var(--page); border: 1px solid var(--line-soft); border-radius: 6px; padding: 7px 10px; }
+.erp-kpi .k { font-size: 11.5px; color: var(--ink-2); }
+.erp-kpi .v { font-size: 15.5px; font-weight: 700; margin-top: 2px; color: var(--ink); }
+.erp-kpi .n { font-size: 11.5px; color: var(--ink-2); margin-top: 1px; }
+.erp-quintiles { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding-top: 9px; border-top: 1px solid var(--line-soft); font-size: 12px; color: var(--ink-2); }
+.erp-qpill { display: inline-flex; align-items: center; gap: 4px; padding: 2px 8px; border-radius: 999px; border: 1px solid var(--line-soft); background: var(--page); color: var(--ink-2); font-size: 11.5px; }
+.erp-qpill.on { background: #e3f0e5; border-color: #9ec0a6; color: #194d2f; font-weight: 700; }
+
+/* A3 定投增量分流计算器 */
+.dca-layout { display: grid; grid-template-columns: minmax(270px, 340px) 1fr; gap: 16px; align-items: start; }
+@media (max-width: 960px) { .dca-layout { grid-template-columns: 1fr; } }
+.dca-form-box { background: var(--page); border: 1px solid var(--line-soft); border-radius: 7px; padding: 12px 14px; }
+.dca-inputs { display: grid; grid-template-columns: 1fr 1fr; gap: 8px 10px; margin-top: 8px; }
+.dca-inputs label { display: flex; flex-direction: column; gap: 3px; font-size: 12px; color: var(--ink-2); }
+.dca-inputs input { width: 100%; box-sizing: border-box; }
+.dca-presets { display: flex; flex-wrap: wrap; gap: 6px; margin: 10px 0; }
+.dca-btn-chip { padding: 3px 9px; border-radius: 999px; border: 1px solid var(--line); background: var(--paper); color: var(--ink); font-size: 12px; cursor: pointer; }
+.dca-btn-chip:hover { border-color: var(--clay); color: var(--clay-deep); }
+.dca-btn-chip.on { background: var(--clay); border-color: var(--clay); color: #fff; font-weight: 600; }
+.dca-buy-hi { font-weight: 700; color: #1f5435; }
+
+/* A3 分数凯利风险预算诊断 */
+.kelly-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; margin-top: 12px; }
+@media (max-width: 900px) { .kelly-grid { grid-template-columns: 1fr; } }
+.kelly-panel { background: var(--page); border: 1px solid var(--line-soft); border-radius: 7px; padding: 12px 14px; }
+.kelly-panel.alert-panel { border-color: #d9b6a5; background: #fcf8f4; }
+.kelly-bars { display: grid; grid-template-columns: 108px 1fr 52px; gap: 6px 10px; align-items: center; margin: 10px 0; font-size: 12.5px; }
+.kelly-track { height: 9px; background: var(--head); border-radius: 5px; overflow: hidden; }
+.kelly-track b { display: block; height: 100%; border-radius: 5px; background: #3f6a58; }
+.kelly-track b.gold { background: #c58b32; }
+.kelly-track b.us { background: #3b638c; }
+.kelly-track b.bond { background: #5a7b63; }
+.kelly-track b.cash { background: #8e8a80; }
+.kelly-track b.comm { background: #8f5c43; }
+.kelly-pairs { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; font-size: 11.5px; color: var(--ink-2); }
 .alloc-warn-box { background: #fbf4ec; border: 1px solid #e2c3b4; border-left: 4px solid #b55a3c; border-radius: 6px; padding: 10px 14px; margin: 10px 0; font-size: 13.5px; }
 .alloc-shares { font-weight: 700; color: var(--ink); }
 .alloc-shares.zero { color: var(--clay-deep); font-weight: 600; }
@@ -76,6 +120,15 @@
 {% set es = data.execution_summary %}
 {% set rg = data.risk_gauge %}
 {% set hm = data.hmm_regime %}
+{% set erp = insights.erp_state if insights is defined else none %}
+{% set erp_w = insights.erp_weights_a2_2 if insights is defined else none %}
+{% set erp_m = insights.erp_a2_2_metrics if insights is defined else none %}
+{% set erp_qs = insights.erp_quintiles if insights is defined else [] %}
+{% set k504 = insights.kelly_504d if insights is defined else none %}
+{% set k252 = insights.kelly_252d if insights is defined else none %}
+{% set kbt = insights.kelly_backtest if insights is defined else {} %}
+{% set ksh = insights.kelly_shift if insights is defined else none %}
+{% set dca_emp = insights.dca_empirical if insights is defined else {} %}
 
 <div class="head" style="margin-bottom:14px;">
   <div>
@@ -98,12 +151,77 @@
   </div>
 </div>
 
+{% if erp %}
+<section class="erp-strip {{ erp.tone }}" aria-label="全市场 PIT ERP 估值重力温度计">
+  <div class="erp-head">
+    <div class="erp-title">
+      <span>全市场 PIT ERP 估值重力温度计</span>
+      <span class="alloc-badge {{ erp.tone }}">{{ erp.temperature_band }}（5年分位 {{ "%.1f%%"|format(erp.erp_percentile_5y * 100) }}）</span>
+      <span class="sub" style="font-weight:400;">截至 {{ erp.as_of }} · 严格滚动 5 年 PIT 零前视</span>
+    </div>
+    <div>
+      {% if data.scheme_id != 'erp_gravity_balanced' %}
+      <a class="btn" style="border-color:#2b6f57;color:#1b5541;font-weight:600;"
+         href="/allocation?scheme=erp_gravity_balanced&capital={{ data.capital|int }}&mode={{ mode }}&share_class={{ share_class }}&account={{ account or '' }}">一键切换 ERP 估值重力增强（A2-2）</a>
+      {% else %}
+      <span class="alloc-badge ok">当前已启用 A2-2 估值重力方案</span>
+      {% endif %}
+    </div>
+  </div>
+  <div class="erp-kpis">
+    <div class="erp-kpi">
+      <div class="k">当日全市场市值加权 ERP</div>
+      <div class="v">{{ erp.erp_pct_display }}</div>
+      <div class="n">滚动 5 年分位 <strong>{{ "%.1f%%"|format(erp.erp_percentile_5y * 100) }}</strong> · Z {{ "%+.2f"|format(erp.erp_zscore_5y) }}</div>
+    </div>
+    <div class="erp-kpi">
+      <div class="k">全市场市值加权 E/P</div>
+      <div class="v">{{ "%.2f%%"|format(erp.ep_mcap * 100) }}</div>
+      <div class="n">隐含 PE {{ "%.1f"|format(erp.pe_mcap_implied) }}x · 覆盖 {{ "{:,}".format(erp.valid_stock_count) }} 股</div>
+    </div>
+    <div class="erp-kpi">
+      <div class="k">10 年期国债收益率</div>
+      <div class="v">{{ "%.2f%%"|format(erp.y10 * 100) }}</div>
+      <div class="n">10Y−2Y 期限利差 {{ "%+.2f%%"|format(erp.term_spread_10y_2y * 100) }}</div>
+    </div>
+    <div class="erp-kpi">
+      <div class="k">A2-2 今日股债跷跷板目标</div>
+      <div class="v">{{ "%.1f%%"|format(erp_w.stock_weight * 100) }} 股 / {{ "%.1f%%"|format(erp_w.etf_weights['511010'] * 100) }} 债</div>
+      <div class="n">黄金 20% · 美股 15% 锁定（±5%偏离带）</div>
+    </div>
+    {% if erp_m %}
+    <div class="erp-kpi">
+      <div class="k">A2-2 11 年干净实证</div>
+      <div class="v">{{ "%+.2f%%"|format(erp_m.cagr * 100) }} / 夏普 {{ "%.3f"|format(erp_m.sharpe) }}</div>
+      <div class="n">回撤 {{ "%.2f%%"|format(erp_m.max_dd * 100) }} · OOS 回撤 {{ "%.2f%%"|format(erp_m.oos_dd * 100) }}</div>
+    </div>
+    {% endif %}
+  </div>
+  {% if erp_qs %}
+  <div class="erp-quintiles">
+    <span><strong>11 年五档前瞻 1 年股债超额单调规律</strong>（{{ "%+.2f%%"|format(erp_qs[0].stock_minus_bond_1y_mean * 100) }} → {{ "%+.2f%%"|format(erp_qs[-1].stock_minus_bond_1y_mean * 100) }}）：</span>
+    {% for q in erp_qs %}
+    <span class="erp-qpill {% if q.code == erp.temperature_code %}on{% endif %}">
+      {{ q.band.split('(')[0] }} <strong>{{ "%+.2f%%"|format(q.stock_minus_bond_1y_mean * 100) }}</strong>
+    </span>
+    {% endfor %}
+  </div>
+  {% endif %}
+  <p class="sub" style="margin:6px 0 0;">{{ erp.advice }}</p>
+</section>
+{% endif %}
+
 <div class="alloc-card" style="padding:14px 18px;">
   <form method="get" action="/allocation" class="alloc-controls">
     <label class="f" style="flex:1;min-width:260px;">选择配置方案（共 {{ schemes|length }} 套）
       <select name="scheme" onchange="this.form.submit()">
         <optgroup label="实盘主锚推荐（1 套）">
           {% for sid, s in schemes.items() if s.category == '实盘主锚' %}
+          <option value="{{ sid }}" {% if sid == data.scheme_id %}selected{% endif %}>{{ s.short }}（{{ s.style }}）</option>
+          {% endfor %}
+        </optgroup>
+        <optgroup label="估值重力可选增强（1 套）">
+          {% for sid, s in schemes.items() if s.category == '可选增强' %}
           <option value="{{ sid }}" {% if sid == data.scheme_id %}selected{% endif %}>{{ s.short }}（{{ s.style }}）</option>
           {% endfor %}
         </optgroup>
@@ -442,6 +560,10 @@
   <div class="note ok">
     <strong>执行纪律</strong>：目标锚定 45% 五项基本面 + 20% 黄金 + 15% 美股（纳指/标普各 7.5%）+ 20% 五年国债；仅当任一资产实际权重偏离目标超过 <strong>±5 个百分点</strong>时触发再平衡，免去频繁噪声换手。未来 5–10 年个人实盘最可能预期：<strong>年化 5.5%–6.0%（范围 4%–7.5%）、最大回撤 −14% 至 −15%</strong>。
   </div>
+  {% elif data.scheme_id == 'erp_gravity_balanced' and data.erp_gravity %}
+  <div class="note ok">
+    <strong>ERP 估值重力执行纪律（A2-2 可选增强）</strong>：基于当日全市场 PIT ERP（<strong>{{ data.erp_gravity.erp_state.erp_pct_display }}</strong>，滚动 5 年分位 <strong>{{ "%.1f%%"|format(data.erp_gravity.erp_state.erp_percentile_5y * 100) }}</strong>，温度档「<strong>{{ data.erp_gravity.erp_state.temperature_band }}</strong>」），将五项基本面股票核在 <strong>35%–55%</strong> 连续逆周期映射至今日 <strong>{{ "%.1f%%"|format(data.erp_gravity.stock_weight * 100) }}</strong>，黄金 20% 与美股 15%（纳指/标普各 7.5%）锁定，五年国债 <strong>10%–30%</strong> 镜像吸收至今日 <strong>{{ "%.1f%%"|format(data.erp_gravity.etf_weights['511010'] * 100) }}</strong>，叠加 ±5% 偏离带。11 年干净实证年化 <strong>{{ "%+.2f%%"|format(data.scheme.metrics_11y.cagr * 100) }}</strong> / 夏普 <strong>{{ "%.3f"|format(data.scheme.metrics_11y.sharpe) }}</strong> / 回撤 <strong>{{ "%.2f%%"|format(data.scheme.metrics_11y.max_dd * 100) }}</strong> / OOS 回撤 <strong>{{ "%.2f%%"|format(data.scheme.metrics_11y.oos_dd * 100) }}</strong>。
+  </div>
   {% elif data.scheme_id == 'hmm_regime_adaptive' %}
   <div class="note">
     <strong>核验口径说明</strong>：按月度信号次日收盘执行重算 11 年（{{ data.scheme.period_label }}）年化 <strong>{{ "%+.2f%%"|format(data.scheme.metrics_11y.cagr * 100) }}</strong> / 夏普(rf=2%) <strong>{{ "%.2f"|format(data.scheme.metrics_11y.sharpe) }}</strong> / 回撤 <strong>{{ "%.2f%%"|format(data.scheme.metrics_11y.max_dd * 100) }}</strong>。相对固定权重增量统计显著性弱且对调仓相位敏感，未来实盘最可能年化约 <strong>5.5%</strong>、回撤约 <strong>−15%</strong>。
@@ -468,6 +590,189 @@
   </div>
   <p class="sub">历史口径注记：{{ data.scheme.raw_note }}。对照基准（{{ bench_metrics.start_date }} 至 {{ bench_metrics.end_date or data.as_of }}）：沪深 300 价格指数（不含分红）11 年年化 {{ "%+.2f%%"|format(bench_metrics.cagr * 100) }}（夏普(rf=2%) {{ "%.2f"|format(bench_metrics.sharpe) }}）、最大回撤 {{ "%.2f%%"|format(bench_metrics.max_dd * 100) }}。</p>
 </div>
+
+<!-- ==================== A3：定投增量分流计算器（免卖出省税） ==================== -->
+<section class="alloc-card" id="dca-calculator" aria-label="定投增量分流计算器（免卖出省税）">
+  <h2>定投增量分流计算器（免卖出省税 · A3）
+    <span class="hint">KKT 单纯形水填充精确求解 · 只用新钱补低配缺口，零卖出免股票印花税</span>
+  </h2>
+  <div class="dca-layout">
+    <form class="dca-form-box" id="dca-form" data-no-busy>
+      <label class="f" style="display:flex;flex-direction:column;gap:4px;font-size:12.5px;">
+        <strong>本月新到账资金（元）</strong>
+        <input type="number" id="dca-new-cash" name="new_cash" min="100" step="1000" value="{{ default_dca_new_cash|int }}">
+      </label>
+
+      <div style="margin-top:10px;font-size:12px;color:var(--ink-2);">目标配比基准：</div>
+      <div class="dca-presets" id="dca-target-group">
+        <button type="button" class="dca-btn-chip {% if data.scheme_id == 'core_band_rebal' %}on{% endif %}" data-dca-target="core_band_rebal">主锚 45/20/15/20</button>
+        <button type="button" class="dca-btn-chip {% if data.scheme_id == 'erp_gravity_balanced' %}on{% endif %}" data-dca-target="erp_gravity_balanced">ERP 重力 {{ "%.1f"|format(erp_4class.stock * 100) }}/{{ "%.0f"|format(erp_4class.gold * 100) }}/{{ "%.0f"|format(erp_4class.us * 100) }}/{{ "%.1f"|format(erp_4class.bond * 100) }}</button>
+        {% if data.scheme_id not in ('core_band_rebal', 'erp_gravity_balanced') %}
+        <button type="button" class="dca-btn-chip on" data-dca-target="{{ data.scheme_id }}">当前方案（{{ data.scheme.short }}）</button>
+        {% endif %}
+      </div>
+
+      <div style="margin-top:8px;font-size:12px;color:var(--ink-2);">当前四大类资产持仓市值（元）：</div>
+      <div class="dca-inputs">
+        <label>五项基本面股票
+          <input type="number" id="dca-h-stock" min="0" step="1000" value="{{ default_dca_holdings.stock|int }}">
+        </label>
+        <label>黄金 ETF（518880）
+          <input type="number" id="dca-h-gold" min="0" step="1000" value="{{ default_dca_holdings.gold|int }}">
+        </label>
+        <label>美股（纳指+标普）
+          <input type="number" id="dca-h-us" min="0" step="1000" value="{{ default_dca_holdings.us|int }}">
+        </label>
+        <label>五年国债（511010）
+          <input type="number" id="dca-h-bond" min="0" step="1000" value="{{ default_dca_holdings.bond|int }}">
+        </label>
+      </div>
+
+      <div class="dca-presets">
+        <button type="button" class="dca-btn-chip" id="dca-fill-sample">示例偏离（10万）</button>
+        <button type="button" class="dca-btn-chip" id="dca-fill-zero">一键填 0</button>
+        <button type="button" class="dca-btn-chip" id="dca-fill-scheme">按当前方案 10 万填入</button>
+      </div>
+
+      <button type="submit" class="primary" id="dca-submit-btn" style="width:100%;margin-top:4px;">计算只买不卖分流方案</button>
+      <div id="dca-status" class="sub" style="margin-top:6px;min-height:16px;"></div>
+    </form>
+
+    <div>
+      {% set dp = initial_dca_plan %}
+      <div class="alloc-mini-kpis" style="margin-top:0;" id="dca-kpis">
+        <div class="alloc-mini">
+          <div class="k">本轮只买不卖合计</div>
+          <div class="v" id="dca-kpi-alloc">{{ "{:,.2f}".format(dp.allocated_cash) }} 元</div>
+          <div class="sub" id="dca-kpi-alloc-sub" style="font-size:11.5px;">未分配余款 {{ "{:,.2f}".format(dp.unallocated_cash) }} 元 · 零卖出</div>
+        </div>
+        <div class="alloc-mini">
+          <div class="k">组合 L1 偏离度压降</div>
+          <div class="v" id="dca-kpi-drift">{{ "%.1f%%"|format(dp.drift.pre_l1 * 100) }} → {{ "%.1f%%"|format(dp.drift.post_l1 * 100) }}</div>
+          <div class="sub" id="dca-kpi-drift-sub" style="font-size:11.5px;">本轮压降 {{ "%.1f%%"|format(dp.drift.l1_reduction_pct) }}</div>
+        </div>
+        <div class="alloc-mini">
+          <div class="k">对比先卖后买省下税费</div>
+          <div class="v" id="dca-kpi-saved" style="color:#1f5435;">{{ "{:,.2f}".format(dp.cost_comparison.saved_total_fee_tax) }} 元</div>
+          <div class="sub" id="dca-kpi-saved-sub" style="font-size:11.5px;">避免卖出 {{ "{:,.0f}".format(dp.cost_comparison.avoided_sell_amount) }} 元</div>
+        </div>
+        <div class="alloc-mini">
+          <div class="k">11 年 XIRR 实证摘要</div>
+          <div class="v">纯定投 {{ "%.2f%%"|format((dca_emp.pure_dca_xirr or 0.103914) * 100) }}</div>
+          <div class="sub" style="font-size:11.5px;">省费税 {{ "%.1f%%"|format(dca_emp.fee_saved_band_min_pct or 71.05) }}–{{ "%.1f%%"|format(dca_emp.fee_saved_band_max_pct or 75.61) }}（纯免卖最高 {{ "%.1f%%"|format(dca_emp.fee_saved_nosell_max_pct or 80.51) }}）</div>
+        </div>
+      </div>
+
+      <div class="tablewrap">
+        <table>
+          <thead>
+            <tr>
+              <th class="l">资产大类</th>
+              <th>当前市值（元）</th>
+              <th>目标权重</th>
+              <th>买入前权重</th>
+              <th>建议买入金额（元）</th>
+              <th>占新资金</th>
+              <th>买入后权重</th>
+              <th>剩余偏离</th>
+            </tr>
+          </thead>
+          <tbody id="dca-tbody">
+            {% for r in dp.rows %}
+            <tr>
+              <td class="l"><strong>{{ r.label }}</strong></td>
+              <td class="num">{{ "{:,.2f}".format(r.current_value) }}</td>
+              <td class="num">{{ "%.1f%%"|format(r.target_weight * 100) }}</td>
+              <td class="num">{{ "%.1f%%"|format(r.pre_weight * 100) }}</td>
+              <td class="num {% if r.buy_amount > 0 %}dca-buy-hi{% endif %}">{{ "{:,.2f}".format(r.buy_amount) }}</td>
+              <td class="num">{{ "%.1f%%"|format(r.buy_share_of_new_cash * 100) }}</td>
+              <td class="num"><strong>{{ "%.1f%%"|format(r.post_weight * 100) }}</strong></td>
+              <td class="num">{{ "%+.2fpp"|format(r.post_drift_pp) }}</td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+      <p class="sub" id="dca-footnote" style="margin:6px 0 0;">
+        总资产 {{ "{:,.2f}".format(dp.current_total) }} 元 + 新资金 {{ "{:,.2f}".format(dp.new_cash) }} 元 = 投入后 {{ "{:,.2f}".format(dp.post_total) }} 元 · 本轮预计买入佣金 {{ "{:,.2f}".format(dp.cost_comparison.no_sell_buy_fee) }} 元（股票万 3 / ETF 万 2，无卖出印花税）。11 年（{{ dca_emp.window|default('2015-07-01..2026-11-26') }}）实证：免卖出定投省费税 71.1%–75.6%，纯定投 XIRR 10.39%。
+      </p>
+    </div>
+  </div>
+</section>
+
+<!-- ==================== A3：分数凯利风险预算与相关性诊断 ==================== -->
+{% if k504 and k252 %}
+<section class="alloc-card" id="kelly-diagnosis" aria-label="分数凯利风险预算与相关性诊断">
+  <h3>
+    <span>分数凯利风险预算与相关性诊断（Ledoit-Wolf + Bayes-Stein · A3）</span>
+    <span class="alloc-badge live">辅助风险诊断参考 · 不替代主锚</span>
+  </h3>
+  <p class="sub" style="margin:0 0 8px;">
+    基于本地五资产池（五项基本面股票、黄金、美股纳指、五年国债、商品趋势 CTA）严格 PIT 滚动估计收缩协方差与超额收益，采用无杠杆封顶 <strong>0.25× 分数凯利</strong>（经典无约束凯利杠杆高达 {{ "%.0f"|format(k504.covariance_diagnostics.unconstrained_raw_kelly_gross_leverage) }}x 不可执行）。<strong>仅用于风险预算对照与资产转弱预警，不替代置顶实盘主锚。</strong>
+  </p>
+
+  {% if ksh %}
+  <div class="alloc-warn-box" style="margin:8px 0 0;">
+    <strong>近 1 年敏锐窗（252D 0.25×）权重切换信号提示</strong>：相比 504D 稳健窗，近 1 年敏锐窗将<strong>黄金 ETF</strong> 权重由 <strong>{{ "%.1f%%"|format(ksh.gold_504 * 100) }}</strong> 降至 <strong>{{ "%.1f%%"|format(ksh.gold_252 * 100) }}</strong>{% if ksh.gold_252_excess is not none %}（近 252 日超额收益 {{ "%+.2f%%"|format(ksh.gold_252_excess * 100) }}）{% endif %}，同步将<strong>五年国债 ETF</strong> 由 <strong>{{ "%.1f%%"|format(ksh.bond_504 * 100) }}</strong> 大幅上调至 <strong>{{ "%.1f%%"|format(ksh.bond_252 * 100) }}</strong> 上限，并留出 <strong>{{ "%.1f%%"|format(ksh.cash_252 * 100) }}</strong> 现金缓冲；提示近期黄金动量转弱与波动放大，防守仓位切换至利率债与现金。
+  </div>
+  {% endif %}
+
+  <div class="kelly-grid">
+    {% for panel_title, panel_tag, panel_cls, kdata, bt_key in [
+      ('504D 0.25× 稳健风险预算（近 2 年窗）', '中周期主诊断', '', k504, 'w504_f25'),
+      ('252D 0.25× 近 1 年敏锐转弱信号窗', '短周期切换警戒', 'alert-panel', k252, 'w252_f25')
+    ] %}
+    {% set kw = kdata.quarter_kelly_025.weights %}
+    {% set bt = kbt.get(bt_key) %}
+    {% set cd = kdata.covariance_diagnostics %}
+    <div class="kelly-panel {{ panel_cls }}">
+      <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+        <strong style="font-size:13.5px;">{{ panel_title }}</strong>
+        <span class="alloc-tag {% if bt_key == 'w252_f25' %}shadow{% else %}live{% endif %}">{{ panel_tag }} · 截至 {{ kdata.as_of_day }}</span>
+      </div>
+      <div class="kelly-bars">
+        <span>五项基本面股票</span>
+        <div class="kelly-track"><b style="width:{{ '%.1f'|format((kw.stock or 0) * 100) }}%"></b></div>
+        <span class="num" style="text-align:right;font-weight:600;">{{ "%.1f%%"|format((kw.stock or 0) * 100) }}</span>
+
+        <span>黄金 ETF</span>
+        <div class="kelly-track"><b class="gold" style="width:{{ '%.1f'|format((kw.gold or 0) * 100) }}%"></b></div>
+        <span class="num" style="text-align:right;font-weight:600;">{{ "%.1f%%"|format((kw.gold or 0) * 100) }}</span>
+
+        <span>美股纳指 ETF</span>
+        <div class="kelly-track"><b class="us" style="width:{{ '%.1f'|format((kw.us or 0) * 100) }}%"></b></div>
+        <span class="num" style="text-align:right;font-weight:600;">{{ "%.1f%%"|format((kw.us or 0) * 100) }}</span>
+
+        <span>五年国债 ETF</span>
+        <div class="kelly-track"><b class="bond" style="width:{{ '%.1f'|format((kw.bond or 0) * 100) }}%"></b></div>
+        <span class="num" style="text-align:right;font-weight:600;">{{ "%.1f%%"|format((kw.bond or 0) * 100) }}</span>
+
+        <span>商品趋势 CTA</span>
+        <div class="kelly-track"><b class="comm" style="width:{{ '%.1f'|format((kw.comm_trend or 0) * 100) }}%"></b></div>
+        <span class="num" style="text-align:right;">{{ "%.1f%%"|format((kw.comm_trend or 0) * 100) }}</span>
+
+        <span>现金缓冲</span>
+        <div class="kelly-track"><b class="cash" style="width:{{ '%.1f'|format((kw.cash or 0) * 100) }}%"></b></div>
+        <span class="num" style="text-align:right;">{{ "%.1f%%"|format((kw.cash or 0) * 100) }}</span>
+      </div>
+      <div class="sub" style="font-size:12px;line-height:1.5;">
+        预期组合年化波动 <strong>{{ "%.1f%%"|format(kdata.quarter_kelly_025.expected_ann_vol * 100) }}</strong> · 收缩超额 {{ "%+.2f%%"|format(kdata.quarter_kelly_025.expected_excess_return * 100) }} ·
+        LW 协方差收缩 {{ "%.2f"|format(cd.ledoit_wolf_shrinkage) }} · Top2 特征吸收 {{ "%.1f%%"|format(cd.top2_eigenvalue_absorption * 100) }}
+        {% if bt %}<br>11 年回测对照：年化 {{ "%+.2f%%"|format(bt.cagr * 100) }} / 夏普 {{ "%.2f"|format(bt.sharpe) }} / 最大回撤 {{ "%.2f%%"|format(bt.max_dd * 100) }} / 年单边换手 {{ "%.2f"|format(bt.ann_turnover) }}x{% endif %}
+      </div>
+      <div class="kelly-pairs">
+        {% if cd.most_diversifying_pairs %}
+        <span class="alloc-tag anchor">最优分散：{{ cd.most_diversifying_pairs[0].pair }}（ρ={{ "%+.2f"|format(cd.most_diversifying_pairs[0].corr) }}）</span>
+        {% endif %}
+        {% if cd.most_correlated_pairs %}
+        <span class="alloc-tag">最高相关：{{ cd.most_correlated_pairs[0].pair }}（ρ={{ "%+.2f"|format(cd.most_correlated_pairs[0].corr) }}）</span>
+        {% endif %}
+      </div>
+    </div>
+    {% endfor %}
+  </div>
+</section>
+{% endif %}
 
 <div class="grid2" style="margin-bottom:16px;">
   <section class="alloc-card" style="margin-bottom:0;" aria-label="随机矩阵吸收率系统风险仪表">
@@ -525,7 +830,7 @@
 </div>
 
 <div class="alloc-card">
-  <h2>九大跨资产配置方案实证横向对照（全表统一夏普 rf=2.0%，含未来 5–10 年实盘预期）</h2>
+  <h2>{{ schemes|length }} 大跨资产配置方案实证横向对照（全表统一夏普 rf=2.0%，含未来 5–10 年实盘预期）</h2>
   <p class="sub">全部跨资产配置方案按统一 rf=2.0% 口径由本地 11 年全周期数据实算（静活双核为 9 年观察盘口径）；未来 5–10 年实盘预期已扣除过去十一年黄金与美股超额顺风贝塔。</p>
   <div class="tablewrap">
     <table>
@@ -538,7 +843,7 @@
       <tbody>
         {% for sid, s in schemes.items() %}{% set mm = s.metrics_11y %}
         <tr {% if sid == data.scheme_id %}class="alloc-active-row"{% endif %}>
-          <td class="l"><span class="alloc-tag {% if s.category == '实盘主锚' %}anchor{% elif s.category == '活态辅助' %}live{% elif s.category == '影子盘观察' %}shadow{% endif %}">{{ s.category }}</span><strong>{{ s.short }}</strong></td>
+          <td class="l"><span class="alloc-tag {% if s.category == '实盘主锚' %}anchor{% elif s.category == '可选增强' %}enhance{% elif s.category == '活态辅助' %}live{% elif s.category == '影子盘观察' %}shadow{% endif %}">{{ s.category }}</span><strong>{{ s.short }}</strong></td>
           <td class="l">{{ s.period_label }}</td>
           <td class="l">{{ s.style }}</td>
           <td class="num">{{ "%+.2f%%"|format(mm.cagr * 100) }}</td>
@@ -556,4 +861,140 @@
     </table>
   </div>
 </div>
+
+<script>
+(function () {
+  var form = document.getElementById('dca-form');
+  if (!form) return;
+
+  var activeTargetScheme = {{ data.scheme_id|tojson }};
+  var schemeWeights = {{ scheme_4class|tojson }};
+  var sampleHoldings = {{ default_dca_holdings|tojson }};
+  var empWindow = {{ (dca_emp.window|default('2015-07-01..2026-11-26'))|tojson }};
+
+  var fmtMoney = function (v) {
+    return Number(v || 0).toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  };
+  var fmtPct = function (v, digits) {
+    return (Number(v || 0) * 100).toFixed(digits == null ? 1 : digits) + '%';
+  };
+  var fmtSignedPp = function (v) {
+    var n = Number(v || 0);
+    return (n >= 0 ? '+' : '') + n.toFixed(2) + 'pp';
+  };
+
+  function readHoldings() {
+    return {
+      stock: Math.max(0, parseFloat(document.getElementById('dca-h-stock').value) || 0),
+      gold: Math.max(0, parseFloat(document.getElementById('dca-h-gold').value) || 0),
+      us: Math.max(0, parseFloat(document.getElementById('dca-h-us').value) || 0),
+      bond: Math.max(0, parseFloat(document.getElementById('dca-h-bond').value) || 0)
+    };
+  }
+
+  function writeHoldings(h) {
+    document.getElementById('dca-h-stock').value = Math.round(h.stock || 0);
+    document.getElementById('dca-h-gold').value = Math.round(h.gold || 0);
+    document.getElementById('dca-h-us').value = Math.round(h.us || 0);
+    document.getElementById('dca-h-bond').value = Math.round(h.bond || 0);
+  }
+
+  function renderPlan(p) {
+    document.getElementById('dca-kpi-alloc').textContent = fmtMoney(p.allocated_cash) + ' 元';
+    document.getElementById('dca-kpi-alloc-sub').textContent = '未分配余款 ' + fmtMoney(p.unallocated_cash) + ' 元 · 零卖出';
+    document.getElementById('dca-kpi-drift').textContent = fmtPct(p.drift.pre_l1, 1) + ' → ' + fmtPct(p.drift.post_l1, 1);
+    document.getElementById('dca-kpi-drift-sub').textContent = '本轮压降 ' + Number(p.drift.l1_reduction_pct || 0).toFixed(1) + '%';
+    document.getElementById('dca-kpi-saved').textContent = fmtMoney(p.cost_comparison.saved_total_fee_tax) + ' 元';
+    document.getElementById('dca-kpi-saved-sub').textContent = '避免卖出 ' + Math.round(p.cost_comparison.avoided_sell_amount || 0).toLocaleString('zh-CN') + ' 元';
+
+    var tbody = document.getElementById('dca-tbody');
+    tbody.innerHTML = '';
+    (p.rows || []).forEach(function (r) {
+      var tr = document.createElement('tr');
+      var buyCls = r.buy_amount > 0 ? 'num dca-buy-hi' : 'num';
+      tr.innerHTML =
+        '<td class="l"><strong>' + r.label + '</strong></td>' +
+        '<td class="num">' + fmtMoney(r.current_value) + '</td>' +
+        '<td class="num">' + fmtPct(r.target_weight, 1) + '</td>' +
+        '<td class="num">' + fmtPct(r.pre_weight, 1) + '</td>' +
+        '<td class="' + buyCls + '">' + fmtMoney(r.buy_amount) + '</td>' +
+        '<td class="num">' + fmtPct(r.buy_share_of_new_cash, 1) + '</td>' +
+        '<td class="num"><strong>' + fmtPct(r.post_weight, 1) + '</strong></td>' +
+        '<td class="num">' + fmtSignedPp(r.post_drift_pp) + '</td>';
+      tbody.appendChild(tr);
+    });
+
+    document.getElementById('dca-footnote').textContent =
+      '目标基准：' + (p.target_label || activeTargetScheme) +
+      ' · 总资产 ' + fmtMoney(p.current_total) + ' 元 + 新资金 ' + fmtMoney(p.new_cash) +
+      ' 元 = 投入后 ' + fmtMoney(p.post_total) + ' 元 · 本轮预计买入佣金 ' +
+      fmtMoney(p.cost_comparison.no_sell_buy_fee) + ' 元（零卖出印花税）。11 年（' +
+      empWindow + '）实证：免卖出定投省费税 71.1%–75.6%，纯定投 XIRR 10.39%。';
+  }
+
+  function runCalc() {
+    var status = document.getElementById('dca-status');
+    var btn = document.getElementById('dca-submit-btn');
+    var newCash = Math.max(0, parseFloat(document.getElementById('dca-new-cash').value) || 0);
+    status.textContent = '正在求解最优免卖出分流…';
+    btn.disabled = true;
+    fetch('/api/allocation/dca-plan', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        new_cash: newCash,
+        current_holdings: readHoldings(),
+        scheme: activeTargetScheme,
+        min_trade: 100.0
+      })
+    })
+      .then(function (r) {
+        if (!r.ok) throw new Error('HTTP ' + r.status);
+        return r.json();
+      })
+      .then(function (p) {
+        renderPlan(p);
+        status.textContent = '已按 KKT 单纯形水填充更新（资金守恒：已分配 + 余款 = 新资金）。';
+      })
+      .catch(function (err) {
+        status.textContent = '计算失败：' + err.message;
+      })
+      .finally(function () {
+        btn.disabled = false;
+      });
+  }
+
+  form.addEventListener('submit', function (e) {
+    e.preventDefault();
+    runCalc();
+  });
+
+  document.querySelectorAll('[data-dca-target]').forEach(function (b) {
+    b.addEventListener('click', function () {
+      document.querySelectorAll('[data-dca-target]').forEach(function (x) { x.classList.remove('on'); });
+      b.classList.add('on');
+      activeTargetScheme = b.dataset.dcaTarget;
+      runCalc();
+    });
+  });
+
+  document.getElementById('dca-fill-sample').addEventListener('click', function () {
+    writeHoldings(sampleHoldings);
+    runCalc();
+  });
+  document.getElementById('dca-fill-zero').addEventListener('click', function () {
+    writeHoldings({ stock: 0, gold: 0, us: 0, bond: 0 });
+    runCalc();
+  });
+  document.getElementById('dca-fill-scheme').addEventListener('click', function () {
+    writeHoldings({
+      stock: (schemeWeights.stock || 0.45) * 100000,
+      gold: (schemeWeights.gold || 0.20) * 100000,
+      us: (schemeWeights.us || 0.15) * 100000,
+      bond: (schemeWeights.bond || 0.20) * 100000
+    });
+    runCalc();
+  });
+})();
+</script>
 {% endblock %}
