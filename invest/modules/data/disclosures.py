@@ -16,6 +16,7 @@ annList 的 fixed_disc（定期报告频道）与 listedNotice_disc（从中取�
 """
 from __future__ import annotations
 
+import gc
 import json
 import re
 import time
@@ -259,9 +260,16 @@ def ingest_new_disclosures(day: date, root: Path | None = None) -> dict:
         security["asset_class"], security["classification_ref"] = classes.get(
             code, ("GENERIC", "申万银行/保险官方成分之外;工商映射"))
         securities[security["security_id"]] = security
-    previous = load_financials(root=root)
+    if not securities:
+        return {"day": day.isoformat(), "days": [one.isoformat() for one in days],
+                "events": len(events), "securities": 0, "fetched": [],
+                "failed": [], "rows_added": 0,
+                "rows_added_by_evidence": {},
+                "unmatched": unmatched}
+    previous = load_financials(security_ids=list(securities.keys()), root=root)
     latest = {tuple(row[key] for key in KEY): row for row in
-              previous.sort_values("version_seen_at").to_dict("records")}
+              previous.sort_values("version_seen_at").to_dict("records")} if not previous.empty else {}
+    del previous
     evidence, fetched, failed, added = Counter(), [], [], 0
     for security in securities.values():
         try:
@@ -279,6 +287,8 @@ def ingest_new_disclosures(day: date, root: Path | None = None) -> dict:
         rows = ingest_financials(frame, root=root)
         added += rows
         fetched.append({"code": security["code"], "rows": rows})
+    del latest
+    gc.collect()
     return {"day": day.isoformat(), "days": [one.isoformat() for one in days],
             "events": len(events), "securities": len(securities), "fetched": fetched,
             "failed": failed, "rows_added": added,

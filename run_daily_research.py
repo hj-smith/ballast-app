@@ -27,11 +27,16 @@
 from __future__ import annotations
 
 import argparse
+import ctypes
+from ctypes import wintypes
+import gc
 import hashlib
 import importlib.util
 import inspect
 import json
+import os
 import sqlite3
+import sys
 import time
 import traceback
 from datetime import date, datetime, time as dtime, timedelta, timezone
@@ -76,7 +81,7 @@ STEP_MODULE_FILES = {
     "wait_collect": ("invest/modules/simulation/portfolio_paper.py",),
     "treasury": ("invest/modules/data/rates.py",),
     "index_bars": ("invest/modules/data/index_bars.py",),
-    "disclosures": ("invest/modules/data/disclosures.py",),
+    "disclosures": ("invest/modules/data/disclosures.py", "invest/modules/data/financials.py"),
     "scan": ("invest/modules/screening/alpha_rules.py", "invest/modules/screening/scan.py"),
     "paper": ("invest/modules/simulation/portfolio_paper.py", "invest/modules/allocation/engine.py"),
     "candidate_review": ("invest/modules/research/candidate_review.py", "invest/modules/screening/alpha_rules.py"),
@@ -93,12 +98,125 @@ STEP_DEPS = {
 
 # 步骤实现修订号
 STEP_REVISIONS = {
-    "wait_collect": "4", "treasury": "1", "index_bars": "2", "disclosures": "2",
+    "wait_collect": "4", "treasury": "1", "index_bars": "2", "disclosures": "3",
     "scan": "4",       # 4：规则生命周期（停用亏 80%–99.7% 旧短线）+ 输入数据指纹
     "paper": "6",      # 6：ETF 双源分红去重 + 缩股合份与相反取整规则 + 浓缩补齐
     "valuation": "2", "daily_view": "2", "candidate_review": "4",
     "phase12_live_refresh": "1",
 }
+
+DEFAULT_MAX_MEMORY_GB = 12.0
+_JOB_HANDLE = None
+
+
+class _PROCESS_MEMORY_COUNTERS_EX(ctypes.Structure):
+    _fields_ = [
+        ("cb", wintypes.DWORD),
+        ("PageFaultCount", wintypes.DWORD),
+        ("PeakWorkingSetSize", ctypes.c_size_t),
+        ("WorkingSetSize", ctypes.c_size_t),
+        ("QuotaPeakPagedPoolUsage", ctypes.c_size_t),
+        ("QuotaPagedPoolUsage", ctypes.c_size_t),
+        ("QuotaPeakNonPagedPoolUsage", ctypes.c_size_t),
+        ("QuotaNonPagedPoolUsage", ctypes.c_size_t),
+        ("PagefileUsage", ctypes.c_size_t),
+        ("PeakPagefileUsage", ctypes.c_size_t),
+        ("PrivateUsage", ctypes.c_size_t),
+    ]
+
+
+class _IO_COUNTERS(ctypes.Structure):
+    _fields_ = [(name, ctypes.c_uint64) for name in (
+        "ReadOperationCount", "WriteOperationCount", "OtherOperationCount",
+        "ReadTransferCount", "WriteTransferCount", "OtherTransferCount",
+    )]
+
+
+class _JOBOBJECT_BASIC_LIMIT_INFORMATION(ctypes.Structure):
+    _fields_ = [
+        ("PerProcessUserTimeLimit", ctypes.c_int64),
+        ("PerJobUserTimeLimit", ctypes.c_int64),
+        ("LimitFlags", wintypes.DWORD),
+        ("MinimumWorkingSetSize", ctypes.c_size_t),
+        ("MaximumWorkingSetSize", ctypes.c_size_t),
+        ("ActiveProcessLimit", wintypes.DWORD),
+        ("Affinity", ctypes.c_size_t),
+        ("PriorityClass", wintypes.DWORD),
+        ("SchedulingClass", wintypes.DWORD),
+    ]
+
+
+class _JOBOBJECT_EXTENDED_LIMIT_INFORMATION(ctypes.Structure):
+    _fields_ = [
+        ("BasicLimitInformation", _JOBOBJECT_BASIC_LIMIT_INFORMATION),
+        ("IoInfo", _IO_COUNTERS),
+        ("ProcessMemoryLimit", ctypes.c_size_t),
+        ("JobMemoryLimit", ctypes.c_size_t),
+        ("PeakProcessMemoryUsed", ctypes.c_size_t),
+        ("PeakJobMemoryUsed", ctypes.c_size_t),
+    ]
+
+
+def _memory_mb() -> dict[str, float]:
+    """读取本进程当前私有提交内存与进程全周期峰值提交内存（MB）。"""
+    if sys.platform != "win32":
+        return {"private_mb": 0.0, "peak_commit_mb": 0.0, "working_set_mb": 0.0}
+    kernel32 = ctypes.windll.kernel32
+    kernel32.GetCurrentProcess.restype = wintypes.HANDLE
+    psapi = ctypes.windll.psapi
+    psapi.GetProcessMemoryInfo.argtypes = [wintypes.HANDLE, wintypes.LPVOID, wintypes.DWORD]
+    psapi.GetProcessMemoryInfo.restype = wintypes.BOOL
+    counters = _PROCESS_MEMORY_COUNTERS_EX()
+    counters.cb = ctypes.sizeof(counters)
+    ok = psapi.GetProcessMemoryInfo(
+        kernel32.GetCurrentProcess(),
+        ctypes.byref(counters),
+        counters.cb,
+    )
+    if not ok:
+        return {"private_mb": 0.0, "peak_commit_mb": 0.0, "working_set_mb": 0.0}
+    mb = 1024.0 * 1024.0
+    return {
+        "private_mb": round(counters.PrivateUsage / mb, 1),
+        "peak_commit_mb": round(counters.PeakPagefileUsage / mb, 1),
+        "working_set_mb": round(counters.WorkingSetSize / mb, 1),
+    }
+
+
+def apply_memory_limit(max_memory_gb: float) -> dict[str, object]:
+    """通过 Windows Job Object 为本进程施加硬性提交内存上限，防失控挤垮整机与 WSL。"""
+    global _JOB_HANDLE
+    if max_memory_gb <= 0:
+        return {"enabled": False, "limit_gb": 0.0, "status": "disabled"}
+    if sys.platform != "win32":
+        return {"enabled": False, "limit_gb": max_memory_gb, "status": "non_win32"}
+    kernel32 = ctypes.windll.kernel32
+    kernel32.CreateJobObjectW.restype = wintypes.HANDLE
+    kernel32.CreateJobObjectW.argtypes = [wintypes.LPVOID, wintypes.LPCWSTR]
+    kernel32.SetInformationJobObject.restype = wintypes.BOOL
+    kernel32.SetInformationJobObject.argtypes = [wintypes.HANDLE, ctypes.c_int, wintypes.LPVOID, wintypes.DWORD]
+    kernel32.AssignProcessToJobObject.restype = wintypes.BOOL
+    kernel32.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
+    kernel32.GetCurrentProcess.restype = wintypes.HANDLE
+
+    job = kernel32.CreateJobObjectW(None, None)
+    if not job:
+        return {"enabled": False, "limit_gb": max_memory_gb, "status": f"CreateJobObjectW_err={ctypes.get_last_error()}"}
+    info = _JOBOBJECT_EXTENDED_LIMIT_INFORMATION()
+    JOB_OBJECT_LIMIT_PROCESS_MEMORY = 0x00000100
+    JobObjectExtendedLimitInformation = 9
+    info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_PROCESS_MEMORY
+    info.ProcessMemoryLimit = int(max_memory_gb * 1024 * 1024 * 1024)
+    if not kernel32.SetInformationJobObject(job, JobObjectExtendedLimitInformation, ctypes.byref(info), ctypes.sizeof(info)):
+        err = kernel32.GetLastError()
+        kernel32.CloseHandle(job)
+        return {"enabled": False, "limit_gb": max_memory_gb, "status": f"SetInformationJobObject_err={err}"}
+    if not kernel32.AssignProcessToJobObject(job, kernel32.GetCurrentProcess()):
+        err = kernel32.GetLastError()
+        kernel32.CloseHandle(job)
+        return {"enabled": False, "limit_gb": max_memory_gb, "status": f"AssignProcessToJobObject_err={err}"}
+    _JOB_HANDLE = job
+    return {"enabled": True, "limit_gb": round(float(max_memory_gb), 2), "status": "ok"}
 
 
 def rule_lifecycle(rule_id: str) -> str:
@@ -473,10 +591,34 @@ def main():
                         default=datetime.now(BJ).date(), help="交易日 YYYY-MM-DD")
     parser.add_argument("--skip", nargs="*", default=[], help="跳过的步骤名，可多个")
     parser.add_argument("--wait-minutes", type=int, default=180, help="等采集完成的上限分钟数")
+    parser.add_argument("--max-memory-gb", type=float, default=DEFAULT_MAX_MEMORY_GB,
+                        help="Windows Job Object 硬性提交内存上限（GB），0 表示禁用")
+    parser.add_argument("--force-non-trading", action="store_true",
+                        help="非交易日仍强制执行各步骤（默认非交易日立即跳过退出）")
     options = parser.parse_args()
     day = options.day
-    ensure_market_closed_gate(day, options.wait_minutes)
+    mem_limit = apply_memory_limit(options.max_memory_gb)
     began = datetime.now(BJ)
+    if not is_trading_day("SSE", day) and not options.force_non_trading:
+        RUNLOG_ROOT.mkdir(parents=True, exist_ok=True)
+        path = RUNLOG_ROOT / f"research_{day.isoformat()}.json"
+        record = {
+            "day": day.isoformat(),
+            "status": "non_trading_day",
+            "started_at": began.isoformat(),
+            "finished_at": datetime.now(BJ).isoformat(),
+            "seconds": round((datetime.now(BJ) - began).total_seconds(), 3),
+            "memory_limit": mem_limit,
+            "memory": _memory_mb(),
+            "steps": [],
+            "说明": "非交易日，直接跳过全部盘后研究步骤",
+            "runlog": str(path),
+        }
+        path.write_text(json.dumps(record, ensure_ascii=False, indent=2, default=str), encoding="utf-8")
+        say(f"非交易日 {day}，跳过全部盘后研究步骤并立即退出（runlog：{path}）")
+        return 0
+
+    ensure_market_closed_gate(day, options.wait_minutes)
     previous = load_record(day)
     previous_steps = {step["step"]: step for step in previous.get("steps", [])}
     done = reusable_steps(previous_steps, day)
@@ -484,9 +626,10 @@ def main():
                    if step["status"] in (STATUS_OK, STATUS_CARRIED) and key not in done)
     record = {"day": day.isoformat(), "started_at": began.isoformat(),
               "wait_minutes": options.wait_minutes, "skip": options.skip,
+              "memory_limit": mem_limit,
               "上次记录": bool(previous), "指纹变化重做": stale, "steps": []}
     step_statuses: dict[str, str] = {}
-    say(f"开始：交易日 {day}；--skip {options.skip or '无'}；runlog 里已成功且指纹一致 {sorted(done) or '无'}；"
+    say(f"开始：交易日 {day}；内存上限 {mem_limit}；--skip {options.skip or '无'}；runlog 里已成功且指纹一致 {sorted(done) or '无'}；"
         f"旧版成功但指纹变了要重做 {stale or '无'}")
     for key, label, function in STEPS:
         started = datetime.now(BJ)
@@ -525,19 +668,30 @@ def main():
         except Exception as exc:            # 一步失败照原文记下，继续下一步
             status, detail = STATUS_FAILED, getattr(exc, "detail", {})
             error, error_trace = f"{type(exc).__name__}: {exc}", traceback.format_exc()
+        gc.collect()
+        try:
+            import pyarrow as _pa
+            _pa.default_memory_pool().release_unused()
+        except Exception:
+            pass
+        mem_now = _memory_mb()
         step_statuses[key] = status
         record["steps"].append({"step": key, "名称": label, "status": status,
                                 "fingerprint": fingerprint,
                                 "started_at": started.isoformat(),
                                 "finished_at": datetime.now(BJ).isoformat(),
                                 "seconds": round(time.perf_counter() - clock, 3),
+                                "end_private_mb": mem_now["private_mb"],
+                                "process_peak_commit_mb": mem_now["peak_commit_mb"],
                                 "detail": detail, "error": error, "traceback": error_trace})
-        say(f"{label}：{status}，{time.perf_counter() - clock:.0f} 秒"
+        say(f"{label}：{status}，{time.perf_counter() - clock:.0f} 秒，内存 {mem_now['private_mb']:.0f}MB（峰值 {mem_now['peak_commit_mb']:.0f}MB）"
             + (f"；错误原文 {error}" if error else "")
             + (f"；{json.dumps(detail, ensure_ascii=False, default=str)}" if detail else ""))
+    final_mem = _memory_mb()
     record.update({
         "finished_at": datetime.now(BJ).isoformat(),
         "seconds": round((datetime.now(BJ) - began).total_seconds(), 3),
+        "memory": final_mem,
         "采集状态": (collection_record(day) or {}).get("status"),
         "采集失败作业": failed_jobs(collection_record(day)),
         "输入token": sum(step["detail"].get("输入token") or 0 for step in record["steps"]),
@@ -546,7 +700,7 @@ def main():
     path = RUNLOG_ROOT / f"research_{day.isoformat()}.json"
     record["runlog"] = str(path)
     path.write_text(json.dumps(record, ensure_ascii=False, indent=2, default=str), encoding="utf-8")
-    say(f"结束：{[(step['名称'], step['status']) for step in record['steps']]}")
+    say(f"结束：{[(step['名称'], step['status']) for step in record['steps']]}；峰值提交内存 {final_mem['peak_commit_mb']:.0f}MB")
     say(f"runlog：{path}")
     return 1 if any(step["status"] == STATUS_FAILED for step in record["steps"]) else 0
 

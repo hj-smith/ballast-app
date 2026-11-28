@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import argparse
+import gc
 import json
 import math
 import os
@@ -528,6 +529,9 @@ def run_phase12_live_refresh(day: date | str | None = None) -> dict[str, Any]:
             results[mod_id] = fut.result()
         if f_a1_final is not None:
             results["A1"] = f_a1_final.result()
+
+    del live_veto
+    gc.collect()
 
     ordered_items = [results[m] for m in MODULE_ORDER]
     ok_modules = [item["module"] for item in ordered_items if item["ok"]]

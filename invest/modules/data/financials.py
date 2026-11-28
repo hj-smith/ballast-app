@@ -6,6 +6,8 @@ CURRENT_TABLE 仅证明本次聚合表内容；历史查询属假设情景。公
 """
 from __future__ import annotations
 
+from collections.abc import Collection
+import gc
 import json
 import sqlite3
 import time
@@ -145,48 +147,138 @@ def _ensure_standard_columns(frame: pd.DataFrame) -> pd.DataFrame:
     return out
 
 
-def load_financials(security_id: str | None = None, root: Path | None = None) -> pd.DataFrame:
-    files = sorted((root or FINANCIALS_ROOT).glob("year=*/*.parquet"))
+def load_financials(
+    security_id: str | None = None,
+    root: Path | None = None,
+    *,
+    security_ids: Collection[str] | None = None,
+    years: Collection[int] | None = None,
+) -> pd.DataFrame:
+    base = root or FINANCIALS_ROOT
+    if years is not None:
+        files = []
+        for year in sorted({int(y) for y in years}):
+            files.extend(sorted((base / f"year={year}").glob("*.parquet")))
+    else:
+        files = sorted(base.glob("year=*/*.parquet"))
     if not files:
         return pd.DataFrame(columns=COLUMNS)
-    filters = None if security_id is None else [("security_id", "=", security_id)]
-    frames = [pq.read_table(path, filters=filters, partitioning=None).to_pandas() for path in files]
-    return _ensure_standard_columns(pd.concat(frames, ignore_index=True).reset_index(drop=True))
+    if security_ids is not None:
+        ids = sorted({str(sid) for sid in security_ids if sid})
+        if not ids:
+            return pd.DataFrame(columns=COLUMNS)
+        filters = [("security_id", "in", ids)]
+    elif security_id is not None:
+        filters = [("security_id", "=", security_id)]
+    else:
+        filters = None
+    frames = []
+    for path in files:
+        tbl = pq.read_table(path, filters=filters, partitioning=None)
+        if tbl.num_rows > 0:
+            frames.append(tbl.to_pandas())
+    if not frames:
+        pa.default_memory_pool().release_unused()
+        return pd.DataFrame(columns=COLUMNS)
+    result = _ensure_standard_columns(pd.concat(frames, ignore_index=True).reset_index(drop=True))
+    del frames
+    pa.default_memory_pool().release_unused()
+    return result
 
 
-def ingest_financials(frame: pd.DataFrame, root: Path | None = None) -> int:
-    """按业务键比较最新值；相同不新增，变化追加，旧版本完整保留。"""
+def _frame_to_financials_arrow(part: pd.DataFrame, target_schema: pa.Schema | None = None) -> pa.Table:
+    """将待追加的少量财报 DataFrame 转为与既有分区兼容的 PyArrow Table。"""
+    clean = _ensure_standard_columns(part)[COLUMNS].copy()
+    table = pa.Table.from_pandas(clean, preserve_index=False)
+    position = table.schema.get_field_index("value")
+    values = pa.array(clean["value"].tolist(), type=pa.decimal128(38, 18))
+    table = table.set_column(position, "value", values)
+    if target_schema is not None:
+        cols = []
+        for field in target_schema:
+            if field.name in table.column_names:
+                col = table.column(field.name)
+                if col.type != field.type:
+                    col = col.cast(field.type)
+                cols.append(col)
+            elif field.name == "accounting_standard":
+                cols.append(pa.array(["CAS"] * table.num_rows, type=field.type))
+            elif field.name == "selection_basis":
+                cols.append(pa.array([""] * table.num_rows, type=field.type))
+            else:
+                cols.append(pa.nulls(table.num_rows, type=field.type))
+        table = pa.Table.from_arrays(cols, schema=target_schema)
+    return table
+
+
+def _align_legacy_arrow(table: pa.Table) -> pa.Table:
+    """补齐历史分区可能缺少的标准列（纯 Arrow 列操作，不转 Pandas）。"""
+    if "accounting_standard" not in table.column_names:
+        table = table.append_column("accounting_standard", pa.array(["CAS"] * table.num_rows, type=pa.large_string()))
+    if "selection_basis" not in table.column_names:
+        table = table.append_column("selection_basis", pa.array([""] * table.num_rows, type=pa.large_string()))
+    return table.select(COLUMNS)
+
+
+def ingest_financials(frame: pd.DataFrame, root: Path | None = None, *, batch_size: int = 500) -> int:
+    """按业务键比较最新值；相同不新增，变化追加，旧版本完整保留。
+
+    仅按待入库证券集合（分批）谓词下推读取历史对比，写盘时逐年分区纯 Arrow 追加，
+    避免加载全市场 900+ 万行财报引发数十 GB 内存膨胀。
+    """
     root = root or FINANCIALS_ROOT
     frame = _ensure_standard_columns(frame)
-    previous = load_financials(root=root)
-    latest = {tuple(row[k] for k in KEY): row for row in
-              previous.sort_values("version_seen_at").to_dict("records")}
-    added = []
-    for row in frame.sort_values("version_seen_at").to_dict("records"):
-        key = tuple(row[k] for k in KEY)
-        old = latest.get(key)
-        if old is not None and old["value"] == row["value"]:
-            continue
-        row = dict(row)
-        if old is not None:
-            row["pit_evidence"] = "OBSERVED_CHANGE"
-            # 当前观察是新内容已存在的最早证据，公告日期不证明更正时间。
-            row["available_at"] = max(row["version_seen_at"], row["available_at"] or row["version_seen_at"])
-        added.append(row)
-        latest[key] = row
+    if frame.empty:
+        return 0
+
+    target_ids = sorted({str(sid) for sid in frame["security_id"].dropna().unique().tolist() if sid})
+    added: list[dict] = []
+
+    for start in range(0, len(target_ids), max(1, int(batch_size))):
+        batch_ids = target_ids[start:start + max(1, int(batch_size))]
+        sub = frame[frame["security_id"].isin(batch_ids)]
+        previous = load_financials(security_ids=batch_ids, root=root)
+        latest: dict[tuple, dict] = {}
+        if not previous.empty:
+            for row in previous.sort_values("version_seen_at").to_dict("records"):
+                latest[tuple(row[k] for k in KEY)] = row
+        for row in sub.sort_values("version_seen_at").to_dict("records"):
+            key = tuple(row[k] for k in KEY)
+            old = latest.get(key)
+            if old is not None and old["value"] == row["value"]:
+                continue
+            row = dict(row)
+            if old is not None:
+                row["pit_evidence"] = "OBSERVED_CHANGE"
+                # 当前观察是新内容已存在的最早证据，公告日期不证明更正时间。
+                row["available_at"] = max(row["version_seen_at"], row["available_at"] or row["version_seen_at"])
+            added.append(row)
+            latest[key] = row
+        del previous, latest
+
     if not added:
         return 0
-    result = pd.concat([previous, pd.DataFrame(added)], ignore_index=True) if len(previous) else pd.DataFrame(added)
-    result = _ensure_standard_columns(result)
-    for year in sorted({row["report_date"].year for row in added}):
-        part = result[result.report_date.map(lambda d: d.year) == year][COLUMNS]
-        table = pa.Table.from_pandas(part, preserve_index=False)
-        position = table.schema.get_field_index("value")
-        values = pa.array(part.value.tolist(), type=pa.decimal128(38, 18))
-        table = table.set_column(position, "value", values)
+
+    added_df = _ensure_standard_columns(pd.DataFrame(added, columns=COLUMNS))
+    added_years = sorted({d.year for d in added_df["report_date"]})
+    for year in added_years:
+        part = added_df[added_df["report_date"].map(lambda d: d.year) == year][COLUMNS]
         folder = root / f"year={year}"
         folder.mkdir(parents=True, exist_ok=True)
-        write_parquet(table, folder / "financials.parquet")
+        out_path = folder / "financials.parquet"
+        existing_files = sorted(folder.glob("*.parquet"))
+        if existing_files:
+            old_tables = [_align_legacy_arrow(pq.read_table(p, partitioning=None)) for p in existing_files]
+            old_table = old_tables[0] if len(old_tables) == 1 else pa.concat_tables(old_tables, promote_options="default")
+            new_table = _frame_to_financials_arrow(part, target_schema=old_table.schema)
+            combined = pa.concat_tables([old_table, new_table], promote_options="default")
+            write_parquet(combined, out_path)
+            del old_tables, old_table, new_table, combined
+        else:
+            new_table = _frame_to_financials_arrow(part)
+            write_parquet(new_table, out_path)
+            del new_table
+        gc.collect()
     return len(added)
 
 
