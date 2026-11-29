@@ -329,24 +329,64 @@ def favicon():
                     '</svg>', media_type="image/svg+xml")
 
 
+@app.head("/", include_in_schema=False)
+def home_head():
+    return Response(status_code=200)
+
+
+@app.get("/health", include_in_schema=False)
+@app.get("/api/health", include_in_schema=False)
+def health():
+    return {"status": "ok", "app": "invest-workbench"}
+
+
+def _path_sig(path: Path) -> tuple[str, int, int]:
+    try:
+        st = path.stat()
+        return (path.name, st.st_mtime_ns, st.st_size)
+    except OSError:
+        return (path.name, 0, 0)
+
+
+def _db_sig(db_path: Path) -> tuple:
+    return (
+        _path_sig(db_path),
+        _path_sig(Path(f"{db_path}-wal")),
+        _path_sig(Path(f"{db_path}-shm")),
+    )
+
+
+def _latest_path(paths) -> Path | None:
+    items = sorted(paths)
+    return items[-1] if items else None
+
+
 def _market():
     """总览用的大盘与利率：沪深 300、10 年国债（与行业页对齐最新闭市日）、Damodaran 中国 ERP、股债利差。"""
-    now = datetime.now(BJ)
-    idx = load_index_daily("000300", _today() - timedelta(days=380), _today()).sort_values("trading_date")
-    last, prev = idx.iloc[-1], idx.iloc[-2]
-    rates = _load_rates(RATE_ROOT, date(2015, 1, 1), last["trading_date"])
-    cb_10y = rates[(rates.source == "chinabond") & (rates.tenor == "10Y")].sort_values("trading_date") if not rates.empty else pd.DataFrame()
-    if not cb_10y.empty:
-        rf_row = cb_10y.iloc[-1]
-        rf = {"value": Decimal(str(rf_row["value"])), "trading_date": rf_row["trading_date"]}
-    else:
-        rf = treasury_yield(now)
-    erp = equity_risk_premium(now)
-    pe = Decimal(str(last["pe_ttm"]))
-    return {"close": last["close"], "date": last["trading_date"], "chg": last["close"] / prev["close"] - 1,
-            "chg_1y": last["close"] / idx.iloc[0]["close"] - 1, "pe": pe, "ey": 1 / pe,
-            "rf": rf["value"], "rf_date": rf["trading_date"], "erp": erp["value"], "erp_date": erp["data_date"],
-            "spread": 1 / pe - rf["value"]}
+    idx_dir = _latest_path((STD_ROOT / "index_daily").glob("year=*"))
+    idx_file = (idx_dir / "part-000.parquet") if idx_dir else (STD_ROOT / "index_daily" / "missing")
+    rate_files = sorted(RATE_ROOT.glob("*.parquet")) if RATE_ROOT.exists() else []
+    sig = (_today(), _path_sig(idx_file), tuple(_path_sig(p) for p in rate_files))
+
+    def build():
+        now = datetime.now(BJ)
+        idx = load_index_daily("000300", _today() - timedelta(days=380), _today()).sort_values("trading_date")
+        last, prev = idx.iloc[-1], idx.iloc[-2]
+        rates = _load_rates(RATE_ROOT, date(2015, 1, 1), last["trading_date"])
+        cb_10y = rates[(rates.source == "chinabond") & (rates.tenor == "10Y")].sort_values("trading_date") if not rates.empty else pd.DataFrame()
+        if not cb_10y.empty:
+            rf_row = cb_10y.iloc[-1]
+            rf = {"value": Decimal(str(rf_row["value"])), "trading_date": rf_row["trading_date"]}
+        else:
+            rf = treasury_yield(now)
+        erp = equity_risk_premium(now)
+        pe = Decimal(str(last["pe_ttm"]))
+        return {"close": last["close"], "date": last["trading_date"], "chg": last["close"] / prev["close"] - 1,
+                "chg_1y": last["close"] / idx.iloc[0]["close"] - 1, "pe": pe, "ey": 1 / pe,
+                "rf": rf["value"], "rf_date": rf["trading_date"], "erp": erp["value"], "erp_date": erp["data_date"],
+                "spread": 1 / pe - rf["value"]}
+
+    return kit.cached_sig("home_market", sig, build)
 
 
 def _scan_runs(conn, day):
@@ -374,72 +414,78 @@ def _same_batch_review(review: dict | None, run_id: str, run_started_at: str) ->
 
 
 def _scan_candidates(day=None, sort="rating", rating=""):
-    conn = sqlite3.connect(BUSINESS_DB)
-    latest, latest_hits = conn.execute(
-        "SELECT MAX(trading_date), MAX(CASE WHEN hit_count > 0 THEN trading_date END) "
-        "FROM scan_run WHERE status IN ('成功', '零命中')").fetchone()
-    day = day or latest
-    recovery_day = latest_hits or latest
-    runs, rule_messages = _scan_runs(conn, day)
-    if not runs:
-        conn.close()
-        return day, [], recovery_day
-    review_list = load_candidate_reviews(str(day))
-    reviews = {r["candidate_id"]: r for r in review_list}
-    names = universe(date.fromisoformat(str(day)), ("STOCK",)).set_index("security_id")[["code", "name"]].to_dict("index")
-    rule_order = list(RULE_LABELS)
-    groups = []
-    for rule, (run_id, started_at) in sorted(runs.items(), key=lambda kv: (0 if kv[0] in ALPHA_RULES else 1,
-                                                                           rule_order.index(kv[0]) if kv[0] in rule_order else 99)):
-        tier = "alpha" if rule in ALPHA_RULES else "classic"
-        meta = ALPHA_RULES.get(rule, {})
-        rows = []
-        for sid, hit, snap in conn.execute(
-                "SELECT security_id, hit_reason, feature_snapshot FROM scan_candidate WHERE run_id=? AND rule_id=?", (run_id, rule)):
-            f = json.loads(snap)["features"]
-            raw_hits = json.loads(hit)
-            hits = [
-                (f"{h['condition']} {h['actual']}".strip() if isinstance(h, dict) else str(h))
-                .replace("（底部为掌门定义）", "")
-                .replace("底部为掌门定义", "底部区间条件")
-                .replace("掌门定义，待回测检验", "经典结构定义，待回测检验")
-                for h in raw_hits
-            ]
-            rows.append({"security_id": sid, **names.get(sid, {"code": sid, "name": sid}),
-                         "close": f["close"]["value"], "chg": f.get("chg1", {}).get("value"),
-                         "amount": f.get("amount", {}).get("value"),
-                         "rank": f.get("rank", {}).get("value"),
-                         "score": f.get("score", {}).get("value"),
-                         "industry": f.get("industry", {}).get("value"),
-                         "hits": hits,
-                         "review": _same_batch_review(reviews.get(f"{run_id}-{sid}-{rule}"), run_id, started_at)})
-        for row in rows:
-            out = row["review"]["output"] if row["review"] else None
-            if out is None:
-                row["rating"] = "未评"
-            elif out.get("status") == "FAILED" or (not out.get("rating") and out.get("error")):
-                row["rating"] = "评级失败"
+    sec_path = STD_ROOT / "securities" / "securities.parquet"
+    sig = (_today(), _db_sig(BUSINESS_DB), _path_sig(sec_path))
+
+    def build():
+        conn = sqlite3.connect(BUSINESS_DB)
+        latest, latest_hits = conn.execute(
+            "SELECT MAX(trading_date), MAX(CASE WHEN hit_count > 0 THEN trading_date END) "
+            "FROM scan_run WHERE status IN ('成功', '零命中')").fetchone()
+        target_day = day or latest
+        recovery_day = latest_hits or latest
+        runs, rule_messages = _scan_runs(conn, target_day)
+        if not runs:
+            conn.close()
+            return target_day, [], recovery_day
+        review_list = load_candidate_reviews(str(target_day))
+        reviews = {r["candidate_id"]: r for r in review_list}
+        names = universe(date.fromisoformat(str(target_day)), ("STOCK",)).set_index("security_id")[["code", "name"]].to_dict("index")
+        rule_order = list(RULE_LABELS)
+        groups = []
+        for rule, (run_id, started_at) in sorted(runs.items(), key=lambda kv: (0 if kv[0] in ALPHA_RULES else 1,
+                                                                               rule_order.index(kv[0]) if kv[0] in rule_order else 99)):
+            tier = "alpha" if rule in ALPHA_RULES else "classic"
+            meta = ALPHA_RULES.get(rule, {})
+            rows = []
+            for sid, hit, snap in conn.execute(
+                    "SELECT security_id, hit_reason, feature_snapshot FROM scan_candidate WHERE run_id=? AND rule_id=?", (run_id, rule)):
+                f = json.loads(snap)["features"]
+                raw_hits = json.loads(hit)
+                hits = [
+                    (f"{h['condition']} {h['actual']}".strip() if isinstance(h, dict) else str(h))
+                    .replace("（底部为掌门定义）", "")
+                    .replace("底部为掌门定义", "底部区间条件")
+                    .replace("掌门定义，待回测检验", "经典结构定义，待回测检验")
+                    for h in raw_hits
+                ]
+                rows.append({"security_id": sid, **names.get(sid, {"code": sid, "name": sid}),
+                             "close": f["close"]["value"], "chg": f.get("chg1", {}).get("value"),
+                             "amount": f.get("amount", {}).get("value"),
+                             "rank": f.get("rank", {}).get("value"),
+                             "score": f.get("score", {}).get("value"),
+                             "industry": f.get("industry", {}).get("value"),
+                             "hits": hits,
+                             "review": _same_batch_review(reviews.get(f"{run_id}-{sid}-{rule}"), run_id, started_at)})
+            for row in rows:
+                out = row["review"]["output"] if row["review"] else None
+                if out is None:
+                    row["rating"] = "未评"
+                elif out.get("status") == "FAILED" or (not out.get("rating") and out.get("error")):
+                    row["rating"] = "评级失败"
+                else:
+                    row["rating"] = out.get("rating") or "未评"
+            hit_count = len(rows)
+            if rating:
+                rows = [row for row in rows if row["rating"] == rating]
+            if sort == "amount":
+                rows.sort(key=lambda row: -(row["amount"] or 0))
+            elif tier == "alpha":
+                rows.sort(key=lambda row: (RATING_ORDER.get(row["rating"], 4),
+                                           row["rank"] if row["rank"] is not None else 9999,
+                                           -(row["amount"] or 0)))
             else:
-                row["rating"] = out.get("rating") or "未评"
-        hit_count = len(rows)
-        if rating:
-            rows = [row for row in rows if row["rating"] == rating]
-        if sort == "amount":
-            rows.sort(key=lambda row: -(row["amount"] or 0))
-        elif tier == "alpha":
-            rows.sort(key=lambda row: (RATING_ORDER.get(row["rating"], 4),
-                                       row["rank"] if row["rank"] is not None else 9999,
-                                       -(row["amount"] or 0)))
-        else:
-            rows.sort(key=lambda row: -(row["amount"] or 0))
-            rows.sort(key=lambda row: RATING_ORDER.get(row["rating"], 4))
-        groups.append({"rule": rule, "label": RULE_LABELS.get(rule, rule), "run_id": run_id,
-                       "group_tier": tier, "source": ALPHA_SOURCE_LABELS.get(rule, "") if tier == "alpha" else "",
-                       "evidence": meta.get("evidence", ""),
-                       "formula": meta.get("formula", ""), "risk": meta.get("risk", ""),
-                       "message": rule_messages.get(rule, ""), "rows": rows, "hit_count": hit_count})
-    conn.close()
-    return day, groups, recovery_day
+                rows.sort(key=lambda row: -(row["amount"] or 0))
+                rows.sort(key=lambda row: RATING_ORDER.get(row["rating"], 4))
+            groups.append({"rule": rule, "label": RULE_LABELS.get(rule, rule), "run_id": run_id,
+                           "group_tier": tier, "source": ALPHA_SOURCE_LABELS.get(rule, "") if tier == "alpha" else "",
+                           "evidence": meta.get("evidence", ""),
+                           "formula": meta.get("formula", ""), "risk": meta.get("risk", ""),
+                           "message": rule_messages.get(rule, ""), "rows": rows, "hit_count": hit_count})
+        conn.close()
+        return target_day, groups, recovery_day
+
+    return kit.cached_sig(("scan_candidates", day, sort, rating), sig, build)
 
 
 def _paper_summary() -> dict:
@@ -478,7 +524,7 @@ def _paper_summary() -> dict:
             "pending_sell": pending_sell,
             "pending_accounts": pending_accts,
         }
-    return kit.cached(("home_paper_summary", _today()), 30, load)
+    return kit.cached_sig("home_paper_summary", (_today(), _db_sig(BUSINESS_DB)), load)
 
 
 def _home_metrics() -> dict:
@@ -515,7 +561,7 @@ def _home_metrics() -> dict:
             "anchor_sharpe": anchor.get("sharpe"),
             "anchor_win_years": anchor.get("win_years", ""),
         }
-    return kit.cached(("home_clean_11y_metrics", _today()), 60, load)
+    return kit.cached_sig("home_clean_11y_metrics", _path_sig(DATA_ROOT / "回测" / "clean_11y_metrics.json"), load)
 
 
 @app.get("/", response_class=HTMLResponse)
@@ -1386,6 +1432,53 @@ def _collect_watermarks(expected_day: date, job: dict | None) -> tuple[list[dict
     return rows, alerts
 
 
+def _data_status_sig() -> tuple:
+    """毫秒级文件元数据签名：只做 os.stat()，底层数据文件未变更时不重扫 Parquet/SQLite。"""
+    runlog = DATA_ROOT / "runlog"
+    latest_daily = _latest_path(
+        p for p in runlog.glob("daily_*.json")
+        if re.fullmatch(r"daily_\d{4}-\d{2}-\d{2}\.json", p.name)
+    )
+    latest_research = _latest_path(runlog.glob("research_*.json"))
+    latest_night = _latest_path(runlog.glob("夜间回补_*.log"))
+    bars_dir = _latest_path((STD_ROOT / "daily_bars").glob("year=*"))
+    idx_dir = _latest_path((STD_ROOT / "index_daily").glob("year=*"))
+    fin_files = sorted(FINANCIALS_ROOT.glob("year=*/*.parquet"))
+    rate_files = sorted(RATE_ROOT.glob("*.parquet")) if RATE_ROOT.exists() else []
+    other_dir = STD_ROOT / "other_assets"
+    other_files = sorted(other_dir.glob("*.parquet")) if other_dir.exists() else []
+    ff_latest = _latest_path((STD_ROOT / "fund_flow").glob("day=*.parquet"))
+    ind_latest = _latest_path((STD_ROOT / "boards" / "industry").glob("day=*.parquet"))
+    con_latest = _latest_path((STD_ROOT / "boards" / "concept").glob("day=*.parquet"))
+    return (
+        _today(),
+        _expected_market_day(),
+        _path_sig(latest_daily) if latest_daily else None,
+        _path_sig(latest_research) if latest_research else None,
+        _path_sig(latest_night) if latest_night else None,
+        _db_sig(BUSINESS_DB),
+        _path_sig(bars_dir / "part-000.parquet") if bars_dir else None,
+        _path_sig(idx_dir / "part-000.parquet") if idx_dir else None,
+        tuple((p.parent.name, _path_sig(p)) for p in fin_files),
+        tuple(_path_sig(p) for p in rate_files),
+        tuple(_path_sig(p) for p in other_files),
+        _path_sig(STD_ROOT / "corporate_actions" / "corporate_actions.parquet"),
+        _path_sig(STD_ROOT / "otc_funds" / "nav_history.parquet"),
+        _path_sig(ff_latest) if ff_latest else None,
+        _path_sig(ind_latest) if ind_latest else None,
+        _path_sig(con_latest) if con_latest else None,
+    )
+
+
+def _fin_year_unique_ids(path: Path) -> set[str]:
+    """按单个年份分区文件的 (mtime, size) 缓存去重证券集合，避免增量更新时重扫 11 年历史分区。"""
+    return kit.cached_sig(
+        ("fin_year_ids", str(path)),
+        _path_sig(path),
+        lambda: set(pq.read_table(path, columns=["security_id"]).column(0).unique().to_pylist()),
+    )
+
+
 def _data_status():
     """数据更新到哪一天：仅认正式全量 daily_YYYY-MM-DD.json（严禁将抽样试跑计作正式成功）。"""
     def build():
@@ -1420,8 +1513,9 @@ def _data_status():
         conn = sqlite3.connect(BUSINESS_DB)
         scan_last = conn.execute("SELECT MAX(trading_date) FROM scan_run WHERE status IN ('成功', '零命中')").fetchone()[0]
         conn.close()
-        fin_ids = {sid for path in FINANCIALS_ROOT.glob("year=*/*.parquet")
-                   for sid in pq.read_table(path, columns=["security_id"]).column(0).unique().to_pylist()}
+        fin_ids: set[str] = set()
+        for path in FINANCIALS_ROOT.glob("year=*/*.parquet"):
+            fin_ids.update(_fin_year_unique_ids(path))
         actions = pd.read_parquet(STD_ROOT / "corporate_actions" / "corporate_actions.parquet", columns=["security_id"])
         research_files = sorted(runlog.glob("research_*.json"))
         research = json.loads(research_files[-1].read_text(encoding="utf-8")) if research_files else None
@@ -1462,7 +1556,7 @@ def _data_status():
             "watermarks": watermarks, "health_alerts": health_alerts,
             "fin_count": len(fin_ids), "actions_count": actions.security_id.nunique(),
         }
-    return kit.cached(("data_status_v3", _today()), 30, build)
+    return kit.cached_sig("data_status_v4", _data_status_sig(), build)
 
 
 BACKTEST_JSON = DATA_ROOT / "报告缓存" / "规则回测.json"

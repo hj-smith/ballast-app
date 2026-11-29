@@ -44,6 +44,7 @@ def today() -> date:
 
 # ---------------------------------------------------------------- 缓存与后台作业
 _CACHE: dict = {}
+_SIG_CACHE: dict = {}
 
 
 def cached(key, seconds: float, fn):
@@ -53,6 +54,16 @@ def cached(key, seconds: float, fn):
         return hit[1]
     value = fn()
     _CACHE[key] = (time.time(), value)
+    return value
+
+
+def cached_sig(slot, sig, fn):
+    """单槽事件失效缓存：底层数据签名 sig 不变直接命中，签名一变立即重算并覆盖旧值（不积压旧键）。"""
+    hit = _SIG_CACHE.get(slot)
+    if hit is not None and hit[0] == sig:
+        return hit[1]
+    value = fn()
+    _SIG_CACHE[slot] = (sig, value)
     return value
 
 
