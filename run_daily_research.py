@@ -42,6 +42,22 @@ import traceback
 from datetime import date, datetime, time as dtime, timedelta, timezone
 from pathlib import Path
 
+# 台式机算力分配（门规 v3.99.2）：在加载数值库前封顶线程数，避免占满台式机 24 核
+DEFAULT_MAX_THREADS = int(os.environ.get("INVEST_MAX_THREADS", "4"))
+for _env_key in (
+    "OMP_NUM_THREADS",
+    "OPENBLAS_NUM_THREADS",
+    "MKL_NUM_THREADS",
+    "NUMEXPR_MAX_THREADS",
+    "VECLIB_MAXIMUM_THREADS",
+    "RAYON_NUM_THREADS",
+    "LOKY_MAX_CPU_COUNT",
+):
+    os.environ.setdefault(_env_key, str(DEFAULT_MAX_THREADS))
+import pyarrow as _pa
+_pa.set_cpu_count(DEFAULT_MAX_THREADS)
+_pa.set_io_thread_count(DEFAULT_MAX_THREADS)
+
 from invest.modules.data.disclosures import fetch_disclosures, ingest_new_disclosures
 from invest.modules.data.index_bars import IndexBarsGap, ingest_index_bars, load_index_daily
 from invest.modules.data.rates import ingest_treasury_yield
@@ -608,6 +624,7 @@ def main():
             "started_at": began.isoformat(),
             "finished_at": datetime.now(BJ).isoformat(),
             "seconds": round((datetime.now(BJ) - began).total_seconds(), 3),
+            "max_threads": DEFAULT_MAX_THREADS,
             "memory_limit": mem_limit,
             "memory": _memory_mb(),
             "steps": [],
@@ -626,6 +643,7 @@ def main():
                    if step["status"] in (STATUS_OK, STATUS_CARRIED) and key not in done)
     record = {"day": day.isoformat(), "started_at": began.isoformat(),
               "wait_minutes": options.wait_minutes, "skip": options.skip,
+              "max_threads": DEFAULT_MAX_THREADS,
               "memory_limit": mem_limit,
               "上次记录": bool(previous), "指纹变化重做": stale, "steps": []}
     step_statuses: dict[str, str] = {}

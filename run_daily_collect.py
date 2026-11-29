@@ -1,7 +1,24 @@
 """收盘后每日采集命令行入口（不创建计划任务）。"""
 import argparse
+import os
 from datetime import date, datetime
 from zoneinfo import ZoneInfo
+
+# 台式机算力分配（门规 v3.99.2）：在加载数值库前封顶线程数，避免占满台式机 24 核
+DEFAULT_MAX_THREADS = int(os.environ.get("INVEST_MAX_THREADS", "4"))
+for _env_key in (
+    "OMP_NUM_THREADS",
+    "OPENBLAS_NUM_THREADS",
+    "MKL_NUM_THREADS",
+    "NUMEXPR_MAX_THREADS",
+    "VECLIB_MAXIMUM_THREADS",
+    "RAYON_NUM_THREADS",
+    "LOKY_MAX_CPU_COUNT",
+):
+    os.environ.setdefault(_env_key, str(DEFAULT_MAX_THREADS))
+import pyarrow as _pa
+_pa.set_cpu_count(DEFAULT_MAX_THREADS)
+_pa.set_io_thread_count(DEFAULT_MAX_THREADS)
 
 from invest.modules.data.collect import run_daily
 
