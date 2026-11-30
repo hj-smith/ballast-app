@@ -27,9 +27,8 @@
   <form class="switch" method="get" action="/">
     <label>当前账户</label>
     <select name="account" data-switch-account>
-      {% for a in accounts %}<option value="{{ a.account_id }}" {% if a.account_id == account %}selected{% endif %}>{{ a.account_id }}{% if a.account_type == 'PAPER' %}（模拟）{% endif %}</option>{% endfor %}
+      {% for a in accounts %}<option value="{{ a.account_id }}" {% if a.account_id == account %}selected{% endif %}>{{ a.account_id }}</option>{% endfor %}
     </select>
-    <noscript><button class="small">切换</button></noscript>
   </form>
   {% endif %}
   <form class="gsearch" method="get" action="/stock" autocomplete="off">
@@ -45,12 +44,11 @@
       {{ group('行情') }}
 
       <li class="group">线 1 · 持仓</li>
-      {% set dimcls = '' if account else ' dim' %}
-      <li><a class="{{ 'on' if section == 'checkup' }}{{ dimcls }}" href="{{ url('/checkup', account=account) if account else url('/accounts', need='持仓体检') }}">
+      <li><a class="{{ 'on' if section == 'checkup' }}" href="{{ url('/checkup', account=account) }}">
         <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M2 14V7M6 14V3M10 14V9M14 14V5"/></svg>持仓体检</a></li>
-      <li><a class="{{ 'on' if section == 'import' }}{{ dimcls }}" href="{{ url('/import', account=account) if account else url('/accounts', need='导入持仓') }}">
+      <li><a class="{{ 'on' if section == 'import' }}" href="{{ url('/import', account=account) }}">
         <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M8 2v8M4.5 6.5 8 10l3.5-3.5M2.5 13.5h11"/></svg>导入持仓</a></li>
-      <li><a class="{{ 'on' if section in ('batches', 'batch') }}{{ dimcls }}" href="{{ url('/batches', account=account) if account else url('/accounts', need='导入记录') }}">
+      <li><a class="{{ 'on' if section in ('batches', 'batch') }}" href="{{ url('/batches', account=account) }}">
         <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M3 3.5h10M3 8h10M3 12.5h6"/></svg>导入记录</a></li>
       <li><a class="{{ 'on' if section == 'accounts' }}" href="{{ url('/accounts', account=account) }}">
         <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="2" y="4" width="12" height="9" rx="1.5"/><path d="M2 7h12M10.5 10h1.5"/></svg>账户与现金</a></li>
@@ -84,41 +82,16 @@
       <a class="{{ 'on' if section == 'settings' }}" href="{{ url('/settings', account=account) }}">
         <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><circle cx="8" cy="8" r="2.2"/><path d="M8 1.8v2M8 12.2v2M1.8 8h2M12.2 8h2M3.6 3.6l1.4 1.4M11 11l1.4 1.4M3.6 12.4 5 11M11 5l1.4-1.4"/></svg>模型设置</a>
     </div>
-    <div class="rail-foot">{{ now[5:] if now|length > 10 else now }} · 本地离线</div>
+    <div class="rail-foot">{{ now[5:] }} · 本地离线</div>
   </div>
   </div>
 </aside>
 <main>
+{% if research_error %}<div class="note err" role="alert">{{ research_error }}</div>{% endif %}
 {% block main %}{% endblock %}
 </main>
-<div id="busybar"></div>
 <script>
-// 点了就有反应：提交表单时按钮变"处理中…"并禁用，翻页时顶部出进度条；有进行中的后台作业时每 3 秒自动刷新。
-(function () {
-  var bar = document.getElementById('busybar');
-  function busy() { bar.className = 'on'; setTimeout(function () { bar.className = ''; }, 15000); }
-  document.addEventListener('submit', function (e) {
-    var f = e.target, b = e.submitter || f.querySelector('button');
-    if (f.dataset.noBusy !== undefined) return;
-    busy();
-    if (f.dataset.progress) {
-      var message = f.querySelector('[role="status"]');
-      message.textContent = f.dataset.progress;
-      message.hidden = false;
-    }
-    if (b) { setTimeout(function () { b.disabled = true; b.dataset.label = b.textContent; b.textContent = '处理中…'; }, 0); }
-  });
-  document.addEventListener('click', function (e) {
-    var a = e.target.closest('a');
-    if (a && a.href && !a.target && !a.hasAttribute('download') && a.origin === location.origin && !e.ctrlKey && !e.metaKey) busy();
-  });
-  window.addEventListener('pageshow', function () {
-    bar.className = '';
-    document.querySelectorAll('button[data-label]').forEach(function (b) { b.disabled = false; b.textContent = b.dataset.label; });
-    document.querySelectorAll('form[data-progress] [role="status"]').forEach(function (message) { message.hidden = true; });
-  });
-  if (document.querySelector('[data-running]')) setTimeout(function () { location.reload(); }, 3000);
-})();
+if (document.querySelector('[data-running]')) setTimeout(function () { location.reload(); }, 3000);
 </script>
 <script>
 function gsearchHint(input) {

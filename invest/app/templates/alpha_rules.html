@@ -95,7 +95,7 @@
       {% if result.buffer %}<details><summary>缓冲保留区（{{ result.buffer|length }} 只）</summary>{{ row_table(result.buffer, result) }}</details>{% endif %}
       <details {% if rule %}open{% endif %}>
         <summary>在线调参、保存方案与导出</summary>
-        <form method="post" action="/alpha-rules/scan" class="alpha-controls" data-alpha-tune data-no-busy>
+        <form method="post" action="/alpha-rules/scan" class="alpha-controls" data-alpha-tune>
           <input type="hidden" name="rule" value="{{ key }}"><input type="hidden" name="day" value="{{ result.day }}"><input type="hidden" name="account" value="{{ account or '' }}">
           {% for field, label in fields.items() %}{% if field in result.params %}
           <label class="f">{{ label }}<input name="{{ field }}" type="number" step="{{ '1' if result.params[field] is integer else 'any' }}" value="{{ result.params[field] }}"></label>

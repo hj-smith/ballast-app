@@ -14,7 +14,6 @@ from invest.modules.data.securities import _load_std
 from invest.modules.screening.features import ACTION_SOURCE_PRIORITY, ex_date_factors
 
 BJ = timezone(timedelta(hours=8))
-NAV_GROUPS = ["行情", "线 1 · 持仓", "线 2 · 选股", "研究", "复盘", "数据", "设置"]
 
 
 def page(request, template, account=None, **context):
@@ -147,20 +146,19 @@ def daily_bars(security_id: str, start: date | None = None, end: date | None = N
     start = start or date(1990, 1, 1)
     bars = load_daily(security_id, start, end)
     bars = bars[["trading_date", "open", "high", "low", "close", "volume", "amount"]].copy()
-    for column in ("open", "high", "low", "close", "amount"):
+    for column in ("open", "high", "low", "close", "volume", "amount"):
         bars[column] = bars[column].astype(float)
-    bars["volume"] = bars["volume"].astype(float)
-    closes = bars["close"].to_numpy()
-    steps = np.ones(len(bars))
-    for item in ex_date_factors(list(bars["trading_date"]), closes, actions_of(security_id)):
-        steps[item["position"]] *= item["price_k"]
-    factor = np.cumprod(steps)            # 后复权：首日为 1
-    if adjust == "qfq":
-        factor = factor / factor[-1] if len(factor) else factor
-    elif adjust == "none":
-        factor = np.ones(len(bars))
-    bars["factor"] = factor
-    if adjust != "none":
+    if adjust == "none":
+        bars["factor"] = 1.0
+    else:
+        closes = bars["close"].to_numpy()
+        steps = np.ones(len(bars))
+        for item in ex_date_factors(list(bars["trading_date"]), closes, actions_of(security_id)):
+            steps[item["position"]] *= item["price_k"]
+        factor = np.cumprod(steps)        # ??????? 1
+        if adjust == "qfq" and len(factor):
+            factor = factor / factor[-1]
+        bars["factor"] = factor
         for column in ("open", "high", "low", "close"):
             bars[column] = bars[column] * factor
     return bars.reset_index(drop=True)

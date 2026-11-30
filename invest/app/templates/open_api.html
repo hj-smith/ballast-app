@@ -63,7 +63,7 @@
 </section>
 <section class="card" id="excel">
 <h2>Excel 估值表刷新</h2>
-<form id="excel-refresh" data-no-busy method="post" action="/open-api/excel" enctype="multipart/form-data">
+<form id="excel-refresh" method="post" action="/open-api/excel" enctype="multipart/form-data">
   <div class="row"><label>配置名称 <input name="profile" list="excel-profiles" required placeholder="例如：银行估值"></label>
   <datalist id="excel-profiles">{% for profile in profiles %}<option value="{{ profile.name }}">{% endfor %}</datalist>
   <label>自有估值表 <input name="file" type="file" accept=".xlsx" required></label></div>

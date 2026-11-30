@@ -13,7 +13,7 @@ import re
 import sqlite3
 import threading
 from time import monotonic
-from datetime import date, datetime, timedelta, timezone
+from datetime import date, datetime, timedelta
 from decimal import Decimal
 from pathlib import Path
 from urllib.parse import urlencode
@@ -26,13 +26,12 @@ from fastapi.templating import Jinja2Templates
 
 from invest.app import kit
 from invest.platform.calendar.trading_calendar import CalendarCoverageError, is_trading_day
-from invest.modules.data import get_security, ingest_daily, resolve
+from invest.modules.data import get_security, ingest_daily
 from invest.modules.data.corporate_actions import load_corporate_actions
 from invest.modules.imports import (
     add_manual_rows, batch_detail, confirm, confirm_row_security, diff_against_ledger,
     drop_snapshot_position, edit_row, import_csv, import_screenshots, list_batches,
 )
-from invest.modules.imports.staging import _exchange
 from invest.modules.ledger import (
     Account, AccountState, CashMovement, apply_corporate_actions, init_schema, load_seed, load_state,
     save_state,
@@ -45,7 +44,7 @@ from invest.modules.research.store import load_daily_views
 from invest.modules.research.candidate_review import load_candidate_reviews
 from invest.modules.simulation.paper import paper_accounts, paper_overview
 from invest.platform.runtime.paths import ACCOUNTS_DB, BUSINESS_DB, DATA_ROOT, PROJECT_ROOT, SEED_ROOT, STD_ROOT
-from invest.modules.data.rates import ROOT as RATE_ROOT, _load as _load_rates, treasury_yield
+from invest.modules.data.rates import ROOT as RATE_ROOT, _load as _load_rates
 from invest.modules.data.erp import equity_risk_premium
 from invest.modules.data.index_bars import load_index_daily
 from invest.modules.data.securities import universe
@@ -56,18 +55,17 @@ from invest.modules.screening.alpha_rules import ALPHA_RULES
 from invest.platform.calendar import trading_days_between
 import pyarrow.parquet as pq
 
-BJ = timezone(timedelta(hours=8))
 HERE = Path(__file__).resolve().parent
 UPLOAD_ROOT = DATA_ROOT / "上传"
 REPORT_ROOT = PROJECT_ROOT / "报告" / "持仓体检"
 
-app = FastAPI(title="投资工作台", docs_url=None, redoc_url=None, openapi_url=None)
+app = FastAPI(title="投资工作台")
 app.mount("/static", StaticFiles(directory=HERE / "static"), name="static")
 templates = Jinja2Templates(directory=HERE / "templates")
 
 REFRESH: dict[str, dict] = {}   # 账户 → 后台补价状态
 VAL_REFRESH: dict[str, dict] = {}   # 账户 → 后台估值状态
-VIEW_REFRESH: dict[str, dict] = {}  # 账户 → 后台生成每日结论状态
+VIEW_REFRESH: dict[tuple[str, date], dict] = {}  # 账户与日期 → 后台生成每日结论状态
 VALUE_JOBS: dict[str, dict] = {}    # 证券 → 估值查询页的后台估值状态
 VERDICT_KIND = {"加仓": "cheap", "减仓": "dear", "持有": "fair", "观望": "none"}
 
@@ -164,11 +162,11 @@ templates.env.globals.update(STATUS_LABELS=STATUS_LABELS, BATCH_LABELS=BATCH_LAB
 
 
 def _today():
-    return datetime.now(BJ).date()
+    return datetime.now(kit.BJ).date()
 
 
 def _bj(text):
-    return datetime.fromisoformat(text).astimezone(BJ).strftime("%m-%d %H:%M") if text else "—"
+    return datetime.fromisoformat(text).astimezone(kit.BJ).strftime("%m-%d %H:%M") if text else "—"
 
 
 templates.env.filters["bj"] = _bj
@@ -214,18 +212,12 @@ def _state(account_id):
 def _account_name_map() -> dict[str, str]:
     def load():
         mapping = {}
-        try:
-            conn = sqlite3.connect(BUSINESS_DB)
-            for table in ("strategy_account", "port_paper_account"):
-                try:
-                    for aid, name in conn.execute(f"SELECT account_id, name FROM {table}").fetchall():
-                        if aid and name:
-                            mapping[aid] = name
-                except sqlite3.OperationalError:
-                    pass
-            conn.close()
-        except sqlite3.Error:
-            pass
+        conn = sqlite3.connect(BUSINESS_DB)
+        for table in ("strategy_account", "port_paper_account"):
+            for aid, name in conn.execute(f"SELECT account_id, name FROM {table}"):
+                if aid and name:
+                    mapping[aid] = name
+        conn.close()
         return mapping
     return kit.cached(("acct_name_map", _today()), 60, load)
 
@@ -261,10 +253,11 @@ def _resolve_security(raw: str) -> str | None:
     return hit["security_id"] if hit is not None else None
 
 
-def _page(request, template, account, **context):
-    accounts = _accounts()
+def _page(request, template, account, *, accounts=None, **context):
+    if accounts is None:
+        accounts = _accounts()
     return templates.TemplateResponse(request, template, {
-        "account": account, "accounts": accounts, "now": datetime.now(BJ).strftime("%Y-%m-%d %H:%M"),
+        "account": account, "accounts": accounts, "now": datetime.now(kit.BJ).strftime("%Y-%m-%d %H:%M"),
         "section": template.split(".")[0], **context})
 
 
@@ -334,7 +327,6 @@ def home_head():
     return Response(status_code=200)
 
 
-@app.get("/health", include_in_schema=False)
 @app.get("/api/health", include_in_schema=False)
 def health():
     return {"status": "ok", "app": "invest-workbench"}
@@ -344,7 +336,7 @@ def _path_sig(path: Path) -> tuple[str, int, int]:
     try:
         st = path.stat()
         return (path.name, st.st_mtime_ns, st.st_size)
-    except OSError:
+    except FileNotFoundError:
         return (path.name, 0, 0)
 
 
@@ -364,27 +356,28 @@ def _latest_path(paths) -> Path | None:
 def _market():
     """总览用的大盘与利率：沪深 300、10 年国债（与行业页对齐最新闭市日）、Damodaran 中国 ERP、股债利差。"""
     idx_dir = _latest_path((STD_ROOT / "index_daily").glob("year=*"))
-    idx_file = (idx_dir / "part-000.parquet") if idx_dir else (STD_ROOT / "index_daily" / "missing")
+    idx_sig = _path_sig(idx_dir / "part-000.parquet") if idx_dir else None
     rate_files = sorted(RATE_ROOT.glob("*.parquet")) if RATE_ROOT.exists() else []
-    sig = (_today(), _path_sig(idx_file), tuple(_path_sig(p) for p in rate_files))
+    sig = (_today(), idx_sig, tuple(_path_sig(p) for p in rate_files))
 
     def build():
-        now = datetime.now(BJ)
+        now = datetime.now(kit.BJ)
         idx = load_index_daily("000300", _today() - timedelta(days=380), _today()).sort_values("trading_date")
         last, prev = idx.iloc[-1], idx.iloc[-2]
         rates = _load_rates(RATE_ROOT, date(2015, 1, 1), last["trading_date"])
-        cb_10y = rates[(rates.source == "chinabond") & (rates.tenor == "10Y")].sort_values("trading_date") if not rates.empty else pd.DataFrame()
-        if not cb_10y.empty:
-            rf_row = cb_10y.iloc[-1]
-            rf = {"value": Decimal(str(rf_row["value"])), "trading_date": rf_row["trading_date"]}
-        else:
-            rf = treasury_yield(now)
+        rf, rf_date = None, None
+        if not rates.empty:
+            cb_10y = rates[(rates.source == "chinabond") & (rates.tenor == "10Y")].sort_values("trading_date")
+            if not cb_10y.empty:
+                rf_row = cb_10y.iloc[-1]
+                rf, rf_date = Decimal(str(rf_row["value"])), rf_row["trading_date"]
         erp = equity_risk_premium(now)
-        pe = Decimal(str(last["pe_ttm"]))
+        pe = Decimal(str(last["pe_ttm"])) if pd.notna(last["pe_ttm"]) else None
+        ey = 1 / pe if pe is not None else None
         return {"close": last["close"], "date": last["trading_date"], "chg": last["close"] / prev["close"] - 1,
-                "chg_1y": last["close"] / idx.iloc[0]["close"] - 1, "pe": pe, "ey": 1 / pe,
-                "rf": rf["value"], "rf_date": rf["trading_date"], "erp": erp["value"], "erp_date": erp["data_date"],
-                "spread": 1 / pe - rf["value"]}
+                "chg_1y": last["close"] / idx.iloc[0]["close"] - 1, "pe": pe, "ey": ey,
+                "rf": rf, "rf_date": rf_date, "erp": erp["value"], "erp_date": erp["data_date"],
+                "spread": ey - rf if ey is not None and rf is not None else None}
 
     return kit.cached_sig("home_market", sig, build)
 
@@ -497,29 +490,23 @@ def _paper_summary() -> dict:
             "SELECT account_id, name, current_day, status FROM strategy_account ORDER BY rowid"
         ).fetchall()
         order_rows = conn.execute(
-            "SELECT exec_day, side, COUNT(*), COUNT(DISTINCT account_id) "
+            "SELECT exec_day, side, COUNT(*) "
             "FROM port_paper_order WHERE status IN ('PENDING', 'PARTIAL') "
             "GROUP BY exec_day, side ORDER BY exec_day"
         ).fetchall()
-        conn.close()
         next_day = order_rows[0][0] if order_rows else None
-        pending_buy = sum(cnt for d, side, cnt, _ in order_rows if d == next_day and side == "BUY")
-        pending_sell = sum(cnt for d, side, cnt, _ in order_rows if d == next_day and side == "SELL")
-        pending_total = pending_buy + pending_sell
-        pending_accts = max((accts for d, _, _, accts in order_rows if d == next_day), default=0)
-        if next_day:
-            # 精确统计跨买卖的去重账户数
-            c2 = sqlite3.connect(BUSINESS_DB)
-            pending_accts = c2.execute(
-                "SELECT COUNT(DISTINCT account_id) FROM port_paper_order "
-                "WHERE status IN ('PENDING', 'PARTIAL') AND exec_day=?", (next_day,)
-            ).fetchone()[0]
-            c2.close()
+        pending_accts = conn.execute(
+            "SELECT COUNT(DISTINCT account_id) FROM port_paper_order "
+            "WHERE status IN ('PENDING', 'PARTIAL') AND exec_day=?", (next_day,)
+        ).fetchone()[0]
+        conn.close()
+        pending_buy = sum(cnt for d, side, cnt in order_rows if d == next_day and side == "BUY")
+        pending_sell = sum(cnt for d, side, cnt in order_rows if d == next_day and side == "SELL")
         return {
             "paper_count": paper_count,
             "sim_accounts": [{"account_id": a, "name": n, "current_day": d, "status": s} for a, n, d, s in sim_rows],
             "next_exec_day": next_day,
-            "pending_total": pending_total,
+            "pending_total": pending_buy + pending_sell,
             "pending_buy": pending_buy,
             "pending_sell": pending_sell,
             "pending_accounts": pending_accts,
@@ -527,12 +514,12 @@ def _paper_summary() -> dict:
     return kit.cached_sig("home_paper_summary", (_today(), _db_sig(BUSINESS_DB)), load)
 
 
-def _home_metrics() -> dict:
+def _home_metrics() -> dict | None:
     """从干净 11 年回测文件动态读取首页实证与配置业绩，杜绝手抄旧数。"""
     def load():
         path = DATA_ROOT / "回测" / "clean_11y_metrics.json"
         if not path.exists():
-            return {}
+            return None
         data = json.loads(path.read_text(encoding="utf-8"))
         rules = data.get("rules") or {}
         schemes = data.get("schemes") or {}
@@ -546,7 +533,7 @@ def _home_metrics() -> dict:
                 if oos_best is None or item["oos_cagr"] > oos_best["oos_cagr"]:
                     oos_best = item
         return {
-            "delisted_count": 256,
+            "delisted_count": data.get("delisted_count"),
             "data_cutoff": data.get("data_cutoff", ""),
             "combo_cagr": combo.get("cagr"),
             "combo_roll_3y": combo.get("roll_3y"),
@@ -554,8 +541,8 @@ def _home_metrics() -> dict:
             "oos_champ_name": oos_best.get("name", "") if oos_best else "",
             "oos_champ_cagr": oos_best.get("oos_cagr") if oos_best else None,
             "oos_champ_win_years": oos_best.get("oos_win_years", "") if oos_best else "",
-            "scheme_count": len(schemes) or 9,
-            "anchor_name": anchor.get("name", "核卫固定权重 + 5% 偏离带"),
+            "scheme_count": len(schemes),
+            "anchor_name": anchor.get("name"),
             "anchor_cagr": anchor.get("cagr"),
             "anchor_dd": anchor.get("max_dd"),
             "anchor_sharpe": anchor.get("sharpe"),
@@ -577,12 +564,10 @@ def home(request: Request, account: str | None = None):
     ]
     disabled_count = sum(1 for g in groups if g["group_tier"] == "classic" or ALPHA_RULES.get(g["rule"], {}).get("status") == "DISABLED")
     return _page(request, "home.html", account, market=_market(), scan_day=day,
-                 scan_counts=[(g["label"], len(g["rows"])) for g in groups if g["group_tier"] == "alpha"],
-                 alpha_counts=alpha_counts, classic_counts=[], disabled_rule_count=disabled_count,
+                 alpha_counts=alpha_counts, disabled_rule_count=disabled_count,
                  portfolio_view=next((v for v in views if v["security_id"] == "组合"), None),
-                 real_accounts=real_accounts, paper_summary=_paper_summary(),
-                 home_metrics=_home_metrics(),
-                 status=_data_status(), VERDICT_KIND=VERDICT_KIND)
+                 accounts=real_accounts, paper_summary=_paper_summary(),
+                 home_metrics=_home_metrics(), status=_data_status())
 
 
 def _sanitize_json_val(obj):
@@ -598,15 +583,14 @@ def _sanitize_json_val(obj):
 
 def _load_event_veto_json() -> dict | None:
     from invest.modules.research.event_veto import MODEL_JSON_PATH
-    if not MODEL_JSON_PATH.exists():
-        return None
-    mtime = MODEL_JSON_PATH.stat().st_mtime
 
     def build():
+        if not MODEL_JSON_PATH.exists():
+            return None
         raw = json.loads(MODEL_JSON_PATH.read_text(encoding="utf-8"))
         return _sanitize_json_val(raw)
 
-    return kit.cached(("candidates_event_veto_json", mtime), 300, build)
+    return kit.cached_sig("candidates_event_veto_json", _path_sig(MODEL_JSON_PATH), build)
 
 
 _VETO_SHORT_LABEL = {
@@ -645,7 +629,7 @@ def _lookup_extra_veto_reasons(missing_rows: list[dict], as_of_day: str) -> dict
         min_year = max(2015, target_d.year - 4)
         fin_files = [
             str(p) for p in sorted((STD_ROOT / "financials").glob("year=*/*.parquet"))
-            if p.parent.name.startswith("year=") and int(p.parent.name.split("=")[1]) >= min_year
+            if int(p.parent.name.split("=")[1]) >= min_year
         ]
         # 1. ST/摘帽/风险警示
         nh = pd.read_parquet(STD_ROOT / "name_history" / "name_history.parquet")
@@ -685,7 +669,7 @@ def _lookup_extra_veto_reasons(missing_rows: list[dict], as_of_day: str) -> dict
         # 2. 仅查询这几只股票近 4 年财报（DuckDB 谓词下推）
         latest_fin = pd.DataFrame()
         if fin_files:
-            con = duckdb.connect(config={"threads": 4})
+            con = duckdb.connect(config={"threads": 2})
             try:
                 placeholders = ",".join("?" for _ in sids)
                 items_sql = ",".join(f"'{it}'" for it in ev.EXT_FIN_ITEMS)
@@ -702,8 +686,8 @@ def _lookup_extra_veto_reasons(missing_rows: list[dict], as_of_day: str) -> dict
                 con.close()
             if not df_ext.empty:
                 df_ext["report_date"] = pd.to_datetime(df_ext["report_date"]).dt.normalize()
-                avail_ts = pd.to_datetime(df_ext["available_at"], utc=True).dt.tz_convert(BJ)
-                seen_ts = pd.to_datetime(df_ext["version_seen_at"], utc=True, errors="coerce").dt.tz_convert(BJ)
+                avail_ts = pd.to_datetime(df_ext["available_at"], utc=True).dt.tz_convert(kit.BJ)
+                seen_ts = pd.to_datetime(df_ext["version_seen_at"], utc=True, errors="coerce").dt.tz_convert(kit.BJ)
                 keep_pit = df_ext["pit_evidence"].eq("CURRENT_TABLE") | seen_ts.isna() | (seen_ts <= avail_ts + pd.Timedelta(hours=15))
                 df_ext = df_ext.loc[keep_pit].copy()
                 df_ext["avail_day"] = avail_ts.loc[keep_pit].dt.tz_localize(None).dt.normalize()
@@ -730,7 +714,7 @@ def _lookup_extra_veto_reasons(missing_rows: list[dict], as_of_day: str) -> dict
                         "capital_expenditure", "finance_expense", "interest_expense",
                         "investment_income", "fair_value_change_income",
                     ]
-                    lookup_cols = flows + ["total_assets", "equity_parent", "accounts_receivable"]
+                    lookup_cols = flows + ["accounts_receivable"]
                     right_df = piv_df[["_sec_num", "_rep_ns", "_av_ns"] + lookup_cols].sort_values("_av_ns", kind="mergesort").reset_index(drop=True)
 
                     def _asof(target_rep, cols):
@@ -765,12 +749,12 @@ def _lookup_extra_veto_reasons(missing_rows: list[dict], as_of_day: str) -> dict
                     ni_prev_ttm = np.where(is_q4, prior_fl[:, 2], prior_fl[:, 2] + ann2_fl[:, 0] - prior2_fl[:, 0])
                     ocf_prev_ttm = np.where(is_q4, prior_fl[:, 3], prior_fl[:, 3] + ann2_fl[:, 1] - prior2_fl[:, 1])
                     rev_prev_ttm = np.where(is_q4, prior_fl[:, 0], prior_fl[:, 0] + ann2_fl[:, 2] - prior2_fl[:, 2])
-                    pq_fl = _asof(prev_q, ["revenue", "operating_income", "net_income_parent"])
-                    pq_py = _asof(prev_q_py, ["revenue", "operating_income", "net_income_parent"])
+                    pq_fl = _asof(prev_q, ["revenue", "net_income_parent"])
+                    pq_py = _asof(prev_q_py, ["revenue", "net_income_parent"])
                     q_rev = np.where(is_q1, cur_fl[:, 0], cur_fl[:, 0] - pq_fl[:, 0])
-                    q_ni = np.where(is_q1, cur_fl[:, 2], cur_fl[:, 2] - pq_fl[:, 2])
+                    q_ni = np.where(is_q1, cur_fl[:, 2], cur_fl[:, 2] - pq_fl[:, 1])
                     q_rev_py = np.where(is_q1, prior_fl[:, 0], prior_fl[:, 0] - pq_py[:, 0])
-                    q_ni_py = np.where(is_q1, prior_fl[:, 2], prior_fl[:, 2] - pq_py[:, 2])
+                    q_ni_py = np.where(is_q1, prior_fl[:, 2], prior_fl[:, 2] - pq_py[:, 1])
                     ar_py = _asof(prior_rep, ["accounts_receivable"])[:, 0]
 
                     ta = piv_df["total_assets"].to_numpy(dtype=np.float64)
@@ -893,17 +877,16 @@ def _lookup_extra_veto_reasons(missing_rows: list[dict], as_of_day: str) -> dict
     return kit.cached(cache_key, 600, build)
 
 
-def _attach_veto_and_events(groups: list[dict], veto_enabled: bool) -> tuple[dict, dict | None]:
+def _attach_veto_and_events(groups: list[dict], veto_enabled: bool) -> tuple[list[dict], dict, dict | None]:
     """为 /candidates 候选股叠加 A1 负面排雷状态徽章、可选过滤触雷标的，并组装正向事件观察池。"""
     payload = _load_event_veto_json()
-    if not payload:
-        for g in groups:
-            g["raw_count"] = len(g["rows"])
-            g["vetoed_count"] = 0
-            g["filtered_count"] = 0
-            for r in g["rows"]:
-                r["veto"] = {"vetoed": False, "severity": "NONE", "rules": [], "rule_tags": [], "reasons": [], "summary": ""}
-        return {"available": False, "enabled": veto_enabled}, None
+    if payload is None:
+        out_groups = [
+            {**g, "raw_count": len(g["rows"]), "vetoed_count": 0, "filtered_count": 0,
+             "rows": [{**r, "veto": None} for r in g["rows"]]}
+            for g in groups
+        ]
+        return out_groups, {"available": False, "enabled": veto_enabled}, None
 
     lv = payload.get("live_veto_shield") or {}
     lp = payload.get("live_positive_events") or {}
@@ -941,11 +924,12 @@ def _attach_veto_and_events(groups: list[dict], veto_enabled: bool) -> tuple[dic
     alpha_vetoed_rows = 0
     classic_vetoed_rows = 0
 
+    out_groups = []
     for g in groups:
-        g["raw_count"] = len(g["rows"])
         vetoed_in_group = 0
         kept_rows = []
         for r in g["rows"]:
+            r_copy = r.copy()
             code = str(r.get("code") or "").zfill(6)
             is_vetoed = code in vetoed_set
             info = detail_map.get(code) if is_vetoed else None
@@ -963,18 +947,17 @@ def _attach_veto_and_events(groups: list[dict], veto_enabled: bool) -> tuple[dic
                 else:
                     classic_vetoed_rows += 1
                     classic_vetoed_codes.add(code)
-                summary = reasons[0] if reasons else "命中 A1 负面排雷护盾"
-                r["veto"] = {
+                r_copy["veto"] = {
                     "vetoed": True,
-                    "severity": (info or {}).get("severity") or "HIGH",
+                    "severity": (info or {}).get("severity") or "",
                     "rules": rules,
                     "rule_tags": rule_tags or ["VETO"],
                     "rule_labels": rule_labels,
-                    "reasons": reasons or ["命中 A1 负面排雷护盾（财务或公告负面风险）"],
-                    "summary": summary,
+                    "reasons": reasons,
+                    "summary": reasons[0] if reasons else "",
                 }
             else:
-                r["veto"] = {
+                r_copy["veto"] = {
                     "vetoed": False,
                     "severity": "NONE",
                     "rules": [],
@@ -984,12 +967,11 @@ def _attach_veto_and_events(groups: list[dict], veto_enabled: bool) -> tuple[dic
                     "summary": "通过 A1 负面排雷护盾（V0–V7 均未触发）",
                 }
             if not (veto_enabled and is_vetoed):
-                kept_rows.append(r)
+                kept_rows.append(r_copy)
 
-        g["vetoed_count"] = vetoed_in_group
-        g["filtered_count"] = vetoed_in_group if veto_enabled else 0
+        out_groups.append({**g, "rows": kept_rows, "raw_count": len(g["rows"]),
+                           "vetoed_count": vetoed_in_group, "filtered_count": vetoed_in_group if veto_enabled else 0})
         if veto_enabled:
-            g["rows"] = kept_rows
             if g["group_tier"] == "alpha":
                 alpha_filtered_rows += vetoed_in_group
             else:
@@ -1032,7 +1014,7 @@ def _attach_veto_and_events(groups: list[dict], veto_enabled: bool) -> tuple[dic
         "cancel_buyback_pool": (lp.get("cancel_buyback_pool") or [])[:30],
         "insider_increase_pool": (lp.get("insider_increase_pool") or [])[:30],
     }
-    return veto_summary, positive_events
+    return out_groups, veto_summary, positive_events
 
 
 @app.get("/candidates", response_class=HTMLResponse)
@@ -1040,7 +1022,7 @@ def candidates_page(request: Request, account: str = "", day: str = "", sort: st
     sort = "amount" if sort == "amount" else "rating"
     veto_enabled = str(veto).strip().lower() in ("1", "true", "on", "yes")
     day, groups, latest = _scan_candidates(day or None, sort, rating)
-    veto_summary, positive_events = _attach_veto_and_events(groups, veto_enabled)
+    groups, veto_summary, positive_events = _attach_veto_and_events(groups, veto_enabled)
     alpha_groups = [g for g in groups if g["group_tier"] == "alpha"]
     classic_groups = [g for g in groups if g["group_tier"] == "classic"]
     message = ""
@@ -1065,7 +1047,7 @@ def candidates_page(request: Request, account: str = "", day: str = "", sort: st
 
 
 @app.get("/research", response_class=HTMLResponse)
-def research_page(request: Request, account: str = "", code: str = ""):
+def research_page(request: Request, account: str = "", code: str = "", error: str = ""):
     found = None
     if code.strip():
         u = universe(_today(), ("STOCK", "ETF"))
@@ -1076,7 +1058,7 @@ def research_page(request: Request, account: str = "", code: str = ""):
                      "summary": valuation_summary(row.security_id) if load_latest_valuation(row.security_id) else None,
                      "eta": _valuation_eta(row.instrument_type),
                      "job": _valuation_progress(VALUE_JOBS.get(row.security_id))}
-    return _page(request, "research.html", account or None, code=code.strip(), found=found)
+    return _page(request, "research.html", account or None, code=code.strip(), found=found, research_error=error)
 
 
 def _valuation_eta(instrument_type):
@@ -1084,7 +1066,7 @@ def _valuation_eta(instrument_type):
 
 
 def _valuation_start(total):
-    return {"state": "running", "started": datetime.now(BJ).strftime("%H:%M:%S"),
+    return {"state": "running", "started": datetime.now(kit.BJ).strftime("%H:%M:%S"),
             "start_tick": monotonic(), "total": total, "count": 0}
 
 
@@ -1102,15 +1084,17 @@ def _value_job(security):
         value_company(security, _today())
     except Exception as error:   # 后台线程的错误要显示在页面上
         status.update(state="error", message=f"{type(error).__name__}: {error}",
-                      finished=datetime.now(BJ).strftime("%H:%M:%S"), end_tick=monotonic())
+                      finished=datetime.now(kit.BJ).strftime("%H:%M:%S"), end_tick=monotonic())
     else:
-        status.update(state="done", count=1, finished=datetime.now(BJ).strftime("%H:%M:%S"), end_tick=monotonic())
+        status.update(state="done", count=1, finished=datetime.now(kit.BJ).strftime("%H:%M:%S"), end_tick=monotonic())
 
 
 @app.post("/research/value")
 def research_value(account: str = Form(""), security: str = Form(...), back: str = Form("")):
     """在后台估值，页面显示进度并自动刷新。"""
-    sid = _resolve_security(security) or security.strip()
+    sid = _resolve_security(security)
+    if sid is None:
+        return _back("/research", account=account, error="未找到匹配的证券")
     if VALUE_JOBS.get(sid, {}).get("state") != "running":
         VALUE_JOBS[sid] = _valuation_start(1)
         threading.Thread(target=_value_job, args=(sid,), daemon=True).start()
@@ -1118,7 +1102,7 @@ def research_value(account: str = Form(""), security: str = Form(...), back: str
 
 
 def _expected_market_day() -> date:
-    now_bj = datetime.now(BJ)
+    now_bj = datetime.now(kit.BJ)
     today_bj = now_bj.date()
     days = trading_days_between("SSE", today_bj - timedelta(days=30), today_bj)
     if not days:
@@ -1199,7 +1183,8 @@ def _format_research_detail(step: dict) -> str:
     return " · ".join(f"{k} {v}" for k, v in detail.items() if not isinstance(v, (dict, list)))[:180]
 
 
-def _collect_watermarks(expected_day: date, job: dict | None) -> tuple[list[dict], list[str]]:
+def _collect_watermarks(expected_day: date, job: dict | None, bars: pd.DataFrame,
+                        actions: pd.DataFrame) -> tuple[list[dict], list[str]]:
     from invest.modules.data.otc_funds import OTC_UNIVERSE
 
     job_map = {j["job"]: j for j in (job.get("jobs") or []) if isinstance(j, dict)} if job else {}
@@ -1250,14 +1235,9 @@ def _collect_watermarks(expected_day: date, job: dict | None) -> tuple[list[dict
     # 1. 全市场日线
     u_active = universe(expected_day, ("STOCK", "ETF"))
     expected_sec_cnt = len(u_active)
-    bars_years = sorted((STD_ROOT / "daily_bars").glob("year=*"))
-    bars_last, bars_cnt = None, 0
-    if bars_years:
-        bdf = pd.read_parquet(bars_years[-1] / "part-000.parquet", columns=["security_id", "trading_date", "close"])
-        bdf_valid = bdf[bdf["close"].notna()]
-        if not bdf_valid.empty:
-            bars_last = bdf_valid["trading_date"].max()
-            bars_cnt = int(bdf_valid.loc[bdf_valid["trading_date"] == bars_last, "security_id"].nunique())
+    bars_valid = bars[bars["close"].notna()]
+    bars_last = bars_valid["trading_date"].max() if not bars_valid.empty else None
+    bars_cnt = int(bars_valid.loc[bars_valid["trading_date"] == bars_last, "security_id"].nunique())
     add("全市场股票与 ETF 日线", bars_last, expected_day, "总览、个股详情、持仓体检、今日候选、模拟盘",
         job_key="snapshot", coverage=f"{bars_cnt} / {expected_sec_cnt} 只",
         insufficient=bool(expected_sec_cnt and bars_cnt < expected_sec_cnt * 0.85))
@@ -1282,9 +1262,13 @@ def _collect_watermarks(expected_day: date, job: dict | None) -> tuple[list[dict
 
     # 3. 中债 10 年国债
     cb = _load_rates(RATE_ROOT, date(expected_day.year, 1, 1), _today())
-    cb_rows = cb[cb["source"] == "chinabond"] if not cb.empty else pd.DataFrame()
-    cb_last = cb_rows.loc[cb_rows["tenor"] == "10Y", "trading_date"].max() if not cb_rows.empty and not cb_rows[cb_rows["tenor"] == "10Y"].empty else None
-    cb_tenors = int(cb_rows.loc[cb_rows["trading_date"] == cb_last, "tenor"].nunique()) if cb_last else 0
+    cb_last, cb_tenors = None, 0
+    if not cb.empty:
+        cb_rows = cb[cb["source"] == "chinabond"]
+        cb_dates = cb_rows.loc[cb_rows["tenor"] == "10Y", "trading_date"].dropna()
+        if not cb_dates.empty:
+            cb_last = cb_dates.max()
+            cb_tenors = int(cb_rows.loc[cb_rows["trading_date"] == cb_last, "tenor"].nunique())
     add("中债国债收益率曲线", cb_last, expected_day, "总览、行业与宏观、估值模型",
         coverage=f"{cb_tenors} / 8 期限", insufficient=cb_tenors < 8)
 
@@ -1299,18 +1283,21 @@ def _collect_watermarks(expected_day: date, job: dict | None) -> tuple[list[dict
         df_o = pd.read_parquet(p)
         if df_o.empty or "trading_date" not in df_o.columns:
             other_bad.append(f"{label}空表")
+            other_counts.append(f"{label}未知")
             continue
-        mx = _to_date(df_o["trading_date"].max())
-        other_dates.append(mx)
+        dates = df_o["trading_date"].dropna()
+        mx = _to_date(dates.max()) if not dates.empty else None
+        if mx is not None:
+            other_dates.append(mx)
         code_col = "code" if "code" in df_o.columns else ("symbol" if "symbol" in df_o.columns else None)
-        cnt = int(df_o.loc[df_o["trading_date"].map(_to_date) == mx, code_col].nunique()) if (code_col and mx) else len(df_o)
+        cnt = int(df_o.loc[df_o["trading_date"].map(_to_date) == mx, code_col].nunique()) if code_col and mx else "未知"
         other_counts.append(f"{label}{cnt}")
         if mx is None or mx < expected_day:
             other_bad.append(f"{label}滞后至{mx}")
     add("REITs / 商品 LOF / 期货主连",
-        min(other_dates) if other_dates and not other_bad else (min(other_dates) if other_dates else None),
+        min(other_dates) if other_dates else None,
         expected_day, "行业与宏观、跨资产配置",
-        coverage=f"{len(other_counts)} / 3 类（{'、'.join(other_counts) or '无'}）",
+        coverage=f"{len(other_dates)} / 3 类（{'、'.join(other_counts) or '无'}）",
         insufficient=bool(other_bad),
         note="；".join(other_bad) if other_bad else "3 类新资产日线全部齐备")
 
@@ -1353,11 +1340,7 @@ def _collect_watermarks(expected_day: date, job: dict | None) -> tuple[list[dict
     paper_total = conn.execute("SELECT COUNT(*) FROM port_paper_account").fetchone()[0]
     paper_last = conn.execute("SELECT MAX(trading_date) FROM port_paper_nav").fetchone()[0]
     paper_cnt = conn.execute("SELECT COUNT(DISTINCT account_id) FROM port_paper_nav WHERE trading_date=?", (paper_last,)).fetchone()[0] if paper_last else 0
-    ann_cnt = 0
-    try:
-        ann_cnt = conn.execute("SELECT COUNT(*) FROM market_announcement WHERE trading_date=?", (str(expected_day),)).fetchone()[0]
-    except sqlite3.OperationalError:
-        pass
+    ann_cnt = conn.execute("SELECT COUNT(*) FROM market_announcement WHERE trading_date=?", (str(expected_day),)).fetchone()[0]
     conn.close()
     add("每日选股规则扫描", scan_last, expected_day, "总览、今日候选、实证选股、模拟盘调仓",
         coverage=f"{alpha_scanned} / 9 条主力实证规则（在用）", insufficient=alpha_scanned < 9)
@@ -1369,7 +1352,6 @@ def _collect_watermarks(expected_day: date, job: dict | None) -> tuple[list[dict
     # 7a. 主力资金流向
     ff_path = STD_ROOT / "fund_flow" / f"day={expected_day}.parquet"
     ff_cnt = len(pd.read_parquet(ff_path)) if ff_path.exists() else 0
-    ff_job = job_map.get("fund_flow")
     ff_insuff = ff_cnt < max(1000, int(stock_cnt * 0.7))
     add("主力资金流向", expected_day if ff_cnt else None, expected_day, "市场全景（资金流向）、行业轮动",
         job_key="fund_flow", coverage=f"{ff_cnt} / {stock_cnt} 只", insufficient=ff_insuff,
@@ -1419,14 +1401,14 @@ def _collect_watermarks(expected_day: date, job: dict | None) -> tuple[list[dict
     if fin_years:
         ft = pd.read_parquet(fin_years[-1], columns=["security_id", "source_update_date"])
         fin_secs = int(ft["security_id"].nunique())
-        if "source_update_date" in ft.columns and not ft["source_update_date"].dropna().empty:
+        if not ft["source_update_date"].dropna().empty:
             fin_last = ft["source_update_date"].dropna().max()
     add("公司财务报表", fin_last, None, "个股估值、三表与排雷、实证选股",
         coverage=f"当年 {fin_secs} 只", note="随财报披露持续增量入库")
-    act_df = pd.read_parquet(STD_ROOT / "corporate_actions" / "corporate_actions.parquet", columns=["security_id", "announce_date"])
-    act_last = act_df["announce_date"].dropna().max() if not act_df.empty else None
+    act_dates = actions["announce_date"].dropna()
+    act_last = act_dates.max() if not act_dates.empty else None
     add("分红送转与除权", act_last, None, "前/后复权、持仓体检、模拟盘除权",
-        job_key="corporate_actions", coverage=f"{act_df['security_id'].nunique()} 只", note="随公司行动公告持续增量入库")
+        job_key="corporate_actions", coverage=f"{actions['security_id'].nunique()} 只", note="随公司行动公告持续增量入库")
 
     alerts = [f"{r['name']}（{r['status']} · 覆盖 {r['coverage']}：{r['reason']}）" for r in rows if r["alert"]]
     return rows, alerts
@@ -1490,38 +1472,23 @@ def _data_status():
         job_path = official_daily[-1] if official_daily else None
         job = json.loads(job_path.read_text(encoding="utf-8")) if job_path else None
 
-        sample_files = sorted(
-            [*runlog.glob("daily_*_sample.json"), *((runlog / "samples").glob("daily_*.json") if (runlog / "samples").exists() else ())]
-        )
-        sample_notice = None
-        if sample_files:
-            sf = sample_files[-1]
-            try:
-                sj = json.loads(sf.read_text(encoding="utf-8"))
-                s_jobs = sj.get("jobs") or []
-                sample_notice = (
-                    f"最近一次抽样试跑（{sj.get('trade_date', '')}，仅 {len(s_jobs)} 项作业 / "
-                    f"成功 {sum(int(x.get('ok') or 0) for x in s_jobs)} 项）已单独隔离，不计入正式采集状态。"
-                )
-            except (OSError, json.JSONDecodeError):
-                pass
-
         night = sorted(runlog.glob("夜间回补_*.log"))
         night_tail = night[-1].read_text(encoding="utf-8").strip().splitlines()[-3:] if night else []
         bars_year = sorted((STD_ROOT / "daily_bars").glob("year=*"))[-1]
-        bars_last = max(pd.read_parquet(bars_year / "part-000.parquet", columns=["trading_date"]).trading_date)
+        bars = pd.read_parquet(bars_year / "part-000.parquet", columns=["security_id", "trading_date", "close"])
+        bars_last = max(bars["trading_date"])
         conn = sqlite3.connect(BUSINESS_DB)
         scan_last = conn.execute("SELECT MAX(trading_date) FROM scan_run WHERE status IN ('成功', '零命中')").fetchone()[0]
         conn.close()
         fin_ids: set[str] = set()
         for path in FINANCIALS_ROOT.glob("year=*/*.parquet"):
             fin_ids.update(_fin_year_unique_ids(path))
-        actions = pd.read_parquet(STD_ROOT / "corporate_actions" / "corporate_actions.parquet", columns=["security_id"])
+        actions = pd.read_parquet(STD_ROOT / "corporate_actions" / "corporate_actions.parquet", columns=["security_id", "announce_date"])
         research_files = sorted(runlog.glob("research_*.json"))
         research = json.loads(research_files[-1].read_text(encoding="utf-8")) if research_files else None
 
         expected_day = _expected_market_day()
-        watermarks, health_alerts = _collect_watermarks(expected_day, job)
+        watermarks, health_alerts = _collect_watermarks(expected_day, job, bars, actions)
         job_rows = [
             {
                 "name": JOB_NAME_LABELS.get(j.get("job", ""), j.get("job", "")),
@@ -1535,7 +1502,7 @@ def _data_status():
         research_steps = [
             {
                 "name": st.get("名称", ""),
-                "status_label": JOB_STATUS_LABELS.get(st.get("status", ""), st.get("status", "")),
+                "status_label": JOB_STATUS_LABELS.get(st.get("status"), st.get("status") or "状态未记录"),
                 "is_error": st.get("status") in ("失败", "failed"),
                 "seconds": st.get("seconds") or 0,
                 "summary": _format_research_detail(st),
@@ -1543,12 +1510,14 @@ def _data_status():
             for st in (research.get("steps") or [])
         ] if research else []
         has_failed = any(int(r["failed"] or 0) > 0 for r in job_rows)
-        job_status_label = ("部分失败" if has_failed else JOB_STATUS_LABELS.get((job or {}).get("status", ""), "成功")) if job else "无正式全量记录"
+        job_status = job.get("status") if job else None
+        job_status_label = "无正式全量记录"
+        if job:
+            job_status_label = "部分失败" if has_failed else JOB_STATUS_LABELS.get(job_status, job_status or "状态未记录")
         return {
             "job": job, "job_file": job_path.name if job_path else None,
             "job_date": (job or {}).get("trade_date") or (job_path.stem.removeprefix("daily_") if job_path else None),
             "job_status_label": job_status_label,
-            "sample_notice": sample_notice,
             "job_rows": job_rows, "night_tail": night_tail,
             "research": research, "research_steps": research_steps,
             "bars_last": bars_last, "scan_last": scan_last,
@@ -1680,13 +1649,13 @@ def _refresh_job(account_id, end):
         status.update(state="done", rows=result["rows_written"], failed=failed, actions=len(applied))
     except Exception as error:   # 后台线程的错误要显示在页面上，不能只留在控制台
         status.update(state="error", message=f"{type(error).__name__}: {error}")
-    status["finished"] = datetime.now(BJ).strftime("%H:%M:%S")
+    status["finished"] = datetime.now(kit.BJ).strftime("%H:%M:%S")
 
 
 @app.post("/checkup/refresh")
 def refresh(account: str = Form(...), on: str = Form("")):
     if REFRESH.get(account, {}).get("state") != "running":
-        REFRESH[account] = {"state": "running", "started": datetime.now(BJ).strftime("%H:%M:%S")}
+        REFRESH[account] = {"state": "running", "started": datetime.now(kit.BJ).strftime("%H:%M:%S")}
         threading.Thread(target=_refresh_job, args=(account, _today()), daemon=True).start()
     return _back("/checkup", account=account, on=on)
 
@@ -1721,7 +1690,7 @@ def checkup_page(request: Request, account: str = "", on: str = ""):
     views = {row["security_id"]: row for row in load_daily_views(account, on_date)}
     return _page(request, "checkup.html", account, result=result, holdings=holdings, on=on_date.isoformat(),
                  total_assets=total_assets, pnl_total=pnl_total, pnl_ratio=pnl_ratio, segments=segments,
-                 views=views, portfolio_view=views.get("组合"), view_refresh=VIEW_REFRESH.get(account),
+                 views=views, portfolio_view=views.get("组合"), view_refresh=VIEW_REFRESH.get((account, on_date)),
                  VERDICT_KIND=VERDICT_KIND,
                  pnl_count=len(pnl_known), valuations=valuations, basis=basis,
                  val_refresh=_valuation_progress(VAL_REFRESH.get(account)),
@@ -1758,9 +1727,6 @@ def _verdict(summary):
         return {"kind": "none", "text": "ETF 看股息率", "note": "基金不套企业估值法"}
     if low is None or price is None:
         return {"kind": "none", "text": "没有可用的模型价值"}
-    if price > 0 and ((high is not None and high < price / 3) or low > price * 3):
-        return {"kind": "none", "text": "模型不适用（估值与市价偏离超 3 倍，请查看下方方法表与假设）",
-                "note": "稳态折现区间与现价偏离超过 3 倍，不给出方向性百分比结论"}
     if price < low:
         return {"kind": "cheap", "text": f"便宜 {_pct(1 - price / low)}", "note": "现价低于模型价值下沿"}
     if price > high:
@@ -1804,27 +1770,28 @@ def _valuation_job(account_id, on_date):
             status["count"] = index
     except Exception as error:   # 后台线程的错误要显示在页面上
         status.update(state="error", message=f"{type(error).__name__}: {error}",
-                      finished=datetime.now(BJ).strftime("%H:%M:%S"), end_tick=monotonic())
+                      finished=datetime.now(kit.BJ).strftime("%H:%M:%S"), end_tick=monotonic())
     else:
-        status.update(state="done", finished=datetime.now(BJ).strftime("%H:%M:%S"), end_tick=monotonic())
+        status.update(state="done", finished=datetime.now(kit.BJ).strftime("%H:%M:%S"), end_tick=monotonic())
 
 
 def _view_job(account_id, on_date):
-    status = VIEW_REFRESH[account_id]
+    status = VIEW_REFRESH[account_id, on_date]
     try:
         rows = daily_view(account_id, on_date)
         status.update(state="done", count=len(rows),
                       tokens=sum(int(r.get("input_tokens") or 0) + int(r.get("output_tokens") or 0) for r in rows))
     except Exception as error:   # 后台线程的错误要显示在页面上
         status.update(state="error", message=f"{type(error).__name__}: {error}")
-    status["finished"] = datetime.now(BJ).strftime("%H:%M:%S")
+    status["finished"] = datetime.now(kit.BJ).strftime("%H:%M:%S")
 
 
 @app.post("/views/refresh")
 def views_refresh(account: str = Form(...), on: str = Form("")):
     on_date = date.fromisoformat(on) if on else _today()
-    if VIEW_REFRESH.get(account, {}).get("state") != "running":
-        VIEW_REFRESH[account] = {"state": "running", "started": datetime.now(BJ).strftime("%H:%M:%S")}
+    key = (account, on_date)
+    if VIEW_REFRESH.get(key, {}).get("state") != "running":
+        VIEW_REFRESH[key] = {"state": "running", "started": datetime.now(kit.BJ).strftime("%H:%M:%S")}
         threading.Thread(target=_view_job, args=(account, on_date), daemon=True).start()
     return _back("/checkup", account=account, on=on)
 
@@ -1873,7 +1840,7 @@ def checkup_report(account: str, on: str):
 # ---------- 导入 ----------
 
 def _save_upload(upload: UploadFile) -> Path:
-    stamp = datetime.now(BJ)
+    stamp = datetime.now(kit.BJ)
     folder = UPLOAD_ROOT / stamp.strftime("%Y-%m-%d")
     folder.mkdir(parents=True, exist_ok=True)
     path = folder / f"{stamp:%H%M%S}_{Path(upload.filename).name}"
@@ -1910,11 +1877,17 @@ def import_images(account: str = Form(...), files: list[UploadFile] = File(...))
 async def import_manual(request: Request):
     form = await request.form()
     account = form["account"]
+    fields = ("code", "name", "qty", "sellable_qty", "cost_price")
+    indices = set()
+    for key in form:
+        field, _, index = key.rpartition("_")
+        if field in (*fields, "cost") and index.isdecimal():
+            indices.add(index)
     rows = []
-    for index in range(8):
-        row = {field: str(form.get(f"{field}_{index}", "")).strip()
-               for field in ("code", "name", "qty", "sellable_qty", "cost_price")}
-        if row["code"] or row["name"]:
+    for index in sorted(indices, key=int):
+        row = {field: str(form.get(f"{field}_{index}", "")).strip() for field in fields}
+        row["cost_price"] = row["cost_price"] or str(form.get(f"cost_{index}", "")).strip()
+        if any(row.values()):
             row = {key: value for key, value in row.items() if value}
             row["statement_as_of"] = form.get("statement_as_of") or _today().isoformat()
             rows.append(row)
@@ -1944,10 +1917,10 @@ def _cell(row, field):
     value = values.get(field)
     state = states.get(field) or {"status": "CONFIRMED" if value not in (None, "") else "MISSING"}
     if field == "code":
-        state = states.get("security_id", state) if values.get("security_id") or "security_id" in states else state
+        state = states.get("security_id", state)
     raw = state.get("raw_text")
     if field == "executed_at" and value:
-        value = datetime.fromisoformat(value).astimezone(BJ).strftime("%H:%M:%S")
+        value = datetime.fromisoformat(value).astimezone(kit.BJ).strftime("%H:%M:%S")
     if field == "side" and value:
         text = {"BUY": "买入", "SELL": "卖出"}.get(value, value)
     elif field in ("qty", "sellable_qty") and value is not None:
@@ -2059,11 +2032,11 @@ def account_cash(account: str = Form(...), cash: str = Form("")):
     target = Decimal(cash.replace(",", ""))
     state = _state(account)
     difference = target - state.cash
-    if difference:
-        today = _today()
-        state.cash = target
-        state.cash_movements.append(CashMovement("CASH_ADJUST", difference, today,
-                                                 f"WORKBENCH:{datetime.now(BJ):%Y%m%d%H%M%S}"))
+    if not difference:
+        return _back("/accounts", account=account)
+    state.cash = target
+    state.cash_movements.append(CashMovement("CASH_ADJUST", difference, _today(),
+                                             f"WORKBENCH:{datetime.now(kit.BJ):%Y%m%d%H%M%S}"))
     conn = _conn()
     save_state(conn, state)
     conn.close()
@@ -2116,7 +2089,9 @@ async def settings_tasks(request: Request):
     settings = llm.load_settings()
     for task in llm.TASKS:
         raw = str(form.get(task) or "").strip()
-        if "|" in raw:
+        if raw:
+            if "|" not in raw:
+                return _back("/settings", account=account, error=f"{llm.TASKS[task]}的服务商和模型须用 | 分隔。")
             pid, model = raw.split("|", 1)
             settings["tasks"][task] = {"provider": pid, "model": model}
     fb_raw = str(form.get("fallback") or "").strip()
@@ -2144,7 +2119,7 @@ def settings_provider(account: str = Form(""), id: str = Form(...), name: str = 
         "api_key": api_key.strip() or (old["api_key"] if old and keep_key else ""),
         "json_mode": json_mode,
         "enabled": old.get("enabled", True) if old else True,
-        "default_timeout": llm.clamp_timeout(default_timeout.strip() or None, llm.DEFAULT_TIMEOUT),
+        "default_timeout": int(default_timeout) if default_timeout.strip() else llm.DEFAULT_TIMEOUT,
         "models": old["models"] if old else [m.strip() for m in models.replace("，", ",").split(",") if m.strip()],
         "model_opts": old.get("model_opts", {}) if old else {},
     }
@@ -2176,14 +2151,7 @@ def settings_provider_ping(id: str = Form(...)):
 
 @app.post("/settings/provider/delete")
 def settings_provider_delete(account: str = Form(""), id: str = Form(...)):
-    """删除未被引用的服务商。"""
     settings = llm.load_settings()
-    in_use = [llm.TASKS[t] for t, c in settings["tasks"].items() if t in llm.TASKS and c.get("provider") == id]
-    fb = settings.get("fallback") or {}
-    if fb.get("enabled") and fb.get("provider") == id:
-        in_use.append("全局备用降级通道")
-    if in_use:
-        return _back("/settings", account=account, error=f"该服务商还在用于：{'、'.join(in_use)}，请先切换后再删除。")
     p = llm.provider(settings, id)
     settings["providers"] = [item for item in settings["providers"] if item["id"] != id]
     llm.save_settings(settings)
@@ -2228,13 +2196,6 @@ def settings_model_add(account: str = Form(""), id: str = Form(...), model: str 
 @app.post("/settings/model/remove")
 def settings_model_remove(account: str = Form(""), id: str = Form(...), model: str = Form(...)):
     settings = llm.load_settings()
-    in_use = [llm.TASKS[t] for t, c in settings["tasks"].items()
-              if t in llm.TASKS and c.get("provider") == id and c.get("model") == model]
-    fb = settings.get("fallback") or {}
-    if fb.get("enabled") and fb.get("provider") == id and fb.get("model") == model:
-        in_use.append("全局备用降级通道")
-    if in_use:
-        return _back("/settings", account=account, error=f"{model} 还在用于：{'、'.join(in_use)}，先给它们换一个。")
     p = llm.provider(settings, id)
     p["models"] = [m for m in p["models"] if m != model]
     p.get("model_opts", {}).pop(model, None)
@@ -2248,8 +2209,8 @@ def _row_opts(p, model, context, max_output, reasoning, temperature="", timeout=
         "context": int(context) if context.strip() else None,
         "max_output": int(max_output) if max_output.strip() else None,
         "reasoning": reasoning,
-        "temperature": llm.clamp_temperature(temperature.strip() or None),
-        "timeout": llm.clamp_timeout(timeout.strip() or None, p.get("default_timeout", llm.DEFAULT_TIMEOUT)),
+        "temperature": float(temperature) if temperature.strip() else None,
+        "timeout": int(timeout) if timeout.strip() else p.get("default_timeout", llm.DEFAULT_TIMEOUT),
         "tools_enabled": tools_enabled.strip().lower() in ("1", "true", "on", "yes"),
     }
 

@@ -22,7 +22,7 @@
     <div><button class="primary">上传并核对</button></div>
   </form>
 
-  <form class="dropcard" method="post" action="/import/screenshots" enctype="multipart/form-data" data-progress="正在本机 OCR 识别截图并匹配证券，单张约需 2–5 秒…">
+  <form class="dropcard" method="post" action="/import/screenshots" enctype="multipart/form-data">
     <h3><svg viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="4.5" y="1.5" width="9" height="15" rx="1.5"/><path d="M7.5 14h3M7 5h4M7 7.5h4M7 10h2.5"/></svg>持仓截图</h3>
     <p>手机券商 App 的持仓页截图，可一次选多张（翻页截的都选上）。在这台电脑上本机识别，图片不外传；数字和"市值 = 数量 × 现价"对不上的格子会标出来让你核对。</p>
     <input type="hidden" name="account" value="{{ account }}">

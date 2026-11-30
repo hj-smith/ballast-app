@@ -26,7 +26,7 @@ a:hover { text-decoration: underline; }
   width: 220px; flex-shrink: 0; background: var(--rail); color: var(--rail-text);
   padding: 12px 10px 10px; position: sticky; top: 0; height: 100vh;
   display: flex; flex-direction: column; gap: 8px;
-  overflow: hidden;
+  overflow-y: auto;
 }
 .rail-scroll {
   flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain;
@@ -84,7 +84,6 @@ a:hover { text-decoration: underline; }
 
 /* ---------- 主区 ---------- */
 main { flex: 1; min-width: 0; padding: 30px 40px 60px; max-width: 1240px; }
-.ocr { text-align: left; }
 .head { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 12px 24px; margin-bottom: 22px; }
 h1 { font-size: 23px; margin: 0; letter-spacing: .01em; }
 .sub { color: var(--ink-2); font-size: 13.5px; margin-top: 2px; }
@@ -176,15 +175,14 @@ td.wrap { white-space: normal; min-width: 160px; }
 .empty .btn { margin-top: 10px; }
 
 /* 核对页逐行修改 */
-tr.editrow td { background: var(--page); padding: 0 11px; border-bottom: 1px solid var(--line); text-align: left; white-space: normal; }
-tr.editrow:hover td { background: var(--page); }
+tr.editrow td, tr.editrow:hover td { background: var(--page); padding: 0 11px; border-bottom: 1px solid var(--line); text-align: left; white-space: normal; }
 details summary { cursor: pointer; font-size: 12.5px; color: var(--clay); padding: 6px 0; list-style: none; }
 details summary::-webkit-details-marker { display: none; }
-details summary::before { content: "▸ "; } details[open] summary::before { content: "▾ "; }
+details > summary::before { content: "▸ "; } details[open] > summary::before { content: "▾ "; }
 .editform { display: flex; flex-wrap: wrap; gap: 8px 10px; align-items: flex-end; padding: 4px 0 12px; }
 .editform input { width: 108px; }
 .editform input.wide { width: 150px; }
-.ocr { font-family: Consolas, "Cascadia Mono", monospace; font-size: 12px; color: var(--ink-2); white-space: pre-wrap; background: var(--paper); border: 1px dashed var(--line); border-radius: 6px; padding: 6px 9px; margin: 0 0 8px; }
+.ocr { text-align: left; font-family: Consolas, "Cascadia Mono", monospace; font-size: 12px; color: var(--ink-2); white-space: pre-wrap; background: var(--paper); border: 1px dashed var(--line); border-radius: 6px; padding: 6px 9px; margin: 0 0 8px; }
 .picks { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; font-size: 12.5px; padding-bottom: 8px; }
 
 /* 导入页 */
@@ -241,16 +239,12 @@ details summary::before { content: "▸ "; } details[open] summary::before { con
 .chart { width: 100%; height: auto; display: block; }
 .chart .hit { fill: transparent; }
 .chart .hit:hover { fill: rgba(34, 32, 29, .06); }
-.grid2 { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 12px; }
 i.sw { display: inline-block; width: 10px; height: 3px; border-radius: 2px; vertical-align: middle; margin: 0 4px 0 8px; }
 
-/* 点了就有反应：顶部进度条、按钮处理中、进行中提示的小转圈 */
-#busybar { position: fixed; top: 0; left: 0; height: 3px; width: 0; background: var(--clay); z-index: 99; opacity: 0; transition: width 8s cubic-bezier(.1,.7,.2,1), opacity .2s; }
-#busybar.on { width: 90%; opacity: 1; }
-button:disabled { opacity: .6; cursor: progress; }
+/* 禁用按钮与后台作业指示 */
+button:disabled { opacity: .6; cursor: default; }
 .spin { display: inline-block; width: 11px; height: 11px; border: 2px solid var(--clay-soft); border-top-color: var(--clay); border-radius: 50%; animation: spin .8s linear infinite; vertical-align: -1px; margin: 0 4px; }
 @keyframes spin { to { transform: rotate(360deg); } }
-.keyrow { display: grid; grid-template-columns: 1.2fr 2fr 1.2fr 2fr auto; gap: 8px 10px; align-items: end; }
 .prov { border: 1px solid var(--line); border-radius: 8px; background: var(--paper); padding: 12px 16px; margin-bottom: 10px; }
 .prov h3 { margin: 0 0 4px; font-size: 15px; display: flex; gap: 10px; align-items: center; }
 .prov .meta { font-size: 12.5px; color: var(--ink-2); word-break: break-all; }
@@ -258,9 +252,6 @@ button:disabled { opacity: .6; cursor: progress; }
 .testout.ok { color: var(--ok); } .testout.err { color: var(--clay-deep); }
 .tasktab td, .tasktab th { text-align: left; }
 .presets { display: flex; flex-wrap: wrap; gap: 6px; }
-.modelpick { margin-top: 8px; color: var(--ink); }
-.modelpick input { margin: 6px 0; width: 260px; }
-.modelpick .chips { display: flex; flex-wrap: wrap; gap: 5px; max-height: 220px; overflow-y: auto; }
 
 .fetchout { margin-top: 8px; color: var(--ink); font-size: 12.5px; }
 .fetchout.err { color: var(--clay-deep); }
@@ -286,5 +277,5 @@ button:disabled { opacity: .6; cursor: progress; }
 .tab { background: transparent; border: 1px solid transparent; color: var(--ink-2); padding: 6px 12px; border-radius: 6px; cursor: pointer; font-size: 13.5px; }
 .tab:hover { background: var(--page); color: var(--ink); }
 .tab.on { background: var(--clay-soft, #f3e4dd); color: var(--clay-deep); border-color: var(--clay); font-weight: 600; }
-.chip { display: inline-block; padding: 4px 10px; border: 1px solid var(--line); border-radius: 14px; font-size: 12.5px; color: var(--ink); text-decoration: none; background: var(--page); }
-.chip:hover { border-color: var(--clay); color: var(--clay-deep); }
+a.chip, button.chip { cursor: pointer; padding: 4px 10px; border: 1px solid var(--line); border-radius: 14px; font-size: 12.5px; color: var(--ink); text-decoration: none; background: var(--page); }
+a.chip:hover, button.chip:hover { border-color: var(--clay); color: var(--clay-deep); }

@@ -105,7 +105,9 @@
   <tr>
     <td class="l">{{ r.code|stock(r.name) }}{% if r.industry %}<span class="s">{{ r.industry }}</span>{% endif %}</td>
     <td class="l wrap">
-      {% if r.veto and r.veto.vetoed %}
+      {% if r.veto is none %}
+        <span class="veto-pill off">排雷数据未生成</span>
+      {% elif r.veto.vetoed %}
         <span class="veto-pill hit" title="{{ r.veto.reasons|join('；') }}">触雷 · {{ r.veto.rule_tags|join('/') }}</span>
         <div class="veto-reason">{{ r.veto.summary }}</div>
         {% if r.veto.reasons|length > 1 %}
