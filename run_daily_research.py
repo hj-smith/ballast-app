@@ -42,6 +42,12 @@ import traceback
 from datetime import date, datetime, time as dtime, timedelta, timezone
 from pathlib import Path
 
+# pythonw 无控制台运行时 sys.stdout/stderr 为 None，会导致 AKShare/tqdm 报 'NoneType' has no attribute 'write'
+if sys.stdout is None:
+    sys.stdout = open(os.devnull, "w", encoding="utf-8")
+if sys.stderr is None:
+    sys.stderr = open(os.devnull, "w", encoding="utf-8")
+
 # 台式机算力分配（门规 v3.99.2）：在加载数值库前封顶线程数，避免占满台式机 24 核
 DEFAULT_MAX_THREADS = int(os.environ.get("INVEST_MAX_THREADS", "4"))
 for _env_key in (
