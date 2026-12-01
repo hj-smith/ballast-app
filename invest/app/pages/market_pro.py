@@ -8,6 +8,7 @@ import sqlite3
 from contextlib import closing
 from datetime import date, datetime, time, timedelta
 from io import StringIO
+from threading import Lock
 from urllib.parse import parse_qs, urlsplit
 
 import numpy as np
@@ -50,10 +51,23 @@ create table if not exists market_lhb_record (
 """
 
 
+_SCHEMA_READY = False
+_SCHEMA_LOCK = Lock()
+
+
 def _db():
+    global _SCHEMA_READY
     conn = sqlite3.connect(BUSINESS_DB)
     conn.row_factory = sqlite3.Row
-    conn.executescript(SCHEMA)
+    if not _SCHEMA_READY:
+        try:
+            with _SCHEMA_LOCK:
+                if not _SCHEMA_READY:
+                    conn.executescript(SCHEMA)
+                    _SCHEMA_READY = True
+        except Exception:
+            conn.close()
+            raise
     return closing(conn)
 
 
@@ -80,7 +94,7 @@ def _symbol(sec):
 def chart_data(codes, mode):
     end = kit.today()
     output = []
-    for code in codes[:1] if mode == "single" else codes[:4]:
+    for code in codes[:1] if mode == "single" else codes:
         sec = kit.find_security(code)
         if sec is None:
             output.append(dict(code=code, name="", charts={}))
@@ -222,16 +236,12 @@ def _depth(snapshot, name):
     return {**snapshot, "name": name, "difference": difference,
             "ratio": difference / total * 100 if total else None,
             "max_volume": max((v for v in bid + ask if v is not None), default=0) or 1,
-            "trades": sorted((t for t in snapshot["trades"] if (t.get("amount") or 0) >= 200000),
+            "trades": sorted(snapshot["trades"],
                              key=lambda t: t["time"], reverse=True)}
 
 
 def _refresh_book(sec):
     now = datetime.now(kit.BJ)
-    active = is_trading_day(sec["exchange"], now.date()) and (
-        time(9, 15) <= now.time() <= time(11, 30) or time(13) <= now.time() <= time(15))
-    if not active:
-        return _book(sec["code"]), "当前为休市时段，显示最近可用快照。"
     try:
         quote = kit.cached(("market-online-quote", _symbol(sec)), 10, lambda: _online_quote(sec))
     except requests.RequestException as exc:
@@ -249,15 +259,22 @@ def _refresh_book(sec):
                 raw = client.get_transaction_data(tdx.MARKETS[sec["exchange"]], sec["code"], 0, 80)
             finally:
                 client.disconnect()
-            # 通达信逐笔数量按手，每手 100 股/份。公开成交包价格×数量仅用于本页大单门槛。
+            # 通达信逐笔数量按手，每手 100 股/份。
             snap["trades"] = [dict(time=r["time"], price=r["price"], volume=r["vol"] * 100,
                                     amount=r["price"] * r["vol"] * 100,
                                     side={0: "主动买入", 1: "主动卖出"}.get(r["buyorsell"], "方向未标明")) for r in raw or []]
         except (OSError, TdxConnectionError, TdxFunctionCallError) as exc:
             note = str(exc)
     with _db() as conn, conn:
-        conn.execute("insert or replace into market_orderbook_snapshot values (?,?,?,?,?,?)",
-                     (snap["code"], snap["stamp"], "腾讯", *(json.dumps(snap[k], ensure_ascii=False) for k in ("bids", "asks", "trades"))))
+        stored = conn.execute("""
+            INSERT INTO market_orderbook_snapshot VALUES (?,?,?,?,?,?)
+            ON CONFLICT(code, stamp, source) DO UPDATE SET
+              bids=excluded.bids, asks=excluded.asks,
+              trades=CASE WHEN excluded.trades='[]' THEN market_orderbook_snapshot.trades ELSE excluded.trades END
+            RETURNING trades
+        """, (snap["code"], snap["stamp"], "腾讯",
+              *(json.dumps(snap[k], ensure_ascii=False) for k in ("bids", "asks", "trades")))).fetchone()
+    snap["trades"] = json.loads(stored["trades"])
     return _depth(snap, sec["name"]), note
 
 
@@ -540,7 +557,7 @@ def _run_doc(path):
     def load():
         text = _last_line(path) if path.suffix == ".jsonl" else path.read_text("utf-8")
         return json.loads(text)
-    return kit.cached(("market-run-doc", path.name, path.stat().st_mtime_ns), 300, load)
+    return kit.cached_sig("market-run-doc", (path, path.stat().st_mtime_ns), load)
 
 
 def _digest(node):
@@ -664,31 +681,36 @@ def _render(request, account, tab, form, text):
     note, result = None, None
     if action == "save":
         securities = [kit.find_security(x) for x in _codes(codes)]
-        if len(securities) != 4 or any(sec is None for sec in securities) or len({sec["code"] for sec in securities}) != 4:
-            note = "请填写四只不同的已入库证券。"
+        if not securities or any(sec is None for sec in securities):
+            note = "请填写至少一只已入库证券。"
         else:
-            codes = ",".join(sec["code"] for sec in securities)
+            codes = ",".join(dict.fromkeys(sec["code"] for sec in securities))
             with _db() as conn, conn:
                 conn.execute("insert or replace into user_watch_layout values (?,?,?)", (account, codes, mode))
             note = "看盘版面已保存。"
     elif action in ("lhb_import", "auction_import", "book_import"):
         note = f"已导入 {_import(action, text, form)} 条记录。"
+    quote_snapshots = []
     if tab == "auction":
         if action == "auction_refresh":
-            now = datetime.now(kit.BJ)
-            if day == now.date() and is_trading_day("SSE", day) and time(9, 15) <= now.time() < time(9, 26):
-                for item in _codes(codes):
-                    sec = kit.find_security(item)
-                    try:
-                        hit = _online_quote(sec) if sec else None
-                    except requests.RequestException as exc:
-                        note = str(exc)
-                        continue
-                    if hit and hit[0].date() == day and time(9, 15) <= hit[0].time() < time(9, 26):
-                        with _db() as conn, conn:
-                            conn.execute("insert or replace into market_auction_snapshot values (?,?,?,?,?,?)", _auction_quote(sec, *hit))
-            else:
-                note = "当前不在所选日期的 09:15–09:25 竞价时段，已读取本地记录。"
+            errors = []
+            for item in _codes(codes):
+                sec = kit.find_security(item)
+                try:
+                    hit = _online_quote(sec) if sec else None
+                except requests.RequestException as exc:
+                    errors.append(f"{item}：{exc}")
+                    continue
+                if not hit:
+                    errors.append(f"{item}：未返回最新报价")
+                    continue
+                stamp, fields = hit
+                if time(9, 15) <= stamp.time() < time(9, 26):
+                    with _db() as conn, conn:
+                        conn.execute("insert or replace into market_auction_snapshot values (?,?,?,?,?,?)", _auction_quote(sec, *hit))
+                quote_snapshots.append({"code": sec["code"], "name": sec["name"],
+                                        "stamp": stamp.isoformat(sep=" "), "price": _num(fields[3])})
+            note = "；".join(errors) or None
         result = _auction(_codes(codes), day)
     elif tab == "book":
         sec = kit.find_security(code)
@@ -709,4 +731,5 @@ def _render(request, account, tab, form, text):
         result = dict(freshness=freshness, logs=logs,
                       comparison=kit.cached(("market-audit", day, only), 180, lambda: _compare(day, only)))
     return kit.page(request, "market_pro.html", account, tab=tab, codes=codes, code=code, mode=mode, day=day.isoformat(),
-                    window=window, seat=seat, seats=SEATS, filter_code=form.get("filter_code", ""), result=result, note=note)
+                    window=window, seat=seat, seats=SEATS, filter_code=form.get("filter_code", ""), result=result, note=note,
+                    quote_snapshots=quote_snapshots)

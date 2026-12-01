@@ -176,7 +176,7 @@
       <div class="rules-params">
       {% for field, value in rule.params.items() %}
         <label class="f">{{ labels.get(field, ('条件 ' ~ loop.index ~ ' 的阈值') if rule.expression else field) }}
-          <input type="number" required step="{{ '1' if value is integer else 'any' }}" name="{{ field }}" value="{{ value }}" title="{{ field }}"{% if value is integer %} min="1"{% endif %}></label>
+          <input type="number" required step="{{ '1' if value is integer else 'any' }}" name="{{ field }}" value="{{ value }}" title="{{ field }}"></label>
       {% endfor %}
       </div>
       <div class="rules-control"><button type="submit" class="primary">保存为新版本</button>
@@ -247,7 +247,7 @@
     <div class="rules-control"><label class="f">{{ label }}参数<select id="rc-{{ axis }}-param"></select></label>
       <label class="f">下界<input id="rc-{{ axis }}-min" type="number" step="any" required></label>
       <label class="f">上界<input id="rc-{{ axis }}-max" type="number" step="any" required></label>
-      <label class="f">网格点数<input id="rc-{{ axis }}-steps" type="number" min="2" max="12" value="3" required></label>
+      <label class="f">网格点数<input id="rc-{{ axis }}-steps" type="number" min="2" value="3" required></label>
     </div>
     {% endfor %}
     <div class="rules-control"><label class="f">训练交易日<input id="rc-train" type="number" min="2" value="60" required></label>
@@ -332,7 +332,7 @@ document.addEventListener('DOMContentLoaded', () => {
         if (state.state === 'error') throw new Error(state.error);
         if (state.state === 'done') {
           await render(state.result, job.job_id);
-          writeStatus(statusId, '计算完成');
+          writeStatus(statusId, `计算完成 · 实际行情日 ${state.market_day}`);
           return;
         }
         await new Promise(resolve => setTimeout(resolve, 1100));

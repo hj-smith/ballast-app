@@ -7,7 +7,6 @@
 from __future__ import annotations
 
 from contextlib import closing
-import json
 import sqlite3
 from datetime import date
 
@@ -66,11 +65,10 @@ def stock_index(request: Request, q: str = "", account: str = ""):
 
 def _hot_codes():
     """常用证券在前，再列最近扫描命中的证券，各代码只出现一次。"""
-    conn = sqlite3.connect(BUSINESS_DB)
-    day = conn.execute("SELECT MAX(trading_date) FROM scan_candidate").fetchone()[0]
-    ids = [r[0] for r in conn.execute(
-        "SELECT DISTINCT security_id FROM scan_candidate WHERE trading_date=? ORDER BY security_id LIMIT 16", (day,))]
-    conn.close()
+    with closing(sqlite3.connect(BUSINESS_DB)) as conn:
+        day = conn.execute("SELECT MAX(trading_date) FROM scan_candidate").fetchone()[0]
+        ids = [r[0] for r in conn.execute(
+            "SELECT DISTINCT security_id FROM scan_candidate WHERE trading_date=? ORDER BY security_id LIMIT 16", (day,))]
     table = kit.securities().set_index("security_id")
     codes = COMMON_CODES.copy()
     for i in ids:
@@ -96,12 +94,13 @@ def stock_page(request: Request, code: str, account: str = ""):
 def _header(bars):
     if bars.empty:
         return None
-    last, prev = bars.iloc[-1], (bars.iloc[-2] if len(bars) > 1 else bars.iloc[-1])
+    last = bars.iloc[-1]
+    previous_close = bars.iloc[-2].close if len(bars) > 1 else None
     year = bars[bars["trading_date"] >= date(last.trading_date.year - 1, last.trading_date.month,
                                              min(last.trading_date.day, 28))]
     return {"date": last.trading_date, "close": last.close, "open": last.open, "high": last.high,
             "low": last.low, "amount": last.amount, "volume": last.volume,
-            "chg": last.close / prev.close - 1 if prev.close else None,
+            "chg": last.close / previous_close - 1 if previous_close else None,
             "high52": year["high"].max(), "low52": year["low"].min(), "first": bars.iloc[0].trading_date}
 
 
@@ -136,10 +135,9 @@ def _td_sequential(closes):
 
 
 def _signals(security_id):
-    conn = sqlite3.connect(BUSINESS_DB)
-    rows = conn.execute("SELECT DISTINCT trading_date, rule_id FROM scan_candidate WHERE security_id=? "
-                        "ORDER BY trading_date", (security_id,)).fetchall()
-    conn.close()
+    with closing(sqlite3.connect(BUSINESS_DB)) as conn:
+        rows = conn.execute("SELECT DISTINCT trading_date, rule_id FROM scan_candidate WHERE security_id=? "
+                            "ORDER BY trading_date", (security_id,)).fetchall()
     return rows
 
 

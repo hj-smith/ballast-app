@@ -4,7 +4,6 @@ from decimal import Decimal
 import csv
 import io
 from typing import Literal
-import re
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import HTMLResponse, Response
@@ -29,9 +28,7 @@ def _asof():
 
 
 def _sec(code):
-    if not re.fullmatch(r"(?:(?:sh|sz|bj))?\d{6}", code.strip(), re.I):
-        raise HTTPException(422, f"请输入六位证券代码：{code}")
-    sec = kit.find_security(code)
+    sec = kit.find_security(code) if code.strip() else None
     if sec is None:
         raise HTTPException(404, f"证券主数据中未找到 {code}")
     return sec
@@ -48,8 +45,9 @@ class Span(BaseModel):
 
     @model_validator(mode="after")
     def ordered(self):
-        if self.end < self.start or self.end > _asof():
-            raise ValueError("测算起止日期须按顺序，且只使用已收盘日线")
+        if self.end < self.start:
+            raise ValueError("测算起止日期须按顺序")
+        self.end = min(self.end, _asof())
         return self
 
 
@@ -76,9 +74,9 @@ class Condition(BaseModel):
     threshold: Decimal | None = Field(default=None, gt=0)
     lower: Decimal | None = Field(default=None, gt=0)
     upper: Decimal | None = Field(default=None, gt=0)
-    lookback: int = Field(default=20, ge=1, le=250)
+    lookback: int = Field(default=20, ge=1)
     order_price: Decimal = Field(gt=0)
-    qty: int = Field(ge=100, multiple_of=100)
+    qty: int = Field(gt=0)
     start: date = Field(default_factory=kit.today)
 
     @model_validator(mode="after")
@@ -108,9 +106,9 @@ class Trail(Span):
 class Grid(Span):
     lower: float = Field(gt=0)
     upper: float = Field(gt=0)
-    count: int = Field(ge=1, le=100)
+    count: int = Field(ge=1)
     spacing: Literal["linear", "ratio"] = "linear"
-    qty: int = Field(ge=100, multiple_of=100)
+    qty: int = Field(gt=0)
     locked_ratio: Decimal = Field(default=Decimal("0.30"), ge=0, lt=1)
     save: bool = False
 
@@ -127,7 +125,7 @@ class DCA(Span):
     mode: Literal["ma", "pe"] = "ma"
     low_factor: float = Field(default=2, ge=1)
     high_factor: float = Field(default=0.5, ge=0, le=1)
-    window: int = Field(default=60, ge=2, le=500)
+    window: int = Field(default=60, ge=2)
     low: float | None = None
     high: float | None = None
     save: bool = False
@@ -177,7 +175,7 @@ class BasketItem(BaseModel):
 
 class Split(BaseModel):
     day: date = Field(default_factory=kit.today)
-    slot_count: int = Field(default=8, ge=2, le=240)
+    slot_count: int = Field(default=8, ge=2)
     basket: list[BasketItem] = Field(min_length=1)
 
 
@@ -185,7 +183,7 @@ class AlertCheck(BaseModel):
     period: Literal["D", "W"]
     kind: Literal["close_ma", "rsi", "volume_ma", "close_price"]
     operator: Literal[">", ">=", "<", "<="]
-    window: int = Field(ge=1, le=250)
+    window: int = Field(ge=1)
     value: float = Field(ge=0)
 
 
@@ -213,7 +211,9 @@ class AlertScan(BaseModel):
 
 @router.get("/execution", response_class=HTMLResponse)
 def page(request: Request, account: str = ""):
+    from invest.app.server import _accounts
     return kit.page(request, "execution.html", account, paper=paper_accounts(), ports=portfolio_paper.list_portfolios(),
+                    real_accounts=_accounts(),
                     today=kit.today(), asof=_asof())
 
 
@@ -226,8 +226,6 @@ def _port_manual(body, sec, day, bars):
     def reject(reason):
         return {"status": "REJECTED", "reason": reason, "trading_date": day}
 
-    if body.qty % 100:
-        return reject("组合模拟盘每笔须为 100 股或 100 份的整数倍")
     if bars.empty or bars.iloc[-1].trading_date != day or bars.iloc[-1].volume <= 0:
         return reject("当日没有可交易日线")
     bar = bars.iloc[-1]
@@ -268,11 +266,12 @@ def create_account(body: CreateAccount):
 @router.post(API + "/manual")
 def manual(body: Manual):
     sec = _sec(body.code)
-    day = body.day or _asof()
-    if day > _asof():
-        raise HTTPException(422, "只能使用已收盘日线")
+    day = _asof()
+    day = min(body.day or day, day)
     bars = _bars(sec, day, day, 32)
-    if body.day is None and not bars.empty:
+    if bars.empty:
+        bars = _bars(sec, date(1990, 1, 1), day)
+    if not bars.empty:
         day = bars.trading_date.iloc[-1]
     if body.account_id.startswith("PORT:"):
         return _port_manual(body, sec, day, bars)
@@ -282,17 +281,13 @@ def manual(body: Manual):
 @router.post(API + "/conditions")
 def condition_create(body: Condition):
     sec = _sec(body.code)
-    if body.account_id and not any(row["account_id"] == body.account_id
-                                   for row in [*paper_accounts(), *portfolio_paper.list_portfolios()]):
-        raise HTTPException(422, "条件单只能关联模拟账户（含组合模拟盘）或观察池")
     return engine.save("conditions", {**body.model_dump(), "code": sec["code"], "name": sec["name"]})
 
 
 @router.post(API + "/conditions/scan")
 def condition_scan(body: ConditionScan):
-    end = body.end or _asof()
-    if end > _asof():
-        raise HTTPException(422, "只能使用已收盘日线")
+    end = _asof()
+    end = min(body.end or end, end)
     orders = engine.records("conditions", body.id)
     results = []
     for order in orders:
@@ -301,16 +296,17 @@ def condition_scan(body: ConditionScan):
         latest = body.mode == "latest"
         load_start = max(start, end - timedelta(days=21)) if latest and not order.get("trigger_day") else start
         bars = _bars(sec, load_start, end, max(50, 3 * order["lookback"]))
+        market_day = bars.trading_date.iloc[-1] if not bars.empty else None
         if latest and not body.start and order.get("trigger_day") and date.fromisoformat(order["trigger_day"]) <= end:
             # 重扫已触发委托时，补记原信号的次日开盘结果。
             day = date.fromisoformat(order["trigger_day"])
             result = engine.condition_result(bars, order, day, end, False)
         else:
-            result = engine.condition_result(bars, order, load_start, end, latest)
+            result = engine.condition_result(bars, order, load_start, market_day or end, latest)
         if latest and not body.start and result["trigger_day"]:
             engine.save("conditions", {**{k: v for k, v in order.items() if k != "id"},
                                        "trigger_day": result["trigger_day"]}, order["id"])
-        results.append({**order, **result})
+        results.append({**order, **result, "market_day": market_day})
     return {"mode": body.mode, "orders": results}
 
 
@@ -415,13 +411,16 @@ def alert_scan(body: AlertScan):
     if not alerts:
         raise HTTPException(404, "未找到预警方案")
     alert = alerts[0]
-    day = body.day or _asof()
-    if day > _asof():
-        raise HTTPException(422, "只能使用已收盘日线")
+    day = _asof()
+    day = min(body.day or day, day)
     securities = ([_sec(code) for code in alert["codes"]] if alert["pool"] == "custom" else
                   [kit.security_by_id(sid) for sid in _pool_security_ids(alert)])
     warmup = max((check["window"] + 2) * (14 if check["period"] == "W" else 5) for check in alert["conditions"])
-    results = [{"security_id": sec["security_id"], "code": sec["code"], "name": sec["name"],
-                **engine.alert_result(sec, _bars(sec, day, day, warmup), day, alert)} for sec in securities]
+    results = []
+    for sec in securities:
+        bars = _bars(sec, day, day, warmup)
+        market_day = bars.trading_date.iloc[-1] if not bars.empty else None
+        results.append({"security_id": sec["security_id"], "code": sec["code"], "name": sec["name"],
+                        **engine.alert_result(sec, bars, market_day or day, alert), "market_day": market_day})
     engine.log_alert(body.id, results)
     return {"results": results, "history": engine.alert_history(body.id)}

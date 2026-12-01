@@ -21,8 +21,8 @@ kit.STOCK_PANELS.append(dict(key="valuation", title="估值与同行", order=10)
 class Assumptions(BaseModel):
     rate: Decimal | None = Field(default=None, gt=0)
     growth: Decimal | None = Field(default=None, gt=-100)
-    terminal: Decimal | None = Field(default=None, ge=0, le=5)
-    payout: Decimal | None = Field(default=None, ge=0, le=100)
+    terminal: Decimal | None = None
+    payout: Decimal | None = None
 
 
 def security(code):
@@ -143,10 +143,13 @@ def _ratings(rows, values, metrics, category):
     return ratings, period
 
 
-def _result(sec, payload):
-    run, _, _, market, values = context(sec)
+def _result(inputs, payload):
+    run, _, _, market, values = inputs
     params = p.defaults(run, values)
     params.update({k: v / 100 for k, v in payload.model_dump().items() if v is not None})
+    if payload.terminal is not None or payload.rate is not None:
+        if params["rate"] <= params["terminal"]:
+            raise HTTPException(422, "折现率须大于永续增长率，否则终值计算的分母小于或等于零")
     return {**p.scenario(run, values, params), "baseline_id": run["run_id"], "baseline_date": run["as_of"],
             "market_price": market["price"], "market_date": market["date"]}
 
@@ -154,8 +157,9 @@ def _result(sec, payload):
 @router.get("/stock/{code}/panel/valuation", response_class=HTMLResponse)
 def valuation_panel(request: Request, code: str, extra: str = ""):
     sec = security(code)
-    run, rows, shares, market, values = context(sec)
-    model = _result(sec, Assumptions())
+    inputs = context(sec)
+    run, rows, shares, market, values = inputs
+    model = _result(inputs, Assumptions())
     ratings, rating_period = _ratings(rows, values, market["metrics"], run["asset_class"])
     comps, missing = _comparisons(sec, run, values, market, shares, extra)
     return kit.fragment(request, "stock_panel_valuation.html", sec=sec, run=run, market=market, values=values,
@@ -166,11 +170,11 @@ def valuation_panel(request: Request, code: str, extra: str = ""):
 
 @router.post("/stock/{code}/panel/valuation/recalculate")
 def recalculate(code: str, payload: Assumptions):
-    return _result(security(code), payload)
+    return _result(context(security(code)), payload)
 
 
 @router.post("/stock/{code}/panel/valuation/snapshot")
 def snapshot(code: str, payload: Assumptions):
     sec = security(code)
-    result = _result(sec, payload)
+    result = _result(context(sec), payload)
     return {**p.save_snapshot(sec["security_id"], result), **result}

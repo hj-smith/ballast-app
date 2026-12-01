@@ -17,7 +17,7 @@ from invest.app import kit
 from invest.modules.data.index_bars import load_index_daily
 from invest.modules.reporting import calendar_radar as radar
 from invest.modules.reporting import exporter, store
-from invest.platform.runtime.paths import ACCOUNTS_DB, BUSINESS_DB
+from invest.platform.runtime.paths import BUSINESS_DB
 
 router = APIRouter()
 NAV = [dict(group="复盘", title="复盘与日记", path="/journal", section="journal", order=10,
@@ -42,11 +42,11 @@ def _rule_label(rule_id: str) -> str:
 def _fmt_bj_time(value) -> str:
     """将成交时刻统一转北京时间 HH:MM:SS；无时区信息按 UTC 处理。"""
     if value is None:
-        return "09:30:00"
+        return "时刻未知"
     if isinstance(value, str):
         text = value.strip()
         if not text:
-            return "09:30:00"
+            return "时刻未知"
         dt = datetime.fromisoformat(text)
     else:
         dt = value
@@ -79,8 +79,6 @@ def _account_catalog() -> dict:
     labels: dict[str, str] = {}
     for item in ledger:
         aid = item["account_id"]
-        if "虚构" in aid or "示例" in aid:
-            continue
         if aid.startswith("SIM:"):
             label = sim_names.get(aid) or "短线策略模拟盘"
             labels[aid] = label
@@ -126,11 +124,10 @@ def _pick_journal_account(requested: str, catalog: dict) -> str | None:
     return None
 
 
-def _port_paper_journal_data(account_id: str, day: date, code_to_sid: dict[str, str]) -> dict:
+def _port_paper_journal_data(account_id: str, day: date, code_to_sid: dict[str, str], tags: dict) -> dict:
     """读取 PORT:* 组合模拟盘成交、待执行委托与 FIFO 回合 / MFE-MAE 诊断。"""
     fills: list[dict] = []
     pending_orders: list[dict] = []
-    pos_count = 0
     if BUSINESS_DB.exists():
         with sqlite3.connect(BUSINESS_DB) as conn:
             conn.row_factory = sqlite3.Row
@@ -170,11 +167,6 @@ def _port_paper_journal_data(account_id: str, day: date, code_to_sid: dict[str, 
                         (account_id,),
                     ).fetchall()
                 ]
-            if "port_paper_position" in tables:
-                pos_count = conn.execute(
-                    "SELECT COUNT(*) FROM port_paper_position WHERE account_id=? AND qty>0",
-                    (account_id,),
-                ).fetchone()[0]
 
     # FIFO 回合配对
     open_lots: dict[str, list[dict]] = {}
@@ -218,7 +210,6 @@ def _port_paper_journal_data(account_id: str, day: date, code_to_sid: dict[str, 
                 "state": "OPEN" if lot["left"] else "CLOSED",
             })
 
-    tags = store.setup_tags(account_id)
     for f in fills:
         f["label"] = tags.get(f["fill_id"], {})
 
@@ -288,7 +279,6 @@ def _port_paper_journal_data(account_id: str, day: date, code_to_sid: dict[str, 
         "trips": {"trips": trips, "unmatched": unmatched},
         "excursions": excursions,
         "pending_orders": pending_orders,
-        "pos_count": pos_count,
     }
 
 
@@ -336,8 +326,10 @@ def journal_page(request: Request, account: str = "", card_day: str = "", memo_c
 
     pending_orders: list[dict] = []
     if is_port_paper:
-        pdata = kit.cached(("journal-port", account, day), 60,
-                           lambda: _port_paper_journal_data(account, day, code_to_sid))
+        tags = store.setup_tags(account)
+        revision = BUSINESS_DB.stat().st_mtime_ns if BUSINESS_DB.exists() else None
+        pdata = kit.cached_sig("journal-port", (account, day, revision, tags),
+                              lambda: _port_paper_journal_data(account, day, code_to_sid, tags))
         fills = pdata["fills"]
         stats = pdata["stats"]
         trips = pdata["trips"]
@@ -357,6 +349,7 @@ def journal_page(request: Request, account: str = "", card_day: str = "", memo_c
     else:
         fills, stats, trips, excursions = [], [], {"trips": [], "unmatched": []}, []
 
+    excursions = [dict(row) for row in excursions]
     for row in excursions:
         item = names.get(row["security_id"], {})
         row["code"], row["name"] = item.get("code", row["security_id"]), item.get("name")
@@ -367,8 +360,9 @@ def journal_page(request: Request, account: str = "", card_day: str = "", memo_c
                 "qty": row["qty"]} for row in excursions if row["mfe"] is not None][:MFE_LIMIT]
 
     raw_pairs = store.rebalance_pairs(account) if account else []
-    pairs = kit.cached(("journal-pairs", account, day, tuple(item["id"] for item in raw_pairs)), 300,
-                       lambda: [store.rebalance_result(item, _bars, day) for item in raw_pairs])
+    cached_pairs = kit.cached_sig("journal-pairs", (account, day, raw_pairs),
+                                  lambda: [store.rebalance_result(item, _bars, day) for item in raw_pairs])
+    pairs = [dict(pair) for pair in cached_pairs]
     for pair in pairs:
         for side in ("sell", "buy"):
             item = names.get(pair[f"{side}_security_id"], {})

@@ -5,12 +5,13 @@
 """
 from __future__ import annotations
 
+import math
 from datetime import date
-from html import escape
+from uuid import uuid4
 from urllib.parse import urlencode
 
-from fastapi import APIRouter, Form, Request
-from fastapi.responses import HTMLResponse, RedirectResponse
+from fastapi import APIRouter, Form, HTTPException
+from fastapi.responses import RedirectResponse
 
 from invest.modules.allocation import engine as alloc_engine
 from invest.modules.screening import alpha_rules
@@ -154,90 +155,6 @@ def _redirect_paper(account: str = "", port: str = "", msg: str = "") -> Redirec
     return RedirectResponse(url, status_code=303)
 
 
-def _render_fragment_html(ctx: dict) -> str:
-    """渲染轻量 HTML 片段，供 `/paper/portfolios-fragment` 独立加载或异步刷新使用。"""
-    account = escape(ctx["account"] or "")
-    parts = ['<div class="pp-fragment">']
-    for grp in ctx["groups"]:
-        parts.append(
-            f'<div class="pp-group-head"><h3>{escape(grp["title"])} '
-            f'<span class="hint">{len(grp["cards"])} 个</span></h3>'
-            f'<span class="sub">{escape(grp["desc"])}</span></div>'
-        )
-        parts.append('<div class="pp-grid">')
-        for p in grp["cards"]:
-            active = " lead" if p["account_id"] == ctx["selected_id"] else ""
-            ret = p["total_return"] * 100
-            cls = "up" if ret > 0 else "down" if ret < 0 else ""
-            href = "/paper?" + urlencode(
-                {k: v for k, v in (("account", ctx["account"]), ("port", p["account_id"])) if v}
-            ) + "#port-detail"
-            status_text = "运行中" if p["status"] == "RUNNING" else "已暂停"
-            parts.append(
-                f'<a class="kpi pick pp-card{active}" href="{escape(href)}">'
-                f'<div class="pp-card-top"><span class="k">{escape(p["name"])}</span>'
-                f'<span class="pp-pill {p["status"].lower()}">{status_text}</span></div>'
-                f'<div class="v">{p["ending_nav"]:,.2f}</div>'
-                f'<div class="n">累计 <span class="{cls}">{ret:+.2f}%</span> · 持仓 {p["position_count"]} 只 · '
-                f'待执行 {p["pending_count"]} 笔 · {escape(p["rebal_label"])}</div>'
-                f'</a>'
-            )
-        parts.append("</div>")
-
-    detail = ctx["detail"]
-    if detail:
-        acct = detail["account"]
-        parts.append('<div class="panel pp-detail-box" style="margin-top:16px">')
-        parts.append(
-            f'<h3>{escape(acct["name"])} <span class="hint">{escape(acct["category"])} · '
-            f'{escape(detail["rebal_label"])} · 起始 {escape(acct["start_day"])}</span></h3>'
-        )
-        parts.append(
-            f'<p class="muted">总净值 <b>{detail["ending_nav"]:,.2f}</b> 元 · '
-            f'累计收益 <b>{detail["total_return"] * 100:+.2f}%</b> · '
-            f'持仓 <b>{len(detail["holdings"])}</b> 只（{detail["market_value"]:,.2f} 元） · '
-            f'明日待执行 <b>{len(detail["pending_orders"])}</b> 笔</p>'
-        )
-        if detail["pending_orders"]:
-            parts.append("<table><thead><tr><th class='l'>方向</th><th class='l'>代码</th><th class='l'>名称</th>"
-                         "<th>整手股数</th><th class='l'>执行日</th><th class='l'>原因</th></tr></thead><tbody>")
-            for o in detail["pending_orders"]:
-                side_cn = "买入" if o["side"] == "BUY" else "卖出"
-                parts.append(
-                    f"<tr><td class='l'>{side_cn}</td><td class='l'>{escape(o['code'])}</td>"
-                    f"<td class='l'>{escape(o['name'])}</td><td class='num'>{int(o['qty']):,}</td>"
-                    f"<td class='l'>{escape(o['exec_day'])}</td><td class='l wrap'>{escape(o['reason'])}</td></tr>"
-                )
-            parts.append("</tbody></table>")
-        if detail["partial_orders"]:
-            parts.append("<p class='muted' style='margin-top:12px'>部分成交（余量已撤）</p><table><thead><tr>"
-                         "<th class='l'>方向</th><th class='l'>代码</th><th>委托</th><th>已成</th><th>余量</th>"
-                         "<th class='l'>执行日</th><th class='l'>原因</th></tr></thead><tbody>")
-            for o in detail["partial_orders"]:
-                side_cn = "买入" if o["side"] == "BUY" else "卖出"
-                parts.append(
-                    f"<tr><td class='l'>{side_cn}</td><td class='l'>{escape(o['code'])}</td>"
-                    f"<td class='num'>{int(o['qty']):,}</td><td class='num'>{int(o['filled_qty']):,}</td>"
-                    f"<td class='num'>{int(o['qty']) - int(o['filled_qty']):,}</td>"
-                    f"<td class='l'>{escape(o['exec_day'])}</td><td class='l wrap'>{escape(o['reason'])}</td></tr>"
-                )
-            parts.append("</tbody></table>")
-        if detail["corp_actions"]:
-            parts.append("<p class='muted' style='margin-top:12px'>除权除息入账</p><table><thead><tr>"
-                         "<th class='l'>除权日</th><th class='l'>代码</th><th>持股</th><th>每股现金</th>"
-                         "<th>入账现金</th><th>送转股</th></tr></thead><tbody>")
-            for a in detail["corp_actions"]:
-                parts.append(
-                    f"<tr><td class='l'>{escape(a['ex_date'])}</td><td class='l'>{escape(a['code'])}</td>"
-                    f"<td class='num'>{int(a['qty_before']):,}</td><td class='num'>{a['cash_per_share']:.4f}</td>"
-                    f"<td class='num'>{a['cash_amount']:,.2f}</td><td class='num'>{int(a['shares_added']):,}</td></tr>"
-                )
-            parts.append("</tbody></table>")
-        parts.append("</div>")
-    parts.append("</div>")
-    return "".join(parts)
-
-
 @router.get("/api/paper/portfolios")
 def api_paper_portfolios(account_id: str = ""):
     portfolios = pp.list_portfolios()
@@ -251,12 +168,6 @@ def api_paper_portfolios(account_id: str = ""):
     }
 
 
-@router.get("/paper/portfolios-fragment", response_class=HTMLResponse)
-def paper_portfolios_fragment(request: Request, port: str = "", account: str = "", msg: str = ""):
-    ctx = build_portfolio_context(port=port, msg=msg, account=account)
-    return HTMLResponse(_render_fragment_html(ctx))
-
-
 @router.post("/paper/portfolio/create")
 def paper_portfolio_create(
     strategy: str = Form(...),
@@ -264,12 +175,34 @@ def paper_portfolio_create(
     name: str = Form(""),
     account: str = Form(""),
 ):
-    strategy_kind, strategy_ref = strategy.split(":", 1)
-    res = pp.create_custom_portfolio(
+    strategy_kind, _, strategy_ref = strategy.partition(":")
+    if not math.isfinite(capital) or capital <= 0:
+        raise HTTPException(422, "初始资金须为正数")
+    if strategy_kind == "allocation" and strategy_ref in alloc_engine.SCHEMES:
+        auto_name = alloc_engine.SCHEMES[strategy_ref]["short"]
+        category, rebalance_days = "跨资产配置", 20
+        band = 0.05 if strategy_ref in ("core_band_rebal", "quadrant_permanent") else None
+    elif strategy_kind == "alpha_rule" and strategy_ref in alpha_rules.ALPHA_RULES:
+        rule = alpha_rules.ALPHA_RULES[strategy_ref]
+        auto_name, category, band = rule["name"], "实证选股", None
+        rebalance_days = int(rule["defaults"].get("hold", 15))
+    else:
+        spec = next((item for item in pp.DEFAULT_PORTFOLIOS
+                     if item["strategy_kind"] == strategy_kind and item["strategy_ref"] == strategy_ref
+                     and strategy_kind in ("five_core", "nn_shadow")), None)
+        if spec is None:
+            raise HTTPException(422, f"未知模拟盘策略：{strategy}")
+        auto_name, category = spec["name"], spec["category"]
+        rebalance_days, band = spec["rebalance_days"], spec["band_threshold"]
+    res = pp.create_portfolio(
+        account_id=f"PORT:custom:{strategy_ref}:{uuid4().hex}",
+        name=name.strip() or f"{auto_name}（自定义 {capital:,.2f} 元）",
+        category=category,
         strategy_kind=strategy_kind,
         strategy_ref=strategy_ref,
         opening_cash=capital,
-        name=name,
+        rebalance_days=rebalance_days,
+        band_threshold=band,
     )
     label = res.get("name") or strategy_ref
     msg = f"已创建新模拟盘「{label}」，并挂好 {res['orders_queued']} 笔次日开盘整手建仓委托。"
@@ -297,6 +230,8 @@ def paper_portfolio_step(
     target_day = date.fromisoformat(day) if day.strip() else pp.latest_bar_date()
     if account_id == "ALL":
         results = pp.step_all_portfolios(target_day)
+        if not results:
+            return _redirect_paper(account=account, msg="非交易日或无运行账户")
         counts: dict[str, int] = {}
         for r in results:
             counts[r.get("status")] = counts.get(r.get("status"), 0) + 1

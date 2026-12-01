@@ -3,26 +3,18 @@ from __future__ import annotations
 
 import csv
 import io
-import os
-import threading
+from datetime import date
 from urllib.parse import urlencode
 
-from fastapi import APIRouter, Form, Request
+from fastapi import APIRouter, Form, HTTPException, Request
 from fastapi.responses import HTMLResponse, Response
 
-from invest.app.kit import page
+from invest.app.kit import page, today
 from invest.modules.portfolio import rebalance_diff as rd
+from invest.platform.calendar import next_trading_day
 
 router = APIRouter()
 
-
-def _warmup_default_rebalance() -> None:
-    """服务启动后后台静默预热默认主锚缓存，消除首次打开 /rebalance 的冷启动等待。"""
-    rd.warmup_default_cache()
-
-
-if not os.environ.get("PYTEST_CURRENT_TEST"):
-    threading.Thread(target=_warmup_default_rebalance, daemon=True, name="rebalance-warmup").start()
 
 NAV = [dict(
     group="线 1 · 持仓",
@@ -65,6 +57,70 @@ def _as_float(value: str | float | int | None, default: float = 0.0) -> float:
     if value is None or value == "":
         return default
     return float(value)
+
+
+def _generate_plan(*, extra_cash, **options):
+    if extra_cash >= 0:
+        return rd.generate_rebalance_plan(extra_cash=extra_cash, **options)
+
+    # 提现视为调仓前从一个账户预留资金。调仓引擎继续按分户余额计算。
+    withdrawal = round(-extra_cash, 2)
+    sources = rd.list_account_sources()
+    mode, source_id = options["source_mode"], options["source_id"]
+    holdings_text, manual_cash = options["manual_holdings"], options["manual_cash"]
+    demo = False
+    if mode == "auto":
+        mode, source_id = ("real", "ALL") if sources["real_accounts"] else ("manual", "")
+    if mode == "real" and not sources["real_accounts"]:
+        mode, source_id = "manual", ""
+    if mode == "manual" and options["source_mode"] != "manual" and not holdings_text.strip():
+        holdings_text, manual_cash, demo = rd.DEFAULT_MANUAL_HOLDINGS, rd.DEFAULT_MANUAL_CASH, True
+    if mode == "sim" and not source_id and sources["sim_accounts"]:
+        accounts = sources["sim_accounts"]
+        source_id = next((row for row in accounts if row["position_count"] > 0), accounts[0])["source_id"]
+
+    if mode == "manual":
+        holdings, warnings = rd.parse_manual_holdings(holdings_text)
+        label = "手工快录持仓（示例预填，可直接修改）" if demo else "手工快录持仓"
+        accounts = [{"account_id": "手工快录账户", "cash": round(manual_cash, 2), "holdings": holdings}]
+    else:
+        _, market_day = rd.fetch_market_snapshots(["518880"])
+        basis = date.fromisoformat(market_day) if market_day else today()
+        loaded = rd.load_account_holdings_by_account(mode, source_id, next_trading_day("SSE", basis).isoformat())
+        accounts, label, warnings = loaded["accounts"], loaded["label"], loaded["warnings"]
+        if not accounts:
+            raise HTTPException(422, "找不到用于提现的账户")
+    source = max(accounts, key=lambda row: row["cash"])
+    if source["cash"] < withdrawal:
+        raise HTTPException(422, f"账户 {source['account_id']} 可用现金 {source['cash']:,.2f} 元，"
+                                f"不足以预留提现 {withdrawal:,.2f} 元")
+    source["cash"] = round(source["cash"] - withdrawal, 2)
+
+    cash_policy = options["cash_policy"]
+    if cash_policy not in ("invest_all", "residual_keep"):
+        cash_policy = "residual_keep" if any(row.get("is_band_sim") for row in accounts) else "invest_all"
+    codes = {code for row in accounts for code in row["holdings"]}
+    held_quotes, _ = rd.fetch_market_snapshots(sorted(codes))
+    equity = sum(row["cash"] + sum(qty * (held_quotes.get(code, {}).get("close") or 0)
+                                    for code, qty in row["holdings"].items()) for row in accounts)
+    target = rd.build_target_weights(options["strategy_key"], capital=equity, held_codes=codes)
+    quotes, market_day = rd.fetch_market_snapshots(sorted(codes | target["targets"].keys()))
+    plan = rd.compute_multi_account_rebalance_plan(
+        accounts=accounts, target_items=target["targets"], market_snapshots=quotes,
+        as_of=max(market_day, target["as_of"]), cash_policy=cash_policy, source_label=label,
+        incremental_only=options["incremental_only"], min_trade_pct=options["min_trade_pct"],
+        warnings=warnings, **{k: target[k] for k in ("strategy_meta", "strategy_key", "strategy_note",
+                                                      "is_band_scheme", "band_pct")},
+    )
+    selected = next(row for row in plan["account_plans"] if row["account_id"] == source["account_id"])
+    for summary in (plan["summary"], selected):
+        summary["extra_cash"] = -withdrawal
+        summary["current_cash"] = round(summary["current_cash"] + withdrawal, 2)
+        summary["current_total_assets"] = round(summary["current_total_assets"] + withdrawal, 2)
+    plan.update(resolved_source_mode=mode, resolved_source_id=source_id, manual_holdings_text=holdings_text,
+                manual_cash=manual_cash, used_demo_fallback=demo, account_sources=sources,
+                strategy_catalog=rd.list_strategy_catalog())
+    return plan
 
 
 def _build_csv_response(plan: dict) -> Response:
@@ -136,7 +192,8 @@ def _build_csv_response(plan: dict) -> Response:
         f"资金守恒={'通过' if s['cash_conserved'] else '异常'}",
         "",
         (
-            f"当前总资产 {s['current_total_assets']:,.2f} + 新增 {s['extra_cash']:,.2f} "
+            f"当前总资产 {s['current_total_assets']:,.2f} "
+            f"{'− 提取' if s['extra_cash'] < 0 else '+ 新增'} {abs(s['extra_cash']):,.2f} "
             f"= 调仓后市值 {s['ending_market_value']:,.2f} + 留存现金 {s['ending_cash']:,.2f} "
             f"+ 免五费用 {s['total_fees']:,.2f}（传统最低5元口径 {s['total_fees_min5']:,.2f}，执行日 {plan['exec_day']}）"
         ),
@@ -158,7 +215,7 @@ def _export_query_url(plan: dict) -> str:
         "strategy": plan["strategy_key"],
         "extra_cash": f"{plan['summary']['extra_cash']:.2f}",
         "incremental_only": "1" if plan["incremental_only"] else "0",
-        "min_trade_pct": f"{plan['min_trade_pct']:.4f}",
+        "min_trade_pct": str(plan["min_trade_pct"]),
         "cash_policy": plan["cash_policy"],
     }
     if plan["resolved_source_mode"] == "manual":
@@ -202,7 +259,7 @@ def rebalance_page(
             source_mode = "real"
             source_id = f"ledger:{account}"
 
-    plan = rd.generate_rebalance_plan(
+    plan = _generate_plan(
         source_mode=source_mode,
         source_id=source_id,
         manual_holdings=manual_holdings,
@@ -230,7 +287,7 @@ def rebalance_plan_post(
     manual_holdings: str = Form(""),
     manual_cash: str = Form(str(rd.DEFAULT_MANUAL_CASH)),
 ):
-    plan = rd.generate_rebalance_plan(
+    plan = _generate_plan(
         source_mode=source_mode,
         source_id=source_id,
         manual_holdings=manual_holdings,
@@ -256,7 +313,7 @@ def rebalance_export_csv_get(
     manual_holdings: str = "",
     manual_cash: float = rd.DEFAULT_MANUAL_CASH,
 ):
-    plan = rd.generate_rebalance_plan(
+    plan = _generate_plan(
         source_mode=source_mode,
         source_id=source_id,
         manual_holdings=manual_holdings,
@@ -282,7 +339,7 @@ def rebalance_export_csv_post(
     manual_holdings: str = Form(""),
     manual_cash: str = Form(str(rd.DEFAULT_MANUAL_CASH)),
 ):
-    plan = rd.generate_rebalance_plan(
+    plan = _generate_plan(
         source_mode=source_mode,
         source_id=source_id,
         manual_holdings=manual_holdings,
@@ -308,7 +365,7 @@ def rebalance_plan_api(
     manual_holdings: str = "",
     manual_cash: float = rd.DEFAULT_MANUAL_CASH,
 ):
-    plan = rd.generate_rebalance_plan(
+    plan = _generate_plan(
         source_mode=source_mode,
         source_id=source_id,
         manual_holdings=manual_holdings,

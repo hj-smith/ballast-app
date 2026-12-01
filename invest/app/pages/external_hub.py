@@ -4,9 +4,7 @@ from __future__ import annotations
 import json
 import sqlite3
 from contextlib import closing
-from pathlib import Path
 
-import pandas as pd
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from starlette.concurrency import run_in_threadpool
@@ -96,10 +94,10 @@ def _coverage_stats() -> dict:
     return {'ext': stats, 'local': local}
 
 
-def _local_consensus_refs(limit: int = 20) -> list[dict]:
+def _local_consensus_refs(limit: int = 20) -> dict:
     """读取本地最新估值主锚与 AI 候选评级作为内部对照参考（不冒充券商一致预期）。"""
     if not BUSINESS_DB.exists():
-        return []
+        return {'valuations': [], 'reviews': []}
     secs = _sec_map()
     with closing(sqlite3.connect(BUSINESS_DB)) as conn:
         conn.row_factory = sqlite3.Row
@@ -130,12 +128,12 @@ def _local_consensus_refs(limit: int = 20) -> list[dict]:
                 })
                 if len(rows) >= limit:
                     break
+        reviews = []
         if 'llm_candidate_review' in tables:
             rrows = conn.execute(
                 """SELECT security_id, day, rule_id, output_json
                    FROM llm_candidate_review ORDER BY created_at DESC LIMIT ?""", (limit * 2,),
             ).fetchall()
-            reviews = []
             seen_rev = set()
             for r in rrows:
                 sid = r['security_id']
@@ -154,8 +152,7 @@ def _local_consensus_refs(limit: int = 20) -> list[dict]:
                 })
                 if len(reviews) >= limit:
                     break
-            return {'valuations': rows, 'reviews': reviews}
-    return {'valuations': [], 'reviews': []}
+    return {'valuations': rows, 'reviews': reviews}
 
 
 def _local_announcements(keywords: tuple[str, ...], code: str = '', limit: int = 40) -> list[dict]:
@@ -249,8 +246,8 @@ def external_page(request: Request, account: str = '', tab: str = 'consensus', c
                   old: str = '', new: str = '', market: bool = False, done: str = ''):
     try:
         year = int(year) if year.strip() else None
-    except ValueError as exc:
-        raise HTTPException(422, '预测年份应为整数') from exc
+    except ValueError:
+        year = None
     today = kit.today()
     coverage_stats = kit.cached(('external_coverage', today), 30, _coverage_stats)
     focus_codes = kit.cached(('external_focus', account, today), 60, lambda: _focus_codes(account))
@@ -284,7 +281,7 @@ def external_page(request: Request, account: str = '', tab: str = 'consensus', c
 
     elif tab == 'survey':
         files = tuple((file, file.stat().st_mtime_ns) for file in sorted(external.DISCLOSURE_ROOT.glob('day=*/*.parquet')))
-        official = kit.cached(('external_surveys', files), 300, external.official_surveys)
+        official = kit.cached_sig('external_surveys', files, external.official_surveys)
         ann_surveys = _local_announcements(('调研', '投资者关系', '业绩说明会', '接待'), _code(code) if code else '', 40)
         if code:
             sym = _code(code)

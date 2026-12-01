@@ -101,7 +101,7 @@
           <label class="f">{{ label }}<input name="{{ field }}" type="number" step="{{ '1' if result.params[field] is integer else 'any' }}" value="{{ result.params[field] }}"></label>
           {% endif %}{% endfor %}
           <button class="btn" type="submit">即时重扫</button>
-          <label class="f">方案名称<input name="name" maxlength="80" placeholder="输入名称以保存"></label>
+          <label class="f">方案名称<input name="name" placeholder="输入名称以保存"></label>
           <button class="btn" type="submit" formaction="/alpha-rules/preset">保存方案</button>
           <a class="btn" href="{{ url('/alpha-rules/' ~ key ~ '/export.csv', day=result.day, **result.params) }}">导出当前结果 CSV</a>
           <a class="btn" href="{{ url('/alpha-rules', rule=key, day=result.day, account=account) }}#alpha-live">恢复默认参数</a>
@@ -720,7 +720,13 @@ window.addEventListener('DOMContentLoaded', () => {
     try {
       await loadAlpha(endpoint, {method:'POST', body:values}, form.closest('.alpha-rule'));
     } catch (error) {
-      window.alert(`提交失败（${error.message}）`);
+      let status = form.querySelector('[role="alert"]');
+      if (!status) {
+        status = document.createElement('p');
+        status.setAttribute('role', 'alert');
+        form.append(status);
+      }
+      status.textContent = `提交失败（${error.message}）`;
     }
   });
 });

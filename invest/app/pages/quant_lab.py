@@ -12,6 +12,7 @@ NAV = [dict(group="线 2 · 选股", title="量化实验室", path="/quant", sec
             icon='<path d="M2 13.5h12M3.5 10.5l3.2-3.2 2.6 2 3.7-5.5"/>')]
 
 
+@router.get("/quant-lab", include_in_schema=False)
 @router.get("/quant")
 @router.post("/quant")
 async def laboratory(request: Request, account: str = ""):
@@ -53,13 +54,13 @@ def render(request, account, form):
             codes = [c.strip() for c in values["codes"].replace("，", ",").split(",") if c.strip()]
             weights = [float(w) for w in values["weights"].replace("，", ",").split(",") if w.strip()]
             securities = [kit.find_security(c) for c in codes]
-            if not 2 <= len(codes) <= 6 or any(sec is None for sec in securities) or len(weights) != len(codes) or min(weights, default=0) < 0 or sum(weights) <= 0:
-                note = "请填写 2–6 只已入库证券，以及同样数量的非负目标权重。"
+            if not codes or any(sec is None for sec in securities) or len(weights) != len(codes) or min(weights, default=0) < 0 or sum(weights) <= 0:
+                note = "请填写 至少一只已入库证券，以及同样数量的非负目标权重。"
             else:
                 ids = [sec["security_id"] for sec in securities]
                 years = int(values["years"])
-                if len(set(ids)) != len(ids) or not 1 <= years <= 50:
-                    note = "证券须互不重复，模拟年限为 1–50 年。"
+                if len(set(ids)) != len(ids) or years < 1:
+                    note = "证券须互不重复，模拟年限至少为 1 年。"
                 else:
                     params = (tuple(ids), tuple(weights), values["frequency"], years, float(values["initial"]), float(values["monthly"]))
                     result = kit.cached(("quant-allocation", start, end, params), 600,

@@ -119,7 +119,6 @@
 {% set etf_premiums = etf_premiums|default({}) %}
 {% set etf_notes = etf_notes|default({}) %}
 {% set stock_notes = stock_notes|default({}) %}
-{% set bench_metrics = bench_metrics|default({'cagr': -0.007557, 'sharpe': -0.0327, 'max_dd': -0.456021, 'start_date': '2015-07-01', 'end_date': data.as_of}) %}
 {% set es = data.execution_summary %}
 {% set rg = data.risk_gauge %}
 {% set hm = data.hmm_regime %}
@@ -148,9 +147,9 @@
   </div>
   <div class="actions">
     {% if data.scheme_id != 'core_band_rebal' %}
-    <a class="btn" href="/allocation?scheme=core_band_rebal&capital={{ data.capital|int }}&mode={{ mode }}&share_class={{ share_class }}&account={{ account or '' }}">切回实盘主锚</a>
+    <a class="btn" href="/allocation?scheme=core_band_rebal&capital={{ data.capital }}&mode={{ mode }}&share_class={{ share_class }}&account={{ account or '' }}">切回实盘主锚</a>
     {% endif %}
-    <a class="btn" download href="/allocation/export.csv?scheme={{ data.scheme_id }}&capital={{ data.capital|int }}&mode={{ mode }}&share_class={{ share_class }}">导出今日{{ '场外' if mode == 'otc' else '完整' }}清单 CSV</a>
+    <a class="btn" download href="/allocation/export.csv?scheme={{ data.scheme_id }}&capital={{ data.capital }}&mode={{ mode }}&share_class={{ share_class }}">导出今日{{ '场外' if mode == 'otc' else '完整' }}清单 CSV</a>
   </div>
 </div>
 
@@ -165,7 +164,7 @@
     <div>
       {% if data.scheme_id != 'erp_gravity_balanced' %}
       <a class="btn" style="border-color:#2b6f57;color:#1b5541;font-weight:600;"
-         href="/allocation?scheme=erp_gravity_balanced&capital={{ data.capital|int }}&mode={{ mode }}&share_class={{ share_class }}&account={{ account or '' }}">一键切换 ERP 估值重力增强（A2-2）</a>
+         href="/allocation?scheme=erp_gravity_balanced&capital={{ data.capital }}&mode={{ mode }}&share_class={{ share_class }}&account={{ account or '' }}">一键切换 ERP 估值重力增强（A2-2）</a>
       {% else %}
       <span class="alloc-badge ok">当前已启用 A2-2 估值重力方案</span>
       {% endif %}
@@ -241,18 +240,18 @@
       </select>
     </label>
     <label class="f" style="width:170px;">测算总资金（元）
-      <input type="number" name="capital" step="{{ '1000' if mode == 'otc' else '10000' }}" min="{{ '100' if mode == 'otc' else '10000' }}" max="1000000000" value="{{ data.capital|int }}">
+      <input type="number" name="capital" step="any" min="0" value="{{ data.capital }}">
     </label>
     <input type="hidden" name="mode" value="{{ mode }}">
     <input type="hidden" name="share_class" value="{{ share_class }}">
     <input type="hidden" name="account" value="{{ account or '' }}">
     <button class="primary" type="submit">重算今日清单</button>
-    <a class="btn" download href="/allocation/export.csv?scheme={{ data.scheme_id }}&capital={{ data.capital|int }}&mode={{ mode }}&share_class={{ share_class }}">导出 CSV</a>
+    <a class="btn" download href="/allocation/export.csv?scheme={{ data.scheme_id }}&capital={{ data.capital }}&mode={{ mode }}&share_class={{ share_class }}">导出 CSV</a>
   </form>
   <div class="alloc-quick">
     <span>常用资金快捷切换：</span>
     {% for amt, label in quick_capitals %}
-    <a class="alloc-pill {% if data.capital|int == amt %}on{% endif %}" href="/allocation?scheme={{ data.scheme_id }}&capital={{ amt }}&mode={{ mode }}&share_class={{ share_class }}&account={{ account or '' }}">{{ label }}</a>
+    <a class="alloc-pill {% if data.capital == amt %}on{% endif %}" href="/allocation?scheme={{ data.scheme_id }}&capital={{ amt }}&mode={{ mode }}&share_class={{ share_class }}&account={{ account or '' }}">{{ label }}</a>
     {% endfor %}
   </div>
 </div>
@@ -272,12 +271,12 @@
   <div class="mode-bar">
     <div class="mode-switch" role="tablist" aria-label="执行模式切换">
       <a class="mode-btn {% if mode == 'etf' %}on{% endif %}"
-         href="/allocation?scheme={{ data.scheme_id }}&capital={{ data.capital|int }}&mode=etf&account={{ account or '' }}">
+         href="/allocation?scheme={{ data.scheme_id }}&capital={{ data.capital }}&mode=etf&account={{ account or '' }}">
         <span class="mt">场内整手下单（股票账户 ETF+个股）</span>
         <span class="ms">100 股/份整手，低佣金实时成交</span>
       </a>
       <a class="mode-btn {% if mode == 'otc' %}on{% endif %}"
-         href="/allocation?scheme={{ data.scheme_id }}&capital={{ data.capital|int }}&mode=otc&share_class={{ share_class }}&account={{ account or '' }}">
+         href="/allocation?scheme={{ data.scheme_id }}&capital={{ data.capital }}&mode=otc&share_class={{ share_class }}&account={{ account or '' }}">
         <span class="mt">场外按金额申购/定投（支付宝/天天基金等，0 碎股浪费）</span>
         <span class="ms">精确拆分到每一分钱，无需证券账户</span>
       </a>
@@ -286,9 +285,9 @@
     <div class="sc-switch">
       <span>份额偏好：</span>
       <a class="alloc-pill {% if share_class == 'A' %}on{% endif %}"
-         href="/allocation?scheme={{ data.scheme_id }}&capital={{ data.capital|int }}&mode=otc&share_class=A&account={{ account or '' }}">A 类（长持省年费）</a>
+         href="/allocation?scheme={{ data.scheme_id }}&capital={{ data.capital }}&mode=otc&share_class=A&account={{ account or '' }}">A 类（长持省年费）</a>
       <a class="alloc-pill {% if share_class == 'C' %}on{% endif %}"
-         href="/allocation?scheme={{ data.scheme_id }}&capital={{ data.capital|int }}&mode=otc&share_class=C&account={{ account or '' }}">C 类（0 申购费）</a>
+         href="/allocation?scheme={{ data.scheme_id }}&capital={{ data.capital }}&mode=otc&share_class=C&account={{ account or '' }}">C 类（0 申购费）</a>
     </div>
     {% endif %}
   </div>
@@ -303,7 +302,7 @@
     <div class="kpi lead">
       <div class="k">今日可申购金额（场外模式）</div>
       <div class="v">{{ "{:,.2f}".format(otc_plan.total_order_amount) }} 元</div>
-      <div class="n">目标总资金 {{ "{:,.2f}".format(otc_plan.total_capital) }} 元 · 今日可执行 {{ "%.1f%%"|format(otc_plan.total_order_amount / otc_plan.total_capital * 100) }}</div>
+      <div class="n">目标总资金 {{ "{:,.2f}".format(otc_plan.total_capital) }} 元 · 今日可执行 {{ "%.1f%%"|format(otc_plan.total_order_amount / otc_plan.total_capital * 100) if otc_plan.total_capital else '—' }}</div>
     </div>
     <div class="kpi">
       <div class="k">暂停 / 限额未安排余款</div>
@@ -422,19 +421,19 @@
     <div class="kpi lead">
       <div class="k">总配置资金</div>
       <div class="v">{{ "{:,.0f}".format(es.total_capital) }} 元</div>
-      <div class="n">资金利用率 {{ "%.1f%%"|format(es.total_actual_amount / es.total_capital * 100) }} · 实买 {{ "{:,.2f}".format(es.total_actual_amount) }} 元</div>
+      <div class="n">资金利用率 {{ "%.1f%%"|format(es.total_actual_amount / es.total_capital * 100) if es.total_capital else '—' }} · 实买 {{ "{:,.2f}".format(es.total_actual_amount) }} 元</div>
     </div>
     <div class="kpi">
       <div class="k">ETF 实买金额（{{ es.etf_count_used }} / {{ es.etf_count_total }} 只）</div>
       <div class="v">{{ "{:,.2f}".format(es.etf_actual_amount) }} 元</div>
-      <div class="n">目标 {{ "{:,.0f}".format(es.etf_target_amount) }} 元（占 {{ "%.1f%%"|format(es.etf_target_amount / es.total_capital * 100) }}）</div>
+      <div class="n">目标 {{ "{:,.0f}".format(es.etf_target_amount) }} 元（占 {{ "%.1f%%"|format(es.etf_target_amount / es.total_capital * 100) if es.total_capital else '—' }}）</div>
     </div>
     <div class="kpi">
       <div class="k">个股实买金额（{% if es.stock_count_total %}{{ es.stock_count_used }} / {{ es.stock_count_total }} 只{% else %}0 只{% endif %}）</div>
       <div class="v">{{ "{:,.2f}".format(es.stock_actual_amount) }} 元</div>
       <div class="n">
         {% if es.stock_count_total %}
-        目标 {{ "{:,.0f}".format(es.stock_target_amount) }} 元（占 {{ "%.1f%%"|format(es.stock_target_amount / es.total_capital * 100) }}）{% if es.stock_short_count %} · {{ es.stock_short_count }} 只不足 1 手{% endif %}
+        目标 {{ "{:,.0f}".format(es.stock_target_amount) }} 元（占 {{ "%.1f%%"|format(es.stock_target_amount / es.total_capital * 100) if es.total_capital else '—' }}）{% if es.stock_short_count %} · {{ es.stock_short_count }} 只不足 1 手{% endif %}
         {% else %}
         本方案为纯场内 ETF，无需配置个股
         {% endif %}
@@ -443,7 +442,7 @@
     <div class="kpi">
       <div class="k">整手余款留存现金</div>
       <div class="v">{{ "{:,.2f}".format(es.cash_residual) }} 元</div>
-      <div class="n">占总资金 {{ "%.2f%%"|format(es.cash_residual / es.total_capital * 100) }} · 实买 + 留存 = 总资金</div>
+      <div class="n">占总资金 {{ "%.2f%%"|format(es.cash_residual / es.total_capital * 100) if es.total_capital else '—' }} · 实买 + 留存 = 总资金</div>
     </div>
   </div>
 
@@ -488,7 +487,7 @@
         {% endfor %}
         <tr class="alloc-foot-row">
           <td class="l" colspan="3">场内 ETF 合计（{{ es.etf_count_used }} / {{ es.etf_count_total }} 只）</td>
-          <td class="num">{{ "%.2f%%"|format(es.etf_target_amount / es.total_capital * 100) }}</td>
+          <td class="num">{{ "%.2f%%"|format(es.etf_target_amount / es.total_capital * 100) if es.total_capital else '—' }}</td>
           <td class="num">{{ "{:,.2f}".format(es.etf_target_amount) }}</td>
           <td class="num">—</td>
           <td class="num">—</td>
@@ -549,7 +548,7 @@
     </table>
   </div>
   <div class="alloc-aux-link">
-    资金较小或不想折腾碎股？点击上方切换到 <a href="/allocation?scheme={{ data.scheme_id }}&capital={{ data.capital|int }}&mode=otc&account={{ account or '' }}">场外按金额申购模式（0 碎股浪费）</a> ·
+    资金较小或不想折腾碎股？点击上方切换到 <a href="/allocation?scheme={{ data.scheme_id }}&capital={{ data.capital }}&mode=otc&account={{ account or '' }}">场外按金额申购模式（0 碎股浪费）</a> ·
     <a href="/alpha-rules">实证选股页</a>{% if data.has_nn_sleeve %} · <a href="/alpha-rules#adaptive-ml">小神经网络研究详情</a>{% endif %}
   </div>
   {% endif %}
@@ -591,7 +590,7 @@
     <div class="kpi"><div class="k">近 6 年年化(21–26)</div><div class="v">{{ "%+.2f%%"|format(m.oos_cagr * 100) }}</div></div>
     <div class="kpi"><div class="k">未来 5–10 年实盘预期</div><div class="v" style="font-size:13.5px;line-height:1.35;">{{ data.scheme.forward_expect }}</div></div>
   </div>
-  <p class="sub">历史口径注记：{{ data.scheme.raw_note }}。对照基准（{{ bench_metrics.start_date }} 至 {{ bench_metrics.end_date or data.as_of }}）：沪深 300 价格指数（不含分红）11 年年化 {{ "%+.2f%%"|format(bench_metrics.cagr * 100) }}（夏普(rf=2%) {{ "%.2f"|format(bench_metrics.sharpe) }}）、最大回撤 {{ "%.2f%%"|format(bench_metrics.max_dd * 100) }}。</p>
+  <p class="sub">历史口径注记：{{ data.scheme.raw_note }}。{% if bench_metrics %}对照基准（{{ bench_metrics.start_date }} 至 {{ bench_metrics.end_date or data.as_of }}）：沪深 300 价格指数（不含分红）11 年年化 {{ "%+.2f%%"|format(bench_metrics.cagr * 100) }}（夏普(rf=2%) {{ "%.2f"|format(bench_metrics.sharpe) }}）、最大回撤 {{ "%.2f%%"|format(bench_metrics.max_dd * 100) }}。{% else %}沪深 300 对照基准 —{% endif %}</p>
 </div>
 
 <!-- ==================== A3：定投增量分流计算器（免卖出省税） ==================== -->
@@ -603,7 +602,7 @@
     <form class="dca-form-box" id="dca-form">
       <label class="f" style="display:flex;flex-direction:column;gap:4px;font-size:12.5px;">
         <strong>本月新到账资金（元）</strong>
-        <input type="number" id="dca-new-cash" name="new_cash" min="100" step="1000" value="{{ default_dca_new_cash|int }}">
+        <input type="number" id="dca-new-cash" name="new_cash" min="0" step="any" value="{{ default_dca_new_cash|int }}">
       </label>
 
       <div style="margin-top:10px;font-size:12px;color:var(--ink-2);">目标配比基准：</div>
@@ -618,16 +617,16 @@
       <div style="margin-top:8px;font-size:12px;color:var(--ink-2);">当前四大类资产持仓市值（元）：</div>
       <div class="dca-inputs">
         <label>五项基本面股票
-          <input type="number" id="dca-h-stock" min="0" step="1000" value="{{ default_dca_holdings.stock|int }}">
+          <input type="number" id="dca-h-stock" min="0" step="any" value="{{ default_dca_holdings.stock|int }}">
         </label>
         <label>黄金 ETF（518880）
-          <input type="number" id="dca-h-gold" min="0" step="1000" value="{{ default_dca_holdings.gold|int }}">
+          <input type="number" id="dca-h-gold" min="0" step="any" value="{{ default_dca_holdings.gold|int }}">
         </label>
         <label>美股（纳指+标普）
-          <input type="number" id="dca-h-us" min="0" step="1000" value="{{ default_dca_holdings.us|int }}">
+          <input type="number" id="dca-h-us" min="0" step="any" value="{{ default_dca_holdings.us|int }}">
         </label>
         <label>五年国债（511010）
-          <input type="number" id="dca-h-bond" min="0" step="1000" value="{{ default_dca_holdings.bond|int }}">
+          <input type="number" id="dca-h-bond" min="0" step="any" value="{{ default_dca_holdings.bond|int }}">
         </label>
       </div>
 
@@ -824,7 +823,7 @@
       {% endif %}
       无状态转移矩阵的对角协方差 GMM；相对固定权重增量统计显著性弱且对月内调仓相位敏感，仅作辅助参考。
       {% if data.scheme_id != 'hmm_regime_adaptive' %}
-      <a href="/allocation?scheme=hmm_regime_adaptive&capital={{ data.capital|int }}&mode={{ mode }}&share_class={{ share_class }}&account={{ account or '' }}">查看三态 GMM 方案</a>
+      <a href="/allocation?scheme=hmm_regime_adaptive&capital={{ data.capital }}&mode={{ mode }}&share_class={{ share_class }}&account={{ account or '' }}">查看三态 GMM 方案</a>
       {% else %}
       当前已应用该实时状态概率混合权重。
       {% endif %}
@@ -857,7 +856,7 @@
           <td class="num">{{ "%.1f%%"|format(mm.oos_dd * 100) }}</td>
           <td class="num">{{ mm.win_years }}</td>
           <td class="l wrap sub">{{ s.forward_expect }}</td>
-          <td><a href="/allocation?scheme={{ sid }}&capital={{ data.capital|int }}&mode={{ mode }}&share_class={{ share_class }}&account={{ account or '' }}">{% if sid == data.scheme_id %}当前方案{% else %}切换查看{% endif %}</a></td>
+          <td><a href="/allocation?scheme={{ sid }}&capital={{ data.capital }}&mode={{ mode }}&share_class={{ share_class }}&account={{ account or '' }}">{% if sid == data.scheme_id %}当前方案{% else %}切换查看{% endif %}</a></td>
         </tr>
         {% endfor %}
       </tbody>

@@ -52,7 +52,9 @@ def _cached(key: str, seconds: float, fn, versioned: bool = True):
 def gather(*fns):
     """几个互不依赖的重计算并行跑（首屏冷启动从 3 秒降到 1 秒级）；每个线程自己开 sqlite 连接。"""
     from concurrent.futures import ThreadPoolExecutor
-    with ThreadPoolExecutor(max_workers=max(1, len(fns))) as pool:
+    if len(fns) <= 1:
+        return [fn() for fn in fns]
+    with ThreadPoolExecutor(max_workers=min(2, len(fns))) as pool:
         futures = [pool.submit(fn) for fn in fns]
         return [future.result() for future in futures]
 

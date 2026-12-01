@@ -11,20 +11,17 @@ from __future__ import annotations
 import csv
 import io
 import json
-import math
 import subprocess
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 
 from fastapi import APIRouter, File, Form, Request, UploadFile
-from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 
 from invest.app import kit
 from invest.modules.data import otc_funds
 from invest.modules.industry import analytics, etf, store
 from invest.modules.research import cb_strategy
-
-BJ = timezone(timedelta(hours=8))
 
 router = APIRouter()
 NAV = [dict(group="行情", title="场内外基金", path="/etf", section="etf", order=20,
@@ -76,7 +73,7 @@ def _clean_rows_pct(rows: list[dict], keys: tuple[str, ...]) -> list[dict]:
 
 def _reconcile_premium(raw_premium: dict) -> dict:
     """严格用各 ETF 本地最新交易日收盘价核对净值日：落后于最新收盘日一律标红『净值滞后』，不再拿旧净值自比。"""
-    end = datetime.now(BJ).date()
+    end = datetime.now(kit.BJ).date()
     start = end - timedelta(days=20)
     rows = []
     for row in raw_premium.get("rows", []):
@@ -120,6 +117,7 @@ def _fetch_lsjz_pages(code: str, pages: int = 2) -> dict:
     """快速并发抓取单只 ETF 的天天基金 lsjz 净值（优先 curl.exe，避免 requests SSL 挂起 20s）。"""
     saved = 0
     error = None
+    page_idx = None
     for page_idx in range(1, pages + 1):
         url = f"{etf.NAV_URL}?fundCode={code}&pageIndex={page_idx}&pageSize=20"
         res = subprocess.run(
@@ -131,8 +129,8 @@ def _fetch_lsjz_pages(code: str, pages: int = 2) -> dict:
             error = res.stderr.decode("utf-8", "replace").strip() or f"curl exit {res.returncode}"
             break
         try:
-            payload = json.loads(res.stdout.decode("utf-8", "replace"))
-        except Exception as exc:
+            payload = json.loads(res.stdout.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError) as exc:
             error = f"{type(exc).__name__}: {exc}"
             break
         items = ((payload.get("Data") or {}).get("LSJZList")) or []
@@ -150,14 +148,16 @@ def _fetch_lsjz_pages(code: str, pages: int = 2) -> dict:
             saved += 1
         if len(items) < 20:
             break
-    return {"code": code, "ok": saved > 0, "saved": saved, "error": None if saved else (error or "接口未返回净值")}
+    return {"code": code, "ok": saved > 0 and error is None, "saved": saved,
+            "error": error if error is not None else (None if saved else "接口未返回净值"),
+            "failed_page": page_idx if error is not None else None}
 
 
 def refresh_etf_nav_daily(codes: list[str] | None = None, pages: int = 2) -> dict:
     """每日/按需刷新场内核心与配置跨境 ETF 单位净值，写入 `etf_nav` 并清理分析缓存。"""
     store.init_schema()
     target_codes = list(codes) if codes else list(MONITOR_ETF_CODES)
-    with ThreadPoolExecutor(max_workers=4) as pool:
+    with ThreadPoolExecutor(max_workers=2) as pool:
         results = list(pool.map(lambda c: _fetch_lsjz_pages(c, pages=pages), target_codes))
     analytics.bump()
     ok_rows = [r for r in results if r["ok"]]
@@ -166,33 +166,20 @@ def refresh_etf_nav_daily(codes: list[str] | None = None, pages: int = 2) -> dic
     latest_nav_date = max((r["as_of"] for r in latest_rows), default="")
     return {
         "ok": len(failed_rows) == 0,
-        "updated_at": datetime.now(BJ).strftime("%Y-%m-%d %H:%M:%S"),
+        "updated_at": datetime.now(kit.BJ).strftime("%Y-%m-%d %H:%M:%S"),
         "total": len(target_codes),
         "ok_count": len(ok_rows),
         "failed_count": len(failed_rows),
         "saved_rows": sum(r.get("saved", 0) for r in results),
         "latest_nav_date": latest_nav_date,
-        "errors": [f"{r['code']}：{r['error']}" for r in failed_rows],
+        "errors": [f"{r['code']}（页码 {r['failed_page'] or '—'}）：{r['error']}" for r in failed_rows],
         "results": results,
     }
 
 
-def _clean_json(value):
-    """递归清洗：非有限浮点转 None，日期转 ISO 字符串，确保严格合法 JSON。"""
-    if isinstance(value, float):
-        return value if math.isfinite(value) else None
-    if isinstance(value, dict):
-        return {str(key): _clean_json(val) for key, val in value.items()}
-    if isinstance(value, (list, tuple)):
-        return [_clean_json(val) for val in value]
-    if hasattr(value, "isoformat"):
-        return value.isoformat()
-    return value
-
-
 def _json(value) -> str:
     """图表数据内联：日期转字符串、NaN 转 null。"""
-    return json.dumps(_clean_json(value), ensure_ascii=False)
+    return json.dumps(kit.clean_json(value), ensure_ascii=False, default=lambda value: value.isoformat())
 
 
 def _load_b1_live_scan(as_of_day: str | None = None, top_n: int = 30) -> dict:
@@ -201,7 +188,7 @@ def _load_b1_live_scan(as_of_day: str | None = None, top_n: int = 30) -> dict:
     return kit.cached(
         key,
         600,
-        lambda: _clean_json(cb_strategy.scan_live_cb_double_low(as_of_day=as_of_day or None, top_n=int(top_n))),
+        lambda: kit.clean_json(cb_strategy.scan_live_cb_double_low(as_of_day=as_of_day or None, top_n=int(top_n))),
     )
 
 
@@ -373,7 +360,6 @@ def etf_page(
     msg: str = "",
     error: str = "",
 ):
-    store.init_schema()
     active_tab = tab if tab in ("etf", "otc", "compare", "cb") else "etf"
     selected = _codes(codes)
     limit = float(max_double_low) if max_double_low.strip() else None
@@ -446,7 +432,7 @@ def etf_page(
 @router.get("/api/etf/cb-double-low")
 def api_etf_cb_double_low(as_of: str = "", top_n: int = 30, include_curves: int = 0):
     """只读返回 B1 可转债实时温度计、四分区扫描（双低Top30/强赎红灯/下修观察/信用拦截）及 8 年实证摘要。"""
-    n = max(1, min(int(top_n), 100))
+    n = max(1, int(top_n))
     live = _load_b1_live_scan(as_of_day=as_of.strip() or None, top_n=n)
     report = cb_strategy.load_phase2_b1_report()
     summary = {
@@ -470,7 +456,7 @@ def api_etf_cb_double_low(as_of: str = "", top_n: int = 30, include_curves: int 
     }
     if include_curves:
         payload["curves_daily"] = report.get("curves_daily")
-    return JSONResponse(_clean_json(payload))
+    return Response(_json(payload), media_type="application/json")
 
 
 # ---------------------------------------------------------------- 场外开放式基金 API 与刷新
@@ -604,7 +590,7 @@ def fetch_nav(codes: str = Form("")):
     selected = _codes(codes) if codes.strip() else list(MONITOR_ETF_CODES)
     res = refresh_etf_nav_daily(selected, pages=6)
     if res["errors"]:
-        return _redirect(error="抓取部分失败（原文）：" + "；".join(res["errors"]), anchor="premium")
+        return _redirect(error=f"已入库 {res['saved_rows']} 条；抓取失败（原文）：" + "；".join(res["errors"]), anchor="premium")
     return _redirect(
         msg=f"已抓取 {res['total']} 只 ETF 的 {res['saved_rows']} 条单位净值（最新净值日 {res['latest_nav_date']}）",
         anchor="premium",

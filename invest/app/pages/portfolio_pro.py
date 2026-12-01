@@ -7,7 +7,6 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from collections import defaultdict
 from contextlib import closing
 from datetime import date, datetime, timedelta
 from decimal import Decimal
@@ -250,7 +249,6 @@ def _port_paper_model(account_id: str, end: date) -> dict:
             "SELECT * FROM port_paper_nav WHERE account_id=? ORDER BY trading_date", (account_id,))]
 
     securities_df = kit.securities()
-    by_sid = securities_df.set_index("security_id").to_dict("index")
     by_code = securities_df.set_index("code").to_dict("index")
 
     pending_preview = not positions and bool(pending_orders)
@@ -381,18 +379,16 @@ def _render(request, account, *, fragment=False, action=None, form=None):
         elif len(identities) == 1 and identities[0].startswith("PORT:"):
             pid = identities[0]
             brevision = BUSINESS_DB.stat().st_mtime_ns if BUSINESS_DB.exists() else None
-            model = kit.cached(("portfolio-pro-port", brevision, pid, day), 60,
+            model = kit.cached_sig("portfolio-pro-port", (brevision, pid, day),
                                lambda: _port_paper_model(pid, day))
         else:
             db = advanced.ACCOUNTS_DB
             revision = db.stat().st_mtime_ns if db.exists() else None
-            model = kit.cached(("portfolio-pro-model", db, revision, identities, day), 60,
+            model = kit.cached_sig("portfolio-pro-model", (db, revision, identities, day),
                                lambda: advanced.analyze(identities, day))
             industries, ind_hhi = _industry_concentration(model["holdings"], model["equity"], model["value"])
-            model["industries"] = industries
-            model["industry_hhi"] = ind_hhi
-            model["pending_preview"] = False
-            model["pending_count"] = 0
+            model = {**model, "industries": industries, "industry_hhi": ind_hhi,
+                     "pending_preview": False, "pending_count": 0}
 
         demo = identities == (advanced.DEMO,)
         is_port = len(identities) == 1 and identities[0].startswith("PORT:")
@@ -406,7 +402,7 @@ def _render(request, account, *, fragment=False, action=None, form=None):
             cash_change = Decimal(form.get("cash_change") or "0")
             plan = advanced.rebalance(model, targets, cash_change)
             context["plan"] = plan
-            if form.get("mode") == "save" and scope is not None and not plan["reason"]:
+            if form.get("mode") == "save" and scope is not None:
                 advanced.save_targets(scope, targets)
                 context["saved"] = True
         if action == "stress":

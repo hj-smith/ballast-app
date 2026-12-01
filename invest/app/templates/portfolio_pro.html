@@ -158,7 +158,7 @@
 </section>
 <section class="port-section" id="portfolio-stress">
   <h2>压力测试与尾部损失</h2>
-  <form class="port-form" method="post" action="/portfolio/stress#portfolio-stress"><input type="hidden" name="account" value="{{ selected }}"><label>自定义指数跌幅（%，输入负数） <input class="port-input" type="number" name="shock" min="-100" max="0" step="any" value="{{ custom }}" required></label><button type="submit">测算情景</button></form>
+  <form class="port-form" method="post" action="/portfolio/stress#portfolio-stress"><input type="hidden" name="account" value="{{ selected }}"><label>自定义指数涨跌幅（%） <input class="port-input" type="number" name="shock" min="-100" step="any" value="{{ custom }}" required></label><button type="submit">测算情景</button></form>
   <div class="tablewrap"><table class="port-table"><thead><tr><th>情景</th><th>沪深 300 变动</th><th>组合损失（元）</th><th>净值回撤</th></tr></thead><tbody>
   {% for s in stresses %}<tr><td>{{ s.name }}</td><td>{{ pct(s.shock) }}</td><td>{{ num(s.loss) }}</td><td>{{ pct(s.drawdown) }}</td></tr>{% endfor %}
   </tbody></table></div>

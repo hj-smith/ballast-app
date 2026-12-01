@@ -52,7 +52,7 @@
 <form method="post" action="/open-api/sql#sql">
   <input type="hidden" name="account" value="{{ account or '' }}"><input type="hidden" name="pool" value="{{ pool }}">
   <label>查询语句 <textarea name="sql" required>{{ sql|default('SELECT * FROM security LIMIT 20') }}</textarea></label>
-  <div class="row"><label class="check"><input type="checkbox" name="privacy" value="true" {% if privacy %}checked{% endif %}> 隐私保护模式</label>
+  <div class="row"><label class="check"><input type="checkbox" name="privacy" value="true" {% if privacy|default(false) %}checked{% endif %}> 隐私保护模式</label>
   <button name="output" value="table">运行查询</button><button name="output" value="json">下载 JSON</button><button name="output" value="csv">下载 CSV</button></div>
 </form>
 {% if sql_error %}<p role="alert">{{ sql_error }}</p>{% endif %}

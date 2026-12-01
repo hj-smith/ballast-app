@@ -3,14 +3,13 @@ from datetime import date
 import csv
 import io
 import json
-import math
 from pathlib import Path
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import Response
 from starlette.concurrency import run_in_threadpool
 
-from invest.app.kit import cached, fragment, page
+from invest.app.kit import cached_sig, clean_json, fragment, page
 from invest.modules.backtest.multi_year import load_clean_11y_metrics
 from invest.modules.research import event_veto as ev
 from invest.modules.screening import alpha_rules as alpha
@@ -67,17 +66,7 @@ def _adaptive_ml_snapshot() -> dict:
                 row["note"] = note
         return data
 
-    return cached(("adaptive-ml-snapshot", snap_mtime, clean_tag), 300, build)
-
-
-def _sanitize_json(obj):
-    if isinstance(obj, float):
-        return obj if math.isfinite(obj) else None
-    if isinstance(obj, dict):
-        return {k: _sanitize_json(v) for k, v in obj.items()}
-    if isinstance(obj, list):
-        return [_sanitize_json(v) for v in obj]
-    return obj
+    return cached_sig("adaptive-ml-snapshot", (snap_mtime, clean_tag), build)
 
 
 _RULE_COMPARISON_SPECS = [
@@ -164,7 +153,7 @@ def _event_veto_snapshot() -> dict | None:
     mtime = ev.MODEL_JSON_PATH.stat().st_mtime
 
     def build() -> dict:
-        data = _sanitize_json(json.loads(ev.MODEL_JSON_PATH.read_text(encoding="utf-8")))
+        data = clean_json(json.loads(ev.MODEL_JSON_PATH.read_text(encoding="utf-8")))
         vbc = data.get("veto_backtest_comparison") or {}
         base_map = vbc.get("base") or {}
         adap_map = vbc.get("veto_adaptive") or {}
@@ -310,7 +299,7 @@ def _event_veto_snapshot() -> dict | None:
         }
         return data
 
-    return cached(("phase1-a1-event-veto", mtime), 300, build)
+    return cached_sig("phase1-a1-event-veto", mtime, build)
 
 
 def _rule(rule_id):

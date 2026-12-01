@@ -6,10 +6,11 @@
 from __future__ import annotations
 
 import sqlite3
+from contextlib import closing
 from datetime import datetime, timedelta
 
-from fastapi import APIRouter, Request
-from fastapi.responses import HTMLResponse, RedirectResponse
+from fastapi import APIRouter, HTTPException, Request
+from fastapi.responses import HTMLResponse
 
 from invest.app import kit
 from invest.modules.data.index_bars import load_index_daily
@@ -35,10 +36,6 @@ def _f(value, digits=2) -> str:
 
 def _p(value, digits=2) -> str:
     return "—" if value is None else f"{float(value) * 100:.{digits}f}%"
-
-
-def _back(account) -> RedirectResponse:
-    return RedirectResponse(kit.page_url("/export", account=account), status_code=303)
 
 
 def _positions(account, day):
@@ -74,7 +71,7 @@ def _holdings_values(row):
             row["price_date"]]
 
 
-def _tag_rows(account, day):
+def _tag_rows(account):
     stats = store.setup_stats(account) if account else []
     return ["模式标签", "回合数", "已平仓", "盈利笔数", "胜率", "平均收益率", "合计盈亏", "平均盈利",
             "平均亏损", "盈亏比", "平均持有天数"], [
@@ -82,11 +79,25 @@ def _tag_rows(account, day):
          row["total_pnl"], row["avg_win"], row["avg_loss"], row["payoff"], row["avg_days"]] for row in stats]
 
 
-def _card_rows(limit=60):
+def _card_records(account="", limit=None):
+    sql = ("SELECT day, account, market_note, trade_review, discipline, plan, watch_codes, updated_at "
+           "FROM daily_review_card")
+    params = []
+    if account:
+        sql += " WHERE account=?"
+        params.append(account)
+    sql += " ORDER BY day DESC"
+    if limit is not None:
+        sql += " LIMIT ?"
+        params.append(limit)
+    store.ensure_tables()
+    with closing(store.connect()) as conn:
+        return conn.execute(sql, params).fetchall()
+
+
+def _card_rows(account="", limit=None):
     header = ["交易日", "账户", "今日大盘定性", "持仓操作得失", "纪律分", "次日作战计划", "关注代码", "更新时间"]
-    rows = [[card["day"], card["account"], card["market_note"], card["trade_review"], card["discipline"],
-             card["plan"], card["watch_codes"], card["updated_at"]] for card in store.review_cards(limit)]
-    return header, rows
+    return header, _card_records(account, limit)
 
 
 @router.get("/export", response_class=HTMLResponse)
@@ -97,6 +108,9 @@ def export_page(request: Request, account: str = ""):
     scan_day, groups = _candidates()
     names = store.names(day)
     cards = store.review_cards(1)
+    with closing(store.connect()) as conn:
+        card_count = conn.execute("SELECT COUNT(*) FROM daily_review_card").fetchone()[0]
+        memo_count = conn.execute("SELECT COUNT(*) FROM research_memo").fetchone()[0]
     tags = store.setup_stats(account) if account else []
     picks = [{"code": item["code"], "name": item["name"]} for item in snapshot["holdings"]]
     if account:
@@ -107,8 +121,8 @@ def export_page(request: Request, account: str = ""):
                     day=day, snapshot=snapshot, scan_day=scan_day,
                     scan_counts=[(group["label"], len(group["rows"])) for group in groups],
                     scan_total=sum(len(group["rows"]) for group in groups),
-                    card_count=len(store.review_cards(1000)), last_card=cards[0] if cards else None,
-                    tag_count=len(tags), memo_count=len(store.memo_feed(1000)), picks=picks)
+                    card_count=card_count, last_card=cards[0] if cards else None,
+                    tag_count=len(tags), memo_count=memo_count, picks=picks)
 
 
 @router.get("/export/holdings.csv")
@@ -134,14 +148,14 @@ def candidates_csv():
 
 @router.get("/export/journal.csv")
 def journal_csv(account: str = ""):
-    header, rows = _card_rows()
+    header, rows = _card_rows(account)
     return exporter.csv_response(header, rows, "复盘日记.csv")
 
 
 @router.get("/export/tags.csv")
 def tags_csv(account: str = ""):
     account = store.pick_account(account or None)
-    header, rows = _tag_rows(account, kit.today())
+    header, rows = _tag_rows(account)
     return exporter.csv_response(header, rows, "交易标签台账.csv")
 
 
@@ -165,18 +179,18 @@ def trades_csv(account: str = ""):
 
 @router.get("/export/holdings.xlsx")
 def holdings_xlsx(account: str = ""):
+    card_header, card_rows = _card_rows(account)
     day = kit.today()
     account = store.pick_account(account or None)
     snapshot = _positions(account, day)
     rows = [_holdings_values(row) for row in _valuation_rows(snapshot["holdings"])]
-    scan_day, groups = _candidates()
+    _, groups = _candidates()
     candidate_rows = []
     for group in groups:
         for row in group["rows"]:
             candidate_rows.append([group["label"], row["code"], row["name"], row["close"], row["chg"],
                                    row["amount"], "；".join(row["hits"]), row["rating"]])
-    card_header, card_rows = _card_rows()
-    tag_header, tag_rows = _tag_rows(account, day)
+    tag_header, tag_rows = _tag_rows(account)
     sheets = [
         {"title": "账户汇总", "header": ["账户", "估值日", "现金", "持仓市值", "净值", "持仓只数", "缺价只数"],
          "rows": [[account, day, snapshot["cash"], snapshot["market_value"], snapshot["nav"],
@@ -209,8 +223,8 @@ def account_report(account: str = ""):
     snapshot = _positions(account, day)
     valued = _valuation_rows(snapshot["holdings"])
     scan_day, groups = _candidates()
-    card_header, card_rows = _card_rows(10)
-    tag_header, tag_rows = _tag_rows(account, day)
+    card_header, card_rows = _card_rows(account, limit=10)
+    tag_header, tag_rows = _tag_rows(account)
     market = _market_line(day)
     holds_rows = [[row["code"], row["name"], f"{row['qty']:,}", _f(row["cost_per_share"], 3),
                    _f(row["price"], 3), _f(row["market_value"]), _f(row["pnl"]), _p(row["pnl_pct"]),
@@ -258,7 +272,7 @@ def stock_report(code: str, account: str = ""):
     code = code.removesuffix(".html")
     security = kit.find_security(code)
     if security is None:
-        return RedirectResponse(kit.page_url("/export", account=account), status_code=303)
+        raise HTTPException(404, f"未找到证券「{code}」")
     bars = kit.daily_bars(security["security_id"], adjust="none")
     points = [(row.trading_date, float(row.close)) for row in bars.tail(STOCK_BARS).itertuples()]
     quote = None
@@ -314,14 +328,10 @@ def stock_report(code: str, account: str = ""):
 
 def _signals(security_id: str, limit: int = 20) -> list[dict]:
     """这只证券最近的规则命中记录（选股扫描），最新在前。"""
-    with sqlite3.connect(BUSINESS_DB) as conn:
+    with closing(sqlite3.connect(BUSINESS_DB)) as conn:
         rows = conn.execute("SELECT trading_date, rule_id FROM scan_candidate WHERE security_id=? "
                             "GROUP BY trading_date, rule_id ORDER BY trading_date DESC LIMIT ?",
                             (security_id, limit)).fetchall()
-    return [{"day": day, "rule": _rule_label(rule_id), "kind": rule_id}
-            for day, rule_id in rows]
-
-
-def _rule_label(rule_id: str) -> str:
     labels = exporter.rule_labels()
-    return labels.get(rule_id) or labels.get(f"{rule_id}@1", rule_id)
+    return [{"day": day, "rule": labels.get(rule_id) or labels.get(f"{rule_id}@1", rule_id), "kind": rule_id}
+            for day, rule_id in rows]

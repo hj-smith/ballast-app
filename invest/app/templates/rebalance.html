@@ -187,8 +187,8 @@
       </label>
 
       <label class="f">
-        本次额外转入现金（元）
-        <input type="number" name="extra_cash" id="rb-extra-cash" step="1000" min="0" value="{{ '%.0f'|format(s.extra_cash) }}">
+        额外现金（元，提取填负数）
+        <input type="number" name="extra_cash" id="rb-extra-cash" step="any" value="{{ s.extra_cash }}">
         <div class="rb-quick-cash">
           {% for amt, lbl in quick_extra_cash %}
           <button type="button" class="rb-pill" onclick="document.getElementById('rb-extra-cash').value='{{ amt }}'">{{ lbl }}</button>
@@ -207,11 +207,13 @@
 
       <label class="f">
         免折腾保留容忍带（单只权重偏差）
-        <select name="min_trade_pct">
+        <input type="number" name="min_trade_pct" step="any" min="0" list="rb-thresholds" value="{{ plan.min_trade_pct }}">
+        <datalist id="rb-thresholds">
           {% for val, lbl in min_trade_options %}
-          <option value="{{ val }}" {% if (plan.min_trade_pct - val)|abs < 0.0001 %}selected{% endif %}>{{ lbl }}</option>
+          <option value="{{ val }}">{{ lbl }}</option>
           {% endfor %}
-        </select>
+        </datalist>
+        <small>小数格式，例如 0.005 表示 0.5%</small>
       </label>
     </div>
 
@@ -222,7 +224,7 @@
       </label>
       <label class="f">
         当前账户可用现金（元）
-        <input type="number" name="manual_cash" step="1000" value="{{ '%.2f'|format(plan.manual_cash) }}">
+        <input type="number" name="manual_cash" step="any" value="{{ '%.2f'|format(plan.manual_cash) }}">
         <span class="muted" style="margin-top:4px;">填纯现金（持仓留空）可测算「全现金首次建仓」指令；若账户存在负现金欠款可如实填负数。</span>
       </label>
     </div>
@@ -266,7 +268,7 @@
   <div class="kpi lead">
     <div class="k">当前总资产 → 调仓资金基数</div>
     <div class="v">{{ "{:,.2f}".format(s.post_deposit_assets) }} 元</div>
-    <div class="n">当前市值 {{ "{:,.2f}".format(s.current_market_value) }} + 现现金 {{ "{:,.2f}".format(s.current_cash) }}{% if s.extra_cash > 0 %} + 新增 {{ "{:,.2f}".format(s.extra_cash) }}{% endif %}</div>
+    <div class="n">当前市值 {{ "{:,.2f}".format(s.current_market_value) }} + 现现金 {{ "{:,.2f}".format(s.current_cash) }}{% if s.extra_cash > 0 %} + 新增 {{ "{:,.2f}".format(s.extra_cash) }}{% elif s.extra_cash < 0 %} − 提取 {{ "{:,.2f}".format(-s.extra_cash) }}{% endif %}</div>
   </div>
   <div class="kpi">
     <div class="k">第一步 · 预计卖出回笼</div>
@@ -483,7 +485,7 @@
   <div class="rb-conserve {% if not s.cash_conserved %}err{% endif %}">
     <div>
       <strong>资金守恒核对（{{ '通过 · 绝不透支' if s.cash_conserved else '异常' }}）：</strong>
-      可用买单资金 <strong>{{ "{:,.2f}".format(s.available_cash_for_buy) }} 元</strong>（现现金 {{ "{:,.2f}".format(s.current_cash) }} + 新增 {{ "{:,.2f}".format(s.extra_cash) }} + 卖出净回笼 {{ "{:,.2f}".format(s.sell_net_proceeds) }}）
+      可用买单资金 <strong>{{ "{:,.2f}".format(s.available_cash_for_buy) }} 元</strong>（现现金 {{ "{:,.2f}".format(s.current_cash) }} {% if s.extra_cash < 0 %}− 提取 {{ "{:,.2f}".format(-s.extra_cash) }}{% else %}+ 新增 {{ "{:,.2f}".format(s.extra_cash) }}{% endif %} + 卖出净回笼 {{ "{:,.2f}".format(s.sell_net_proceeds) }}）
       − 买单实付 <strong>{{ "{:,.2f}".format(s.buy_total_cost) }} 元</strong>
       = 留存现金 <strong>{{ "{:,.2f}".format(s.ending_cash) }} 元</strong>
     </div>

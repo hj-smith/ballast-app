@@ -10,11 +10,8 @@
 from __future__ import annotations
 
 import json
-import math
-import re
-from datetime import datetime
 
-from fastapi import APIRouter, File, Form, Request, UploadFile
+from fastapi import APIRouter, Form, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 
 from invest.app import kit
@@ -39,40 +36,6 @@ def _redirect(path: str = "/industry", **params) -> RedirectResponse:
     return RedirectResponse(kit.page_url(path, **params) + (f"#{anchor}" if anchor else ""), status_code=303)
 
 
-def _decode(upload: UploadFile) -> str:
-    return upload.file.read().decode("utf-8-sig", "replace")
-
-
-def _clean_source_text(text: str | None) -> str:
-    if not text:
-        return ""
-    cleaned = re.sub(r"调研\s*[A-Za-z0-9]+(?:《[^》]*》)?\s*(?:§[\d.]+)?", "", str(text))
-    cleaned = re.sub(r"§[\d.]+", "", cleaned)
-    cleaned = re.sub(r"^[，,、\s]+", "", cleaned).replace("，按", "，").strip()
-    return cleaned or "本地示范产业链台账"
-
-
-def _sanitize_chain(chain: dict) -> dict:
-    if not chain:
-        return chain
-    ind = dict(chain.get("industry") or {})
-    if "source" in ind:
-        ind["source"] = _clean_source_text(ind.get("source"))
-    edges = []
-    for e in chain.get("edges") or ():
-        item = dict(e)
-        if "source" in item:
-            item["source"] = _clean_source_text(item.get("source"))
-        edges.append(item)
-    nodes = []
-    for n in chain.get("nodes") or ():
-        item = dict(n)
-        if "score_source" in item:
-            item["score_source"] = _clean_source_text(item.get("score_source"))
-        nodes.append(item)
-    return {**chain, "industry": ind, "edges": edges, "nodes": nodes}
-
-
 def _ordered_industries() -> list[dict]:
     items = store.industries()
     rank = {cid: i for i, cid in enumerate(CHAIN_ORDER)}
@@ -92,13 +55,15 @@ _B2_MODEL_ORDER = [
 def _load_b2_research() -> dict:
     """只读加载 B2 产业链传导与轻量化 GNN 实证档案（随文件 mtime 自动刷新内存缓存）。"""
     path = chain_gnn.MODEL_JSON_PATH
-    mtime = path.stat().st_mtime
+    if not path.exists():
+        return {}
+    mtime = path.stat().st_mtime_ns
 
     def _read():
         raw = json.loads(path.read_text(encoding="utf-8"))
         return macro_radar.clean_json_data(raw)
 
-    return kit.cached(("b2_chain_gnn_research", mtime), 1800, _read)
+    return kit.cached_sig("b2_chain_gnn_research", mtime, _read)
 
 
 def _format_gnn_horizon(h_data: dict) -> dict:
@@ -166,9 +131,10 @@ def _load_chain_spillover(as_of_day: str | None = None, refresh: bool = False) -
     target_day = as_of_day or latest_day
     cached_live = research.get("live_chain_spillover_radar")
 
-    if (
-        not refresh
-        and isinstance(cached_live, dict)
+    if refresh:
+        live = chain_gnn.compute_live_chain_spillover(as_of_day=as_of_day)
+    elif (
+        isinstance(cached_live, dict)
         and cached_live.get("as_of_day") == target_day
         and cached_live.get("core_chains_radar")
     ):
@@ -271,10 +237,18 @@ def _load_chain_spillover(as_of_day: str | None = None, refresh: bool = False) -
     })
 
 
+def _chain_data(industry_id):
+    chain = analytics.chain_view(industry_id)
+    if chain["nodes"]:
+        return chain, analytics.chain_matrix(industry_id)
+    chain = {**chain, "edges": [], "gaps": ["产业链尚未添加环节"] if chain["industry"] else chain["gaps"]}
+    return chain, {"points": [], "period": None, "margin_line": None,
+                   "value_available": False, "edge_gaps": []}
+
+
 @router.get("/industry", response_class=HTMLResponse)
 def industry_page(request: Request, account: str = "", tab: str = "macro",
                   industry_id: str = "", code: str = "", msg: str = "", error: str = ""):
-    store.init_schema()
     industries = _ordered_industries()
     if industry_id and any(item["industry_id"] == industry_id for item in industries):
         selected = industry_id
@@ -293,8 +267,7 @@ def industry_page(request: Request, account: str = "", tab: str = "macro",
         macro_radar.sw_industry_matrix,
         _load_chain_spillover,
     )
-    chain = _sanitize_chain(analytics.chain_view(selected))
-    matrix = analytics.chain_matrix(selected)
+    chain, matrix = _chain_data(selected)
     splc = analytics.splc(code) if code.strip() else None
 
     return kit.page(
@@ -315,7 +288,7 @@ def industry_page(request: Request, account: str = "", tab: str = "macro",
         weights=analytics.CHOKE_WEIGHTS,
         msg=msg,
         error=error,
-        today=datetime.now(analytics.BJ).date(),
+        today=kit.today(),
         macro_json=_json(macro),
         sw_json=_json(sw_matrix),
         spillover_json=_json(spillover),
@@ -323,7 +296,7 @@ def industry_page(request: Request, account: str = "", tab: str = "macro",
             {k: node[k] for k in ("node_id", "name", "tier", "depth", "status", "choke", "gross_margin", "profit_share")}
             for node in chain["nodes"]
         ]),
-        edge_json=_json(chain["edges"]),
+        edge_json=_json(chain.get("edges", [])),
         matrix_json=_json(matrix),
     )
 
@@ -347,42 +320,12 @@ def chain_spillover_api(as_of: str = "", refresh: bool = False):
 
 @router.get("/api/industry/chain/{industry_id}")
 def chain_api(industry_id: str):
-    store.init_schema()
-    view = analytics.chain_view(industry_id)
-    if not view.get("nodes"):
+    if store.industry(industry_id) is None:
         return JSONResponse({"error": f"未找到产业链 {industry_id}"}, status_code=404)
-    return JSONResponse(macro_radar.clean_json_data({
-        "chain": view,
-        "matrix": analytics.chain_matrix(industry_id),
-    }))
+    chain, matrix = _chain_data(industry_id)
+    return JSONResponse(macro_radar.clean_json_data({"chain": chain, "matrix": matrix}))
 
 
-# ---------------------------------------------------------------- 06-03 题材池维护（保留兼容）
-@router.post("/industry/theme")
-def add_theme(name: str = Form(...), note: str = Form("")):
-    store.add_theme(name.strip(), note.strip())
-    analytics.bump()
-    return _redirect(tab="sw", msg=f"已新建题材「{name.strip()}」")
-
-
-@router.post("/industry/theme/member")
-def add_theme_member(theme_id: str = Form(...), code: str = Form(...)):
-    sec = kit.find_security(code)
-    if sec is None:
-        return _redirect(tab="sw", error=f"证券主数据里没有「{code}」")
-    store.add_theme_member(theme_id, sec["code"])
-    analytics.bump()
-    return _redirect(tab="sw", msg=f"已把 {sec['name']}（{sec['code']}）加入题材")
-
-
-@router.post("/industry/theme/remove")
-def remove_theme_member(theme_id: str = Form(...), code: str = Form(...)):
-    store.remove_theme_member(theme_id, code)
-    analytics.bump()
-    return _redirect(tab="sw", msg=f"已从题材移除 {code}")
-
-
-# ---------------------------------------------------------------- 06-04 产业链维护
 @router.post("/industry/industry")
 def add_industry(name: str = Form(...), note: str = Form("")):
     industry_id = store.add_industry(name.strip(), note.strip())
@@ -424,55 +367,3 @@ def set_edge_cost(src: str = Form(...), dst: str = Form(...), cost_share: str = 
 
 
 # ---------------------------------------------------------------- 06-05 景气指标（保留兼容）
-@router.post("/industry/metric")
-def add_metric(metric_name: str = Form(...), industry: str = Form(...), basis: str = Form(...),
-               unit: str = Form(""), as_of: str = Form(...), value: str = Form(""),
-               source: str = Form(""), note: str = Form("")):
-    store.add_prosperity(metric_name.strip(), industry.strip(), basis.strip(), unit.strip(),
-                         as_of.strip(), float(value) if value.strip() else None,
-                         source.strip() or "用户录入", note.strip())
-    analytics.bump()
-    return _redirect(tab="chains", msg=f"已录入指标「{metric_name.strip()}」")
-
-
-@router.post("/industry/metric/import")
-def import_metric(file: UploadFile = File(...)):
-    count = store.import_prosperity_csv(_decode(file))
-    analytics.bump()
-    return _redirect(tab="chains", msg=f"已导入 {count} 条景气指标")
-
-
-# ---------------------------------------------------------------- 03-06 客户/供应商
-@router.post("/industry/link")
-def add_link(code: str = Form(...), counterparty_code: str = Form(""),
-             counterparty_name: str = Form(...), relation: str = Form("customer"),
-             ratio: str = Form(""), period: str = Form(...), source: str = Form("")):
-    sec = kit.find_security(code)
-    if sec is None:
-        return _redirect(tab="chains", error=f"证券主数据里没有「{code}」", anchor="splc")
-    store.add_link(sec["code"], counterparty_code.strip(), counterparty_name.strip(), relation,
-                   float(ratio) if ratio.strip() else None, period.strip(),
-                   source.strip() or "用户录入")
-    return _redirect(tab="chains", code=sec["code"], msg="已录入客户/供应商占比", anchor="splc")
-
-
-@router.post("/industry/link/import")
-def import_link(file: UploadFile = File(...)):
-    count = store.import_links_csv(_decode(file))
-    return _redirect(tab="chains", msg=f"已导入 {count} 条客户/供应商记录", anchor="splc")
-
-
-@router.get("/api/industry/splc/{code}")
-def splc_api(code: str):
-    data = analytics.splc(code)
-    if data is None:
-        return JSONResponse({"error": f"没找到 {code}"}, status_code=404)
-    return JSONResponse({
-        "security": {"code": data["security"]["code"], "name": data["security"]["name"]},
-        "nodes": [item["node"]["name"] for item in data["nodes"]],
-        "upstream": [{"node": item["node"]["name"], "companies": [c["code"] for c in item["companies"]]}
-                     for item in data["upstream"]],
-        "downstream": [{"node": item["node"]["name"], "companies": [c["code"] for c in item["companies"]]}
-                       for item in data["downstream"]],
-        "links": data["links"], "reverse": data["reverse"], "gaps": data["gaps"],
-    })

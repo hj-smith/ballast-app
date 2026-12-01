@@ -4,15 +4,15 @@ from __future__ import annotations
 import html
 import json
 import re
-from datetime import date, timedelta
+from datetime import date
 from decimal import Decimal
 from urllib.parse import urlsplit
 
 import numpy as np
 import pandas as pd
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, Query, Request
 from fastapi.responses import HTMLResponse
-from pydantic import BaseModel, Field
+from pydantic import BaseModel
 from typing import Literal
 
 from invest.app import kit
@@ -34,7 +34,7 @@ class Note(BaseModel):
     kind: Literal["regulatory", "pledge", "unlock", "earnings"]
     date: date
     title: str
-    ratio: Decimal | None = Field(default=None, ge=0, le=100)
+    ratio: Decimal | None = None
     amount: Decimal | None = None
     consensus: Decimal | None = None
     url: str = ""
@@ -42,7 +42,11 @@ class Note(BaseModel):
 
 
 def _link(url):
-    return url if url and urlsplit(url).scheme in ("http", "https") else ""
+    try:
+        parts = urlsplit(url or "")
+        return url if parts.scheme in ("http", "https") and parts.hostname else None
+    except ValueError:
+        return None
 
 
 def _classify(title, report_type=None):
@@ -96,8 +100,8 @@ def _disclosure_index():
 def _chips(sec, window):
     sid = sec["security_id"]
     end = kit.today()
-    bars = kit.cached(("research-chips-bars", sid), 300, lambda: kit.daily_bars(
-        sid, start=end - timedelta(days=540), end=end, adjust="qfq"))
+    bars = kit.cached_sig("research-chips-bars", (sid, end),
+                          lambda: kit.daily_bars(sid, end=end, adjust="qfq"))
     bars = bars[bars.volume.gt(0) & bars.low.gt(0) & bars.high.ge(bars.low)].tail(window)
     if bars.empty:
         return None
@@ -136,8 +140,7 @@ def _chips(sec, window):
 
 
 @router.get("/stock/{code}/panel/events", response_class=HTMLResponse)
-def events_panel(request: Request, code: str, kind: str = "", window: Literal["120", "250"] = "120"):
-    window = int(window)
+def events_panel(request: Request, code: str, kind: str = "", window: int = Query(120, gt=0)):
     sec = security(code)
     sid = sec["security_id"]
     disclosures = kit.cached("research-disclosures", 300, _disclosure_index).get(sec["code"], [])
@@ -153,11 +156,11 @@ def events_panel(request: Request, code: str, kind: str = "", window: Literal["1
         current_pledge=next((note for note in manual if note["kind"] == "pledge" and note["payload"]["ratio"] is not None
                              and note["event_date"] <= str(kit.today())), None),
         earliest=disclosures[-1]["day"] if disclosures else None, latest=disclosures[0]["day"] if disclosures else None,
-        chips=kit.cached(("research-cyq", sid, window), 300, lambda: _chips(sec, window)), today=kit.today())
+        chips=kit.cached_sig("research-cyq", (sid, window, kit.today()), lambda: _chips(sec, window)),
+        today=kit.today(), source_link=_link)
 
 
 @router.post("/stock/{code}/panel/events/note")
 def add_note(code: str, data: Note):
     payload = data.model_dump(exclude={"date", "kind", "title", "id"})
-    payload["url"] = _link(payload["url"])
     return {"id": p.save_note(security(code)["security_id"], data.kind, data.date, data.title, payload, data.id)}

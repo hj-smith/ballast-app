@@ -41,6 +41,17 @@ def today() -> date:
     return _today()
 
 
+def clean_json(obj):
+    """递归将非有限浮点转换为 JSON 空值。"""
+    if isinstance(obj, (float, np.floating)):
+        return float(obj) if np.isfinite(obj) else None
+    if isinstance(obj, dict):
+        return {key: clean_json(value) for key, value in obj.items()}
+    if isinstance(obj, (list, tuple)):
+        return [clean_json(value) for value in obj]
+    return obj
+
+
 # ---------------------------------------------------------------- 缓存与后台作业
 _CACHE: dict = {}
 _SIG_CACHE: dict = {}

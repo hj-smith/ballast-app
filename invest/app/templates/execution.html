@@ -17,7 +17,7 @@
 <label>模拟账户<select name="account_id" data-paper><option value="">{{ blank }}</option>{% for row in paper %}<option value="{{ row.account_id }}">{{ row.name }}</option>{% endfor %}{{ port_options() }}</select></label>
 {%- endmacro %}
 {% macro span(start='2024-01-02', end='2024-12-31', code='600036') -%}
-{{ field('证券代码', 'code', code, 'text') }}{{ field('起始日', 'start', start, 'date') }}{{ field('结束日', 'end', end, 'date') }}
+{{ field('证券代码或名称', 'code', code, 'text') }}{{ field('起始日', 'start', start, 'date') }}{{ field('结束日', 'end', end, 'date') }}
 {%- endmacro %}
 {% macro actions(label, save=false) -%}
 <div class="exec-actions"><button type="submit">{{ label }}</button>{% if save %}<label style="display:flex"><input name="save" type="checkbox" style="width:auto"> 保存方案</label>{% endif %}</div>
@@ -32,16 +32,19 @@
 <ul id="exec-paper" class="exec-list exec-tags">{% for row in paper %}<li><a href="{{ url('/paper', account=account, book=row.account_id) }}">{{ row.name }}</a> · {{ row.rule_ids|length }} 条规则{% if row.current_day %} · {{ row.current_day }}{% endif %}</li>{% else %}{% endfor %}{% for row in ports %}<li><a href="{{ url('/paper', account=account, port=row.account_id) }}#port-detail">{{ row.name }}</a> · 净值 {{ '%.0f'|format(row.ending_nav) }} · 持仓 {{ row.position_count }} · 待执行 {{ row.pending_count }}</li>{% endfor %}{% if not paper and not ports %}<li class="muted">暂无模拟账户</li>{% endif %}</ul>
 <form class="exec-form" data-api="accounts">{{ field('新账户名称', 'name', '规则模拟账户', 'text') }}{{ field('初始资金（元）', 'cash', 1000000) }}{{ field('起始日', 'day', today, 'date') }}{{ actions('新建模拟账户') }}</form>
 <div id="exec-out-accounts" class="exec-results" aria-live="polite"></div>
-<form class="exec-form" data-api="manual">{{ paper_select() }}{{ field('证券代码','code','600036','text') }}{{ choice('方向','side',[('BUY','买入'),('SELL','卖出')]) }}{{ field('委托价（元）','price') }}{{ field('股数或份额','qty',100,step=100) }}{{ field('交易日（留空用最新）','day','','date',false) }}{{ actions('测算手工委托') }}</form>
+<form class="exec-form" data-api="manual">{{ paper_select() }}{{ field('证券代码或名称','code','600036','text') }}{{ choice('方向','side',[('BUY','买入'),('SELL','卖出')]) }}{{ field('委托价（元）','price') }}{{ field('股数或份额','qty',100,step=1) }}{{ field('交易日（留空用最新）','day','','date',false) }}{{ actions('测算手工委托') }}</form>
 <p class="muted">日线成交区间与账户快照用于单笔试算。保留账户原有账本。样例标的 {{ '600036'|stock('招商银行') }}、{{ '510300'|stock('沪深 300 ETF') }}。</p>
 <div id="exec-out-manual" class="exec-results" aria-live="polite"></div>
 </section>
 <section class="panel exec-panel" id="exec-conditions">
 <h2>预埋条件单</h2>
 <form class="exec-form" data-api="conditions">
-{{ field('证券代码','code','600036','text') }}{{ paper_select('观察池') }}{{ choice('条件','kind',[('above','价格上破'),('below','价格下破'),('high','N 日高点突破'),('range','区间突破')]) }}
+{{ field('证券代码或名称','code','600036','text') }}<label>关联账户<select name="account_id" data-paper><option value="">观察池</option>
+{% for row in real_accounts %}<option value="{{ row.account_id }}">{{ row.account_id }}</option>{% endfor %}
+{% for row in paper %}<option value="{{ row.account_id }}">{{ row.name }}</option>{% endfor %}
+{{ port_options() }}</select></label>{{ choice('条件','kind',[('above','价格上破'),('below','价格下破'),('high','N 日高点突破'),('range','区间突破')]) }}
 {{ field('触发价（元）','threshold',35,required=false) }}{{ field('区间下限（元）','lower',34,required=false) }}{{ field('区间上限（元）','upper',36,required=false) }}{{ field('高点回看天数','lookback',20,step=1) }}
-{{ choice('方向','side',[('BUY','买入'),('SELL','卖出')]) }}{{ field('委托限价（元）','order_price',36) }}{{ field('股数或份额','qty',100,step=100) }}{{ field('启用日期','start',today,'date') }}{{ actions('登记条件单') }}
+{{ choice('方向','side',[('BUY','买入'),('SELL','卖出')]) }}{{ field('委托限价（元）','order_price',36) }}{{ field('股数或份额','qty',100,step=1) }}{{ field('启用日期','start',today,'date') }}{{ actions('登记条件单') }}
 </form>
 <p class="muted">收盘确认突破。回放寻找首个信号，再检验下一交易日开盘价是否满足委托限价。</p>
 <div id="exec-out-conditions" class="exec-results" aria-live="polite"></div>
@@ -54,7 +57,7 @@
 <section class="panel exec-panel" id="exec-trail">
 <h2>动态回落止盈与移动止损</h2>
 <form class="exec-form" data-api="trail">
-{{ field('证券代码','code','600036','text') }}{{ field('买入日','start','2024-01-02','date') }}{{ field('结束日','end','2024-12-31','date') }}{{ field('买入价（元）','price',27.80) }}{{ field('启动上涨比例','activation',0.15) }}{{ field('高点回落比例','drawdown',0.05) }}{{ field('硬止损比例','hard',0.08) }}{{ field('ATR14 倍数（可选）','atr_multiple','',required=false) }}{{ actions('模拟移动止损') }}
+{{ field('证券代码或名称','code','600036','text') }}{{ field('买入日','start','2024-01-02','date') }}{{ field('结束日','end','2024-12-31','date') }}{{ field('买入价（元）','price',27.80) }}{{ field('启动上涨比例','activation',0.15) }}{{ field('高点回落比例','drawdown',0.05) }}{{ field('硬止损比例','hard',0.08) }}{{ field('ATR14 倍数（可选）','atr_multiple','',required=false) }}{{ actions('模拟移动止损') }}
 </form>
 <p class="muted">按收盘更新水位与确认触发，下一可交易日开盘模拟退出。曲线以买入日价格为基准做连续化处理。</p>
 <div id="exec-out-trail" class="exec-results" aria-live="polite"></div><div id="exec-chart-trail" class="exec-chart" hidden></div>
@@ -62,7 +65,7 @@
 <section class="panel exec-panel" id="exec-grid">
 <h2>震荡网格与底仓保护</h2>
 <form class="exec-form" data-api="grid">
-{{ span('2024-01-02','2024-12-31','510300') }}{{ field('区间下限（元）','lower',3.1) }}{{ field('区间上限（元）','upper',4.2) }}{{ field('格数','count',10,step=1) }}{{ choice('档位','spacing',[('linear','等差'),('ratio','等比')]) }}{{ field('每格股数或份额','qty',100,step=100) }}{{ field('底仓锁定比例','locked_ratio',0.3) }}{{ actions('测算网格',true) }}
+{{ span('2024-01-02','2024-12-31','510300') }}{{ field('区间下限（元）','lower',3.1) }}{{ field('区间上限（元）','upper',4.2) }}{{ field('格数','count',10,step=1) }}{{ choice('档位','spacing',[('linear','等差'),('ratio','等比')]) }}{{ field('每格股数或份额','qty',100,step=1) }}{{ field('底仓锁定比例','locked_ratio',0.3) }}{{ actions('测算网格',true) }}
 </form>
 <p class="muted">每格开盘前只挂一侧，隔日才重新挂另一侧。用原始报价回放，收益为价差毛收益。锁定底仓按整手向上取整。</p>
 <div id="exec-out-grid" class="exec-results" aria-live="polite"></div><ul id="exec-grids-list" class="exec-list"></ul>
@@ -91,7 +94,7 @@
 <h2>篮子调仓与算法拆单</h2>
 <form class="exec-form" data-api="split">
 {{ field('执行日期','day',today,'date') }}{{ field('时间片数','slot_count',8,step=1) }}
-<div id="exec-basket" class="exec-wide"></div><template id="exec-basket-row"><div class="exec-check">{{ field('证券代码','code','','text') }}{{ field('目标变动股数','qty','',required=false,step=1) }}{{ field('目标变动金额（元）','amount','',required=false) }}{{ field('参考价（可选）','price','',required=false) }}<button type="button" data-remove>移除</button></div></template>
+<div id="exec-basket" class="exec-wide"></div><template id="exec-basket-row"><div class="exec-check">{{ field('证券代码或名称','code','','text') }}{{ field('目标变动股数','qty','',required=false,step=1) }}{{ field('目标变动金额（元）','amount','',required=false) }}{{ field('参考价（可选）','price','',required=false) }}<button type="button" data-remove>移除</button></div></template>
 <div class="exec-actions"><button type="button" id="exec-add-basket">添加证券</button><button type="submit">生成 TWAP / VWAP</button><button type="button" id="exec-csv">导出 CSV</button></div>
 </form>
 <p class="muted">正数买入，负数卖出。金额换算可使用执行日前最近本地收盘价。仅作人工执行参考，绝不自动下单。</p>
@@ -269,8 +272,8 @@ async function render(path, data, body, box) {
     case 'conditions': await refresh('conditions', data.id); message(box,'预埋条件单已登记。'); break;
     case 'conditions/scan': {
       if (!data.orders.length) { message(box,'暂无条件单。'); break; }
-      box.replaceChildren(table(['证券','方向','状态','触发日','收盘价','模拟成交日','模拟成交价','判断','日线覆盖'], data.orders.map(row =>
-        [stock(row),direction(row.side),row.status,row.trigger_day,num(row.trigger_close),row.fill_day,num(row.simulated_price),row.fill_status,coverage(row.coverage)])));
+      box.replaceChildren(table(['证券','方向','状态','触发日','收盘价','模拟成交日','模拟成交价','判断','实际行情日','日线覆盖'], data.orders.map(row =>
+        [stock(row),direction(row.side),row.status,row.trigger_day,num(row.trigger_close),row.fill_day,num(row.simulated_price),row.fill_status,row.market_day,coverage(row.coverage)])));
       break;
     }
     case 'trail':

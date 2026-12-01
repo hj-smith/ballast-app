@@ -4,9 +4,10 @@ from __future__ import annotations
 import csv
 import io
 import json
+import math
 
 import pandas as pd
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import Response
 from pydantic import BaseModel, Field
 
@@ -42,9 +43,16 @@ def _norm_share_class(share_class: str) -> str:
     return 'C' if str(share_class).upper() == 'C' else 'A'
 
 
-def _clamp_capital(capital: float, mode: str = 'etf') -> float:
-    low = 100.0 if mode == 'otc' else 10_000.0
-    return max(low, min(float(capital or 1_000_000.0), 1_000_000_000.0))
+def _allocation(scheme: str, capital: float | str) -> dict:
+    if scheme not in alloc.SCHEMES:
+        raise HTTPException(422, f"未知配置方案：{scheme}")
+    try:
+        amount = 1_000_000.0 if capital == '' else float(capital)
+    except ValueError as exc:
+        raise HTTPException(422, "本金须为数字") from exc
+    if not math.isfinite(amount) or amount < 0:
+        raise HTTPException(422, "本金须为非负有限数值")
+    return alloc.compute_live_allocation(scheme, capital=amount)
 
 
 CROSS_BORDER_ETFS = {'513100', '513500', '513030', '513520', '159920'}
@@ -59,9 +67,6 @@ DEFAULT_DCA_HOLDINGS: dict[str, float] = {
     'bond': 15_000.0,
 }
 
-_A3_JSON_CACHE: dict[str, object] = {'mtime': None, 'payload': None}
-
-
 class DcaPlanRequest(BaseModel):
     new_cash: float = DEFAULT_DCA_NEW_CASH
     current_holdings: dict[str, float] = Field(default_factory=lambda: dict(DEFAULT_DCA_HOLDINGS))
@@ -75,13 +80,8 @@ def _load_a3_model_json() -> dict | None:
     p = dca_kelly.MODEL_JSON_PATH
     if not p.exists():
         return None
-    mtime = p.stat().st_mtime
-    if _A3_JSON_CACHE['mtime'] == mtime and _A3_JSON_CACHE['payload'] is not None:
-        return _A3_JSON_CACHE['payload']  # type: ignore[return-value]
-    data = json.loads(p.read_text(encoding='utf-8'))
-    _A3_JSON_CACHE['mtime'] = mtime
-    _A3_JSON_CACHE['payload'] = data
-    return data
+    return kit.cached_sig('alloc-a3-model', p.stat().st_mtime_ns,
+                          lambda: json.loads(p.read_text(encoding='utf-8')))
 
 
 def _extract_4class_targets(data: dict) -> dict[str, float]:
@@ -205,14 +205,14 @@ def _build_phase1_insights(as_of: str = '') -> dict:
     }
 
 
-def _load_clean_bench() -> dict:
+def _load_clean_bench() -> dict | None:
     """动态读取 clean_11y_metrics.json 里的沪深 300 基准指标，彻底消除写死旧数。"""
     if CLEAN_METRICS_PATH.exists():
         raw = json.loads(CLEAN_METRICS_PATH.read_text(encoding='utf-8'))
         bench = (raw.get('rules') or {}).get('benchmark_hs300')
         if bench:
             return bench
-    return {'cagr': -0.007557, 'sharpe': -0.0327, 'max_dd': -0.456021, 'start_date': '2015-07-01', 'end_date': ''}
+    return None
 
 
 def _etf_premiums(etf_rows: list[dict], as_of: str) -> dict[str, dict]:
@@ -290,7 +290,7 @@ def _risk_notes(data: dict, etf_premiums: dict[str, dict]) -> tuple[dict[str, st
 def allocation_page(
     request: Request,
     scheme: str = 'core_band_rebal',
-    capital: float = 1000000.0,
+    capital: float | str = 1000000.0,
     mode: str = 'etf',
     channel: str = '',
     share_class: str = 'A',
@@ -298,8 +298,7 @@ def allocation_page(
 ):
     m = _norm_mode(channel or mode)
     sc = _norm_share_class(share_class)
-    cap = _clamp_capital(capital, mode=m)
-    data = alloc.compute_live_allocation(scheme, capital=cap)
+    data = _allocation(scheme, capital)
     otc_plan = otc_funds.build_otc_allocation_plan(data, share_class=sc) if m == 'otc' else None
     etf_premiums = _etf_premiums(data['etf_rows'], data['as_of']) if m == 'etf' else {}
     etf_notes, stock_notes = _risk_notes(data, etf_premiums) if m == 'etf' else ({}, {})
@@ -344,15 +343,14 @@ def allocation_page(
 @router.get('/api/allocation')
 def allocation_api(
     scheme: str = 'core_band_rebal',
-    capital: float = 1000000.0,
+    capital: float | str = 1000000.0,
     mode: str = 'etf',
     channel: str = '',
     share_class: str = 'A',
 ):
     m = _norm_mode(channel or mode)
     sc = _norm_share_class(share_class)
-    cap = _clamp_capital(capital, mode=m)
-    data = alloc.compute_live_allocation(scheme, capital=cap)
+    data = _allocation(scheme, capital)
     if m == 'otc':
         return {
             **data,
@@ -374,7 +372,7 @@ def allocation_phase1_insights_api(as_of: str = ''):
 def allocation_dca_plan_api(req: DcaPlanRequest):
     target_w = req.target_weights
     target_label = '自定义目标权重'
-    if not target_w or sum(max(0.0, float(v)) for v in target_w.values()) <= 0:
+    if target_w is None:
         if req.scheme == 'erp_gravity_balanced':
             ew = erp_allocation.compute_erp_gravity_weights(mode='a2_2')
             target_w = {
@@ -384,13 +382,15 @@ def allocation_dca_plan_api(req: DcaPlanRequest):
                 'bond': float(ew['etf_weights']['511010']),
             }
             target_label = f"ERP 估值重力增强（A2-2，股票 {target_w['stock']*100:.1f}% / 国债 {target_w['bond']*100:.1f}%）"
-        elif req.scheme == 'core_band_rebal' or req.scheme not in alloc.SCHEMES:
+        elif req.scheme == 'core_band_rebal':
             target_w = dict(dca_kelly.ANCHOR_WEIGHTS)
             target_label = '实盘主锚（45% 股票 / 20% 黄金 / 15% 美股 / 20% 国债）'
         else:
-            live = alloc.compute_live_allocation(req.scheme, capital=1_000_000.0)
+            live = _allocation(req.scheme, 1_000_000.0)
             target_w = _extract_4class_targets(live)
             target_label = f"{live['scheme']['short']}（四大类目标权重）"
+    if not any(v > 0 for v in target_w.values()):
+        raise HTTPException(422, "目标权重至少须有一项大于零")
     plan = dca_kelly.plan_no_sell_dca(
         new_cash=req.new_cash,
         current_holdings=req.current_holdings,
@@ -408,15 +408,14 @@ def allocation_dca_plan_api(req: DcaPlanRequest):
 @router.get('/allocation/export.csv')
 def allocation_export_csv(
     scheme: str = 'core_band_rebal',
-    capital: float = 1000000.0,
+    capital: float | str = 1000000.0,
     mode: str = 'etf',
     channel: str = '',
     share_class: str = 'A',
 ):
     m = _norm_mode(channel or mode)
     sc = _norm_share_class(share_class)
-    cap = _clamp_capital(capital, mode=m)
-    data = alloc.compute_live_allocation(scheme, capital=cap)
+    data = _allocation(scheme, capital)
 
     buf = io.StringIO()
     writer = csv.writer(buf)

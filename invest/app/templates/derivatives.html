@@ -472,11 +472,11 @@ details.deriv-fold summary {
       <div>
         <label class="deriv-field-label" for="opt-pos-val">2. 底层持仓市值（元）</label>
         <div class="deriv-input-row">
-          <input type="number" id="opt-pos-val" name="position_value" min="1000" max="1000000000" step="10000" value="{{ initial_overlay.position_value_rmb|int }}">
+          <input type="number" id="opt-pos-val" name="position_value" min="0" step="any" value="{{ initial_overlay.position_value_rmb }}">
         </div>
         <div class="deriv-chip-group" style="margin-top:6px;">
           {% for amt, lbl in quick_positions %}
-          <button type="button" class="deriv-chip-btn {% if initial_overlay.position_value_rmb|int == amt %}on{% endif %}" data-opt-pos="{{ amt }}">{{ lbl }}</button>
+          <button type="button" class="deriv-chip-btn {% if initial_overlay.position_value_rmb == amt %}on{% endif %}" data-opt-pos="{{ amt }}">{{ lbl }}</button>
           {% endfor %}
         </div>
       </div>
@@ -504,7 +504,7 @@ details.deriv-fold summary {
       <div>
         <label class="deriv-field-label" for="opt-days">5. 目标到期期限（天）</label>
         <div class="deriv-input-row">
-          <input type="number" id="opt-days" name="days" min="7" max="180" step="1" value="30">
+          <input type="number" id="opt-days" name="days" min="1" step="1" value="30">
           <button type="button" class="deriv-chip-btn on" data-opt-days="30">30 天</button>
           <button type="button" class="deriv-chip-btn" data-opt-days="60">60 天</button>
         </div>
@@ -863,10 +863,10 @@ details.deriv-fold summary {
   function runCalc() {
     var payload = {
       underlying_code: codeEl.value,
-      position_value: Math.max(1000, parseFloat(posEl.value) || 500000),
-      otm_call_pct: parseFloat(callEl.value) || 0.05,
-      otm_put_pct: parseFloat(putEl.value) || 0.08,
-      days: Math.max(7, parseInt(daysEl.value, 10) || 30)
+      position_value: posEl.value === "" ? 500000 : Number(posEl.value),
+      otm_call_pct: Number(callEl.value),
+      otm_put_pct: Number(putEl.value),
+      days: daysEl.value === "" ? 30 : Number(daysEl.value)
     };
     statusEl.textContent = '正在匹配交易所期权链并重算…';
     btnEl.disabled = true;
@@ -876,12 +876,14 @@ details.deriv-fold summary {
       body: JSON.stringify(payload)
     })
       .then(function (r) {
-        if (!r.ok) throw new Error('HTTP ' + r.status);
-        return r.json();
+        return r.json().then(function (data) {
+          if (!r.ok) throw new Error(typeof data.detail === 'string' ? data.detail : 'HTTP ' + r.status);
+          return data;
+        });
       })
       .then(function (d) {
         renderResult(d);
-        statusEl.textContent = '已更新 ' + d.underlying_code + ' ' + d.underlying_name + ' 实时测算结果。';
+        statusEl.textContent = '已更新 ' + d.underlying_code + ' ' + d.underlying_name + ' 实时测算结果。' + (d.horizon_note || '');
       })
       .catch(function (err) {
         statusEl.textContent = '测算失败：' + err.message;

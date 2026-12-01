@@ -2,11 +2,10 @@
 from __future__ import annotations
 
 import json
-import math
 from typing import Any
 
-from fastapi import APIRouter, Request
-from pydantic import BaseModel
+from fastapi import APIRouter, HTTPException, Request
+from pydantic import BaseModel, FiniteFloat
 
 from invest.app import kit
 from invest.app.kit import page
@@ -40,42 +39,26 @@ QUICK_POSITIONS = (
 )
 
 OTM_OPTIONS = (
+    (0.0, "平值"),
     (0.05, "5% 虚值"),
     (0.08, "8% 虚值"),
     (0.10, "10% 虚值"),
 )
 
-_MODEL_JSON_CACHE: dict[str, Any] = {"mtime": None, "payload": None}
-
-
 class OptionOverlayRequest(BaseModel):
     underlying_code: str = "510300"
-    position_value: float = 500_000.0
-    otm_call_pct: float = 0.05
-    otm_put_pct: float = 0.08
+    position_value: FiniteFloat = 500_000.0
+    otm_call_pct: FiniteFloat = 0.05
+    otm_put_pct: FiniteFloat = 0.08
     days: int = 30
-
-
-def _sanitize_json(obj: Any) -> Any:
-    """递归清洗 NaN / Infinity 为 None，确保 FastAPI JSON 序列化严格合规。"""
-    if isinstance(obj, float):
-        return obj if math.isfinite(obj) else None
-    if isinstance(obj, dict):
-        return {k: _sanitize_json(v) for k, v in obj.items()}
-    if isinstance(obj, (list, tuple)):
-        return [_sanitize_json(v) for v in obj]
-    return obj
 
 
 def _load_b3_model_json() -> dict[str, Any]:
     path = dh.MODEL_JSON_PATH
-    mtime = path.stat().st_mtime
-    if _MODEL_JSON_CACHE["mtime"] == mtime and _MODEL_JSON_CACHE["payload"] is not None:
-        return _MODEL_JSON_CACHE["payload"]
-    data = _sanitize_json(json.loads(path.read_text(encoding="utf-8")))
-    _MODEL_JSON_CACHE["mtime"] = mtime
-    _MODEL_JSON_CACHE["payload"] = data
-    return data
+    if not path.exists():
+        return {}
+    return kit.cached_sig("derivatives-b3-model", path.stat().st_mtime_ns,
+                          lambda: kit.clean_json(json.loads(path.read_text(encoding="utf-8"))))
 
 
 def _build_variety_cards(live_dash: dict[str, Any], model_doc: dict[str, Any]) -> list[dict[str, Any]]:
@@ -102,9 +85,17 @@ def _build_variety_cards(live_dash: dict[str, Any], model_doc: dict[str, Any]) -
         if var == "IH":
             badge_label = "不推荐替代现货"
             badge_tone = "alert"
+            far_metrics = (ev_strats.get("far_quarter_1x") or {}).get("metrics") or {}
+            far_oos = (far_metrics.get("oos_2021_2026") or {}).get("cagr")
+            tri = (ev.get("benchmarks") or {}).get("total_return_index") or {}
+            tri_oos = (tri.get("oos_2021_2026") or {}).get("cagr")
+            oos_excess = far_oos - tri_oos if far_oos is not None and tri_oos is not None else None
+            avg_div_text = f"{avg_div_11y:.2%}" if avg_div_11y is not None else "—"
+            excess_text = f"{far_1x_ex:+.2%}" if far_1x_ex is not None else "—"
+            oos_text = f"{oos_excess:+.2%}" if oos_excess is not None else "—"
             verdict_text = (
-                f"IH 11 年平均现货分红高达 {(avg_div_11y or 0.0302) * 100:.2f}%（当前滚动 {lv['rolling_252d_div_yield'] * 100:.2f}%），"
-                f"扣除分红后 11 年远季净超额仅 {(far_1x_ex or 0.0) * 100:+.2f}%（样本外 21–26 为 -0.59%）。"
+                f"IH 11 年平均现货分红为 {avg_div_text}（当前滚动 {lv['rolling_252d_div_yield'] * 100:.2f}%），"
+                f"扣除分红后 11 年远季净超额为 {excess_text}（样本外 21–26 为 {oos_text}）。"
                 f"即便单日合约出现阶段贴水，长期净贴水红利微薄且盯市摩擦偏高，明确不推荐替代 510050 现货 ETF。"
             )
         elif var in ("IC", "IM"):
@@ -373,7 +364,7 @@ def _get_live_dashboard_payload(as_of: str = "") -> dict[str, Any]:
         }
         for c in cards
     }
-    return _sanitize_json({**raw, "empirical_verdicts": enriched_verdicts})
+    return kit.clean_json({**raw, "empirical_verdicts": enriched_verdicts})
 
 
 @router.get("/derivatives")
@@ -389,7 +380,7 @@ def derivatives_page(request: Request, account: str = ""):
     initial_overlay = kit.cached(
         ("derivatives-default-overlay-510300-500k",),
         120,
-        lambda: _sanitize_json(
+        lambda: kit.clean_json(
             dh.calculate_option_overlay("510300", 500_000.0, otm_call_pct=0.05, otm_put_pct=0.08, days=30)
         ),
     )
@@ -398,7 +389,7 @@ def derivatives_page(request: Request, account: str = ""):
         request,
         "derivatives.html",
         account=account,
-        live_dash=_sanitize_json(live_dash),
+        live_dash=kit.clean_json(live_dash),
         model_meta=model_doc.get("meta") or {},
         eligibility=model_doc.get("investor_eligibility") or dh.INVESTOR_ELIGIBILITY,
         b3_1_assumptions=(model_doc.get("b3_1_futures_basis") or {}).get("assumptions") or {},
@@ -422,15 +413,22 @@ def derivatives_dashboard_api(as_of: str = ""):
 
 @router.post("/api/derivatives/option-overlay")
 def derivatives_option_overlay_api(req: OptionOverlayRequest):
-    pos_val = max(1_000.0, min(float(req.position_value), 1_000_000_000.0))
-    call_otm = max(0.01, min(float(req.otm_call_pct), 0.30))
-    put_otm = max(0.01, min(float(req.otm_put_pct), 0.30))
-    days = max(5, min(int(req.days), 365))
-    result = dh.calculate_option_overlay(
-        underlying_code=req.underlying_code,
-        position_value=pos_val,
-        otm_call_pct=call_otm,
-        otm_put_pct=put_otm,
-        days=days,
-    )
-    return _sanitize_json(result)
+    if req.days <= 0:
+        raise HTTPException(422, "期限须大于零天")
+    if req.position_value < 0:
+        raise HTTPException(422, "持仓金额不能为负数")
+    if req.otm_call_pct <= -1 or req.otm_put_pct >= 1:
+        raise HTTPException(422, "期权行权价须大于零")
+    try:
+        result = dh.calculate_option_overlay(
+            underlying_code=req.underlying_code,
+            position_value=req.position_value,
+            otm_call_pct=req.otm_call_pct,
+            otm_put_pct=req.otm_put_pct,
+            days=req.days,
+        )
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    requested_days = req.days
+    horizon_note = f"请求 {requested_days} 天，定价模块按至少 5 天匹配期限或估值。" if requested_days < 5 else None
+    return kit.clean_json({**result, "requested_days": requested_days, "horizon_note": horizon_note})

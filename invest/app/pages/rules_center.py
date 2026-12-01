@@ -3,6 +3,9 @@ from __future__ import annotations
 
 import csv
 import io
+from collections import deque
+from concurrent.futures import ThreadPoolExecutor
+from threading import Lock
 from datetime import date, datetime, timedelta
 from typing import Annotated, Literal
 from uuid import uuid4
@@ -20,6 +23,10 @@ router = APIRouter()
 NAV = [dict(group="线 2 · 选股", title="规则中心", path="/rules", section="rules_center", order=15,
             icon='<path d="M2 12h12M4 12V8m4 4V5m4 7V2"/>')]
 ParamValue = int | FiniteFloat
+_JOB_POOL = ThreadPoolExecutor(max_workers=2)
+_JOB_LOCK = Lock()
+_COMPLETED_JOBS = deque()
+
 
 
 class Comparison(BaseModel):
@@ -66,7 +73,7 @@ class Axis(BaseModel):
     parameter: str
     minimum: FiniteFloat
     maximum: FiniteFloat
-    steps: int = Field(ge=2, le=12)
+    steps: int = Field(ge=2)
 
 
 class GridInput(BaseModel):
@@ -85,9 +92,7 @@ def _latest():
 
 def _day_scope(day):
     latest = _latest()
-    day = day or latest
-    if day > latest:
-        raise HTTPException(422, f"行情截至 {latest}")
+    day = min(day or latest, latest)
     return day, datetime.now(kit.BJ) if day == latest else None
 
 
@@ -96,8 +101,11 @@ def _ids(codes):
 
 
 def _date_range(start, end):
-    if end > _latest() or not calendar.trading_days_between("SSE", start, end):
-        raise HTTPException(422, f"请选择包含交易日的区间，行情截至 {_latest()}")
+    latest = _latest()
+    start, end = min(start, latest), min(end, latest)
+    if not calendar.trading_days_between("SSE", start, end):
+        raise HTTPException(422, f"请选择包含交易日的区间，行情截至 {latest}")
+    return start, end
 
 
 def _spec(rule_id, defs):
@@ -119,13 +127,29 @@ def _params(defaults, params):
     for key, value in params.items():
         if key not in defaults:
             raise HTTPException(422, f"参数 {key} 不属于该规则")
-        if type(defaults[key]) is int and (int(value) != value or value <= 0):
-            raise HTTPException(422, f"参数 {key} 需要填正整数")
+        if type(defaults[key]) is int and int(value) != value:
+            raise HTTPException(422, f"参数 {key} 需要填整数")
 
 
-def _job(kind, fn):
+def _job(kind, fn, *, market_day):
     key = f"rules-{kind}-{uuid4().hex}"
-    kit.background(key, fn)
+    job = {"state": "running", "started": datetime.now(kit.BJ),
+           "result": None, "error": None, "market_day": market_day}
+
+    def run():
+        try:
+            outcome = {"state": "done", "result": fn()}
+        except Exception as exc:
+            outcome = {"state": "error", "error": f"{type(exc).__name__}: {exc}"}
+        with _JOB_LOCK:
+            job.update(outcome, finished=datetime.now(kit.BJ))
+            _COMPLETED_JOBS.append(key)
+            if len(_COMPLETED_JOBS) > 20:
+                del kit.JOBS[_COMPLETED_JOBS.popleft()]
+
+    with _JOB_LOCK:
+        kit.JOBS[key] = job
+    _JOB_POOL.submit(run)
     return {"job_id": key, "status_url": f"/rules/jobs/{key}"}
 
 
@@ -257,7 +281,7 @@ def scan_route(body: ScanInput):
     if spec is None and expression is None:
         raise HTTPException(422, "请选择规则或添加选股条件")
     return _job("list", lambda: engine.jsonable(_scan_result(spec, day, codes, live_at) if spec
-                else engine.screen(expression, day, codes, live_at)))
+                else engine.screen(expression, day, codes, live_at)), market_day=day)
 
 
 @router.post("/rules/masters")
@@ -271,19 +295,19 @@ def masters_route(body: MasterInput):
                            lambda: engine.master_snapshot(day, codes, live_at))
         return engine.jsonable(engine.master_screen(body.model, body.params, frame, day))
 
-    return _job("list", run)
+    return _job("list", run, market_day=day)
 
 
 @router.post("/rules/backtests")
 def backtests(body: BacktestInput):
-    _date_range(body.start, body.end)
+    start, end = _date_range(body.start, body.end)
     defs = engine.definitions()
     specs = {key: _spec(key, defs) for key in (body.rule_ids or list(defs))}
-    return _job("report", lambda: engine.backtest(specs, body.start, body.end, _ids(body.codes), body.refresh))
+    return _job("report", lambda: engine.backtest(specs, start, end, _ids(body.codes), body.refresh), market_day=end)
 
 
 def _grid(body):
-    _date_range(body.start, body.end)
+    start, end = _date_range(body.start, body.end)
     spec = _spec(body.rule_id, engine.definitions())
     if body.axes[0].parameter == body.axes[1].parameter:
         raise HTTPException(422, "横轴与纵轴需要两个不同参数")
@@ -292,28 +316,29 @@ def _grid(body):
         _params(spec["params"], {axis.parameter: axis.maximum})
         if axis.maximum <= axis.minimum:
             raise HTTPException(422, "参数上界需大于下界")
-    return spec, body.start, body.end, _ids(body.codes), [axis.model_dump() for axis in body.axes]
+    return spec, start, end, _ids(body.codes), [axis.model_dump() for axis in body.axes]
 
 
 @router.post("/rules/sensitivity")
 def sensitivity_route(body: GridInput):
     args = _grid(body)
-    return _job("sensitivity", lambda: engine.sensitivity(*args))
+    return _job("sensitivity", lambda: engine.sensitivity(*args), market_day=args[2])
 
 
 @router.post("/rules/walk-forward")
 def walk_route(body: GridInput):
     args = _grid(body)
-    if len(calendar.trading_days_between("SSE", body.start, body.end)) < body.train_days + body.test_days:
+    if len(calendar.trading_days_between("SSE", args[1], args[2])) < body.train_days + body.test_days:
         raise HTTPException(422, "区间至少需要容纳一个完整训练及检验窗口")
-    return _job("walk", lambda: engine.walk_forward(*args, body.train_days, body.test_days))
+    return _job("walk", lambda: engine.walk_forward(*args, body.train_days, body.test_days), market_day=args[2])
 
 
 @router.get("/rules/jobs/{job_id}")
 def job_status(job_id: str):
-    if not job_id.startswith("rules-") or job_id not in kit.JOBS:
-        raise HTTPException(404, "未找到规则中心作业")
-    return kit.JOBS[job_id]
+    with _JOB_LOCK:
+        if not job_id.startswith("rules-") or job_id not in kit.JOBS:
+            raise HTTPException(404, "未找到规则中心作业")
+        return dict(kit.JOBS[job_id])
 
 
 @router.get("/rules/jobs/{job_id}/list", response_class=HTMLResponse)
@@ -336,9 +361,6 @@ def export(job_id: str):
     writer.writerow(["股票代码", "名称", *(engine.FIELDS.values()), "连续盈利年数", "综合名次", "PE 分位"])
     for row in job["result"]["rows"]:
         values = [row.get(key) for key in fields]
-        # 防止表格软件把以公式字符起头的名称解释成公式。
-        if values[1].startswith(("=", "+", "-", "@")):
-            values[1] = "'" + values[1]
         writer.writerow(values)
     return Response(buffer.getvalue().encode("utf-8-sig"), media_type="text/csv; charset=utf-8",
                     headers={"Content-Disposition": 'attachment; filename="rule-selection.csv"'})

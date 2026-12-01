@@ -25,7 +25,7 @@ def _render(request, account, pool='', **context):
 
 @router.get('/open-api', response_class=HTMLResponse)
 def open_api_page(request: Request, account: str = '', pool: str = '', done: str = ''):
-    return _render(request, account, pool, done=done, privacy=True)
+    return _render(request, account, pool, done=done, privacy=False)
 
 
 @router.post('/open-api/import')
