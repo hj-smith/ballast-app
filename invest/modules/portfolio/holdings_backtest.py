@@ -1,0 +1,368 @@
+﻿"""按当前市值复原持仓权重，与已落盘的实证曲线同窗比较。"""
+from __future__ import annotations
+
+from concurrent.futures import ThreadPoolExecutor
+from datetime import date
+from time import perf_counter
+
+import numpy as np
+import pandas as pd
+
+from invest.modules.backtest import multi_year
+from invest.modules.data.bars import ADJ_FACTOR_ROOT, DAILY_ROOT, _partition_paths
+from invest.modules.data.securities import resolve
+from invest.platform.runtime.paths import STD_ROOT
+
+_SLEEVES = ("STOCK", "GOLD", "US_EQ", "BOND", "CASH", "OTHER")
+_OTC_ROOT = STD_ROOT / "otc_funds"
+_GOLD_PATH = STD_ROOT / "other_assets" / "gold_au9999.parquet"
+_RF = 0.02
+
+
+def _sleeve(security: dict) -> str:
+    explicit = security.get("sleeve") or security.get("asset_sleeve")
+    if explicit in _SLEEVES:
+        return explicit
+    kind = security.get("instrument_type")
+    if kind == "CASH":
+        return "CASH"
+    try:
+        from invest.modules.data.multi_asset_nav import classify_asset_sleeve
+    except ImportError:
+        code = security["code"]
+        name = security.get("name", "")
+        if kind == "GOLD_ACCUM" or code in ("518880", "000216") or "黄金" in name:
+            return "GOLD"
+        if code in ("513100", "513500") or any(word in name for word in ("纳指", "纳斯达克", "标普", "美股")):
+            return "US_EQ"
+        if code in ("511010", "511260", "511220", "001512") or "债" in name:
+            return "BOND"
+        if code == "511880" or any(word in name for word in ("货币", "日利", "现金")):
+            return "CASH"
+        return "STOCK" if kind in ("STOCK", "ETF", "OTC_FUND") else "OTHER"
+    return classify_asset_sleeve(security)
+
+
+def _allocation_row_sleeve(row: dict) -> str:
+    if row["is_stock_sleeve"] or row["group"] == "CN_EQ":
+        return "STOCK"
+    if row["group"] in ("GOLD", "BOND", "CASH"):
+        return row["group"]
+    sleeve = _sleeve({**row, "instrument_type": "ETF"})
+    return "OTHER" if sleeve == "STOCK" else sleeve
+
+
+def _allocation(scheme: str, capital: float) -> dict:
+    from invest.modules.allocation.engine import SCHEMES, compute_live_allocation
+
+    if scheme not in SCHEMES:
+        raise ValueError(f"未知配置方案：{scheme}")
+    return compute_live_allocation(scheme, capital=capital)
+
+
+def _target_sleeves(scheme: str, strategy: dict, capital: float) -> dict:
+    from invest.modules.simulation.portfolio_paper import _STATIC_CLASS_WEIGHTS
+
+    if scheme in _STATIC_CLASS_WEIGHTS:
+        static = _STATIC_CLASS_WEIGHTS[scheme]
+        return {("STOCK" if key == "CN_EQ" else key): value for key, value in static.items()}
+    if strategy["group"] != "cross_asset":
+        return {"STOCK": 1.0}
+    weights = dict.fromkeys(_SLEEVES, 0.0)
+    for row in _allocation(scheme, capital)["rows"]:
+        weights[_allocation_row_sleeve(row)] += row["weight"]
+    weights["CASH"] += max(0.0, 1.0 - sum(weights.values()))
+    return weights
+
+
+def _series(values, dates) -> pd.Series:
+    series = pd.Series(np.asarray(values, dtype=float), index=pd.to_datetime(dates))
+    series = series[~series.index.duplicated(keep="last")].sort_index()
+    return series.where(np.isfinite(series) & (series > 0)).dropna()
+
+
+def _read_market(root, sid: str, start: date, end: date, column: str) -> pd.DataFrame:
+    filters = [("security_id", "==", sid)]
+    parts = [
+        pd.read_parquet(path, columns=["trading_date", column], filters=filters)
+        for path in _partition_paths(root, start, end)
+    ]
+    return pd.concat(parts, ignore_index=True) if parts else pd.DataFrame(columns=["trading_date", column])
+
+
+def _direct_price(security: dict, start: date, end: date) -> tuple[pd.Series, pd.Series, str]:
+    kind, code = security["instrument_type"], security["code"]
+    if kind == "OTC_FUND":
+        path = _OTC_ROOT / "user_nav" / f"{code}.parquet"
+        if path.is_file():
+            frame = pd.read_parquet(path)
+            raw = _series(frame["unit_nav"], frame["trading_date"])
+            return raw, _series(frame["adj_nav"], frame["trading_date"]), "user_nav"
+        path = _OTC_ROOT / "nav_history.parquet"
+        if not path.is_file():
+            empty = pd.Series(dtype=float)
+            return empty, empty, "nav_history.parquet"
+        frame = pd.read_parquet(path, filters=[("code", "==", code)]).sort_values("nav_date")
+        raw = _series(frame["unit_nav"], frame["nav_date"])
+        # 历史表的每日涨幅含分红调整，按日连乘以免将除息当作亏损。
+        change = pd.Series(frame["daily_chg"].to_numpy(), index=pd.to_datetime(frame["nav_date"]))
+        change = change[~change.index.duplicated(keep="last")].reindex(raw.index)
+        change = change.where(np.isfinite(change) & (change > -1))
+        adjusted = (1 + change.fillna(raw.pct_change()).fillna(0)).cumprod()
+        return raw, adjusted, "nav_history.parquet"
+    if kind == "GOLD_ACCUM":
+        frame = pd.read_parquet(_GOLD_PATH)
+        raw = _series(frame["close"], frame["trading_date"])
+        return raw, raw, "gold_au9999.parquet"
+    sid = security["security_id"]
+    frame = _read_market(DAILY_ROOT, sid, start, end, "close")
+    raw = _series(frame["close"], frame["trading_date"])
+    if kind == "STOCK":
+        return _adjust_stock(raw, sid, start, end)
+    from invest.modules.data.etf_actions import build_etf_total_return_series
+
+    adjusted = build_etf_total_return_series(code, frame)
+    return raw, _series(adjusted["adj_close"], adjusted["trading_date"]), "daily_bars + ETF 分红拆分"
+
+
+def _adjust_stock(raw: pd.Series, sid: str, start: date, end: date) -> tuple[pd.Series, pd.Series, str]:
+    factors = _read_market(ADJ_FACTOR_ROOT, sid, start, end, "hfq_factor")
+    if not (pd.to_datetime(factors["trading_date"]) <= pd.Timestamp(start)).any():
+        # 因子只在公司行动日变化，窗口首日还需要窗口之前的最近一个因子。
+        older = sorted(ADJ_FACTOR_ROOT.glob("year=*/part-000.parquet"), reverse=True)
+        for path in older:
+            if int(path.parent.name[5:]) >= start.year:
+                continue
+            previous = pd.read_parquet(path, columns=["trading_date", "hfq_factor"],
+                                       filters=[("security_id", "==", sid)])
+            if not previous.empty:
+                factors = pd.concat([previous, factors], ignore_index=True)
+                break
+    factor = _series(factors["hfq_factor"], factors["trading_date"])
+    if factor.empty:
+        return raw, raw, "daily_bars（无复权因子）"
+    aligned = factor.reindex(raw.index, method="ffill")
+    adjusted = (raw * aligned).dropna()
+    return raw, adjusted, "daily_bars + hfq_factor"
+
+
+def _asset_prices(security: dict, start: date, end: date, *, allow_gold_proxy=True):
+    """统一价格入口。代理曲线仅用于收益，交易须另取真实元/克。"""
+    proxy = security["instrument_type"] == "GOLD_ACCUM" and not _GOLD_PATH.is_file()
+    if proxy:
+        if not allow_gold_proxy:
+            empty = pd.Series(dtype=float)
+            return empty, empty, "缺积存金克价", None
+        security = {
+            "security_id": resolve("SSE", "518880", end), "code": "518880",
+            "exchange": "SSE", "instrument_type": "ETF", "name": "华安黄金ETF",
+        }
+    try:
+        from invest.modules.data.multi_asset_nav import load_asset_price_series
+    except ImportError:
+        raw, adjusted, source = _direct_price(security, start, end)
+    else:
+        raw, adjusted = load_asset_price_series(security, start, end)
+        if raw.empty and adjusted.empty:
+            raw, adjusted, source = _direct_price(security, start, end)
+        elif security["instrument_type"] == "STOCK":
+            # 新浪因子是除权前收 / 参考价的累乘，价格须乘因子以消除除权跳变。
+            raw, adjusted, source = _adjust_stock(_series(raw, raw.index), security["security_id"], start, end)
+        else:
+            source = "multi_asset_nav"
+            if security["instrument_type"] == "OTC_FUND":
+                source = "multi_asset_nav / user_nav"
+            elif security["instrument_type"] == "GOLD_ACCUM":
+                source = "multi_asset_nav / gold_au9999.parquet"
+    raw = _series(raw, raw.index).loc[str(start):str(end)]
+    adjusted = _series(adjusted, adjusted.index).loc[str(start):str(end)]
+    if security["instrument_type"] == "GOLD_ACCUM":
+        provenance = pd.read_parquet(_GOLD_PATH, columns=["trading_date", "source"])
+        estimates = pd.to_datetime(provenance.loc[provenance["source"] == "ETF_518880_PROXY", "trading_date"])
+        if allow_gold_proxy:
+            proxy = adjusted.index.isin(estimates).any()
+        else:
+            raw = raw[~raw.index.isin(estimates)]
+            adjusted = adjusted[~adjusted.index.isin(estimates)]
+    return raw, adjusted, source, "518880" if proxy else None
+
+
+def _holding_nav(prices: np.ndarray, weights: np.ndarray, quarters: np.ndarray, freq: str) -> np.ndarray:
+    observed = np.isfinite(prices)
+    previous = prices[:-1]
+    ratios = np.ones_like(previous)
+    np.divide(prices[1:], previous, out=ratios, where=observed[1:] & observed[:-1])
+    nav = np.ones(len(prices))
+    amounts = weights * observed[0]
+    if amounts.sum():
+        amounts /= amounts.sum()
+    for i, returns in enumerate(ratios, start=1):
+        amounts *= returns
+        total = float(amounts.sum())
+        if total:
+            nav[i] = total
+        else:
+            nav[i] = nav[i - 1]
+        active = observed[i]
+        changed = not np.array_equal(active, observed[i - 1])
+        if changed or freq != "NONE":
+            target = weights * active
+            if not target.sum():
+                continue
+            target /= target.sum()
+            scheduled = freq == "Q" and quarters[i] != quarters[i - 1]
+            band = freq == "BAND5" and total and np.any(np.abs(amounts / total - target) > 0.05)
+            if changed or scheduled or band:
+                amounts = nav[i] * target
+    return nav
+
+
+def _fan_percentiles(paths: np.ndarray, levels: tuple[int, ...]) -> np.ndarray:
+    ranks = np.asarray(levels) * ((paths.shape[-1] - 1) / 100)
+    low, high = ranks.astype(int), np.ceil(ranks).astype(int)
+    paths.partition(np.union1d(low, high), axis=-1)
+    lower = paths[..., low]
+    interpolated = lower + (paths[..., high] - lower) * (ranks - low)
+    return np.moveaxis(interpolated, -1, 0)
+
+
+def _monte_carlo(curves: np.ndarray, capital: float, years: int, monthly_dca: float) -> dict:
+    """用同一组相关月度冲击比较三组财富路径，每月末计入追加资金。"""
+    months = years * 12
+    daily = np.diff(np.log(curves), axis=0)
+    drift = daily.mean(axis=0) * 21
+    covariance = daily.T @ daily - len(daily) * np.outer(daily.mean(axis=0), daily.mean(axis=0))
+    covariance *= 21 / max(1, len(daily) - 1)
+    eigvals, eigvecs = np.linalg.eigh(covariance)
+    root = eigvecs * np.sqrt(np.maximum(eigvals, 0))
+    shocks = np.random.default_rng(42).standard_normal((3, months, 1000))
+    growth = np.einsum("ij,jkl->ikl", root, shocks)
+    growth += drift[:, None, None]
+    np.cumsum(growth, axis=1, out=growth)
+    np.exp(growth, out=growth)
+    levels = (10, 25, 50, 75, 90)
+    if monthly_dca:
+        capital_paths = np.reciprocal(growth)
+        np.cumsum(capital_paths, axis=1, out=capital_paths)
+        capital_paths *= monthly_dca
+        capital_paths += capital
+        capital_paths *= growth
+        amount_fan = _fan_percentiles(capital_paths, levels)
+    nav_fan = _fan_percentiles(growth, levels)
+    if not monthly_dca:
+        amount_fan = nav_fan * capital
+    result = {"years": years, "months": list(range(months + 1)), "paths": 1000, "seed": 42,
+              "initial_amount": capital, "monthly_dca": monthly_dca}
+    for i, key in enumerate(("user", "target", "bench")):
+        result[key] = {
+            "nav": {f"p{level}": [1.0, *nav_fan[j, i].tolist()] for j, level in enumerate(levels)},
+            "amount": {f"p{level}": [capital, *amount_fan[j, i].tolist()] for j, level in enumerate(levels)},
+        }
+    return result
+
+
+def run_holdings_backtest(
+    holdings: list[dict],
+    target_scheme: str = "core_band_rebal",
+    years: int = 5,
+    rebal_freq: str = "Q",
+    cash_amount: float = 0.0,
+    mc_years: int = 10,
+    monthly_dca: float = 0.0,
+) -> dict:
+    """用市值权重回测。现金不计息，覆盖切换与用户组合再平衡按收盘处理。"""
+    if rebal_freq not in ("NONE", "Q", "BAND5"):
+        raise ValueError(f"未知再平衡频率：{rebal_freq}")
+    if years < 1 or mc_years < 1 or cash_amount < 0 or monthly_dca < 0:
+        raise ValueError("回测和推演年数须为正，现金与定投须为非负")
+
+    scheme = target_scheme.removeprefix("alloc:")
+    data = multi_year.load_multi_year_data(rebuild_if_missing=False)
+    strategies = {row["id"]: row for row in data["strategies"]}
+    target = strategies[scheme]
+    bench = strategies[data["meta"]["benchmark_id"]]
+    dates = pd.to_datetime(data["dates"])
+    reference = pd.DataFrame({"target": target["nav"], "bench": bench["nav"]}, index=dates)
+    reference = reference.where(np.isfinite(reference) & (reference > 0)).dropna()
+    reference = reference.loc[reference.index[-1] - pd.DateOffset(years=years):]
+    dates = reference.index
+    if len(dates) < 2:
+        raise ValueError("目标方案与沪深300的共同样本不足两个交易日")
+    start, end = dates[0].date(), dates[-1].date()
+
+    sleeve_values = dict.fromkeys(_SLEEVES, 0.0)
+    sleeve_values["CASH"] = float(cash_amount)
+    coverage, columns, weights = [], [], []
+    invested = [holding for holding in holdings if holding["instrument_type"] != "CASH"]
+    with ThreadPoolExecutor(max_workers=4) as executor:
+        observations = iter(list(executor.map(lambda holding: _asset_prices(holding, start, end), invested)))
+    for holding in holdings:
+        value = float(holding["market_value"])
+        if not np.isfinite(value) or value < 0:
+            raise ValueError(f"持仓市值须为非负有限数：{holding['code']}")
+        cash_position = holding["instrument_type"] == "CASH"
+        sleeve = "CASH" if cash_position else _sleeve(holding)
+        sleeve_values[sleeve] += value
+        if cash_position:
+            cash_amount += value
+            coverage.append({
+                "security_id": holding["security_id"], "code": holding["code"],
+                "start_date": start.isoformat(), "end_date": end.isoformat(),
+                "source": "cash", "proxy": None, "valid_days": len(dates),
+            })
+            continue
+        _, prices, source, proxy = next(observations)
+        aligned = prices.reindex(dates, method="ffill")
+        actual_start = actual_end = None
+        if not prices.empty:
+            actual_start, actual_end = prices.index[[0, -1]]
+            aligned = aligned.where((dates >= actual_start) & (dates <= actual_end))
+        coverage.append({
+            "security_id": holding["security_id"], "code": holding["code"],
+            "start_date": actual_start.date().isoformat() if actual_start is not None else None,
+            "end_date": actual_end.date().isoformat() if actual_end is not None else None,
+            "source": source, "proxy": proxy, "valid_days": int(aligned.notna().sum()),
+        })
+        columns.append(aligned.to_numpy(dtype=float))
+        weights.append(value)
+    capital = sum(sleeve_values.values())
+    if capital <= 0:
+        raise ValueError("当前持仓和现金的合计市值须为正")
+    columns.append(np.ones(len(dates)))
+    weights.append(float(cash_amount))
+    prices = np.column_stack(columns)
+    if not np.any(np.isfinite(prices) & (np.asarray(weights) > 0)):
+        raise ValueError("回测区间内没有任何有效持仓价格，现金也为零")
+    user_nav = _holding_nav(prices, np.asarray(weights), dates.to_period("Q").asi8, rebal_freq)
+    ref = reference.to_numpy(dtype=float)
+    curves = np.column_stack((user_nav, ref / ref[0]))
+    dated = dates.strftime("%Y-%m-%d").tolist()
+    nav_lists = curves.T.tolist()
+    daily_returns = curves[1:] / curves[:-1] - 1
+    vol = daily_returns.std(axis=0)
+    metrics = {}
+    calendar_years = sorted(set(dates.year))
+    for i, key in enumerate(("user", "target", "bench")):
+        row = multi_year.compute_interval_metrics(dated, nav_lists[i], nav_lists[1], rf=_RF)
+        _, win_years = multi_year.compute_yearly_returns(dated, nav_lists[i], calendar_years)
+        metrics[key] = {
+            **{name: row[name] for name in ("cagr", "total_return", "max_dd", "sharpe", "calmar")},
+            "volatility": row["ann_vol"], "win_years": win_years,
+            "corr_to_target": float(np.corrcoef(daily_returns[:, i], daily_returns[:, 1])[0, 1])
+            if vol[i] > 0 and vol[1] > 0 else None,
+            "excess_vs_target": row["excess_cagr"],
+        }
+    target_weights = _target_sleeves(scheme, target, capital)
+    sleeve_compare = {
+        key: {"current_weight": val / capital, "target_weight": target_weights.get(key, 0.0),
+              "gap": val / capital - target_weights.get(key, 0.0)}
+        for key, val in sleeve_values.items()
+    }
+    t0 = perf_counter()
+    monte_carlo = _monte_carlo(curves, capital, mc_years, monthly_dca)
+    monte_carlo["elapsed_ms"] = (perf_counter() - t0) * 1000
+    return {
+        "dates": dated, "user_nav": nav_lists[0], "target_nav": nav_lists[1], "bench_nav": nav_lists[2],
+        "metrics": metrics, "coverage": coverage, "sleeve_compare": sleeve_compare, "monte_carlo": monte_carlo,
+    }
+

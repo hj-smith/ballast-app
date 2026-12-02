@@ -9,9 +9,10 @@
 from __future__ import annotations
 
 import json
+import logging
 import re
-import sqlite3
 import threading
+from contextlib import asynccontextmanager
 from time import monotonic
 from datetime import date, datetime, timedelta
 from decimal import Decimal
@@ -20,6 +21,7 @@ from urllib.parse import urlencode
 
 import pandas as pd
 from fastapi import FastAPI, File, Form, Request, UploadFile
+from fastapi.middleware.gzip import GZipMiddleware
 from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse, Response
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
@@ -59,8 +61,73 @@ HERE = Path(__file__).resolve().parent
 UPLOAD_ROOT = DATA_ROOT / "上传"
 REPORT_ROOT = PROJECT_ROOT / "报告" / "持仓体检"
 
-app = FastAPI(title="Ballast")
-app.mount("/static", StaticFiles(directory=HERE / "static"), name="static")
+class CachedStaticFiles(StaticFiles):
+    async def get_response(self, path, scope):
+        response = await super().get_response(path, scope)
+        if response.status_code in (200, 206, 304):
+            if Path(path).parts[:1] == ("vendor",):
+                response.headers["Cache-Control"] = "public, max-age=31536000, immutable"
+                # 外网网关会把脚本里所有以 / 开头的引号字符串加上 /invest/ 前缀，压缩过的图表库里
+                # 有 /"/g 这类正则，改完就成了语法错误、整页图表出不来。带 Content-Disposition 的响应网关原样转发。
+                response.headers["Content-Disposition"] = "inline"
+            elif path == "app.css":
+                response.headers["Cache-Control"] = "public, max-age=3600"
+        return response
+
+
+def _warm_startup(stop: threading.Event, jobs):
+    if stop.wait(0.5):
+        return
+    for job in jobs:
+        if stop.is_set():
+            return
+        try:
+            job()
+        except Exception:
+            logging.getLogger(__name__).exception("启动预热失败：%s", job.__name__)
+
+
+@asynccontextmanager
+async def lifespan(app):
+    from invest.app.pages import allocation, backtest_rolling, calendar_radar, etf, industry
+    from invest.modules.backtest import multi_year
+
+    def request(path):
+        return Request({"type": "http", "path": path, "app": app})
+
+    def warm_backtest():
+        if multi_year.CURVES_JSON_PATH.is_file():
+            backtest_rolling.default_curve_response()
+            if BACKTEST_JSON.is_file():
+                backtest_page(request("/backtest"))
+
+    def warm_industry():
+        industry.industry_page(request("/industry"))
+
+    def warm_etf():
+        etf.etf_page(request("/etf"))
+
+    def warm_calendar():
+        calendar_radar.calendar_page(request("/calendar"))
+
+    def warm_allocation():
+        allocation.allocation_page(request("/allocation"))
+
+    stop = threading.Event()
+    for jobs in (
+        (warm_backtest, warm_industry, warm_etf),
+        (warm_calendar, warm_allocation),
+    ):
+        threading.Thread(target=_warm_startup, args=(stop, jobs), daemon=True).start()
+    try:
+        yield
+    finally:
+        stop.set()
+
+
+app = FastAPI(title="Ballast", lifespan=lifespan)
+app.add_middleware(GZipMiddleware, minimum_size=512, compresslevel=5)
+app.mount("/static", CachedStaticFiles(directory=HERE / "static"), name="static")
 templates = Jinja2Templates(directory=HERE / "templates")
 
 REFRESH: dict[str, dict] = {}   # 账户 → 后台补价状态
@@ -129,7 +196,13 @@ def _money(value):
 
 
 def _qty(value):
-    return "—" if value is None else f"{int(value):,}"
+    """股数按整数；场外基金份额、积存金克数有几位小数就显示几位。"""
+    if value is None:
+        return "—"
+    number = Decimal(str(value))
+    if number == number.to_integral_value():
+        return f"{int(number):,}"
+    return f"{number.normalize():,f}"
 
 
 def _price(value):
@@ -183,19 +256,41 @@ templates.env.globals["url"] = _url
 # ---------- 账户 ----------
 
 def _conn():
-    conn = sqlite3.connect(ACCOUNTS_DB)
+    conn = kit.sqlite_conn(ACCOUNTS_DB)
     init_schema(conn)
+    # 账户显示名与回收站：改名只改显示名（账本、导入记录都按账户编号关联，不动）；删除先进回收站。
+    conn.execute("CREATE TABLE IF NOT EXISTS account_profile (account_id TEXT PRIMARY KEY, name TEXT, deleted_at TEXT)")
     return conn
 
 
 def _accounts():
+    return kit.cached_sig("real-accounts", kit.db_sig(ACCOUNTS_DB), _read_accounts)
+
+
+# 用户自己建的账户：实盘，以及在"账户与现金"里建的模拟账户（策略模拟盘 SIM:、组合模拟盘 PORT: 不在这里）。
+USER_ACCOUNTS_SQL = ("(a.account_type='REAL' OR (a.account_type='PAPER' AND a.account_id NOT LIKE 'SIM:%' "
+                     "AND a.account_id NOT LIKE 'PORT:%'))")
+
+
+def _read_accounts(deleted=False):
     conn = _conn()
     rows = conn.execute(
-        "SELECT account_id, account_type, cash, as_of FROM ledger_account WHERE account_type='REAL' ORDER BY account_id"
+        "SELECT a.account_id, a.account_type, a.cash, a.as_of, p.name, p.deleted_at FROM ledger_account a "
+        f"LEFT JOIN account_profile p USING (account_id) WHERE {USER_ACCOUNTS_SQL} "
+        f"AND p.deleted_at IS {'NOT ' if deleted else ''}NULL ORDER BY a.account_type, a.account_id"
     ).fetchall()
     conn.close()
-    return [{"account_id": a, "account_type": t, "cash": Decimal(c), "as_of": d}
-            for a, t, c, d in rows]
+    return [{"account_id": a, "account_type": t, "cash": Decimal(c), "as_of": d, "name": n or a, "deleted_at": x}
+            for a, t, c, d, n, x in rows]
+
+
+def _profile_names():
+    def load():
+        conn = _conn()
+        names = dict(conn.execute("SELECT account_id, name FROM account_profile WHERE name IS NOT NULL"))
+        conn.close()
+        return names
+    return kit.cached_sig("account-names", kit.db_sig(ACCOUNTS_DB), load)
 
 
 def _default_account(account):
@@ -212,7 +307,7 @@ def _state(account_id):
 def _account_name_map() -> dict[str, str]:
     def load():
         mapping = {}
-        conn = sqlite3.connect(BUSINESS_DB)
+        conn = kit.sqlite_conn(BUSINESS_DB)
         for table in ("strategy_account", "port_paper_account"):
             for aid, name in conn.execute(f"SELECT account_id, name FROM {table}"):
                 if aid and name:
@@ -225,7 +320,7 @@ def _account_name_map() -> dict[str, str]:
 def _account_label(account_id: str | None) -> str:
     if not account_id:
         return ""
-    name = _account_name_map().get(account_id)
+    name = _profile_names().get(account_id) or _account_name_map().get(account_id)
     if name:
         return name
     if account_id.startswith("SIM:"):
@@ -411,7 +506,7 @@ def _scan_candidates(day=None, sort="rating", rating=""):
     sig = (_today(), _db_sig(BUSINESS_DB), _path_sig(sec_path))
 
     def build():
-        conn = sqlite3.connect(BUSINESS_DB)
+        conn = kit.sqlite_conn(BUSINESS_DB)
         latest, latest_hits = conn.execute(
             "SELECT MAX(trading_date), MAX(CASE WHEN hit_count > 0 THEN trading_date END) "
             "FROM scan_run WHERE status IN ('成功', '零命中')").fetchone()
@@ -484,7 +579,7 @@ def _scan_candidates(day=None, sort="rating", rating=""):
 def _paper_summary() -> dict:
     """读取 18 套组合模拟盘、早期策略模拟盘及明日待执行委托摘要。"""
     def load():
-        conn = sqlite3.connect(BUSINESS_DB)
+        conn = kit.sqlite_conn(BUSINESS_DB)
         paper_count = conn.execute("SELECT COUNT(*) FROM port_paper_account").fetchone()[0]
         sim_rows = conn.execute(
             "SELECT account_id, name, current_day, status FROM strategy_account ORDER BY rowid"
@@ -1330,7 +1425,7 @@ def _collect_watermarks(expected_day: date, job: dict | None, bars: pd.DataFrame
         note=f"缺或滞后：{','.join(t1_lag[:5])}" if t1_lag else "7 只欧美 QDII 均已更新至 T-1 净值")
 
     # 6. 每日规则扫描 & 模拟盘推进
-    conn = sqlite3.connect(BUSINESS_DB)
+    conn = kit.sqlite_conn(BUSINESS_DB)
     scan_last = conn.execute("SELECT MAX(trading_date) FROM scan_run WHERE status IN ('成功', '零命中')").fetchone()[0]
     scanned_rules: set[str] = set()
     if scan_last:
@@ -1477,7 +1572,7 @@ def _data_status():
         bars_year = sorted((STD_ROOT / "daily_bars").glob("year=*"))[-1]
         bars = pd.read_parquet(bars_year / "part-000.parquet", columns=["security_id", "trading_date", "close"])
         bars_last = max(bars["trading_date"])
-        conn = sqlite3.connect(BUSINESS_DB)
+        conn = kit.sqlite_conn(BUSINESS_DB)
         scan_last = conn.execute("SELECT MAX(trading_date) FROM scan_run WHERE status IN ('成功', '零命中')").fetchone()[0]
         conn.close()
         fin_ids: set[str] = set()
@@ -1588,15 +1683,23 @@ def _nav_svg(series):
     return "".join(parts)
 
 
-@app.get("/backtest", response_class=HTMLResponse)
-def backtest_page(request: Request, account: str = ""):
+def _backtest_evidence():
+    return kit.cached_sig("backtest-evidence", kit.file_sig(BACKTEST_JSON), _load_backtest_evidence)
+
+
+def _load_backtest_evidence():
     data = json.loads(BACKTEST_JSON.read_text(encoding="utf-8"))
     for rule in data["rules"]:
         for g in rule["candidate_research"]:
             g["hist_svg"] = _hist_svg(g["closed_r_histogram"])
         for a in rule["account_backtest"]:
             a["nav_svg"] = _nav_svg(a["nav_series"])
-    return _page(request, "backtest.html", account or None, data=data, SCENARIO_LABELS=SCENARIO_LABELS,
+    return data
+
+
+@app.get("/backtest", response_class=HTMLResponse)
+def backtest_page(request: Request, account: str = ""):
+    return _page(request, "backtest.html", account or None, data=_backtest_evidence(), SCENARIO_LABELS=SCENARIO_LABELS,
                  EXIT_LABELS=EXIT_LABELS, STRATEGY_COLOR=STRATEGY_COLOR, BENCH_COLOR=BENCH_COLOR)
 
 
@@ -1933,7 +2036,7 @@ def _cell(row, field):
         text = value if value not in (None, "") else raw
     if field == "code" and not values.get("security_id"):
         text = values.get("code") or raw
-        state = {**state, "reason": "代码未识别，填上 6 位代码"}
+        state = {**state, "reason": state.get("reason") or "代码未识别，填上 6 位代码"}
     return {"field": field, "text": text, "status": state["status"], "reason": state.get("reason"),
             "input": value if value not in (None, "") else (raw or "")}
 
@@ -1987,6 +2090,9 @@ def batch_pick(batch_id: str, account: str = Form(...), row_id: str = Form(...),
 @app.post("/batch/{batch_id}/confirm")
 def batch_confirm(batch_id: str, account: str = Form(...)):
     result = confirm(batch_id)
+    # 新入账的场外基金拉净值、积存金拉克价（联网，放后台，不让页面等）
+    from invest.modules.data import refresh_held_multi_assets
+    threading.Thread(target=refresh_held_multi_assets, daemon=True).start()
     done = "，".join(f"{label} {len(result.get(key, []))} 行" for key, label in
                     (("applied", "入账"), ("observed", "仅对账"), ("duplicates", "重复"), ("pending", "仍待确认"))
                     if result.get(key))
@@ -2002,23 +2108,77 @@ def drop_position(account: str = Form(...), security_id: str = Form(...), back: 
 # ---------- 账户 ----------
 
 @app.get("/accounts", response_class=HTMLResponse)
-def accounts_page(request: Request, account: str = "", error: str = "", need: str = "", cash_error: str = ""):
+def accounts_page(request: Request, account: str = "", error: str = "", need: str = "", cash_error: str = "",
+                  done: str = ""):
     return _page(request, "accounts.html", account, today=_today().isoformat(), error=error, need=need,
-                 cash_error=cash_error)
+                 cash_error=cash_error, done=done, deleted_accounts=_read_accounts(deleted=True))
 
 
 @app.post("/accounts/new")
 def account_new(account_id: str = Form(...), account_type: str = Form("REAL"),
                 cash: str = Form("0"), as_of: str = Form("")):
-    account_id = account_id.strip()
-    if any(a["account_id"] == account_id for a in _accounts()):
-        return _back("/accounts", error=f"已有账户 {account_id}")
+    name = account_id.strip()
+    conn = _conn()
+    used = {row[0] for row in conn.execute("SELECT account_id FROM ledger_account")}
+    # 重名也能建：编号后面加 (2)、(3)…，显示名就是用户填的名字。
+    account_id, n = name, 2
+    while account_id in used:
+        account_id, n = f"{name} ({n})", n + 1
     state = AccountState(Account(account_id, account_type, opening_cash=Decimal(cash.replace(",", "") or "0"),
                                  opening_as_of=date.fromisoformat(as_of) if as_of else _today()))
-    conn = _conn()
     save_state(conn, state)
     conn.close()
+    if account_type == "PAPER":
+        return _back("/accounts", account=account_id, done=f"已建模拟账户「{account_id}」")
     return _back("/import", account=account_id)
+
+
+@app.post("/accounts/rename")
+def account_rename(account: str = Form(...), name: str = Form(...)):
+    conn = _conn()
+    with conn:
+        conn.execute("INSERT INTO account_profile (account_id, name) VALUES (?, ?) "
+                     "ON CONFLICT(account_id) DO UPDATE SET name=excluded.name", (account, name.strip() or account))
+    conn.close()
+    return _back("/accounts", account=account, done="已改名")
+
+
+@app.post("/accounts/delete")
+def account_delete(account: str = Form(...)):
+    conn = _conn()
+    with conn:
+        conn.execute("INSERT INTO account_profile (account_id, deleted_at) VALUES (?, ?) "
+                     "ON CONFLICT(account_id) DO UPDATE SET deleted_at=excluded.deleted_at",
+                     (account, datetime.now(kit.BJ).isoformat(timespec="seconds")))
+    conn.close()
+    return _back("/accounts", done=f"「{_account_label(account)}」已放进回收站，下面可以恢复")
+
+
+@app.post("/accounts/restore")
+def account_restore(account: str = Form(...)):
+    conn = _conn()
+    with conn:
+        conn.execute("UPDATE account_profile SET deleted_at=NULL WHERE account_id=?", (account,))
+    conn.close()
+    return _back("/accounts", account=account, done=f"「{_account_label(account)}」已恢复")
+
+
+@app.post("/accounts/purge")
+def account_purge(account: str = Form(...)):
+    """彻底删除（页面上先确认一次）：账本、导入记录、显示名一起删掉。"""
+    from invest.modules.imports.staging import SCHEMA as IMPORT_SCHEMA
+    from invest.modules.ledger.store import CHILD_TABLES
+    conn = _conn()
+    with conn:
+        for sql in IMPORT_SCHEMA:
+            conn.execute(sql)
+        for table in (*CHILD_TABLES, "ledger_account", "account_profile"):
+            conn.execute(f"DELETE FROM {table} WHERE account_id=?", (account,))
+        batches = [row[0] for row in conn.execute("SELECT batch_id FROM imports_batch WHERE account_id=?", (account,))]
+        conn.executemany("DELETE FROM imports_row WHERE batch_id=?", [(b,) for b in batches])
+        conn.execute("DELETE FROM imports_batch WHERE account_id=?", (account,))
+    conn.close()
+    return _back("/accounts", done="已彻底删除")
 
 
 @app.post("/accounts/cash")

@@ -32,6 +32,7 @@ import re
 import sqlite3
 import time
 from collections import Counter
+from contextlib import closing
 from datetime import date, datetime, timedelta, timezone
 
 import akshare as ak
@@ -115,9 +116,9 @@ CREATE TABLE IF NOT EXISTS security_identifier (
 """
 
 
-def _connect() -> sqlite3.Connection:
+def _connect(timeout: float = 5) -> sqlite3.Connection:
     BUSINESS_DB.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(BUSINESS_DB)
+    conn = sqlite3.connect(BUSINESS_DB, timeout=timeout)
     conn.executescript(SQLITE_DDL)
     return conn
 
@@ -566,8 +567,9 @@ def refresh_securities() -> dict:
     items, unrecognized, extras = _snapshot(today)
     delisted = extras["delisted"]
 
-    std = _seed_etf_classes(_load_std(), items)
     conn = _connect()
+    conn.execute("BEGIN IMMEDIATE")
+    std = _seed_etf_classes(_load_std(), items)
     new_ids = 0
     version_changes = 0
     corrected = 0
@@ -643,9 +645,6 @@ def refresh_securities() -> dict:
             for column in ("source", "rule_class_source", "limit_20pct_source"):
                 std.loc[current.index, column] = version[column]
 
-    conn.commit()
-    conn.close()
-
     std = pd.concat([std, pd.DataFrame(new_rows, columns=STD_COLUMNS)], ignore_index=True)
     std = _seed_etf_classes(std, items)
     for column in DATE_COLUMNS:
@@ -653,6 +652,8 @@ def refresh_securities() -> dict:
     std = std.sort_values(["security_id", "valid_from"]).reset_index(drop=True)
     STD_SECURITIES_PATH.parent.mkdir(parents=True, exist_ok=True)
     write_parquet(std, STD_SECURITIES_PATH)
+    conn.commit()
+    conn.close()
 
     return {
         "total": len(items),
@@ -680,6 +681,78 @@ def refresh_securities() -> dict:
                                     if item["instrument_type"] == "ETF" and item["rule_class"] is None),
         "fetched_at": fetched_at.isoformat(),
     }
+
+
+def register_custom_security(
+    exchange: str, code: str, name: str, board: str, instrument_type: str,
+    *, list_date: date | None = None,
+) -> dict:
+    """登记场外基金或积存金，沿用证券流水号与生效版本。"""
+    if (exchange, board, instrument_type) == ("OTC", "OTC_FUND", "OTC_FUND"):
+        valid = re.fullmatch(r"[0-9]{6}", code)
+    elif (exchange, board, instrument_type) == ("SGE", "GOLD_ACCUM", "GOLD_ACCUM"):
+        valid = re.fullmatch(r"AU9999(?:_[^/\\]+)?", code)
+    else:
+        valid = False
+    if not valid:
+        raise ValueError(f"场外证券标识无效：{exchange}.{code} / {board} / {instrument_type}")
+
+    now = datetime.now(timezone.utc)
+    today = now.astimezone(BJ).date()
+    with closing(_connect(timeout=30)) as conn, conn:
+        conn.execute("BEGIN IMMEDIATE")
+        identity = conn.execute(
+            "SELECT security_id, valid_from FROM security_identifier WHERE exchange = ? AND code = ?",
+            (exchange, code),
+        ).fetchone()
+        if identity is None:
+            security_id = _next_security_id(conn)
+            start = list_date or today
+            conn.execute("INSERT INTO security VALUES (?, ?, ?)",
+                         (security_id, instrument_type, now.isoformat()))
+            conn.execute("INSERT INTO security_identifier VALUES (?, ?, ?, ?, NULL)",
+                         (security_id, exchange, code, start.isoformat()))
+        else:
+            security_id, valid_from = identity
+            start = date.fromisoformat(valid_from)
+
+        security = {"security_id": security_id, "exchange": exchange, "code": code,
+                    "name": name, "board": board, "instrument_type": instrument_type}
+        std = _load_std()
+        versions = std[std["security_id"] == security_id]
+        current = versions[versions["valid_to"].isna()]
+        if not current.empty:
+            first = versions["valid_from"].idxmin()
+            if list_date is not None and pd.isna(std.at[first, "list_date"]):
+                std.loc[versions.index, "list_date"] = pd.Timestamp(list_date)
+                std.at[first, "valid_from"] = pd.Timestamp(list_date)
+                conn.execute("UPDATE security_identifier SET valid_from = ? WHERE security_id = ?",
+                             (list_date.isoformat(), security_id))
+                changed = True
+            else:
+                changed = False
+            index = current.index[-1]
+            if current.at[index, "name"] == name:
+                if changed:
+                    write_parquet(std.sort_values(["security_id", "valid_from"]), STD_SECURITIES_PATH)
+                return security
+            if std.at[index, "valid_from"] == pd.Timestamp(today):
+                std.at[index, "name"] = name
+                write_parquet(std, STD_SECURITIES_PATH)
+                return security
+            std.at[index, "valid_to"] = pd.Timestamp(today)
+            start = today
+            list_date = _to_date(std.at[index, "list_date"])
+
+        row = dict.fromkeys(STD_COLUMNS)
+        row.update(security, list_date=list_date, risk_status="NORMAL", delisting_period=False,
+                   valid_from=start, source="CUSTOM", fetched_at=now)
+        added = pd.DataFrame([row])
+        for column in DATE_COLUMNS:
+            added[column] = pd.to_datetime(added[column])
+        std = pd.concat([std, added], ignore_index=True) if not std.empty else added
+        write_parquet(std.sort_values(["security_id", "valid_from"]), STD_SECURITIES_PATH)
+    return security
 
 
 def resolve(exchange: str, code: str, on_date: date) -> str:

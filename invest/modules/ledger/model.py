@@ -1,4 +1,4 @@
-"""账户、成交与批次的内存业务模型；金额单位为元，数量单位为股/份。"""
+"""账户、成交与批次的内存业务模型；金额单位为元，数量单位为股/份/克。"""
 from __future__ import annotations
 
 from dataclasses import dataclass, field
@@ -8,6 +8,9 @@ from typing import Literal
 
 from invest.platform.runtime.paths import SEED_ROOT
 from .rules import RuleBook, load_seed
+
+
+Qty = int | Decimal
 
 
 @dataclass
@@ -26,7 +29,7 @@ class Lot:
     origin: Literal["BUY", "OPENING", "BONUS"]
     acquired_trading_date: date | None
     sellable_from: date | None
-    qty_remaining: int
+    qty_remaining: Qty
     cost_basis: Decimal | None
     basis_status: Literal["CONFIRMED", "PENDING"]
 
@@ -40,7 +43,7 @@ class Fill:
     board: str
     instrument_type: str
     side: Literal["BUY", "SELL"]
-    qty: int
+    qty: Qty
     price: Decimal
     trading_date: date
     executed_at: datetime
@@ -86,7 +89,7 @@ class DividendReceivable:
 class LotCloseAllocation:
     fill_id: str
     lot_id: str
-    qty: int
+    qty: Qty
     cost_released: Decimal | None
 
 

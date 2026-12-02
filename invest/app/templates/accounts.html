@@ -4,20 +4,21 @@
 <div class="head">
   <div>
     <h1>账户与现金</h1>
-    <div class="sub">一个券商账户建一个；模拟账户用来记纸面交易，和实盘分开算</div>
+    <div class="sub">一个券商、支付宝、银行账户建一个；模拟账户用来记纸面交易，和实盘分开算</div>
   </div>
 </div>
 {% if error %}<div class="note err">{{ error }}</div>{% endif %}
+{% if done %}<div class="note" role="status">{{ done }}</div>{% endif %}
 {% if need and not accounts %}<div class="note">“{{ need }}”要先有账户：在下面建一个账户（一分钟），建好会直接带你去导入持仓。</div>{% endif %}
 
 {% if accounts %}
 <div class="tablewrap">
 <table>
-  <thead><tr><th class="l">账户</th><th class="l">类型</th><th>账本现金（元）</th><th class="l">按券商当前资金校准</th></tr></thead>
+  <thead><tr><th class="l">账户</th><th class="l">类型</th><th>账本现金（元）</th><th class="l">按券商当前资金校准</th><th class="l">改名 · 删除</th></tr></thead>
   <tbody>
   {% for a in accounts %}
   <tr>
-    <td class="l"><a href="{{ url('/checkup', account=a.account_id) }}"><span class="name">{{ a.account_id }}</span></a></td>
+    <td class="l"><a href="{{ url('/checkup', account=a.account_id) }}"><span class="name">{{ a.name }}</span></a></td>
     <td class="l">{{ '实盘' if a.account_type == 'REAL' else '模拟' if a.account_type == 'PAPER' else a.account_type }}</td>
     <td class="num">{{ a.cash|money }}</td>
     <td class="l">
@@ -28,22 +29,61 @@
       </form>
       {% if cash_error and a.account_id == account %}<div class="note err" id="cash-error" role="alert">{{ cash_error }}</div>{% endif %}
     </td>
+    <td class="l">
+      <form method="post" action="/accounts/rename" class="actions" style="display:inline-flex">
+        <input type="hidden" name="account" value="{{ a.account_id }}">
+        <input name="name" value="{{ a.name }}" aria-label="新名称" style="width: 150px">
+        <button class="small">改名</button>
+      </form>
+      <form method="post" action="/accounts/delete" style="display:inline">
+        <input type="hidden" name="account" value="{{ a.account_id }}">
+        <button class="small">删除</button>
+      </form>
+    </td>
   </tr>
   {% endfor %}
   </tbody>
 </table>
 </div>
-<p class="muted">校准时把差额记成一笔"现金调整"，原来的记录不动。</p>
+<p class="muted">校准时把差额记成一笔"现金调整"，原来的记录不动。删除的账户先放进回收站，持仓和导入记录都还在，随时能恢复。</p>
 {% else %}
 <div class="note">先建一个账户，然后就可以导入持仓了。</div>
 {% endif %}
 
 <h2>新建账户</h2>
 <form method="post" action="/accounts/new" class="panel actions" style="align-items: flex-end">
-  <label class="f">账户名称<input name="account_id" required placeholder="如 华泰-主账户" style="width: 200px"></label>
+  <label class="f">账户名称<input name="account_id" required placeholder="如 华泰-主账户、支付宝基金、工行积存金" style="width: 240px"></label>
   <label class="f">类型<select name="account_type"><option value="REAL">实盘</option><option value="PAPER">模拟</option></select></label>
   <label class="f">现金（元）<input name="cash" inputmode="decimal" value="0" style="width: 140px"></label>
   <label class="f">截至日期<input type="date" name="as_of" value="{{ today }}"></label>
   <button class="primary">建好，去导入持仓</button>
 </form>
+<p class="muted">名字和已有账户一样也能建，系统自动在后面加 (2) 区分。</p>
+
+{% if deleted_accounts %}
+<h2>回收站</h2>
+<div class="tablewrap">
+<table>
+  <thead><tr><th class="l">账户</th><th class="l">类型</th><th>账本现金（元）</th><th class="l">删除于</th><th class="l"></th></tr></thead>
+  <tbody>
+  {% for a in deleted_accounts %}
+  <tr>
+    <td class="l">{{ a.name }}</td>
+    <td class="l">{{ '实盘' if a.account_type == 'REAL' else '模拟' }}</td>
+    <td class="num">{{ a.cash|money }}</td>
+    <td class="l">{{ a.deleted_at[:16].replace('T', ' ') }}</td>
+    <td class="l">
+      <form method="post" action="/accounts/restore" style="display:inline">
+        <input type="hidden" name="account" value="{{ a.account_id }}"><button class="small">恢复</button>
+      </form>
+      <form method="post" action="/accounts/purge" style="display:inline" onsubmit="return confirm('彻底删除「{{ a.name }}」？持仓、成交和导入记录会一起删掉，删了找不回。')">
+        <input type="hidden" name="account" value="{{ a.account_id }}"><button class="small">彻底删除</button>
+      </form>
+    </td>
+  </tr>
+  {% endfor %}
+  </tbody>
+</table>
+</div>
+{% endif %}
 {% endblock %}

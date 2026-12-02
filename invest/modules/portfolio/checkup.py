@@ -16,7 +16,9 @@ from dataclasses import dataclass
 from datetime import date, timedelta
 from decimal import Decimal, ROUND_HALF_UP
 
-from invest.modules.data import get_security, ingest_daily, load_daily
+from invest.modules.data import (
+    get_security, ingest_daily, latest_asset_price, load_daily, refresh_held_multi_assets,
+)
 from invest.modules.ledger import load_seed, load_state, sellable_qty, total_qty
 from .dividends import dividend_view
 from invest.platform.calendar import trading_days_between
@@ -83,8 +85,14 @@ def _sellable(state, security_id: str, on_date: date) -> tuple[int | None, str |
     return sellable_qty(state, security_id, on_date), None
 
 
+OFF_EXCHANGE = ("OTC_FUND", "GOLD_ACCUM")
+
+
 def _latest_price(security: dict, on_date: date) -> tuple[Decimal | None, date | None, str | None]:
-    """on_date 当日或之前最近的收盘价；超过 10 个交易日没有价格即不可用。"""
+    """on_date 当日或之前最近的收盘价；超过 10 个交易日没有价格即不可用。
+    场外基金取单位净值，积存金取上海金交所 Au99.99 克价。"""
+    if security["instrument_type"] in OFF_EXCHANGE:
+        return latest_asset_price(security, on_date)
     bars = load_daily(security["security_id"],
                       on_date - timedelta(days=PRICE_LOOKBACK_DAYS), on_date)
     if bars.empty:
@@ -221,8 +229,13 @@ def refresh_prices(account_id: str, end: date) -> dict:
         if lot.qty_remaining:
             securities.setdefault(lot.security_id, _security(lot.security_id, end))
 
+    off_exchange = {sid for sid, sec in securities.items() if sec["instrument_type"] in OFF_EXCHANGE}
+    if off_exchange:
+        refresh_held_multi_assets()     # 场外基金净值、积存金克价
     needed: list[str] = []
     for security_id, security in securities.items():
+        if security_id in off_exchange:
+            continue
         days = trading_days_between(security["exchange"],
                                     end - timedelta(days=60), end)[-STALE_TRADING_DAYS:]
         bars = load_daily(security_id, days[0], days[-1])

@@ -14,13 +14,15 @@ from invest.modules.reporting import open_tools as tools
 router = APIRouter()
 NAV = [dict(group='数据', title='开放接口与联动', path='/open-api', section='open_api', order=40,
             icon='<path d="M6 3L1 8l5 5m4-10l5 5-5 5M9 2L7 14"/>')]
+METRIC_NAMES = {'close': '收盘价', 'pe_ttm': '市盈率（近四季）', 'dividend_yield': '股息率'}
 
 
 def _render(request, account, pool='', **context):
     pools, matched, pending = tools.watchlists(pool)
+    metrics = {key: METRIC_NAMES[key] for key in tools.METRICS}
     return kit.page(request, 'open_api.html', account, pool=pool, pools=pools, matched=matched,
-                    pending=pending, dictionary=tools.DICTIONARY, sdk=tools.SDK, metrics=tools.METRICS,
-                    profiles=tools.excel_profiles(), **context)
+                    pending=pending, data_guide=tools.DATA_GUIDE, dictionary=tools.DICTIONARY,
+                    sdk=tools.SDK, metrics=metrics, profiles=tools.excel_profiles(), **context)
 
 
 @router.get('/open-api', response_class=HTMLResponse)

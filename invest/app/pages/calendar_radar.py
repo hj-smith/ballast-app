@@ -14,6 +14,8 @@ from fastapi.responses import HTMLResponse, RedirectResponse
 from invest.app import kit
 from invest.modules.reporting import calendar_radar as radar
 from invest.modules.reporting import open_tools, store
+from invest.modules.portfolio.checkup import PRICE_LOOKBACK_DAYS
+from invest.platform.runtime.paths import ACCOUNTS_DB, BUSINESS_DB, SEED_ROOT, STD_ROOT
 
 router = APIRouter()
 NAV = [dict(group="线 1 · 持仓", title="日历与雷达", path="/calendar", section="calendar_radar", order=60,
@@ -30,11 +32,65 @@ def _empty_snapshot(account, day) -> dict:
             "unpriced": [], "nav": None}
 
 
+def _calendar_account(account: str = ""):
+    return kit.cached_sig(
+        "calendar-account", (account, kit.db_sig(ACCOUNTS_DB)), lambda: store.pick_account(account or None),
+    )
+
+
 def _snapshot(account, day) -> dict:
-    """持仓快照 120 秒内只算一次：逐只读日线是这页唯一的重活。"""
     if not account:
         return _empty_snapshot(None, day)
-    return kit.cached(("radar-positions", account, day), 120, lambda: radar.positions(account, day))
+    files = kit.daily_partitions(day - timedelta(days=PRICE_LOOKBACK_DAYS), day)
+    sig = (account, day, kit.db_sig(ACCOUNTS_DB), kit.file_sig(kit.STD_SECURITIES_PATH),
+           kit.file_sig(SEED_ROOT / "A股交易规则种子.csv"), kit.files_sig(files))
+    return kit.cached_sig("calendar-positions", sig, lambda: radar.positions(account, day))
+
+
+def _announcement_radar(day, held, keywords):
+    days = radar.disclosure_days(day - timedelta(days=WINDOW_DAYS), day)
+    files = [path for one in days
+             for path in sorted((radar.DISCLOSURES_ROOT / f"day={one.isoformat()}").glob("*.parquet"))]
+    sig = (tuple(days), tuple(held), tuple(keywords), kit.files_sig(files))
+
+    def build():
+        rows, covered, securities, total = [], [], set(), 0
+        reports = {}
+        wanted = set(held)
+        lowered = [(word, word.lower()) for word in keywords]
+        for one in days:
+            frame = radar.load_disclosures(one)
+            if frame.empty:
+                continue
+            covered.append(one)
+            total += len(frame)
+            securities.update(frame["security_id"].tolist())
+            for row in frame.itertuples():
+                current = reports.get(row.security_id)
+                if row.security_id in wanted and (current is None or one > current["day"]):
+                    reports[row.security_id] = {"day": one, "report_type": row.report_type,
+                                                "notice_kind": row.notice_kind}
+                title = str(row.title)
+                lower = title.lower()
+                hits = [word for word, needle in lowered if needle in lower]
+                if hits:
+                    rows.append({"day": one, "security_id": row.security_id, "code": row.code,
+                                 "name": row.name, "title": title, "notice_kind": row.notice_kind,
+                                 "published_at": str(row.published_at)[:19], "source": row.source,
+                                 "url": row.url, "keywords": hits})
+        return {"rows": rows, "covered": covered, "total": total, "securities": len(securities)}, reports
+
+    return kit.cached_sig("calendar-announcements", sig, build)
+
+
+def _calendar_events(ids, start, end, names, custom):
+    days = radar.disclosure_days(start, end)
+    disclosures = [path for one in days
+                   for path in sorted((radar.DISCLOSURES_ROOT / f"day={one.isoformat()}").glob("*.parquet"))]
+    sig = (start, end, tuple(ids), kit.file_sig(kit.STD_SECURITIES_PATH),
+           kit.file_sig(STD_ROOT / "corporate_actions" / "corporate_actions.parquet"),
+           kit.files_sig(disclosures), custom)
+    return kit.cached_sig("calendar-events", sig, lambda: radar.event_feed(ids, start, end, names, custom))
 
 
 def _back(account, **params) -> RedirectResponse:
@@ -44,9 +100,12 @@ def _back(account, **params) -> RedirectResponse:
 @router.get("/calendar", response_class=HTMLResponse)
 def calendar_page(request: Request, account: str = "", month: str = "", done: str = "", error: str = ""):
     day = kit.today()
-    account = store.pick_account(account or None)
+    account = _calendar_account(account)
     snapshot = _snapshot(account, day)
-    names = kit.securities().set_index("security_id")[["code", "name"]].to_dict("index")
+    names = kit.cached_sig(
+        "calendar-names", kit.file_sig(kit.STD_SECURITIES_PATH),
+        lambda: kit.securities().set_index("security_id")[["code", "name"]].to_dict("index"),
+    )
     held = [item["security_id"] for item in snapshot["holdings"]]
     own = store.watchlist(account) if account else []
     # 关注池 = 账户自己的 + 账户/全局关联的开放接口导入池（同一证券只留账户自己的那条）
@@ -62,15 +121,13 @@ def calendar_page(request: Request, account: str = "", month: str = "", done: st
     window_end = day + timedelta(days=WINDOW_DAYS)
     start, end = min(first, day), max(last, window_end)
     custom = store.calendar_events(account, start, end) if account else []
-    events = radar.event_feed(held + watch_ids, start, end, names, custom)
+    events = _calendar_events(held + watch_ids, start, end, names, custom)
     by_day = radar.month_events(events)
     timeline = [event for event in events if day <= event["day"] <= window_end]
 
     # 负面公告雷达
     keywords = [*radar.DEFAULT_KEYWORDS, *store.radar_keywords()]
-    covered_days = radar.disclosure_days(day - timedelta(days=WINDOW_DAYS), day)
-    found = radar.negative_announcements(covered_days, keywords)
-    latest_reports = radar.latest_disclosures(held, covered_days)
+    found, latest_reports = _announcement_radar(day, held, keywords)
     marks = store.radar_marks(account) if account else {}
     held_ids, watch_set = set(held), set(watch_ids)
     notices = []
@@ -99,7 +156,8 @@ def calendar_page(request: Request, account: str = "", month: str = "", done: st
                     next_month="%04d-%02d" % radar.shift_month(year, month_number, 1),
                     month_label=f"{year} 年 {month_number} 月", grid=radar.month_grid(year, month_number, by_day),
                     timeline=timeline, window_end=window_end, names=names,
-                    watch=watch, held=held, snapshot=snapshot, pools=open_tools.pool_summaries(),
+                    watch=watch, held=held, snapshot=snapshot,
+                    pools=kit.cached_sig("calendar-pools", kit.db_sig(BUSINESS_DB), open_tools.pool_summaries),
                     notices=notices[:RADAR_LIMIT], notice_total=len(notices),
                     radar_limit=RADAR_LIMIT, keywords=keywords, latest_reports=latest_reports,
                     default_keywords=radar.DEFAULT_KEYWORDS,

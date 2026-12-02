@@ -17,6 +17,8 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from invest.app import kit
 from invest.modules.industry import analytics, macro_radar, store
 from invest.modules.research import chain_gnn
+from invest.modules.backtest import multi_year
+from invest.platform.runtime.paths import STD_ROOT
 
 router = APIRouter()
 NAV = [dict(group="研究", title="行业与宏观", path="/industry", section="industry", order=30,
@@ -117,6 +119,11 @@ def _format_gnn_horizon(h_data: dict) -> dict:
     }
 
 
+def _market_date() -> str:
+    latest = max((STD_ROOT / "daily_bars").glob("year=*/*.parquet"))
+    return kit.cached_sig("industry-market-date", kit.files_sig([latest]), multi_year._latest_market_date)
+
+
 def _load_chain_spillover(as_of_day: str | None = None, refresh: bool = False) -> dict:
     """整合 B2 实证档案与当日实时龙头传导雷达（零硬编码，严格清洗 NaN/Inf）。
 
@@ -124,10 +131,8 @@ def _load_chain_spillover(as_of_day: str | None = None, refresh: bool = False) -
     直接毫秒级复用；进入新交易日或指定 as_of / refresh=True 时自动调用
     chain_gnn.compute_live_chain_spillover 实时重算并写入进程缓存。
     """
-    from invest.modules.backtest.multi_year import _latest_market_date
-
     research = _load_b2_research()
-    latest_day = _latest_market_date()
+    latest_day = _market_date()
     target_day = as_of_day or latest_day
     cached_live = research.get("live_chain_spillover_radar")
 
@@ -237,6 +242,23 @@ def _load_chain_spillover(as_of_day: str | None = None, refresh: bool = False) -
     })
 
 
+def _industry_overview() -> tuple:
+    # 申万矩阵和宏观页共用市场扫描，顺序读取可避免同一分区的冷启动并发重算。
+    macro = macro_radar.macro_overview()
+    matrix = macro_radar.sw_industry_matrix()
+    spillover = _load_chain_spillover()
+    return macro, matrix, spillover
+
+
+def _market_chart_json(macro, matrix) -> tuple[str, str]:
+    # 保留原对象，避免缓存淘汰后 Python 重新分配相同 id。
+    _, _, macro_json, matrix_json = kit.cached_sig(
+        "industry-market-charts", (id(macro), id(matrix)),
+        lambda: (macro, matrix, _json(macro), _json(matrix)),
+    )
+    return macro_json, matrix_json
+
+
 def _chain_data(industry_id):
     chain = analytics.chain_view(industry_id)
     if chain["nodes"]:
@@ -262,11 +284,8 @@ def industry_page(request: Request, account: str = "", tab: str = "macro",
     if tab not in ("macro", "sw", "chains", "spillover"):
         tab = "macro"
 
-    macro, sw_matrix, spillover = analytics.gather(
-        macro_radar.macro_overview,
-        macro_radar.sw_industry_matrix,
-        _load_chain_spillover,
-    )
+    macro, sw_matrix, spillover = _industry_overview()
+    macro_json, sw_json = _market_chart_json(macro, sw_matrix)
     chain, matrix = _chain_data(selected)
     splc = analytics.splc(code) if code.strip() else None
 
@@ -289,8 +308,8 @@ def industry_page(request: Request, account: str = "", tab: str = "macro",
         msg=msg,
         error=error,
         today=kit.today(),
-        macro_json=_json(macro),
-        sw_json=_json(sw_matrix),
+        macro_json=macro_json,
+        sw_json=sw_json,
         spillover_json=_json(spillover),
         chain_json=_json([
             {k: node[k] for k in ("node_id", "name", "tier", "depth", "status", "choke", "gross_margin", "profit_share")}

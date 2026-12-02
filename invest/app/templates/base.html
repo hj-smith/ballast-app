@@ -3,6 +3,9 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
+{# 外网入口（NAS 分享平台）给每个页面加 Referrer-Policy: no-referrer，浏览器的表单提交会因此带 Origin: null，被网关当成跨站请求拒掉。
+   页面自己声明同源可带来源，表单提交才带真实 Origin。 #}
+<meta name="referrer" content="same-origin">
 <title>{% block title %}Ballast{% endblock %}</title>
 <link rel="stylesheet" href="/static/app.css">
 <link rel="icon" type="image/svg+xml" href="/favicon.ico">
@@ -27,7 +30,7 @@
   <form class="switch" method="get" action="/">
     <label>当前账户</label>
     <select name="account" data-switch-account>
-      {% for a in accounts %}<option value="{{ a.account_id }}" {% if a.account_id == account %}selected{% endif %}>{{ a.account_id }}</option>{% endfor %}
+      {% for a in accounts %}<option value="{{ a.account_id }}" {% if a.account_id == account %}selected{% endif %}>{{ a.name }}{{ '（模拟）' if a.account_type == 'PAPER' }}</option>{% endfor %}
     </select>
   </form>
   {% endif %}

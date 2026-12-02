@@ -6,6 +6,9 @@ from decimal import Decimal
 from pathlib import Path
 
 
+_MULTI_ASSET_RESALE = {"OTC_FUND": 1, "GOLD_ACCUM": 0}
+
+
 @dataclass
 class BrokerProfile:
     commission_rate: Decimal = Decimal("0.00025")
@@ -56,6 +59,8 @@ class RuleBook:
     rows: list[dict[str, str]]
 
     def fee_rules(self, exchange, instrument_type, side, trading_date) -> list[FeeRule]:
+        if instrument_type in _MULTI_ASSET_RESALE:
+            return []
         rows = [row for row in self.rows
                 if row["table_type"] == "fee_schedule"
                 and _active(row, exchange, instrument_type, trading_date)
@@ -71,6 +76,8 @@ class RuleBook:
         ) for row in rows]
 
     def resale_delay(self, exchange, board, instrument_type, trading_date) -> int:
+        if instrument_type in _MULTI_ASSET_RESALE:
+            return _MULTI_ASSET_RESALE[instrument_type]
         rows = [row for row in self.rows
                 if row["table_type"] == "trading_rule" and row["rule_component"] == "RESALE"
                 and _active(row, exchange, instrument_type, trading_date)

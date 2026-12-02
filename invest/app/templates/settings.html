@@ -164,7 +164,7 @@
         </td>
         <td><input class="num-md" form="{{ fid }}" name="context" type="number" min="1" value="{{ o.context or '' }}" placeholder="未知"></td>
         <td>
-          <input class="num-md" form="{{ fid }}" name="max_output" type="number" min="1" value="{{ o.max_output or '' }}" placeholder="默认">
+          <input class="num-md" form="{{ fid }}" name="max_output" type="number" min="1" value="{{ o.max_output or '' }}" placeholder="{{ '不限（到上限）' if o.limit_output else '默认' }}" title="留空 = 每次最多可写到模型上限，写完自然停">
           {% if o.limit_output %}<div class="muted">上限 {{ '{:,}'.format(o.limit_output) }}</div>{% endif %}
         </td>
         <td>

@@ -1,0 +1,177 @@
+from collections import Counter
+from copy import deepcopy
+
+ETF_TO_OTC_FEEDER: dict[str, dict[str, str]] = {
+    '512890': {'code': '007466', 'name': '华泰柏瑞红利低波ETF联接A', 'c_code': '007467'},
+    '510880': {'code': '009051', 'name': '易方达中证红利ETF联接A', 'c_code': '009052'},
+    '518880': {'code': '000216', 'name': '华安黄金ETF联接A', 'c_code': '000217'},
+    '511010': {'code': '001512', 'name': '国债3-5年纯债A', 'c_code': ''},
+    '511260': {'code': '003376', 'name': '7-10年国开债A', 'c_code': '003377'},
+    '513100': {'code': '000834', 'name': '大成纳指100联接A', 'c_code': '008971'},
+    '513500': {'code': '050025', 'name': '博时标普500联接A', 'c_code': ''},
+    '511880': {'code': '000198', 'name': '天弘余额宝货币', 'c_code': ''},
+}
+
+
+def recommended_mode_for_capital(capital: float) -> str:
+    if capital < 100000:
+        return 'etf'
+    if capital < 300000:
+        return 'top5'
+    if capital <= 1000000:
+        return 'top8'
+    return 'top10'
+
+
+def condense_stock_picks(
+    stock_picks: list[dict],
+    equity_weight: float,
+    mode: str = 'top8',
+    capital: float = 0.0,
+    max_per_industry: int | None = None,
+) -> dict:
+    from invest.modules.allocation.engine import _calc_stock_lots
+
+    if mode not in ('full', 'top10', 'top8', 'top5', 'etf'):
+        raise ValueError(f'未知精简模式: {mode}')
+    if mode == 'full':
+        return {'stock_picks': deepcopy(stock_picks), 'etf_weights': []}
+    if mode == 'etf':
+        return {
+            'stock_picks': [],
+            'etf_weights': [
+                {'code': '512890', 'weight': equity_weight * 0.6, 'otc_feeder': ETF_TO_OTC_FEEDER['512890']},
+                {'code': '510880', 'weight': equity_weight * 0.4, 'otc_feeder': ETF_TO_OTC_FEEDER['510880']},
+            ],
+        }
+    if equity_weight > 0 and not stock_picks:
+        raise ValueError('股票仓位非零，但没有可供精简的候选个股')
+    n = int(mode[3:])
+    limit = max_per_industry if max_per_industry is not None else (1 if n == 5 else 2)
+    if limit < 1:
+        raise ValueError('行业上限必须大于零')
+    ranked = sorted(stock_picks, key=lambda p: (-len(set(p['sources'])), -p['total_weight'], p['code']))
+    selected, counts = [], Counter()
+    for p in ranked:
+        industry = p.get('industry') or '未知'
+        if counts[industry] < limit:
+            selected.append(p)
+            counts[industry] += 1
+            if len(selected) == n:
+                break
+    if len(selected) < n:
+        chosen = {p['code'] for p in selected}
+        selected.extend(p for p in ranked if p['code'] not in chosen and len(selected) < n)
+    if selected and len(selected) < 4 and equity_weight > 0:
+        raise ValueError('候选不足4只，无法同时满足单只30%上限及权重守恒')
+    out = []
+    for p in selected:
+        item = deepcopy(p)
+        item['sleeve_weight'] = 1 / len(selected)
+        item['total_weight'] = equity_weight / len(selected)
+        item['target_amount'] = capital * item['total_weight']
+        item['shares'], item['actual_amount'], item['note'] = _calc_stock_lots(
+            item['code'], item['close'], item['target_amount']
+        )
+        item['reason'] = f"{len(set(item['sources']))}条规则共振 · {item.get('industry') or '未知'}"
+        out.append(item)
+    return {'stock_picks': out, 'etf_weights': []}
+
+
+def _etf_quotes(codes, day):
+    from contextlib import closing
+    import duckdb
+    import pandas as pd
+    from invest.modules.allocation.engine import _bar_files_for_day
+    from invest.platform.runtime import paths
+
+    sec = (
+        pd.read_parquet(paths.STD_ROOT / 'securities' / 'securities.parquet')
+        .sort_values('valid_from')
+        .drop_duplicates('security_id', keep='last')
+    )
+    sub = sec[sec['code'].isin(codes) & sec['instrument_type'].eq('ETF')]
+    mapping = dict(zip(sub.security_id, sub.code))
+    with closing(duckdb.connect(config={'threads': 4})) as db:
+        frame = db.execute(
+            '''SELECT security_id, close FROM read_parquet(?)
+               WHERE security_id IN (SELECT UNNEST(?)) AND trading_date <= ? AND close > 0
+               QUALIFY row_number() OVER (PARTITION BY security_id ORDER BY trading_date DESC)=1''',
+            [_bar_files_for_day(day, 1), list(mapping), day.isoformat()],
+        ).df()
+    return {mapping[r.security_id]: float(r.close) for r in frame.itertuples()}
+
+
+def apply_concise_mode_to_allocation(alloc_data: dict, mode: str = 'top8') -> dict:
+    from datetime import date
+
+    data = deepcopy(alloc_data)
+    capital = data['capital']
+    data['full_stock_count'] = len(alloc_data.get('stock_picks', []))
+    data['concise_mode'] = mode
+    data['recommended_concise_mode'] = recommended_mode_for_capital(capital)
+    result = condense_stock_picks(data['stock_picks'], data['stock_weight'], mode, capital)
+    for row in data.get('rows', []):
+        if row.get('code') in ETF_TO_OTC_FEEDER:
+            row['otc_feeder'] = ETF_TO_OTC_FEEDER[row['code']]
+    for row in data.get('etf_rows', []):
+        if row.get('code') in ETF_TO_OTC_FEEDER:
+            row['otc_feeder'] = ETF_TO_OTC_FEEDER[row['code']]
+    if mode == 'full':
+        return data
+    data['stock_picks'] = result['stock_picks']
+    if mode == 'etf' and data['stock_weight']:
+        day = date.fromisoformat(data['as_of'])
+        quotes = _etf_quotes([x['code'] for x in result['etf_weights']], day)
+        rows = [r for r in data['rows'] if not r['is_stock_sleeve']]
+        for entry in result['etf_weights']:
+            code, weight = entry['code'], entry['weight']
+            close = quotes[code]
+            amount = capital * weight
+            shares = int(amount / close // 100) * 100
+            existing = next((r for r in rows if r['code'] == code), None)
+            if existing:
+                weight += existing['weight']
+                amount = capital * weight
+                shares = int(amount / close // 100) * 100
+                rows.remove(existing)
+            rows.append(
+                dict(
+                    code=code,
+                    name={'512890': '红利低波ETF', '510880': '红利ETF'}[code],
+                    role='A股红利',
+                    group='CN_EQ',
+                    weight=weight,
+                    amount=amount,
+                    target_amount=amount,
+                    close=close,
+                    shares=shares,
+                    actual_amount=round(shares * close, 2),
+                    ann_vol=None,
+                    ret60=None,
+                    trend='',
+                    note='替代股票仓位',
+                    is_stock_sleeve=False,
+                    href=None,
+                    otc_feeder=ETF_TO_OTC_FEEDER.get(code),
+                )
+            )
+        data['rows'] = sorted(rows, key=lambda r: -r['weight'])
+        data['etf_rows'] = list(data['rows'])
+        data['stock_weight'] = 0.0
+    s = data['execution_summary']
+    etfs, stocks = data['etf_rows'], data['stock_picks']
+    s.update(
+        etf_target_amount=sum(x['target_amount'] for x in etfs),
+        etf_actual_amount=round(sum(x['actual_amount'] for x in etfs), 2),
+        stock_target_amount=sum(x['target_amount'] for x in stocks),
+        stock_actual_amount=round(sum(x['actual_amount'] for x in stocks), 2),
+        etf_count_used=sum(x['shares'] > 0 for x in etfs),
+        etf_count_total=len(etfs),
+        stock_count_used=sum(x['shares'] > 0 for x in stocks),
+        stock_count_total=len(stocks),
+        stock_short_count=sum(x['shares'] == 0 for x in stocks),
+    )
+    s['total_actual_amount'] = round(s['etf_actual_amount'] + s['stock_actual_amount'], 2)
+    s['cash_residual'] = round(capital - s['total_actual_amount'], 2)
+    return data

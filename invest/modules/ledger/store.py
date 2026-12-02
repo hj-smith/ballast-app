@@ -5,7 +5,7 @@ from decimal import Decimal
 
 from .model import (
     Account, AccountState, CashMovement, DividendReceivable, FeeItem, Fill,
-    Lot, LotCloseAllocation,
+    Lot, LotCloseAllocation, Qty,
 )
 
 
@@ -15,11 +15,11 @@ SCHEMA = (
         opening_cash TEXT, opening_as_of TEXT, cash TEXT, as_of TEXT)""",
     """CREATE TABLE IF NOT EXISTS ledger_position_lot (
         account_id TEXT, seq INTEGER, lot_id TEXT, security_id TEXT, origin TEXT,
-        acquired_trading_date TEXT, sellable_from TEXT, qty_remaining INTEGER,
+        acquired_trading_date TEXT, sellable_from TEXT, qty_remaining BLOB,
         cost_basis TEXT, basis_status TEXT, PRIMARY KEY (account_id, seq))""",
     """CREATE TABLE IF NOT EXISTS ledger_fill (
         account_id TEXT, seq INTEGER, fill_id TEXT, order_id TEXT, security_id TEXT,
-        exchange TEXT, board TEXT, instrument_type TEXT, side TEXT, qty INTEGER,
+        exchange TEXT, board TEXT, instrument_type TEXT, side TEXT, qty BLOB,
         price TEXT, trading_date TEXT, executed_at TEXT, source TEXT,
         PRIMARY KEY (account_id, fill_id))""",
     """CREATE TABLE IF NOT EXISTS ledger_fee_item (
@@ -29,7 +29,7 @@ SCHEMA = (
         account_id TEXT, seq INTEGER, movement_type TEXT, signed_amount TEXT,
         effective_date TEXT, ref TEXT, PRIMARY KEY (account_id, seq))""",
     """CREATE TABLE IF NOT EXISTS ledger_lot_close_allocation (
-        account_id TEXT, seq INTEGER, fill_id TEXT, lot_id TEXT, qty INTEGER,
+        account_id TEXT, seq INTEGER, fill_id TEXT, lot_id TEXT, qty BLOB,
         cost_released TEXT, PRIMARY KEY (account_id, seq))""",
     """CREATE TABLE IF NOT EXISTS ledger_action_entitlement (
         account_id TEXT, seq INTEGER, security_id TEXT, amount TEXT, ex_date TEXT,
@@ -49,6 +49,45 @@ CHILD_TABLES = (
 )
 
 
+# 无类型亲和性：保留绑定值的 INTEGER / TEXT 存储类型，不把小数文本转成 REAL。
+_QTY_TABLES = (
+    ("ledger_position_lot", "qty_remaining", 5, SCHEMA[1]),
+    ("ledger_fill", "qty", 7, SCHEMA[2]),
+    ("ledger_lot_close_allocation", "qty", 2, SCHEMA[5]),
+)
+
+
+def _upgrade_qty_columns(conn):
+    """在首次保存小数的同一事务内升级旧表，保留已有记录和索引。"""
+    for table, column, _, ddl in _QTY_TABLES:
+        if not any(row[1] == column and row[2] == "INTEGER"
+                   for row in conn.execute(f"PRAGMA table_info({table})")):
+            continue
+        schema_objects = [row[0] for row in conn.execute(
+            "SELECT sql FROM sqlite_master WHERE tbl_name = ? "
+            "AND type IN ('index', 'trigger') AND sql IS NOT NULL", (table,)
+        )]
+        new = f"{table}_decimal"
+        conn.execute(ddl.replace(table, new, 1))
+        conn.execute(f"INSERT INTO {new} SELECT * FROM {table}")
+        conn.execute(f"DROP TABLE {table}")
+        conn.execute(f"ALTER TABLE {new} RENAME TO {table}")
+        for sql in schema_objects:
+            conn.execute(sql)
+
+
+def _is_fractional(qty: Qty) -> bool:
+    return isinstance(qty, Decimal) and qty != qty.to_integral_value()
+
+
+def _encode_qty(qty: Qty) -> int | str:
+    return str(qty) if _is_fractional(qty) else int(qty)
+
+
+def _decode_qty(qty: int | str) -> Qty:
+    return qty if isinstance(qty, int) else Decimal(qty)
+
+
 def init_schema(conn):
     """创建本卡涉及的第 1 期账本表；已有表保持不变。"""
     with conn:
@@ -66,8 +105,10 @@ def _encode(value):
     return value
 
 
-def _insert_rows(conn, table, account_id, rows):
+def _insert_rows(conn, table, account_id, rows, qty_index=None):
     for seq, row in enumerate(rows):
+        if qty_index is not None:
+            row = (*row[:qty_index], _encode_qty(row[qty_index]), *row[qty_index + 1:])
         values = (account_id, seq, *(_encode(value) for value in row))
         placeholders = ", ".join("?" for _ in values)
         conn.execute(f"INSERT INTO {table} VALUES ({placeholders})", values)
@@ -77,6 +118,13 @@ def save_state(conn, state):
     """在一个事务内替换指定账户的整份状态，其他账户及其他模块的表不变。"""
     account_id = state.account.account_id
     with conn:
+        qty_items = (state.lots, state.fills, state.lot_close_allocations)
+        if (any(_is_fractional(lot.qty_remaining) for lot in state.lots)
+                or any(_is_fractional(fill.qty) for fill in state.fills)
+                or any(_is_fractional(item.qty) for item in state.lot_close_allocations)):
+            if not conn.in_transaction:
+                conn.execute("BEGIN IMMEDIATE")
+            _upgrade_qty_columns(conn)
         for table in CHILD_TABLES:
             conn.execute(f"DELETE FROM {table} WHERE account_id = ?", (account_id,))
         conn.execute("""INSERT INTO ledger_account VALUES (?, ?, ?, ?, ?, ?, ?)
@@ -86,11 +134,10 @@ def save_state(conn, state):
                 cash=excluded.cash, as_of=excluded.as_of""",
                      tuple(_encode(value) for value in
                            (*astuple(state.account), state.cash, state.as_of)))
+        for (table, _, index, _), items in zip(_QTY_TABLES, qty_items):
+            _insert_rows(conn, table, account_id, (astuple(item) for item in items), index)
         for table, items in (
-            ("ledger_position_lot", state.lots),
-            ("ledger_fill", state.fills),
             ("ledger_cash_movement", state.cash_movements),
-            ("ledger_lot_close_allocation", state.lot_close_allocations),
             ("ledger_action_entitlement", state.receivables),
         ):
             _insert_rows(conn, table, account_id, (astuple(item) for item in items))
@@ -127,11 +174,11 @@ def load_state(conn, account_id, rules) -> AccountState:
     state.cash = Decimal(cash)
     state.as_of = date.fromisoformat(as_of)
     state.lots = [Lot(lot_id, security_id, origin, _optional_date(acquired),
-                      _optional_date(sellable), qty, _optional_decimal(cost), status)
+                      _optional_date(sellable), _decode_qty(qty), _optional_decimal(cost), status)
                   for lot_id, security_id, origin, acquired, sellable, qty, cost, status
                   in _rows(conn, "ledger_position_lot", account_id)]
     state.fills = [Fill(fill_id, order_id, security_id, exchange, board, instrument,
-                        side, qty, Decimal(price), date.fromisoformat(day),
+                        side, _decode_qty(qty), Decimal(price), date.fromisoformat(day),
                         datetime.fromisoformat(executed), source)
                    for fill_id, order_id, security_id, exchange, board, instrument,
                    side, qty, price, day, executed, source
@@ -142,7 +189,7 @@ def load_state(conn, account_id, rules) -> AccountState:
     state.cash_movements = [CashMovement(kind, Decimal(amount), date.fromisoformat(day), ref)
                             for kind, amount, day, ref
                             in _rows(conn, "ledger_cash_movement", account_id)]
-    state.lot_close_allocations = [LotCloseAllocation(fill_id, lot_id, qty,
+    state.lot_close_allocations = [LotCloseAllocation(fill_id, lot_id, _decode_qty(qty),
                                                      _optional_decimal(cost))
                                    for fill_id, lot_id, qty, cost
                                    in _rows(conn, "ledger_lot_close_allocation", account_id)]

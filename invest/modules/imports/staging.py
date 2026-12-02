@@ -1,5 +1,6 @@
 """导入材料、逐字段状态、确认入账和差异表；只拥有 imports_ 表。"""
 import json
+import re
 import sqlite3
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation
@@ -7,7 +8,9 @@ from uuid import uuid4
 
 import pandas as pd
 
-from invest.modules.data import get_security, lookup_by_name, remember_alias, resolve
+from invest.modules.data import (
+    ensure_gold_accum, ensure_otc_fund, get_security, lookup_by_name, remember_alias, resolve, search_otc_fund,
+)
 from invest.modules.ledger import (
     FeeItem, Fill, Lot, apply_fill, load_seed, load_state, save_state, total_qty,
 )
@@ -56,6 +59,65 @@ def _exchange(code):
     return None
 
 
+LISTED = ("SSE", "SZSE", "BSE")
+# 银行和支付平台的积存金、账户金都按上海金交所 Au99.99 克价走，统一记成一只"积存金"。
+GOLD_WORDS = re.compile(r"积存金|存金|黄金积存|账户金|纸黄金|如意金|AU99\.?99", re.I)
+
+
+def _plain(text):
+    return "".join((text or "").casefold().split()).replace("（", "(").replace("）", ")")
+
+
+def match_security(code, name, day):
+    """认证券：名称别名 → 积存金 → 场内代码 → 场外基金代码 → 场外基金名称。返回 (security_id, 认不出的原因)。
+    同一个 6 位代码场内有就按场内（券商持仓），场内没有再按场外基金（支付宝、银行、基金公司持仓）。"""
+    code = (code or "").strip().upper()
+    if name:
+        candidates = lookup_by_name(name, day)
+        if len(candidates) == 1:
+            return candidates[0], None
+        if len(candidates) > 1:
+            return None, "名称别名存在多个候选：" + ", ".join(candidates)
+    if GOLD_WORDS.search(code) or GOLD_WORDS.search(name or ""):
+        return ensure_gold_accum(fetch_nav=False)["security_id"], None
+    reason = "代码和名称都没认出来"
+    exchange = _exchange(code)
+    if exchange:
+        try:
+            return resolve(exchange, code, day), None
+        except LookupError as error:
+            reason = str(error)
+    if re.fullmatch(r"[0-9]{6}", code):
+        try:
+            return ensure_otc_fund(code, name, fetch_nav=False)["security_id"], None
+        except LookupError as error:
+            return None, str(error)
+    if name:
+        hits = search_otc_fund(name, limit=5)
+        exact = [hit for hit in hits if _plain(hit["name"]) == _plain(name)]
+        if len(exact) == 1 or len(hits) == 1:
+            pick = (exact or hits)[0]
+            return ensure_otc_fund(pick["code"], pick["name"], fetch_nav=False)["security_id"], None
+        if hits:
+            return None, ("名称对应多只场外基金：" + "、".join(f"{hit['name']}（{hit['code']}）" for hit in hits)
+                          + "，在代码格填上 6 位代码")
+    return None, reason
+
+
+def _qty_value(number, exchange):
+    """场内证券按整股；场外基金份额、积存金克数可以带小数。返回 (值, 不能用的原因)。"""
+    if number == number.to_integral_value():
+        return int(number), None
+    if exchange in LISTED:
+        return None, "股/份数量不是整数"
+    return str(number.normalize()), None
+
+
+def qty_of(value):
+    """账本用的数量：整数原样，小数（存成文字）转 Decimal。"""
+    return value if isinstance(value, int) or value is None else Decimal(value)
+
+
 def _normalize(raw, spec, kind, received_at):
     values, states = {}, {}
     for field, aliases in spec.aliases.items():
@@ -81,15 +143,12 @@ def _normalize(raw, spec, kind, received_at):
         if not number.is_finite() or number < 0:
             pending(field, "数值含义不明确")
         elif field in ("qty", "sellable_qty"):
-            if number != number.to_integral_value():
-                pending(field, "股/份数量不是整数")
-            else:
-                values[field] = int(number)
+            values[field] = number     # 认出证券后再按场内整股 / 场外小数定
         else:
             values[field] = str(number)
 
     unit = values["quantity_unit"] or spec.quantity_unit
-    if unit not in ("股", "份", "股/份"):
+    if unit not in ("股", "份", "股/份", "克"):
         for field in ("qty", "sellable_qty"):
             if values[field] is not None:
                 pending(field, f"数量单位 {unit} 待确认，未换算")
@@ -134,23 +193,20 @@ def _normalize(raw, spec, kind, received_at):
     day = date.fromisoformat(values["trading_date"] or values["statement_as_of"] or
                             received_at.astimezone(BJ).date().isoformat())
     exchange = _exchange(values["code"] or "")
-    security_id = None
     name = next((str(raw[key]).strip() for key in
-                 ("name", "证券名称", "股票名称", "证券简称", "名称") if raw.get(key)), None)
+                 ("name", "证券名称", "股票名称", "证券简称", "基金名称", "基金简称", "产品名称", "名称")
+                 if raw.get(key)), None)
     values["name"] = name
-    reason = "证券代码前缀无法识别"
-    candidates = lookup_by_name(name, day) if name else []
-    if len(candidates) == 1:
-        security_id = candidates[0]
+    security_id, reason = match_security(values["code"], name, day)
+    if security_id:
         security = get_security(security_id, day)
         exchange, values["code"] = security["exchange"], security["code"]
-    elif len(candidates) > 1:
-        reason = "名称别名存在多个候选：" + ", ".join(candidates)
-    elif exchange is not None:
-        try:
-            security_id = resolve(exchange, values["code"], day)
-        except LookupError as error:
-            reason = str(error)
+        values["name"] = name or security["name"]
+    for field in ("qty", "sellable_qty"):
+        if isinstance(values[field], Decimal):
+            values[field], problem = _qty_value(values[field], exchange)
+            if problem:
+                pending(field, problem)
     values.update(exchange=exchange, security_id=security_id)
     states["security_id"] = {"status": "CONFIRMED" if security_id else "PENDING",
                               "reason": "证券主数据匹配" if security_id else reason}
@@ -170,6 +226,8 @@ def stage_rows(account_id, rows, statement_kind, format_id, file_sha256=None,
                raw_content=None, raw_name=None, encoding=None, source_kind="CSV"):
     batch_id = uuid4().hex
     received_at = datetime.now(timezone.utc)
+    # 先认完证券再开写事务：认场外基金、积存金时要往同一个库登记新证券，开着写事务会把自己锁住。
+    normalized = [_normalize(raw, FORMATS[format_id], statement_kind, received_at) for raw in rows]
     conn = _connect()
     with conn:
         duplicate = None if file_sha256 is None else conn.execute(
@@ -179,8 +237,7 @@ def stage_rows(account_id, rows, statement_kind, format_id, file_sha256=None,
                      (batch_id, account_id, source_kind, file_sha256, format_id, statement_kind,
                       received_at.isoformat(), "DUPLICATE_FILE" if duplicate else "STAGED",
                       duplicate[0] if duplicate else None, raw_name, encoding, raw_content))
-        for line, raw in enumerate(rows, 2):
-            values, states, status = _normalize(raw, FORMATS[format_id], statement_kind, received_at)
+        for line, (raw, (values, states, status)) in enumerate(zip(rows, normalized), 2):
             key = None
             if statement_kind == "FILLS":
                 key = _json([account_id, "FILL", values["source_fill_id"]]) if values["source_fill_id"] else _json(
@@ -290,11 +347,11 @@ def confirm(batch_id, row_ids=None):
                 cost = values["cost_price"]
                 as_of = date.fromisoformat(values.get("statement_as_of") or datetime.fromisoformat(
                     batch["received_at"]).astimezone(BJ).date().isoformat())
-                sellable = values.get("sellable_qty")
-                pieces = ([(ref, values["qty"], None)] if sellable is None or sellable > values["qty"] else
+                qty, sellable = qty_of(values["qty"]), qty_of(values.get("sellable_qty"))
+                exchange = values["exchange"] if values["exchange"] in LISTED else "SSE"   # 场外按上交所交易日
+                pieces = ([(ref, qty, None)] if sellable is None or sellable > qty else
                           [(ref, sellable, as_of),
-                           (ref + ":次日可卖", values["qty"] - sellable,
-                            calendar.next_trading_day(values["exchange"], as_of))])
+                           (ref + ":次日可卖", qty - sellable, calendar.next_trading_day(exchange, as_of))])
                 for lot_id, qty, sellable_from in pieces:
                     if qty:
                         state.lots.append(Lot(lot_id, values["security_id"], "OPENING", None, sellable_from,
@@ -313,7 +370,7 @@ def confirm(batch_id, row_ids=None):
                             security["board"], rules.rule_instrument_type(
                                 values["security_id"], values["exchange"], security["code"],
                                 security["instrument_type"], day, security=security), values["side"],
-                            values["qty"], Decimal(values["price"]), day,
+                            qty_of(values["qty"]), Decimal(values["price"]), day,
                             datetime.fromisoformat(values["executed_at"]), "IMPORT")
                 apply_fill(state, fill, _fees(values), calendar)
                 seen.add(row["dedup_key"])
@@ -360,7 +417,7 @@ def diff_against_ledger(account_id, batch_id) -> pd.DataFrame:
     result = []
     for values in observations.values():
         security_id = values["security_id"]
-        broker_qty = values["qty"] if batch["statement_kind"] == "POSITION_SNAPSHOT" else None
+        broker_qty = qty_of(values["qty"]) if batch["statement_kind"] == "POSITION_SNAPSHOT" else None
         ledger_qty = total_qty(state, security_id) if security_id else None
         result.append({"security_id": security_id, "code": values["code"], "broker_qty": broker_qty,
                        "ledger_qty": ledger_qty, "difference": None if broker_qty is None or ledger_qty is None
@@ -421,7 +478,7 @@ def edit_row(batch_id, row_id, updates: dict):
         elif field in NUMBER_FIELDS and not _is_number(text):
             raise ValueError(f"{field} 填的「{text}」不是数字")
         elif field in ("qty", "sellable_qty"):
-            value = int(Decimal(text))
+            value = Decimal(text)      # 认完证券再按场内整股 / 场外小数定
         elif field in NUMBER_FIELDS:
             value = str(Decimal(text))
         elif field in ("trading_date", "statement_as_of"):
@@ -435,12 +492,12 @@ def edit_row(batch_id, row_id, updates: dict):
         states[field] = {**states.get(field, {}), "status": "MISSING" if value is None else "CONFIRMED",
                          "reason": "用户核对后留空" if value is None else "用户核对并确认", "value": value}
     code = updates.get("code", "").strip()
-    if code and _exchange(code) is None:
-        raise ValueError(f"代码「{code}」不是 6 位 A 股代码")
     if code:
         day = date.fromisoformat(values.get("trading_date") or values.get("statement_as_of") or
                                 datetime.fromisoformat(batch["received_at"]).astimezone(BJ).date().isoformat())
-        security_id = resolve(_exchange(code), code, day)
+        security_id, reason = match_security(code, None, day)
+        if security_id is None:
+            raise LookupError(f"代码「{code}」{reason}")
         security = get_security(security_id, day)
         if values.get("name"):
             remember_alias(values["name"], security_id, day)
@@ -448,6 +505,12 @@ def edit_row(batch_id, row_id, updates: dict):
                              ("exchange", security["exchange"])):
             values[field] = value
             states[field] = {"status": "CONFIRMED", "reason": "用户填写代码并确认", "value": value}
+    for field in ("qty", "sellable_qty"):
+        if isinstance(values.get(field), Decimal):
+            values[field], problem = _qty_value(values[field], values.get("exchange"))
+            if problem:
+                values[field] = None
+                states[field] = {**states[field], "status": "PENDING", "reason": problem, "value": None}
     required = ["security_id", "qty"]
     if batch["statement_kind"] == "FILLS":
         required += ["side", "price", "trading_date", "executed_at"]

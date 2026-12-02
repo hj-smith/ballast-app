@@ -1,7 +1,17 @@
 {% extends "base.html" %}
 {% block title %}多年度滚动规则回测 · Ballast{% endblock %}
 {% block headextra %}
-<script src="/static/vendor/echarts.min.js" defer></script>
+<script>
+const btBase = new URL(location.pathname.replace(/\/$/, ''), location.origin);
+const btApi = path => new URL('api/backtest/' + path, btBase);
+const __btDataPromise = fetch(btApi('multi-year'), { cache: 'no-cache' })
+  .then(resp => {
+    if (!resp.ok) throw new Error('HTTP ' + resp.status);
+    return resp.json();
+  })
+  .then(data => ({ data }), error => ({ error }));
+</script>
+<script src="static/vendor/echarts.min.js" defer></script>
 <style>
 .bt-shell { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; max-width: 100%; }
 .bt-shell > * { min-width: 0; max-width: 100%; }
@@ -380,9 +390,9 @@ document.addEventListener('DOMContentLoaded', async () => {
   const ACCOUNT = {{ (account or '')|tojson }};
   let DATA;
   try {
-    const resp = await fetch('/api/backtest/multi-year');
-    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
-    DATA = await resp.json();
+    const result = await __btDataPromise;
+    if (result.error) throw result.error;
+    DATA = result.data;
   } catch (err) {
     const el = document.getElementById('bt-main-chart');
     if (el) el.innerHTML = `<div class="bt-loading">多年度净值数据加载失败：${err.message}</div>`;
@@ -526,11 +536,14 @@ document.addEventListener('DOMContentLoaded', async () => {
   }
 
   // ECharts 实例
-  const mainChart = echarts.init(document.getElementById('bt-main-chart'));
-  const rollChart = echarts.init(document.getElementById('bt-roll-chart'));
-  const yearChart = echarts.init(document.getElementById('bt-year-chart'));
+  const mainEl = document.getElementById('bt-main-chart');
+  mainEl.replaceChildren();
+  const mainChart = echarts.init(mainEl);
+  let rollChart, yearChart;
   window.addEventListener('resize', () => {
-    mainChart.resize(); rollChart.resize(); yearChart.resize();
+    mainChart.resize();
+    rollChart?.resize();
+    yearChart?.resize();
   });
 
   // 归一化某条曲线（基于当前 loIdx 处或窗口内首个有效点 = 1.0）
@@ -557,6 +570,7 @@ document.addEventListener('DOMContentLoaded', async () => {
       type: 'line',
       showSymbol: false,
       smooth: false,
+      sampling: 'lttb',
       connectNulls: false,
       data: normSeriesForWindow(st, loIdx, hiIdx),
       lineStyle: {
@@ -726,6 +740,7 @@ document.addEventListener('DOMContentLoaded', async () => {
 
   // 渲染滚动 1 年 / 3 年年化收益图
   function renderRollingChart() {
+    rollChart ??= echarts.init(document.getElementById('bt-roll-chart'));
     const w = rollWindow;
     const is3y = w === 756;
     const activeList = STRATEGIES.filter(s => visible.has(s.id));
@@ -749,6 +764,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         name: st.short,
         type: 'line',
         showSymbol: false,
+        sampling: 'lttb',
         data: arr.slice(w),
         lineStyle: { width: st.id === BENCH_ID ? 1.8 : 2, type: st.id === BENCH_ID ? 'dashed' : 'solid', color: st.color },
         itemStyle: { color: st.color },
@@ -799,6 +815,7 @@ document.addEventListener('DOMContentLoaded', async () => {
 
   // 渲染逐年柱状对比图
   function renderYearlyChart() {
+    yearChart ??= echarts.init(document.getElementById('bt-year-chart'));
     const activeList = STRATEGIES.filter(s => visible.has(s.id)).slice(0, 8);
     yearChart.setOption({
       animation: false,
@@ -1022,8 +1039,13 @@ document.addEventListener('DOMContentLoaded', async () => {
     });
   });
 
-  // 首次初始化渲染
-  refreshAll(true);
+  syncPills();
+  renderMainChart();
+  renderMetricsAndKpis();
+  requestAnimationFrame(() => requestAnimationFrame(() => {
+    renderRollingChart();
+    requestAnimationFrame(renderYearlyChart);
+  }));
 });
 
 (function bindRecomputeButton() {
@@ -1036,7 +1058,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     btn.textContent = '重算中（约 30–60 秒）…';
     if (statusEl) statusEl.textContent = '正在读取干净财务与复权日线重算全部 25 条策略…';
     try {
-      const resp = await fetch('/api/backtest/recompute', { method: 'POST' });
+      const resp = await fetch(btApi('recompute'), { method: 'POST' });
       const data = await resp.json();
       if (!resp.ok || data.status !== 'ok') {
         throw new Error(data.detail || ('HTTP ' + resp.status));

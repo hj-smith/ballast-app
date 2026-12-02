@@ -4,7 +4,7 @@ from decimal import Decimal, ROUND_FLOOR, ROUND_HALF_UP
 
 from .model import (
     AccountState, CashMovement, DividendReceivable, FeeItem, Fill,
-    Lot, LotCloseAllocation, Valuation,
+    Lot, LotCloseAllocation, Qty, Valuation,
 )
 from .rules import BrokerProfile, RuleBook
 
@@ -42,13 +42,13 @@ def compute_fees(fill: Fill, state: AccountState, broker: BrokerProfile, rules: 
     return result
 
 
-def sellable_qty(state: AccountState, security_id: str, trading_date: date) -> int:
+def sellable_qty(state: AccountState, security_id: str, trading_date: date) -> Qty:
     return sum(lot.qty_remaining for lot in state.lots
                if lot.security_id == security_id and lot.sellable_from is not None
                and lot.sellable_from <= trading_date)
 
 
-def total_qty(state: AccountState, security_id: str) -> int:
+def total_qty(state: AccountState, security_id: str) -> Qty:
     return sum(lot.qty_remaining for lot in state.lots if lot.security_id == security_id)
 
 
@@ -59,7 +59,8 @@ def apply_fill(state: AccountState, fill: Fill, fees: list[FeeItem], calendar) -
     fee_total = sum((fee.amount for fee in fees), ZERO)
     if fill.side == "BUY":
         delay = state.rules.resale_delay(fill.exchange, fill.board, fill.instrument_type, fill.trading_date)
-        sellable_from = calendar.add_trading_days(fill.exchange, fill.trading_date, delay)
+        exchange = "SSE" if fill.exchange in ("OTC", "SGE") else fill.exchange
+        sellable_from = calendar.add_trading_days(exchange, fill.trading_date, delay)
     else:
         available = sellable_qty(state, fill.security_id, fill.trading_date)
         if available < fill.qty:
@@ -125,7 +126,7 @@ def apply_bonus_shares(state: AccountState, security_id: str, ratio: Decimal,
             if lot.security_id == security_id and lot.qty_remaining]
     holding = sum(lot.qty_remaining for lot in lots)
     entitlement = int((holding * ratio).to_integral_value(rounding=ROUND_FLOOR))
-    allocations = [entitlement * lot.qty_remaining // holding for lot in lots]
+    allocations = [int(entitlement * lot.qty_remaining // holding) for lot in lots]
     remainder = entitlement - sum(allocations)
     for index in sorted(range(len(lots)), key=lambda i: lots[i].qty_remaining,
                         reverse=True)[:remainder]:

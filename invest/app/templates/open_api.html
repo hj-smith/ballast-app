@@ -8,12 +8,28 @@
 .open-tools pre, .open-tools .table-wrap { overflow:auto; }
 .open-tools nav { display:flex; flex-wrap:wrap; gap:1rem; margin-bottom:1rem; }
 .open-tools .check { display:inline-flex; align-items:center; }
+.open-tools .panel { margin:1.25rem 0; }
+.open-tools .panel > h2 { margin-top:0; }
+.open-tools #excel > form > .row label { min-width:0; }
+.open-tools #excel .table-wrap, .open-tools #dictionary .table-wrap { border:1px solid var(--line); border-radius:8px; }
+.open-tools .mapping-table { min-width:570px; }
+.open-tools .mapping-table th, .open-tools .mapping-table td,
+.open-tools .data-guide th, .open-tools .data-guide td { text-align:left; }
+.open-tools .mapping-table th:nth-child(2) { width:16%; }
+.open-tools .mapping-table th:nth-child(3) { width:31%; }
+.open-tools .mapping-table input, .open-tools .mapping-table select { width:100%; }
+.open-tools .mapping-actions { display:flex; flex-wrap:wrap; justify-content:space-between; gap:.75rem; }
+.open-tools .data-guide { min-width:560px; }
+.open-tools .data-guide td { white-space:normal; }
+.open-tools .data-guide td:first-child { white-space:nowrap; }
+.open-tools #excel-status:empty { display:none; }
+.open-tools #developer > summary { font-size:14px; }
 </style>
 {% endblock %}
 {% block main %}
 <div class="open-tools">
 <h1>开放接口与联动</h1>
-<nav><a href="#watchlist">自选池导入</a><a href="#dictionary">数据口径与 Python</a><a href="#sql">只读 SQL</a><a href="#excel">Excel 刷新</a></nav>
+<nav><a href="#watchlist">自选池导入</a><a href="#excel">Excel 估值表刷新</a><a href="#dictionary">数据口径</a></nav>
 {% if done %}<p role="status">{{ done }}</p>{% endif %}
 <section class="card" id="watchlist">
 <h2>自选池导入</h2>
@@ -39,16 +55,51 @@
 </tbody></table></div>{% endif %}
 {% endif %}
 </section>
-<section class="card" id="dictionary">
-<h2>数据口径与 Python</h2>
-<div class="table-wrap"><table><thead><tr><th>标准表或接口</th><th>主要字段</th><th>含义及单位</th><th>可见时间</th></tr></thead><tbody>
-{% for name, fields, units, timing in dictionary %}<tr><td>{{ name }}</td><td>{{ fields }}</td><td>{{ units }}</td><td>{{ timing }}</td></tr>{% endfor %}
-</tbody></table></div>
-<details><summary>本地 Python 示例</summary><p>在系统源码根目录的项目虚拟环境运行。</p><button type="button" id="copy-sdk">复制代码</button><pre id="sdk-code">{{ sdk }}</pre></details>
+<section class="panel" id="excel">
+<h2>Excel 估值表刷新</h2>
+<form id="excel-refresh" method="post" action="/open-api/excel" enctype="multipart/form-data">
+  <div class="row">
+    <label>配置名称 <input name="profile" list="excel-profiles" required placeholder="输入新名称或选已有配置"></label>
+    <datalist id="excel-profiles">{% for profile in profiles %}<option value="{{ profile.name }}">{% endfor %}</datalist>
+    <label>估值表文件 <input name="file" type="file" accept=".xlsx" required></label>
+  </div>
+  <p class="muted">每行指定要填入的单元格。沿用已有配置时，填表区可以留空。股息率以小数写入，可在 Excel 中设为百分比显示。</p>
+  <div class="table-wrap">
+    <table class="mapping-table">
+      <thead><tr><th scope="col">工作表名</th><th scope="col">单元格</th><th scope="col">证券</th><th scope="col">指标</th><th scope="col">操作</th></tr></thead>
+      <tbody id="excel-mappings"></tbody>
+    </table>
+  </div>
+  <template id="excel-mapping-row">
+    <tr>
+      <td><input class="mapping-sheet" aria-label="工作表名" value="Sheet1"></td>
+      <td><input class="mapping-cell" aria-label="单元格" placeholder="如 B2"></td>
+      <td><input class="mapping-security" aria-label="证券" placeholder="输入代码或名称" autocomplete="off"><datalist></datalist></td>
+      <td><select class="mapping-metric" aria-label="指标">
+        <option value="">选择指标</option>
+        {% for key, label in metrics.items() %}<option value="{{ key }}">{{ label }}</option>{% endfor %}
+      </select></td>
+      <td><button type="button" class="small mapping-remove">删除</button></td>
+    </tr>
+  </template>
+  <div class="row mapping-actions">
+    <button type="button" id="excel-add-row">添加一行</button>
+    <button class="primary">刷新并下载</button>
+  </div>
+  <p id="excel-status" role="status" aria-live="polite"></p>
+</form>
 </section>
-<section class="card" id="sql">
+<section class="panel" id="dictionary">
+<h2>数据口径</h2>
+<div class="table-wrap"><table class="data-guide"><thead><tr><th scope="col">数据名称</th><th scope="col">包含什么</th><th scope="col">单位</th><th scope="col">什么时候能看到</th></tr></thead><tbody>
+{% for name, contents, units, timing in data_guide %}<tr><td>{{ name }}</td><td>{{ contents }}</td><td>{{ units }}</td><td>{{ timing }}</td></tr>{% endfor %}
+</tbody></table></div>
+</section>
+<details class="panel" id="developer"{% if sql_result or sql_error %} open{% endif %}>
+<summary>给写程序的人（一般用不到）</summary>
+<section id="sql">
 <h2>只读 SQL</h2>
-<p>在业务 SQLite 库中运行 SELECT、WITH 或 PRAGMA table_info，每次最多返回 200 行。日线与财报的 Parquet 数据通过上方 Python 接口读取。</p>
+<p>在业务 SQLite 库中运行 SELECT、WITH 或 PRAGMA table_info，每次最多返回 200 行。日线与财报的 Parquet 数据通过下方 Python 接口读取。</p>
 <form method="post" action="/open-api/sql#sql">
   <input type="hidden" name="account" value="{{ account or '' }}"><input type="hidden" name="pool" value="{{ pool }}">
   <label>查询语句 <textarea name="sql" required>{{ sql|default('SELECT * FROM security LIMIT 20') }}</textarea></label>
@@ -61,18 +112,19 @@
 {% for row in sql_result.rows %}<tr>{% for value in row %}<td>{{ '—' if value is none else value }}</td>{% endfor %}</tr>{% endfor %}
 </tbody></table></div>{% endif %}
 </section>
-<section class="card" id="excel">
-<h2>Excel 估值表刷新</h2>
-<form id="excel-refresh" method="post" action="/open-api/excel" enctype="multipart/form-data">
-  <div class="row"><label>配置名称 <input name="profile" list="excel-profiles" required placeholder="例如：银行估值"></label>
-  <datalist id="excel-profiles">{% for profile in profiles %}<option value="{{ profile.name }}">{% endfor %}</datalist>
-  <label>自有估值表 <input name="file" type="file" accept=".xlsx" required></label></div>
-  <label>映射规则 <textarea name="mappings" placeholder="Sheet1, B2, 600036, close&#10;Sheet1, B3, 600036, pe_ttm&#10;Sheet1, B4, 600036, dividend_yield"></textarea></label>
-  <p>每行依次填写工作表名、单元格、证券代码和指标键，以逗号分隔。选择已有配置时可留空。</p>
-  <ul>{% for key, label in metrics.items() %}<li><code>{{ key }}</code> · {{ label }}</li>{% endfor %}</ul>
-  <button>刷新并下载</button><p id="excel-status" role="status" aria-live="polite"></p>
-</form>
+<section>
+<h2>本地 Python 示例</h2>
+<p>在系统源码根目录的项目虚拟环境运行。</p>
+<button type="button" id="copy-sdk">复制代码</button>
+<pre id="sdk-code">{{ sdk }}</pre>
 </section>
+<section>
+<h2>英文字段对照</h2>
+<div class="table-wrap"><table><thead><tr><th>标准表或接口</th><th>主要字段</th><th>含义及单位</th><th>可见时间</th></tr></thead><tbody>
+{% for name, fields, units, timing in dictionary %}<tr><td>{{ name }}</td><td>{{ fields }}</td><td>{{ units }}</td><td>{{ timing }}</td></tr>{% endfor %}
+</tbody></table></div>
+</section>
+</details>
 </div>
 <script>
   document.querySelector('#copy-sdk').addEventListener('click', async (event) => {
@@ -80,15 +132,78 @@
     event.target.textContent = '已复制';
   });
   const refresh = document.querySelector('#excel-refresh');
+  const mappings = document.querySelector('#excel-mappings');
+  const rowTemplate = document.querySelector('#excel-mapping-row');
+  const addRow = document.querySelector('#excel-add-row');
+  const metricNames = {{ metrics|tojson }};
+  const searches = new WeakMap();
+  let nextRow = 0;
+
+  function findSecurities(input) {
+    const query = input.value.trim();
+    const current = searches.get(input);
+    if (current?.query === query) return current.results;
+    const results = query
+      ? fetch('/api/search?q=' + encodeURIComponent(query)).then(response => response.json())
+      : Promise.resolve([]);
+    searches.set(input, {query, results});
+    return results;
+  }
+
+  function appendMappingRow() {
+    const row = rowTemplate.content.firstElementChild.cloneNode(true);
+    const security = row.querySelector('.mapping-security');
+    const list = row.querySelector('datalist');
+    list.id = `excel-securities-${++nextRow}`;
+    security.setAttribute('list', list.id);
+    security.addEventListener('input', async () => {
+      list.replaceChildren();
+      const pending = findSecurities(security);
+      const results = await pending;
+      if (searches.get(security).results !== pending) return;
+      list.replaceChildren(...results.map(({code, name}) => new Option(name, code)));
+    });
+    row.querySelector('.mapping-remove').addEventListener('click', () => {
+      row.remove();
+      addRow.focus();
+    });
+    mappings.append(row);
+    return row;
+  }
+
+  function csvField(value) {
+    return /[",\r\n]/.test(value) ? '"' + value.replaceAll('"', '""') + '"' : value;
+  }
+
+  async function mappingLine(row) {
+    const sheet = row.querySelector('.mapping-sheet').value.trim();
+    const cell = row.querySelector('.mapping-cell').value.trim();
+    const input = row.querySelector('.mapping-security');
+    const security = input.value.trim();
+    const metric = row.querySelector('.mapping-metric').value;
+    if (sheet === 'Sheet1' && !cell && !security && !metric) return '';
+    const matches = await findSecurities(input);
+    const selected = matches.find(({code, name}) => code === security || name === security);
+    return [sheet, cell, selected?.code ?? security, metric].map(csvField).join(', ');
+  }
+
+  addRow.addEventListener('click', () => appendMappingRow().querySelector('.mapping-cell').focus());
+  appendMappingRow();
   refresh.addEventListener('submit', async (event) => {
     event.preventDefault();
     const status = document.querySelector('#excel-status');
     status.textContent = '正在刷新…';
     try {
-      const response = await fetch(refresh.action, {method: 'POST', body: new FormData(refresh)});
+      const body = new FormData(refresh);
+      const rules = await Promise.all(Array.from(mappings.rows, mappingLine));
+      body.set('mappings', rules.filter(Boolean).join('\n'));
+      const response = await fetch(refresh.action, {method: 'POST', body});
       if (!response.ok) {
-        const message = await response.text();
-        status.textContent = `刷新失败 (${response.status})：${message}`;
+        const json = response.headers.get('Content-Type').startsWith('application/json');
+        const message = json ? (await response.json()).detail : await response.text();
+        const detail = String(message).replace(/, ([a-z_]+)$/, (text, metric) =>
+          metricNames[metric] ? `，${metricNames[metric]}` : text);
+        status.textContent = `刷新失败（${response.status}）：${detail}`;
         return;
       }
       const download = document.createElement('a');
@@ -96,8 +211,9 @@
       download.download = decodeURIComponent(response.headers.get('Content-Disposition').split("''").pop());
       download.click();
       setTimeout(() => URL.revokeObjectURL(download.href), 1000);
-      const missing = decodeURIComponent(response.headers.get('X-Excel-Missing') || '');
-      status.textContent = missing ? `已下载；以下数据缺失，保留原值：${missing.split('\n').join('、')}` : '刷新完成，已开始下载。';
+      const missing = decodeURIComponent(response.headers.get('X-Excel-Missing') || '')
+        .replace(/ \(([a-z_]+)\)$/gm, (_, metric) => `（${metricNames[metric]}）`);
+      status.textContent = missing ? `已下载，以下单元格缺少数据，保留原值：${missing.split('\n').join('、')}` : '刷新完成，已开始下载。';
     } catch (error) {
       status.textContent = String(error);
     }

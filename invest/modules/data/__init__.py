@@ -24,6 +24,7 @@ from .securities import (
     STD_SECURITIES_PATH,
     get_security,
     refresh_securities,
+    register_custom_security,
     resolve,
     universe,
 )
@@ -100,4 +101,23 @@ __all__ += [
     "FIELD_MAPPING_PATH", "FINANCIALS_ROOT", "field_mapping", "financial_asset_classes",
     "financial_sample", "fetch_sina_financials", "fetch_em_financials", "ingest_financials",
     "load_financials", "normalize_financials", "probe_revision_fields", "statement_asof", "ttm",
+]
+
+from .multi_asset_nav import (
+    classify_asset_sleeve,
+    ensure_gold_accum,
+    ensure_otc_fund,
+    latest_asset_price,
+    load_asset_price_series,
+    refresh_all_fund_catalog,
+    refresh_held_multi_assets,
+    search_otc_fund,
+    set_asset_sleeve_override,
+)
+
+__all__ += [
+    "classify_asset_sleeve", "ensure_gold_accum", "ensure_otc_fund",
+    "latest_asset_price", "load_asset_price_series", "refresh_all_fund_catalog",
+    "refresh_held_multi_assets", "register_custom_security", "search_otc_fund",
+    "set_asset_sleeve_override",
 ]

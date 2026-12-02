@@ -13,7 +13,9 @@ import io
 import json
 import subprocess
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
+
+import pandas as pd
 
 from fastapi import APIRouter, File, Form, Request, UploadFile
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
@@ -22,6 +24,7 @@ from invest.app import kit
 from invest.modules.data import otc_funds
 from invest.modules.industry import analytics, etf, store
 from invest.modules.research import cb_strategy
+from invest.platform.runtime.paths import BUSINESS_DB, STD_ROOT
 
 router = APIRouter()
 NAV = [dict(group="行情", title="场内外基金", path="/etf", section="etf", order=20,
@@ -183,13 +186,107 @@ def _json(value) -> str:
 
 
 def _load_b1_live_scan(as_of_day: str | None = None, top_n: int = 30) -> dict:
-    """缓存调用 B1 实时可转债双低扫描（10 分钟内复用，避免重复 DuckDB 扫描）。"""
-    key = ("b1_cb_live_scan", as_of_day or "", int(top_n))
-    return kit.cached(
-        key,
-        600,
-        lambda: kit.clean_json(cb_strategy.scan_live_cb_double_low(as_of_day=as_of_day or None, top_n=int(top_n))),
+    root = cb_strategy.CB_STD_DIR
+    sources = [
+        root / "cb_basic.parquet", root / "cb_index_daily.parquet", kit.STD_SECURITIES_PATH,
+        *sorted((root / "cb_daily_bars").glob("year=*/*.parquet")),
+        *sorted((STD_ROOT / "financials").glob("year=*/*.parquet")),
+    ]
+    model = cb_strategy.MODEL_JSON_PATH
+    model_sig = kit.file_sig(model)
+    sig = kit.files_sig(sources)
+
+    def build():
+        if not as_of_day and top_n == 30 and model_sig and all(
+            fingerprint and fingerprint[0] <= model_sig[0] for _, fingerprint in sig
+        ):
+            report = cb_strategy.load_phase2_b1_report()
+            snapshot = report.get("live_scan")
+            if snapshot:
+                return kit.clean_json(snapshot)
+        return kit.clean_json(cb_strategy.scan_live_cb_double_low(as_of_day=as_of_day or None, top_n=int(top_n)))
+
+    slot = "b1-cb-live-default" if not as_of_day and top_n == 30 else "b1-cb-live-query"
+    return kit.cached_sig(slot, (as_of_day, top_n, model_sig, sig), build)
+
+
+def _batch_activity(day: date) -> dict:
+    # 用最近 90 个交易日的 ETF 行情复用原活跃度口径。
+    years = [day.year - 1, day.year] if day.month < 7 else [day.year]
+    files = kit.daily_partitions(date(years[0], 1, 1), day)
+    sig = (kit.files_sig(files), kit.file_sig(kit.STD_SECURITIES_PATH))
+
+    def build():
+        from contextlib import closing
+
+        import duckdb
+
+        empty = {"date": None, "rows": [], "gaps": ["本机没有日线"]}
+        if not files:
+            return empty
+        with closing(duckdb.connect(config={"threads": 2})) as db:
+            dates = db.execute(
+                "SELECT DISTINCT trading_date FROM read_parquet(?) ORDER BY trading_date DESC LIMIT 90",
+                [[str(path) for path in files]],
+            ).fetchall()
+        if not dates:
+            return empty
+        latest, first = dates[0][0], dates[-1][0]
+        avg_start = dates[min(4, len(dates) - 1)][0]
+        sec = kit.securities()
+        sec = sec.loc[sec["instrument_type"].eq("ETF"), ["security_id", "name", "code"]]
+        frame = kit.batch_daily(
+            files, sec["security_id"].tolist(), ["security_id", "trading_date", "close", "amount"],
+            first, latest,
+        )
+        frame = frame.sort_values(["security_id", "trading_date"])
+        frame["prev_close"] = frame.groupby("security_id")["close"].shift(1)
+        frame["chg"] = frame["close"] / frame["prev_close"] - 1
+        today_rows = frame[frame["trading_date"].eq(latest)]
+        if today_rows.empty:
+            return {"date": str(latest), "rows": [], "gaps": ["最新交易日没有 ETF 日线"]}
+        leaders = today_rows.nlargest(20, "amount").merge(sec, on="security_id")
+        avg = frame[frame["trading_date"].ge(avg_start)].groupby("security_id")["amount"].mean()
+        leaders["avg5"] = leaders["security_id"].map(avg)
+        rows = [
+            {"code": row.code, "name": row.name, "amount": float(row.amount) / 1e8,
+             "avg5": float(row.avg5) / 1e8 if pd.notna(row.avg5) else None,
+             "chg": float(row.chg) if pd.notna(row.chg) else None}
+            for row in leaders.itertuples()
+        ]
+        return {"date": str(latest), "rows": rows,
+                "gaps": ["换手率没有本地份额数据，按成交额和近 5 日均额排活跃度"]}
+
+    return kit.cached_sig("etf-activity-batch", sig, build)
+
+
+def _etf_market_data() -> tuple:
+    day = kit.today()
+    start = min(date(day.year - 3, 1, 1), day - timedelta(days=750))
+    files = kit.daily_partitions(start, day)
+    sig = (
+        day, kit.files_sig(files), kit.file_sig(kit.STD_SECURITIES_PATH), kit.db_sig(BUSINESS_DB),
+        kit.files_sig(kit._partition_paths(analytics.INDEX_ROOT, start, day)),
+        kit.file_sig(STD_ROOT / "corporate_actions" / "corporate_actions.parquet"),
     )
+
+    def build():
+        codes = list(dict.fromkeys([*MONITOR_ETF_CODES, *(row["code"] for row in store.navs())]))
+        pairs = [(row["code"], row["index_code"]) for row in store.fees() if row["index_code"]]
+        inputs = set(etf.ETF_UNIVERSE) | set(codes) | {code for code, _ in pairs}
+        ids = [(kit.find_security(code) or {}).get("security_id") for code in inputs]
+        with kit.prefetch_daily(filter(None, ids), start, day), kit.fresh_cache_scope():
+            valuation = etf.valuation_temperature()
+            tracking = etf.tracking_error(pairs)
+            premium = _reconcile_premium(etf.premium_monitor(codes))
+        tracking = {**tracking, "rows": _clean_rows_pct(
+            tracking["rows"], ("tracking_diff", "cum_deviation", "cum_etf", "cum_idx"),
+        )}
+        activity = _batch_activity(day)
+        activity = {**activity, "rows": _clean_rows_pct(activity["rows"], ("chg",))}
+        return valuation, tracking, premium, activity
+
+    return kit.cached_sig("etf-market-data", sig, build)
 
 
 def _build_b1_view_context(report: dict) -> dict:
@@ -348,6 +445,15 @@ def _build_compare_pairs(funds: list[dict]) -> list[dict]:
     return rows
 
 
+def _etf_database_view(selected, limit):
+    sig = (tuple(selected), limit, kit.db_sig(BUSINESS_DB), kit.file_sig(kit.STD_SECURITIES_PATH))
+
+    def build():
+        return etf.share_flow_view(), etf.cb_view(limit), etf.holdings_overlap(selected), store.fees()
+
+    return kit.cached_sig("etf-user-data", sig, build)
+
+
 @router.get("/etf", response_class=HTMLResponse)
 def etf_page(
     request: Request,
@@ -363,16 +469,9 @@ def etf_page(
     active_tab = tab if tab in ("etf", "otc", "compare", "cb") else "etf"
     selected = _codes(codes)
     limit = float(max_double_low) if max_double_low.strip() else None
-    premium_codes = list(dict.fromkeys([*MONITOR_ETF_CODES, *(row["code"] for row in store.navs())]))
-
-    # 场内六块重计算 + B1 可转债实时扫描并行跑（均命中 kit.cached）
-    valuation, tracking, premium, activity, flows, cb, overlap, cb_b1_live = analytics.gather(
-        etf.valuation_temperature, etf.tracking_error, lambda: etf.premium_monitor(premium_codes),
-        etf.activity_ranking, etf.share_flow_view, lambda: etf.cb_view(limit),
-        lambda: etf.holdings_overlap(selected), _load_b1_live_scan)
-    premium = _reconcile_premium(premium)
-    activity = {**activity, "rows": _clean_rows_pct(activity["rows"], ("chg",))}
-    tracking = {**tracking, "rows": _clean_rows_pct(tracking["rows"], ("tracking_diff", "cum_deviation", "cum_etf", "cum_idx"))}
+    valuation, tracking, premium, activity = _etf_market_data()
+    flows, cb, overlap, fees = _etf_database_view(selected, limit)
+    cb_b1_live = _load_b1_live_scan()
     tracking_chart = next((row["series"] for row in tracking["rows"] if row.get("series")), [])
     universe = [{"code": code, "name": (kit.find_security(code) or {}).get("name", code)}
                 for code in etf.ETF_UNIVERSE]
@@ -382,7 +481,9 @@ def etf_page(
     cb_b1 = _build_b1_view_context(cb_b1_raw)
 
     # 场外基金数据（离线直读本地 std/otc_funds/）
-    otc_catalog = otc_funds.load_otc_catalog()
+    otc_catalog = kit.cached_sig(
+        "etf-otc-catalog", kit.file_sig(otc_funds.CATALOG_PATH), otc_funds.load_otc_catalog,
+    )
     all_otc = otc_catalog.get("funds", [])
     cat_counts: dict[str, int] = {}
     for item in all_otc:
@@ -395,7 +496,10 @@ def etf_page(
     default_otc = next((f for f in all_otc if f["code"] == fund), None)
     if default_otc is None:
         default_otc = next((f for f in all_otc if f["code"] == "000216"), all_otc[0] if all_otc else None)
-    otc_chart_history = otc_funds.load_otc_history(default_otc["code"]) if default_otc else []
+    otc_chart_history = kit.cached_sig(
+        "etf-otc-chart", (default_otc["code"], kit.file_sig(otc_funds.HISTORY_PATH)),
+        lambda: otc_funds.load_otc_history(default_otc["code"]),
+    ) if default_otc else []
     compare_pairs = _build_compare_pairs(all_otc)
 
     return kit.page(
@@ -405,7 +509,7 @@ def etf_page(
         valuation=valuation, overlap=overlap,
         selected=selected, activity=activity, flows=flows,
         premium=premium, tracking=tracking,
-        cb=cb, cb_limit=limit, fees=store.fees(),
+        cb=cb, cb_limit=limit, fees=fees,
         universe=universe, msg=msg, error=error,
         trend_json=_json(valuation["trend"]),
         te_json=_json(tracking_chart),

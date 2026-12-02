@@ -82,13 +82,30 @@ def _default():
         api_key="",
         enabled=True,
         default_timeout=DEFAULT_TIMEOUT,
+        # 12-03 实测：GPT-6.2 Sol 严格按 JSON 结构回答、会调工具、4 秒内出结果；DeepSeek 不守结构化输出，作备用。
         models=[
+            "codex/gpt-6.2-sol",
+            "codex/gpt-6.2-astra",
             "opencode-go/deepseek-v4.1-flash",
-            "opencode-go/deepseek-v4-pro",
-            "opencode-go/qwen3.8-max",
-            "auto/deepseek-v4.1-flash",
+            "workbuddy/deepseek-v4.1-flash",
         ],
         model_opts={
+            "codex/gpt-6.2-sol": {
+                "reasoning": "medium",
+                "context": 872000,
+                "limit_output": 128000,
+                "levels": ["low", "medium", "high", "xhigh", "max"],
+                "timeout": 300,
+                "tools_enabled": True,
+            },
+            "codex/gpt-6.2-astra": {
+                "reasoning": "high",
+                "context": 872000,
+                "limit_output": 128000,
+                "levels": ["low", "medium", "high", "xhigh", "max"],
+                "timeout": 600,
+                "tools_enabled": True,
+            },
             "opencode-go/deepseek-v4.1-flash": {
                 "reasoning": "low",
                 "context": 1000000,
@@ -97,27 +114,11 @@ def _default():
                 "timeout": 120,
                 "tools_enabled": True,
             },
-            "opencode-go/deepseek-v4-pro": {
-                "reasoning": "high",
+            "workbuddy/deepseek-v4.1-flash": {
+                "reasoning": "low",
                 "context": 1000000,
-                "limit_output": 384000,
-                "levels": ["low", "high", "max"],
-                "timeout": 180,
-                "tools_enabled": True,
-            },
-            "opencode-go/qwen3.8-max": {
-                "reasoning": "high",
-                "context": 1000000,
-                "limit_output": 65536,
-                "levels": ["low", "medium", "high"],
-                "timeout": 180,
-                "tools_enabled": True,
-            },
-            "auto/deepseek-v4.1-flash": {
-                "reasoning": "high",
-                "context": 1000000,
-                "limit_output": 384000,
-                "levels": ["high"],
+                "limit_output": 128000,
+                "levels": ["none", "low", "high", "max"],
                 "timeout": 120,
                 "tools_enabled": True,
             },
@@ -125,14 +126,8 @@ def _default():
     )
     return {
         "providers": [magpie],
-        "tasks": {
-            "daily_view": {"provider": "magpie", "model": "opencode-go/deepseek-v4.1-flash"},
-            "candidate_review": {"provider": "magpie", "model": "opencode-go/deepseek-v4.1-flash"},
-            "ai_debate": {"provider": "magpie", "model": "opencode-go/deepseek-v4-pro"},
-            "report_reading": {"provider": "magpie", "model": "opencode-go/deepseek-v4-pro"},
-            "nl_screening": {"provider": "magpie", "model": "opencode-go/deepseek-v4.1-flash"},
-        },
-        "fallback": {"enabled": True, "provider": "magpie", "model": "auto/deepseek-v4.1-flash"},
+        "tasks": {task: {"provider": "magpie", "model": "codex/gpt-6.2-sol"} for task in TASKS},
+        "fallback": {"enabled": True, "provider": "magpie", "model": "opencode-go/deepseek-v4.1-flash"},
     }
 
 
@@ -374,8 +369,9 @@ def reasoning_params(p, level):
 
 
 def effective_max_tokens(opts, default):
-    """单次最多输出：填了用填的；没填用程序默认，开思考时至少 16000（思考也算输出）；不超过模型上限。"""
-    n = opts["max_output"] or (max(default, 16000) if opts["reasoning"] not in ("default", "off") else default)
+    """单次最多输出：设置页填了用填的；没填就放到模型自己的输出上限（写完自然停，不多花钱）；
+    模型没报上限时用程序给的数，且不少于 16000（思考也算输出）。"""
+    n = opts["max_output"] or opts["limit_output"] or max(default, 16000)
     return min(n, opts["limit_output"]) if opts["limit_output"] else n
 
 
@@ -446,10 +442,9 @@ def _post_chat(p, model, messages, json_schema=None, max_tokens=4000, opts=None,
     max_tokens = effective_max_tokens(opts, max_tokens)
     timeout = effective_timeout(p, opts)
     if opts.get("context"):
+        # 输入 + 输出不能超过上下文：输出上限让给输入，剩多少给多少。
         estimate = int(sum(_message_chars(m) for m in messages) * 0.6)
-        if estimate + max_tokens > opts["context"]:
-            raise ValueError(f"输入约 {estimate} token + 输出上限 {max_tokens} 超过 {model} 的上下文 {opts['context']}，"
-                             "换上下文更长的模型或调小单次最多输出")
+        max_tokens = min(max_tokens, opts["context"] - estimate)
     thinking_on = opts.get("reasoning", "default") not in ("default", "off")
     params = {"max_tokens": max_tokens, **reasoning_params(p, opts.get("reasoning", "default"))}
     if opts.get("temperature") is not None and not thinking_on:

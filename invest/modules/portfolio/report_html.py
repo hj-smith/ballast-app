@@ -1,12 +1,12 @@
-"""持仓体检单文件 HTML：样式内嵌、不加载外部资源、不用 localStorage。"""
+﻿"""持仓体检单文件 HTML：样式内嵌、不加载外部资源、不用 localStorage。"""
 from __future__ import annotations
 
 from decimal import Decimal, ROUND_HALF_UP
 from pathlib import Path
 
 BOARD_LABELS = {"MAIN": "主板", "STAR": "科创板", "CHINEXT": "创业板",
-                "BSE": "北交所", "ETF": "ETF"}
-INSTRUMENT_LABELS = {"STOCK": "股票", "ETF": "ETF"}
+                "BSE": "北交所", "ETF": "ETF", "OTC_FUND": "场外基金", "GOLD_ACCUM": "黄金"}
+INSTRUMENT_LABELS = {"STOCK": "股票", "ETF": "ETF", "OTC_FUND": "场外基金", "GOLD_ACCUM": "积存金"}
 
 STYLE = """
     :root {

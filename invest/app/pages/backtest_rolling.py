@@ -6,7 +6,13 @@
 """
 from __future__ import annotations
 
-from fastapi import APIRouter
+from gzip import compress
+from hashlib import sha256
+
+from fastapi import APIRouter, Request, Response
+from fastapi.responses import JSONResponse
+
+from invest.app import kit
 
 from invest.modules.backtest import multi_year
 
@@ -16,6 +22,11 @@ NAV: list[dict] = []
 
 def build_backtest_context() -> dict:
     """构建 `/backtest` 服务端首屏渲染所需的轻量摘要上下文（日频曲线由前端异步拉取 `/api/backtest/multi-year`）。"""
+    sig = kit.file_sig(multi_year.CURVES_JSON_PATH)
+    return kit.cached_sig("backtest-context", sig, _build_context) if sig else _build_context()
+
+
+def _build_context() -> dict:
     payload = multi_year.load_multi_year_data()
     strategies = payload["strategies"]
     summary_rows = [
@@ -51,14 +62,34 @@ def _register_template_globals() -> None:
 _register_template_globals()
 
 
+def default_curve_response() -> tuple[bytes, bytes, str]:
+    def build():
+        body = JSONResponse(multi_year.query_multi_year()).body
+        return body, compress(body, compresslevel=5, mtime=0), f'W/"{sha256(body).hexdigest()}"'
+
+    sig = kit.file_sig(multi_year.CURVES_JSON_PATH)
+    return kit.cached_sig("backtest-default-json", sig, build) if sig else build()
+
+
 @router.get("/api/backtest/multi-year")
 def api_backtest_multi_year(
+    request: Request,
     start: str = "",
     end: str = "",
     group: str = "",
     include_nav: bool = True,
 ):
     """返回全量多年度滚动回测净值曲线、区间实时绩效指标（rf=2.0%）及 2015–2026 年度拆分。"""
+    if include_nav and not any(s.strip() for s in (start, end, group)):
+        body, compressed, etag = default_curve_response()
+        headers = {"ETag": etag, "Cache-Control": "private, max-age=60", "Vary": "Accept-Encoding"}
+        tags = request.headers.get("if-none-match", "").split(",")
+        if any(tag.strip().removeprefix("W/") in ("*", etag[2:]) for tag in tags):
+            return Response(status_code=304, headers=headers)
+        if "gzip" in request.headers.get("accept-encoding", ""):
+            headers["Content-Encoding"] = "gzip"
+            body = compressed
+        return Response(body, media_type="application/json", headers=headers)
     return multi_year.query_multi_year(
         start=start.strip() or None,
         end=end.strip() or None,

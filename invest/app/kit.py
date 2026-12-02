@@ -1,16 +1,20 @@
 """页面模块共用的工具：渲染、缓存、后台作业、按代码找证券、复权日线。"""
 from __future__ import annotations
 
+import sqlite3
 import threading
 import time
+from contextlib import contextmanager
+from contextvars import ContextVar
 from datetime import date, datetime, timedelta, timezone
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
 
-from invest.modules.data.bars import load_daily
+from invest.modules.data.bars import DAILY_COLUMNS, DAILY_ROOT, _partition_paths, load_daily
 from invest.modules.data.corporate_actions import load_corporate_actions
-from invest.modules.data.securities import _load_std
+from invest.modules.data.securities import STD_SECURITIES_PATH, _load_std
 from invest.modules.screening.features import ACTION_SOURCE_PRIORITY, ex_date_factors
 
 BJ = timezone(timedelta(hours=8))
@@ -55,10 +59,50 @@ def clean_json(obj):
 # ---------------------------------------------------------------- 缓存与后台作业
 _CACHE: dict = {}
 _SIG_CACHE: dict = {}
+_SIG_LOCKS: dict = {}
+_BUILD_CACHE = ContextVar("build_cache", default=None)
+
+
+@contextmanager
+def fresh_cache_scope():
+    """外层已有文件签名缓存时，避免重建时命中旧的 TTL 结果。"""
+    token = _BUILD_CACHE.set({})
+    try:
+        yield
+    finally:
+        _BUILD_CACHE.reset(token)
+
+
+def file_sig(path: Path) -> tuple[int, int] | None:
+    try:
+        st = path.stat()
+    except FileNotFoundError:
+        return None
+    return st.st_mtime_ns, st.st_size
+
+
+def files_sig(paths) -> tuple:
+    return tuple((path, file_sig(path)) for path in paths)
+
+
+def db_sig(path: Path) -> tuple:
+    return file_sig(path), file_sig(path.with_name(path.name + "-wal"))
+
+
+def sqlite_conn(path: Path) -> sqlite3.Connection:
+    conn = sqlite3.connect(path)
+    conn.execute("PRAGMA cache_size=-32000")
+    conn.execute("PRAGMA temp_store=MEMORY")
+    return conn
 
 
 def cached(key, seconds: float, fn):
     """同一个 key 在 seconds 秒内只算一次。"""
+    local = _BUILD_CACHE.get()
+    if local is not None:
+        if key not in local:
+            local[key] = fn()
+        return local[key]
     hit = _CACHE.get(key)
     if hit and time.time() - hit[0] < seconds:
         return hit[1]
@@ -72,9 +116,16 @@ def cached_sig(slot, sig, fn):
     hit = _SIG_CACHE.get(slot)
     if hit is not None and hit[0] == sig:
         return hit[1]
-    value = fn()
-    _SIG_CACHE[slot] = (sig, value)
-    return value
+    lock = _SIG_LOCKS.get(slot)
+    if lock is None:
+        lock = _SIG_LOCKS.setdefault(slot, threading.RLock())
+    with lock:
+        hit = _SIG_CACHE.get(slot)
+        if hit is not None and hit[0] == sig:
+            return hit[1]
+        value = fn()
+        _SIG_CACHE[slot] = (sig, value)
+        return value
 
 
 JOBS: dict[str, dict] = {}
@@ -109,18 +160,19 @@ def securities() -> pd.DataFrame:
         current = std[std["valid_to"].isna()].sort_values("valid_from").drop_duplicates("security_id", keep="last")
         return current[["security_id", "exchange", "code", "name", "board", "instrument_type",
                         "list_date", "delist_date", "risk_status"]].reset_index(drop=True)
-    return cached("securities", 3600, build)
+    return cached_sig("securities", file_sig(STD_SECURITIES_PATH), build)
 
 
 def find_security(text: str) -> dict | None:
     """按代码（600036 / sh600036）或名称找证券；名称先精确再包含。"""
     text = text.strip().lower().removeprefix("sh").removeprefix("sz").removeprefix("bj")
     table = securities()
-    for hit in (table[table["code"] == text], table[table["name"] == text],
-                table[table["name"].str.contains(text, regex=False)]):
-        if not hit.empty:
-            return hit.iloc[0].to_dict()
-    return None
+    hit = table[table["code"] == text]
+    if hit.empty:
+        hit = table[table["name"] == text]
+    if hit.empty:
+        hit = table[table["name"].str.contains(text, regex=False)]
+    return None if hit.empty else hit.iloc[0].to_dict()
 
 
 def search_securities(text: str, limit: int = 12) -> list[dict]:
@@ -146,6 +198,62 @@ def actions_of(security_id: str) -> pd.DataFrame:
     return frame.drop_duplicates(["ex_date", "action_type"], keep="first").reset_index(drop=True)
 
 
+def daily_partitions(start: date, end: date) -> list[Path]:
+    return _partition_paths(DAILY_ROOT, start, end)
+
+
+def batch_daily(files, ids, columns, start=None, end=None) -> pd.DataFrame:
+    """每个年份分区只读一次，向 Parquet 下推证券和日期条件。"""
+    filters = [("security_id", "in", list(ids))]
+    if start is not None:
+        filters.append(("trading_date", ">=", start))
+    if end is not None:
+        filters.append(("trading_date", "<=", end))
+    if not files or not ids:
+        return pd.DataFrame(columns=columns)
+    return pd.concat(
+        [pd.read_parquet(path, columns=columns, filters=filters) for path in files],
+        ignore_index=True,
+    )
+
+
+_PREFETCHED_BARS = ContextVar("prefetched_daily_bars", default=None)
+
+
+@contextmanager
+def prefetch_daily(ids, start: date, end: date):
+    files = daily_partitions(start, end)
+    ids = tuple(sorted(set(ids)))
+    sig = (ids, start, end, files_sig(files))
+
+    def build():
+        frame = batch_daily(files, ids, DAILY_COLUMNS, start, end)
+        return {
+            sid: part.sort_values("trading_date").reset_index(drop=True)
+            for sid, part in frame.groupby("security_id", sort=False)
+        }
+
+    parts = cached_sig("batch-etf-daily", sig, build)
+    token = _PREFETCHED_BARS.set((set(ids), start, end, parts))
+    try:
+        yield
+    finally:
+        _PREFETCHED_BARS.reset(token)
+
+
+def _daily_source(security_id: str, start: date, end: date) -> pd.DataFrame:
+    batch = _PREFETCHED_BARS.get()
+    if batch is None:
+        return load_daily(security_id, start, end)
+    ids, first, last, parts = batch
+    if security_id not in ids or not (first <= start <= end <= last):
+        return load_daily(security_id, start, end)
+    frame = parts.get(security_id)
+    if frame is None:
+        return pd.DataFrame(columns=DAILY_COLUMNS)
+    return frame[frame["trading_date"].between(start, end)].reset_index(drop=True)
+
+
 def daily_bars(security_id: str, start: date | None = None, end: date | None = None,
                adjust: str = "qfq") -> pd.DataFrame:
     """日线：adjust = qfq（前复权，最新价不变）/ hfq（后复权，首日价不变）/ none（除权真实价）。
@@ -155,7 +263,7 @@ def daily_bars(security_id: str, start: date | None = None, end: date | None = N
     """
     end = end or today()
     start = start or date(1990, 1, 1)
-    bars = load_daily(security_id, start, end)
+    bars = _daily_source(security_id, start, end)
     bars = bars[["trading_date", "open", "high", "low", "close", "volume", "amount"]].copy()
     for column in ("open", "high", "low", "close", "volume", "amount"):
         bars[column] = bars[column].astype(float)

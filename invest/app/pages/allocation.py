@@ -17,6 +17,7 @@ from invest.modules.allocation import engine as alloc
 from invest.modules.data import otc_funds
 from invest.modules.industry import store as ind_store
 from invest.modules.research import dca_kelly, erp_allocation
+from invest.modules.screening import alpha_rules
 from invest.platform.runtime import paths
 
 router = APIRouter()
@@ -52,7 +53,15 @@ def _allocation(scheme: str, capital: float | str) -> dict:
         raise HTTPException(422, "本金须为数字") from exc
     if not math.isfinite(amount) or amount < 0:
         raise HTTPException(422, "本金须为非负有限数值")
-    return alloc.compute_live_allocation(scheme, capital=amount)
+    if scheme != 'core_band_rebal' or amount != 1_000_000.0:
+        return alloc.compute_live_allocation(scheme, capital=amount)
+    return kit.cached_sig('alloc-main-anchor', _allocation_sources(),
+                          lambda: _load_main_anchor(scheme, amount))
+
+
+def _load_main_anchor(scheme: str, amount: float) -> dict:
+    with kit.fresh_cache_scope():
+        return alloc.compute_live_allocation(scheme, capital=amount)
 
 
 CROSS_BORDER_ETFS = {'513100', '513500', '513030', '513520', '159920'}
@@ -74,6 +83,23 @@ class DcaPlanRequest(BaseModel):
     scheme: str = 'core_band_rebal'
     min_trade: float = 100.0
     fee_scale: float = 1.0
+
+
+def _allocation_sources() -> tuple:
+    sources = [
+        erp_allocation.ERP_MODEL_JSON_PATH, dca_kelly.MODEL_JSON_PATH, kit.STD_SECURITIES_PATH,
+        paths.STD_ROOT / 'other_assets' / 'futures_main.parquet',
+        paths.STD_ROOT / 'corporate_actions' / 'corporate_actions.parquet',
+        alloc.ADAPTIVE_SNAPSHOT_PATH, alpha_rules.INDUSTRY,
+    ]
+    for table in ('daily_bars', 'index_daily', 'treasury_yield', 'fundamental_daily', 'financials'):
+        sources.extend(sorted((paths.STD_ROOT / table).glob('year=*/*.parquet')))
+    sources.extend(sorted((paths.DATA_ROOT / '回测').glob('*.json')))
+    quotes = paths.RAW_ROOT / 'tencent' / 'spot_quotes_http'
+    latest_quotes = max(quotes.glob('dt=*'), default=None)
+    if latest_quotes:
+        sources.extend(sorted(latest_quotes.glob('*.bin')))
+    return kit.today(), kit.files_sig(sources)
 
 
 def _load_a3_model_json() -> dict | None:
@@ -208,7 +234,8 @@ def _build_phase1_insights(as_of: str = '') -> dict:
 def _load_clean_bench() -> dict | None:
     """动态读取 clean_11y_metrics.json 里的沪深 300 基准指标，彻底消除写死旧数。"""
     if CLEAN_METRICS_PATH.exists():
-        raw = json.loads(CLEAN_METRICS_PATH.read_text(encoding='utf-8'))
+        raw = kit.cached_sig('alloc-clean-bench', kit.file_sig(CLEAN_METRICS_PATH),
+                             lambda: json.loads(CLEAN_METRICS_PATH.read_text(encoding='utf-8')))
         bench = (raw.get('rules') or {}).get('benchmark_hs300')
         if bench:
             return bench
@@ -280,7 +307,11 @@ def _risk_notes(data: dict, etf_premiums: dict[str, dict]) -> tuple[dict[str, st
         else:
             etf_notes[c] = '跨境 ETF 尚未采集净值，下单前请先到「场内外基金」页刷新溢价率'
     codes = [p['code'] for p in data['stock_picks']]
-    liq = kit.cached(('alloc-liquidity', tuple(codes)), 600, lambda: _stock_liquidity(codes)) if codes else {}
+    liq = {}
+    if codes:
+        latest = max((paths.STD_ROOT / 'daily_bars').glob('year=*/*.parquet'))
+        sig = (tuple(codes), kit.files_sig([latest, kit.STD_SECURITIES_PATH]))
+        liq = kit.cached_sig('alloc-liquidity', sig, lambda: _stock_liquidity(codes))
     stock_notes = {c: f'流动性提醒：近 20 日日均成交额仅 {v / 1e4:,.0f} 万元，大额下单需分批、限价'
                    for c, v in liq.items() if v < LOW_LIQUIDITY_YUAN}
     return etf_notes, stock_notes
@@ -303,7 +334,7 @@ def allocation_page(
     etf_premiums = _etf_premiums(data['etf_rows'], data['as_of']) if m == 'etf' else {}
     etf_notes, stock_notes = _risk_notes(data, etf_premiums) if m == 'etf' else ({}, {})
     bench_metrics = _load_clean_bench()
-    insights = kit.cached(('alloc-phase1-insights',), 300, _build_phase1_insights)
+    insights = allocation_phase1_insights_api()
     scheme_4class = _extract_4class_targets(data)
     erp_4class = {
         'stock': float(insights['erp_weights_a2_2']['stock_weight']),
@@ -364,7 +395,7 @@ def allocation_api(
 @router.get('/api/allocation/phase1-insights')
 def allocation_phase1_insights_api(as_of: str = ''):
     if not as_of.strip():
-        return kit.cached(('alloc-phase1-insights',), 300, _build_phase1_insights)
+        return kit.cached_sig('alloc-phase1-insights', _allocation_sources(), _build_phase1_insights)
     return _build_phase1_insights(as_of=as_of)
 
 

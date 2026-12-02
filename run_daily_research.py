@@ -439,15 +439,28 @@ def held_ids(account_id):
     return sorted({lot.security_id for lot in state.lots if lot.qty_remaining})
 
 
+def step_multi_assets(day, options):
+    """持仓里的场外基金拉当日净值、积存金拉 Au99.99 克价。"""
+    from invest.modules.data import refresh_held_multi_assets
+    result = refresh_held_multi_assets()
+    detail = {"更新": len(result["updated"]), "缺口": result["errors"]}
+    if result["errors"]:
+        raise StepFailed(f"{len(result['errors'])} 只场外资产没取到价格", detail)
+    return STATUS_OK, detail
+
+
 def step_valuation(day, options):
     accounts = real_accounts()
     if not accounts:
         return STATUS_SKIPPED, {"账户": 0, "说明": "未建真实户（ledger_account 没有 account_type=REAL）"}
     detail = {"账户": len(accounts), "估值只数": 0, "每账户": []}
+    from invest.modules.data import get_security
     for account in accounts:
-        ids = held_ids(account)
+        # 公司估值只对场内股票、基金做；场外基金和积存金按净值 / 克价估，不走这一步
+        ids = [sid for sid in held_ids(account)
+               if get_security(sid, day)["instrument_type"] not in ("OTC_FUND", "GOLD_ACCUM")]
         if not ids:
-            detail["每账户"].append({"account": account, "只数": 0, "说明": "无持仓"})
+            detail["每账户"].append({"account": account, "只数": 0, "说明": "无场内持仓"})
             continue
         runs = value_many(ids, day)
         detail["估值只数"] += len(ids)
@@ -552,6 +565,7 @@ STEPS = (
     ("disclosures", "新披露财报", step_disclosures),
     ("scan", "扫描", step_scan),
     ("paper", "推进模拟账户", step_paper),
+    ("multi_assets", "场外基金净值与积存金克价", step_multi_assets),
     ("valuation", "持仓估值", step_valuation),
     ("daily_view", "每日结论", step_daily_view),
     ("candidate_review", "候选评级", step_candidate_review),

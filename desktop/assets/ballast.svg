@@ -1,0 +1,34 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256">
+  <defs>
+    <radialGradient id="bg" cx="38%" cy="30%" r="72%">
+      <stop offset="0%" stop-color="#148662"/>
+      <stop offset="58%" stop-color="#0E6E50"/>
+      <stop offset="100%" stop-color="#084834"/>
+    </radialGradient>
+    <linearGradient id="gold" x1="20%" y1="15%" x2="80%" y2="85%">
+      <stop offset="0%" stop-color="#EDD08A"/>
+      <stop offset="50%" stop-color="#C8953A"/>
+      <stop offset="100%" stop-color="#9E6E1E"/>
+    </linearGradient>
+  </defs>
+  <circle cx="128" cy="128" r="118" fill="url(#bg)"/>
+  <circle cx="128" cy="128" r="110" fill="none" stroke="#E5C274" stroke-opacity="0.38" stroke-width="2.5"/>
+  <!-- 精密刻度（北/东/南/西主刻 + 8 副刻） -->
+  <g stroke="#E5C274" stroke-linecap="round">
+    <line x1="128" y1="24" x2="128" y2="38" stroke-width="4" stroke-opacity="0.9"/>
+    <line x1="128" y1="218" x2="128" y2="232" stroke-width="4" stroke-opacity="0.9"/>
+    <line x1="24" y1="128" x2="38" y2="128" stroke-width="4" stroke-opacity="0.9"/>
+    <line x1="218" y1="128" x2="232" y2="128" stroke-width="4" stroke-opacity="0.9"/>
+  </g>
+  <!-- 压舱石锚环与主轴 -->
+  <circle cx="128" cy="68" r="14" fill="none" stroke="url(#gold)" stroke-width="10"/>
+  <line x1="128" y1="82" x2="128" y2="192" stroke="url(#gold)" stroke-width="12" stroke-linecap="round"/>
+  <line x1="88" y1="110" x2="168" y2="110" stroke="url(#gold)" stroke-width="10" stroke-linecap="round"/>
+  <!-- 压舱弧底（稳重平衡弧 + 两侧锚爪） -->
+  <path d="M68 152 C74 188, 102 200, 128 200 C154 200, 182 188, 188 152"
+        fill="none" stroke="url(#gold)" stroke-width="13" stroke-linecap="round"/>
+  <polygon points="68,140 54,162 80,162" fill="url(#gold)"/>
+  <polygon points="188,140 176,162 202,162" fill="url(#gold)"/>
+  <!-- 中心压舱菱形稳锚点 -->
+  <polygon points="128,128 140,144 128,160 116,144" fill="#F6F2EA"/>
+</svg>
