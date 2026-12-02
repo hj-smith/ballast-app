@@ -357,10 +357,19 @@ def _review(candidate, day, prior, industries):
         if content.startswith("```"):
             content = re.sub(r"^```(?:json)?\s*|\s*```$", "", content)
         output = json.loads(content)
-        if output.get("rating") not in VALID_RATINGS and output.get("decision") in VALID_RATINGS:
-            output["rating"] = output.pop("decision")
+        if output.get("rating") not in VALID_RATINGS:
+            for alias in ("decision", "verdict", "action", "conclusion"):
+                if output.get(alias) in VALID_RATINGS:
+                    output["rating"] = output.pop(alias)
+                    break
         if output.get("rating") not in VALID_RATINGS:
             raise ValueError(f"模型返回无效评级: {output.get('rating')!r}")
+        if "reasons" not in output and "reason" in output:
+            r = output.pop("reason")
+            output["reasons"] = r if isinstance(r, list) else ([str(r)] if r else [])
+        if "risk" not in output and "risks" in output:
+            rk = output.pop("risks")
+            output["risk"] = "；".join(str(x) for x in rk) if isinstance(rk, list) else str(rk or "")
         output.setdefault("risk", "")
         output.setdefault("confidence", "中")
         output.setdefault("reasons", [])
