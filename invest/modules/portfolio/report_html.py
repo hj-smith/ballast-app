@@ -343,12 +343,12 @@ def _page(result) -> str:
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>持仓体检 · {account} · {on_date}</title>
+<title>持仓体检 · {account} · {on_date} · Ballast</title>
 <style>{STYLE}</style>
 </head>
 <body>
 <aside class="sidebar">
-  <div class="brand">持仓体检</div>
+  <div class="brand">Ballast · 持仓体检</div>
   <div class="sidebar-title">账户 {account}<br>估值日 {on_date}</div>
   <ul class="toc">
     <li><a href="#totals">合计</a></li>

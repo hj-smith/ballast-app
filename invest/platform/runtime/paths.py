@@ -2,8 +2,8 @@
 import sys
 from pathlib import Path
 
-SYSTEM_ROOT = Path(__file__).resolve().parents[3]          # G:\Claude\投资系统\系统
-PROJECT_ROOT = SYSTEM_ROOT.parent                           # G:\Claude\投资系统
+SYSTEM_ROOT = Path(__file__).resolve().parents[3]          # N:\投资系统\系统（Ballast 源码根）
+PROJECT_ROOT = SYSTEM_ROOT.parent                           # N:\投资系统
 DATA_ROOT = PROJECT_ROOT / "数据"
 RAW_ROOT = DATA_ROOT / "raw"
 STD_ROOT = DATA_ROOT / "std"

@@ -59,7 +59,7 @@ HERE = Path(__file__).resolve().parent
 UPLOAD_ROOT = DATA_ROOT / "上传"
 REPORT_ROOT = PROJECT_ROOT / "报告" / "持仓体检"
 
-app = FastAPI(title="投资工作台")
+app = FastAPI(title="Ballast")
 app.mount("/static", StaticFiles(directory=HERE / "static"), name="static")
 templates = Jinja2Templates(directory=HERE / "templates")
 
@@ -329,7 +329,7 @@ def home_head():
 
 @app.get("/api/health", include_in_schema=False)
 def health():
-    return {"status": "ok", "app": "invest-workbench"}
+    return {"status": "ok", "app": "ballast"}
 
 
 def _path_sig(path: Path) -> tuple[str, int, int]:

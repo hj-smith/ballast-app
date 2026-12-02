@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>{% block title %}Ballast · 投资工作台{% endblock %}</title>
+<title>{% block title %}Ballast{% endblock %}</title>
 <link rel="stylesheet" href="/static/app.css">
 <link rel="icon" type="image/svg+xml" href="/favicon.ico">
 {% block headextra %}{% endblock %}
@@ -14,9 +14,9 @@
       <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5">{{ n.icon|safe }}</svg>{{ n.title }}</a></li>{% endfor %}{% endmacro %}
 {% macro group(name) %}{% if EXTRA_NAV|selectattr('group', 'equalto', name)|list %}<li class="group">{{ name }}</li>{{ extras(name) }}{% endif %}{% endmacro %}
 <aside class="rail" id="rail">
-  <div class="brand">Ballast<small>投资工作台 · 本地离线</small></div>
+  <div class="brand">Ballast<small>压舱石 · 本地离线</small></div>
   <div class="topbar">
-    <span class="cur" id="cur-title">Ballast 投资工作台</span>
+    <span class="cur" id="cur-title">Ballast</span>
     <button type="button" class="menu-btn" id="menu-btn" aria-expanded="false" aria-controls="rail-body" aria-label="打开导航菜单">
       <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"><path d="M2 4h12M2 8h12M2 12h12"/></svg><span>菜单</span>
     </button>

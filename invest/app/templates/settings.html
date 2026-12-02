@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% block title %}模型设置 · 投资工作台{% endblock %}
+{% block title %}模型设置 · Ballast{% endblock %}
 {% block headextra %}
 <style>
 .set-top-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
@@ -180,7 +180,7 @@
         </td>
         <td>
           <input type="hidden" form="{{ fid }}" name="tools_enabled" value="{{ '1' if o.tools_enabled else '0' }}">
-          <label class="tool-chk" title="允许工作台 AI 助手调用本地只读查库/筛选/计算工具；旧模型不支持工具协议时可关闭">
+          <label class="tool-chk" title="允许Ballast AI 助手调用本地只读查库/筛选/计算工具；旧模型不支持工具协议时可关闭">
             <input type="checkbox" {% if o.tools_enabled %}checked{% endif %} onchange="this.parentElement.previousElementSibling.value=this.checked?'1':'0'">
             允许
           </label>

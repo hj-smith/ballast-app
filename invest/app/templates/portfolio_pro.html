@@ -18,7 +18,7 @@
 {% macro metric(label, value, note='') -%}
   <div class="kpi"><div class="k">{{ label }}</div><div class="v">{{ value }}</div>{% if note %}<div class="n">{{ note }}</div>{% endif %}</div>
 {%- endmacro %}
-{% if not fragment %}{% block title %}组合分析 · 投资工作台{% endblock %}{% endif %}
+{% if not fragment %}{% block title %}组合分析 · Ballast{% endblock %}{% endif %}
 {% block headextra %}{% if not fragment %}
 <script src="/static/vendor/echarts.min.js" defer></script>
 <style>

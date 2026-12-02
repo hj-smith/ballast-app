@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% block title %}日历与雷达 · 投资工作台{% endblock %}
+{% block title %}日历与雷达 · Ballast{% endblock %}
 {% block main %}
 {% macro num(value, digits=2, suffix='') %}{% if value is none %}—{% else %}{{ ('%.' ~ digits ~ 'f')|format(value|float) }}{{ suffix }}{% endif %}{% endmacro %}
 {% macro act(url, label, fields={}) %}<button type="button" class="small" data-post="{{ url }}" data-fields='{{ fields|tojson }}'>{{ label }}</button>{% endmacro %}

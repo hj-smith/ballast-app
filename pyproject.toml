@@ -1,7 +1,7 @@
 [project]
 name = "invest"
 version = "0.1.0"
-description = "个人投资系统（两条线：持仓研究 + 短线选股与模拟交易）"
+description = "Ballast（压舱石）个人投资与量化投研系统（持仓研究 + 选股与模拟交易）"
 requires-python = ">=3.12,<3.13"
 dependencies = [
     "akshare==1.20.45",

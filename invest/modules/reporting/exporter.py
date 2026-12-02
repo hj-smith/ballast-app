@@ -186,11 +186,11 @@ def report_html(title: str, subtitle: str, sections: list[dict], notes: list[str
 <body><main>
 <h1>{escape(title)}</h1>
 <p class="sub">{escape(subtitle)}</p>
-<p class="muted">生成时间 {stamp.strftime('%Y-%m-%d %H:%M')}（北京时间）· 本地工作台离线单文件</p>
+<p class="muted">生成时间 {stamp.strftime('%Y-%m-%d %H:%M')}（北京时间）· Ballast 本地离线单文件</p>
 {''.join(blocks)}
 <h2>口径与免责</h2>
 <div class="note">{note_html}</div>
-<footer>本文件由本地投资工作台导出，数字全部来自本机入库的数据；行情为最近收盘价，估值是研究口径的假设推演，不是买卖建议，也不构成对外披露材料。</footer>
+<footer>本文件由 Ballast 本地工作台导出，数字全部来自本机入库的数据；行情为最近收盘价，估值是研究口径的假设推演，不是买卖建议，也不构成对外披露材料。</footer>
 </main></body></html>
 """
 

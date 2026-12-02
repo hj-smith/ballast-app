@@ -1,4 +1,30 @@
 .venv/
 __pycache__/
-*.pyc
+*.py[cod]
 采集/__pycache__/
+scratch/
+
+# Personal data, local databases, market data caches, and secrets (never commit)
+*.sqlite
+*.sqlite3
+*.sqlite-wal
+*.sqlite-shm
+*.db
+*.duckdb
+*.duckdb.wal
+*.parquet
+.env
+.env.*
+*.key
+*.pem
+*.log
+*.tmp
+*.bak
+
+# Tooling & build artifacts
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+dist/
+build/
+*.egg-info/
