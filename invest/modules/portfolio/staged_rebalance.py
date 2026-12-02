@@ -10,11 +10,12 @@ from decimal import Decimal, ROUND_DOWN, ROUND_HALF_UP
 import pandas as pd
 
 from invest.modules.portfolio.holdings_backtest import _allocation, _allocation_row_sleeve, _asset_prices, _sleeve
-from invest.modules.portfolio.rebalance_diff import ETF_FEE_RATE, STOCK_BUY_COMMISSION_RATE, STOCK_SELL_TOTAL_RATE
+from invest.modules.portfolio.rebalance_diff import (
+    ETF_FEE_RATE, FRACTIONAL_TYPES, STOCK_BUY_COMMISSION_RATE, STOCK_SELL_TOTAL_RATE, is_star_stock,
+)
 
 _ZERO = Decimal(0)
 _CENT = Decimal("0.01")
-_FRACTIONAL = ("OTC_FUND", "GOLD_ACCUM")
 _BJ = timezone(timedelta(hours=8))
 
 
@@ -36,8 +37,8 @@ def _quantity_step(asset: dict) -> Decimal:
         return _dec(asset.get("qty_step", "0.01"))
     if kind == "GOLD_ACCUM":
         return _dec(asset.get("qty_step", "0.0001"))
-    if kind == "STOCK" and (asset.get("board") == "STAR" or asset["code"].startswith(("688", "689"))):
-        return Decimal(200)
+    if is_star_stock(asset["code"], kind):
+        return Decimal(1)
     return Decimal(100)
 
 
@@ -77,6 +78,22 @@ def _targets(allocation: dict) -> tuple[dict, list[dict]]:
     return dict(weights), assets
 
 
+def _target_mix(assets: list[dict]) -> tuple[dict, list[dict]]:
+    weights = defaultdict(Decimal)
+    converted = []
+    for asset in assets:
+        weight = _dec(asset["weight"])
+        weights[asset["sleeve"]] += weight
+        if asset["price"] and not asset.get("is_suspended") and weight > 0:
+            converted.append({**asset, "price": _dec(asset["price"]), "weight": weight})
+    total = sum(weights.values(), _ZERO)
+    if total > 1:
+        weights = {key: value / total for key, value in weights.items()}
+    else:
+        weights["CASH"] += 1 - total
+    return dict(weights), converted
+
+
 def _fee_rate(asset: dict, side: str, stage_date) -> tuple[Decimal, bool]:
     kind = asset["instrument_type"]
     short = False
@@ -95,9 +112,16 @@ def _fee_rate(asset: dict, side: str, stage_date) -> tuple[Decimal, bool]:
     return max(rate, Decimal("0.015")) if short else rate, short
 
 
+def _available_qty(asset, stage_date):
+    day = stage_date.isoformat()
+    locked = sum((_dec(lot["qty"]) for lot in asset.get("lots", ())
+                  if not lot["sellable_from"] or lot["sellable_from"] > day), _ZERO)
+    return max(_ZERO, asset["qty"] - locked)
+
+
 def _order(asset: dict, side: str, limit: Decimal, stage_date, cash: Decimal | None = None) -> dict | None:
     price = asset["price"]
-    if price is None or price <= 0 or limit < _CENT:
+    if price is None or price <= 0 or limit < _CENT or asset.get("is_suspended"):
         return None
     rate, short = _fee_rate(asset, side, stage_date)
     affordable = cash / (1 + rate) if cash is not None else limit
@@ -110,8 +134,12 @@ def _order(asset: dict, side: str, limit: Decimal, stage_date, cash: Decimal | N
         qty = amount / price
         order_unit = "元"
     else:
-        qty_cap = min(amount_limit / price, asset["qty"]) if side == "SELL" else amount_limit / price
+        qty_cap = amount_limit / price
+        if side == "SELL":
+            qty_cap = min(qty_cap, _available_qty(asset, stage_date))
         qty = _floor_step(qty_cap, step)
+        if side == "SELL" and kind in FRACTIONAL_TYPES and qty_cap == asset["qty"]:
+            qty = qty_cap
         amount = _money(qty * price)
         order_unit = {"STOCK": "股", "GOLD_ACCUM": "克"}.get(kind, "份")
 
@@ -124,12 +152,13 @@ def _order(asset: dict, side: str, limit: Decimal, stage_date, cash: Decimal | N
             qty -= step
             amount = _money(qty * price)
         fee = _money(amount * rate)
-    if qty <= 0 or amount <= 0:
+    if qty <= 0 or amount <= 0 or (is_star_stock(asset["code"], kind) and qty < 200):
         return None
     return {
         "side": side, "code": asset["code"], "name": asset.get("name", asset["code"]),
         "security_id": asset.get("security_id"), "instrument_type": kind, "sleeve": asset["sleeve"],
-        "unit": order_unit, "quantity": qty, "price": price, "amount": amount, "est_fee": fee,
+        "unit": order_unit, "quantity": qty, "order_quantity": amount if order_unit == "元" else qty,
+        "price": price, "amount": amount, "est_fee": fee,
         "cash_flow": amount - fee if side == "SELL" else -(amount + fee),
         "short_hold_fee_warning": short,
     }
@@ -147,6 +176,22 @@ def _sleeve_amounts(positions: list[dict], cash: Decimal) -> dict:
     return amounts
 
 
+def _holding_lots(holding):
+    if holding["instrument_type"] != "OTC_FUND" or not holding.get("lots") or holding["market_value"] is None:
+        return [holding]
+    price = _dec(holding["price"])
+    position_value = _dec(holding["market_value"])
+    qty_so_far, assigned = _ZERO, _ZERO
+    positions = []
+    for index, lot in enumerate(holding["lots"], 1):
+        qty_so_far += _dec(lot["qty"])
+        cumulative = position_value if index == len(holding["lots"]) else min(position_value, _money(qty_so_far * price))
+        positions.append({**holding, "qty": lot["qty"], "market_value": cumulative - assigned,
+                          "acquired_date": lot["acquired_date"], "lots": [lot]})
+        assigned = cumulative
+    return positions
+
+
 def build_staged_rebalance_plan(
     holdings: list[dict],
     cash: float,
@@ -156,19 +201,26 @@ def build_staged_rebalance_plan(
     keep_same_sleeve: bool = True,
     max_turnover_per_stage: float = 0.25,
     incremental_only: bool = False,
+    *,
+    target_assets: list[dict] | None = None,
+    sleeve_budgets: dict[str, float] | None = None,
+    new_cash_only: bool = False,
 ) -> dict:
     """第一期从今天开始，每月一期，买单在卖出净回款到账后执行。
 
     换手率取买卖较大的一边除以该期入金后资产。未来各期沿用当前估值快照。
     """
-    if stages < 1 or cash < 0 or monthly_cash < 0 or not 0 <= max_turnover_per_stage <= 1:
-        raise ValueError("期数须为正，现金及入金须为非负，换手率上限须在 0 到 1 之间")
+    if stages < 1 or monthly_cash < 0 or not 0 <= max_turnover_per_stage <= 1:
+        raise ValueError("期数须为正，每期入金须为非负，换手率上限须在 0 到 1 之间")
     today = datetime.now(_BJ).date()
     scheme = target_scheme.removeprefix("alloc:")
     opening_cash = _money(_dec(cash))
     contribution = _money(_dec(monthly_cash))
     positions, unpriced = [], []
-    for holding in holdings:
+    for holding in (position for h in holdings for position in _holding_lots(h)):
+        if holding["market_value"] is None:
+            unpriced.append(holding["code"])
+            continue
         value = _money(_dec(holding["market_value"]))
         if value < 0:
             raise ValueError(f"持仓市值须为非负：{holding['code']}")
@@ -183,11 +235,17 @@ def build_staged_rebalance_plan(
                 unpriced.append(holding["code"])
     opening_values = _sleeve_amounts(positions, opening_cash)
     opening_total = sum(opening_values.values(), _ZERO)
-    allocation = _allocation(scheme, float(opening_total + contribution * stages))
-    target_sleeves, target_assets = _targets(allocation)
+    if target_assets is None:
+        allocation = _allocation(scheme, float(opening_total + contribution * stages))
+        target_sleeves, assets = _targets(allocation)
+    else:
+        target_sleeves, assets = _target_mix(target_assets)
+    planned_capital = opening_total + contribution * stages
+    if sleeve_budgets is not None and planned_capital > 0:
+        target_sleeves = {sleeve: _dec(amount) / planned_capital for sleeve, amount in sleeve_budgets.items()}
     key = "sleeve" if keep_same_sleeve else "code"
     target_weights = defaultdict(Decimal)
-    for asset in target_assets:
+    for asset in assets:
         target_weights[asset[key]] += asset["weight"]
     if keep_same_sleeve:
         target_weights.update(target_sleeves)
@@ -197,7 +255,7 @@ def build_staged_rebalance_plan(
     by_group, buy_candidates = defaultdict(list), defaultdict(list)
     for pos in positions:
         by_group[pos[key]].append(pos)
-    for asset in target_assets:
+    for asset in assets:
         buy_candidates[asset[key]].append(asset)
     groups = list(dict.fromkeys([*target_weights, *by_group]))
     cash_now, stage_rows = opening_cash, []
@@ -207,9 +265,10 @@ def build_staged_rebalance_plan(
         cash_start = cash_now
         cash_now += contribution
         capital = cash_now + sum((p["value"] for p in positions), _ZERO)
-        trade_cap = capital * _dec(max_turnover_per_stage)
+        trade_cap = max(_ZERO, capital) * _dec(max_turnover_per_stage)
+        target_capital = planned_capital if sleeve_budgets is not None else capital
         deltas = {
-            g: (target_weights[g] * capital - sum((p["value"] for p in by_group[g]), _ZERO)) / remaining
+            g: (target_weights[g] * target_capital - sum((p["value"] for p in by_group[g]), _ZERO)) / remaining
             for g in groups
         }
         if keep_same_sleeve and "CASH" in deltas:
@@ -224,7 +283,7 @@ def build_staged_rebalance_plan(
                 budget = sell_budget * sell_scale
                 # 先动可替代的场内持仓，最后动同类场外基金或积存金。
                 ranked = sorted(by_group[group], key=lambda p: (
-                    p["instrument_type"] in _FRACTIONAL,
+                    p["instrument_type"] in FRACTIONAL_TYPES,
                     str(p.get("acquired_date") or ""),
                     -p["value"],
                 ))
@@ -239,10 +298,12 @@ def build_staged_rebalance_plan(
                         sells.append(order)
 
         # 先留足目标现金权重，再按各组的正缺口分配可用现金。
-        cash_target = target_sleeves.get("CASH", _ZERO) * capital
+        cash_target = target_sleeves.get("CASH", _ZERO) * target_capital
         if keep_same_sleeve:
             cash_target -= sum((p["value"] for p in by_group["CASH"]), _ZERO)
         liquid = max(_ZERO, cash_now - max(_ZERO, _money(cash_target, ROUND_DOWN)))
+        if incremental_only and new_cash_only:
+            liquid = min(liquid, max(_ZERO, cash_now - max(_ZERO, opening_cash)))
         cash_for_orders = liquid
         buy_budgets = {
             g: delta for g, delta in deltas.items() if delta > 0 and (g != "CASH" or buy_candidates[g])
@@ -254,23 +315,32 @@ def build_staged_rebalance_plan(
             wanted = buy_budget * buy_scale
             existing = [
                 p for p in by_group[group]
-                if p["value"] > 0 and p["price"] and p["instrument_type"] in _FRACTIONAL
+                if p["value"] > 0 and p["price"] and not p.get("is_suspended")
+                and p["instrument_type"] in FRACTIONAL_TYPES
             ]
             if keep_same_sleeve and existing:
                 candidates = [max(existing, key=lambda p: p["value"])]
                 total_weight = candidates[0]["value"]
             else:
-                candidates = buy_candidates[group]
+                # 权重大的先买；按份额分到的钱不够一手时，至少买一手，没花掉的钱顺给下一只。
+                # 否则几十只个股各分几百元、谁都买不起一手，几期下来现金一直闲着、大类永远补不上。
+                candidates = sorted(buy_candidates[group], key=lambda a: -a["weight"])
                 total_weight = sum((a["weight"] for a in candidates), _ZERO)
+            group_left = wanted
             for asset in candidates:
                 splittable = asset["value"] if keep_same_sleeve and existing else asset["weight"]
-                limit = _money(min(wanted * splittable / total_weight, trade_cap - buy_gross), ROUND_DOWN)
+                share = wanted * splittable / total_weight
+                lot = (asset["price"] or _ZERO) * (200 if is_star_stock(asset["code"], asset["instrument_type"])
+                                                   else _quantity_step(asset))
+                limit = _money(min(max(share, lot), group_left, trade_cap - buy_gross), ROUND_DOWN)
                 order = _order(asset, "BUY", limit, stage_date, cash_for_orders)
+                if order:
+                    group_left -= order["amount"]
                 if not order:
                     continue
                 if asset["instrument_type"] == "OTC_FUND":
                     # 新申购独立记批次，后续赎回时用各自的申购日期判断短持费。
-                    matched = {**asset, "value": _ZERO, "qty": _ZERO, "acquired_date": stage_date}
+                    matched = {**asset, "value": _ZERO, "qty": _ZERO, "acquired_date": stage_date, "lots": []}
                     positions.append(matched)
                     by_group[group].append(matched)
                 elif keep_same_sleeve and existing:
@@ -311,7 +381,7 @@ def build_staged_rebalance_plan(
         }
         for sleeve, value in opening_values.items()
     }
-    return {"target_scheme": f"alloc:{scheme}", "as_of": today.isoformat(),
+    return {"target_scheme": target_scheme if ":" in target_scheme else f"alloc:{scheme}", "as_of": today.isoformat(),
             "keep_same_sleeve": keep_same_sleeve, "incremental_only": incremental_only,
             "unpriced": unpriced, "sleeve_summary": summary, "stages": stage_rows}
 
@@ -321,12 +391,14 @@ def export_staged_csv(plan: dict) -> str:
     output = io.StringIO()
     output.write("\ufeff")
     stage_fields = ("stage", "date", "cash_start", "cash_added", "cash_end", "turnover")
+    account_fields = ("account",) if any("account" in stage for stage in plan["stages"]) else ()
     order_fields = ("side", "code", "name", "security_id", "instrument_type", "sleeve",
-                    "unit", "quantity", "price", "amount", "est_fee", "cash_flow", "short_hold_fee_warning")
-    writer = csv.DictWriter(output, fieldnames=stage_fields + order_fields)
+                    "unit", "quantity", "order_quantity", "price", "amount", "est_fee", "cash_flow", "short_hold_fee_warning")
+    writer = csv.DictWriter(output, fieldnames=stage_fields + account_fields + ("stage_fee",) + order_fields)
     writer.writeheader()
     for stage in plan["stages"]:
-        summary = {key: stage[key] for key in stage_fields}
+        summary = {key: stage[key] for key in stage_fields + account_fields}
+        summary["stage_fee"] = stage["est_fee"]
         orders = stage["sells"] + stage["buys"]
         if not orders:
             writer.writerow(summary)

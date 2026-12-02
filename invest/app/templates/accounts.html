@@ -1,5 +1,19 @@
-{% extends "base.html" %}
+﻿{% extends "base.html" %}
 {% block title %}账户与现金 · Ballast{% endblock %}
+{% block headextra %}
+<style>
+/* 手机上每个账户一张卡片，校准、改名、删除都在卡片里，不用横着滑 */
+@media (max-width: 700px) {
+  .acct-table thead { display: none; }
+  .acct-table, .acct-table tbody, .acct-table tr, .acct-table td { display: block; width: auto; }
+  .acct-table tr { padding: 10px 12px; border-bottom: 1px solid var(--line, #ddd); }
+  .acct-table td { padding: 4px 0; text-align: left; border: 0; }
+  .acct-table td.num::before { content: "账本现金 "; color: var(--ink-2, #777); }
+  .acct-table form.actions { flex-wrap: wrap; }
+  .acct-table input[name=cash], .acct-table input[name=name] { width: 100% !important; max-width: 260px; }
+}
+</style>
+{% endblock %}
 {% block main %}
 <div class="head">
   <div>
@@ -13,7 +27,7 @@
 
 {% if accounts %}
 <div class="tablewrap">
-<table>
+<table class="acct-table">
   <thead><tr><th class="l">账户</th><th class="l">类型</th><th>账本现金（元）</th><th class="l">按券商当前资金校准</th><th class="l">改名 · 删除</th></tr></thead>
   <tbody>
   {% for a in accounts %}

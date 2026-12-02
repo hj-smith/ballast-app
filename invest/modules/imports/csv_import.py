@@ -1,4 +1,4 @@
-"""券商导出文件入口：保留原始字节与全部列，解析结果共用暂存与确认。
+"""持仓、成交文件入口：保留原始字节与全部列，解析结果共用暂存与确认。
 
 能读：csv / txt（逗号、制表符、分号都行，表头前的说明行自动跳过）、xlsx；
 券商常给的 ".xls" 多半其实是制表符文本，按文本读；真正的老式二进制 xls 请另存为 xlsx。
@@ -14,6 +14,14 @@ from .formats import COMMON, FORMATS, identify_format
 from .staging import stage_rows
 
 OLE2 = b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1"
+CODE_HEADERS = set(COMMON["code"])
+NAME_HEADERS = set(COMMON["name"])
+DETAILS = {alias for field, aliases in COMMON.items() if field not in ("code", "name") for alias in aliases}
+
+
+def _is_header(cells):
+    headers = {str(cell).strip() for cell in cells if cell is not None}
+    return bool(headers & CODE_HEADERS or (headers & NAME_HEADERS and headers & DETAILS))
 
 
 def _cell(value):
@@ -37,9 +45,12 @@ def _text_rows(content, encodings):
         encoding = encodings[-1]
         text = content.decode(encoding)
     lines = text.splitlines()
-    start = next((i for i, line in enumerate(lines) if any(alias in line for alias in COMMON["code"])), 0)
+    start, delimiter = next(
+        ((i, delimiter) for i, line in enumerate(lines) for delimiter in ",\t;"
+         if line.strip() and _is_header(next(csv.reader([line], delimiter=delimiter)))),
+        (0, max(",\t;", key=lambda d: lines[0].count(d)) if lines else ","),
+    )
     body = "\n".join(lines[start:])
-    delimiter = max(",\t;", key=lambda d: lines[start].count(d)) if lines else ","
     reader = csv.DictReader(io.StringIO(body), delimiter=delimiter)
     headers = [(name or "").strip() for name in reader.fieldnames or []]
     rows = [{(key or "").strip(): _cell(value) for key, value in row.items()} for row in reader]
@@ -54,8 +65,7 @@ def import_csv(path, account_id, statement_kind, format_id=None):
     if content[:4] == b"PK\x03\x04":
         sheet = pd.read_excel(io.BytesIO(content), dtype=str, header=None)
         sheet = sheet.astype(object).where(sheet.notna(), None)
-        start = next((i for i, row in sheet.iterrows()
-                      if any(str(cell).strip() in COMMON["code"] for cell in row if cell is not None)), 0)
+        start = next((i for i, row in sheet.iterrows() if _is_header(row)), 0)
         headers = [str(cell).strip() if cell is not None else "" for cell in sheet.iloc[start]]
         rows = [{header: _cell(cell) for header, cell in zip(headers, row) if header}
                 for _, row in sheet.iloc[start + 1:].iterrows() if any(cell is not None for cell in row)]

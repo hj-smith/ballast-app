@@ -13,8 +13,9 @@ from pydantic import BaseModel, Field
 
 from invest.app import kit
 from invest.app.kit import page
-from invest.modules.allocation import engine as alloc
+from invest.modules.allocation import engine as alloc, stock_concise
 from invest.modules.data import otc_funds
+from invest.modules.data.multi_asset_nav import FUND_CATALOG
 from invest.modules.industry import store as ind_store
 from invest.modules.research import dca_kelly, erp_allocation
 from invest.modules.screening import alpha_rules
@@ -33,6 +34,15 @@ QUICK_CAPITALS = (
     (3_000_000, "300万"),
 )
 
+CONCISE_MODES = {
+    'etf': '极简',
+    'top5': '精选 5',
+    'top8': '精选 8',
+    'top10': '精选 10',
+    'full': '原全量',
+}
+MIN_COMMISSION = 5
+
 CLEAN_METRICS_PATH = paths.DATA_ROOT / '回测' / 'clean_11y_metrics.json'
 
 
@@ -44,7 +54,7 @@ def _norm_share_class(share_class: str) -> str:
     return 'C' if str(share_class).upper() == 'C' else 'A'
 
 
-def _allocation(scheme: str, capital: float | str) -> dict:
+def _allocation(scheme: str, capital: float | str, sources: tuple | None = None) -> dict:
     if scheme not in alloc.SCHEMES:
         raise HTTPException(422, f"未知配置方案：{scheme}")
     try:
@@ -53,15 +63,46 @@ def _allocation(scheme: str, capital: float | str) -> dict:
         raise HTTPException(422, "本金须为数字") from exc
     if not math.isfinite(amount) or amount < 0:
         raise HTTPException(422, "本金须为非负有限数值")
-    if scheme != 'core_band_rebal' or amount != 1_000_000.0:
+    if scheme != 'core_band_rebal':
         return alloc.compute_live_allocation(scheme, capital=amount)
-    return kit.cached_sig('alloc-main-anchor', _allocation_sources(),
-                          lambda: _load_main_anchor(scheme, amount))
+    anchor = kit.cached_sig('alloc-main-anchor', sources if sources is not None else _allocation_sources(),
+                            _load_main_anchor)
+    return anchor if amount == anchor['capital'] else stock_concise.resize_live_allocation(anchor, amount)
 
 
-def _load_main_anchor(scheme: str, amount: float) -> dict:
+def _apply_concise(data: dict, concise: str) -> dict:
+    if concise not in CONCISE_MODES:
+        raise HTTPException(422, f'未知精简档位：{concise}')
+    return stock_concise.apply_concise_mode_to_allocation(data, concise)
+
+
+def _etf_feeders(etf_rows: list[dict], share_class: str) -> dict[str, dict]:
+    """场外基金名称使用本地全市场名录，申购状态由场外清单提供。"""
+    def load_names():
+        if not FUND_CATALOG.exists():
+            return {code: fund['name'] for code, fund in otc_funds.load_otc_fund_map().items()}
+        names = pd.read_parquet(FUND_CATALOG, columns=['code', 'name'])
+        return names.set_index('code')['name'].to_dict()
+
+    names = kit.cached_sig('alloc-feeder-names', kit.files_sig([FUND_CATALOG, otc_funds.CATALOG_PATH]), load_names)
+    fund_specs = {fund['code']: fund for fund in otc_funds.OTC_UNIVERSE}
+    feeders = {}
+    for row in etf_rows:
+        etf_code = row['code']
+        feeder = row.get('otc_feeder') or {}
+        code = otc_funds.allocation_otc_code(row, share_class)
+        name = names.get(code) or (feeder.get('name') if code == feeder.get('code') else None)
+        feeders[etf_code] = {
+            'code': code,
+            'name': name,
+            'label': '场外联接' if fund_specs[code]['contract_etf'] == etf_code else '场外替代',
+        }
+    return feeders
+
+
+def _load_main_anchor() -> dict:
     with kit.fresh_cache_scope():
-        return alloc.compute_live_allocation(scheme, capital=amount)
+        return alloc.compute_live_allocation('core_band_rebal')
 
 
 CROSS_BORDER_ETFS = {'513100', '513500', '513030', '513520', '159920'}
@@ -291,7 +332,7 @@ def _stock_liquidity(codes: list[str]) -> dict[str, float]:
     return out
 
 
-def _risk_notes(data: dict, etf_premiums: dict[str, dict]) -> tuple[dict[str, str], dict[str, str]]:
+def _risk_notes(data: dict, etf_premiums: dict[str, dict], stock_codes: list[str]) -> tuple[dict[str, str], dict[str, str]]:
     etf_notes: dict[str, str] = {}
     for r in data['etf_rows']:
         c = r['code']
@@ -306,12 +347,11 @@ def _risk_notes(data: dict, etf_premiums: dict[str, dict]) -> tuple[dict[str, st
                 etf_notes[c] = f"跨境 ETF 当日溢价 {pct_str}（净值日 {pinfo['nav_date']}），低于 2% 警戒线"
         else:
             etf_notes[c] = '跨境 ETF 尚未采集净值，下单前请先到「场内外基金」页刷新溢价率'
-    codes = [p['code'] for p in data['stock_picks']]
     liq = {}
-    if codes:
+    if stock_codes:
         latest = max((paths.STD_ROOT / 'daily_bars').glob('year=*/*.parquet'))
-        sig = (tuple(codes), kit.files_sig([latest, kit.STD_SECURITIES_PATH]))
-        liq = kit.cached_sig('alloc-liquidity', sig, lambda: _stock_liquidity(codes))
+        sig = (tuple(stock_codes), kit.files_sig([latest, kit.STD_SECURITIES_PATH]))
+        liq = kit.cached_sig('alloc-liquidity', sig, lambda: _stock_liquidity(stock_codes))
     stock_notes = {c: f'流动性提醒：近 20 日日均成交额仅 {v / 1e4:,.0f} 万元，大额下单需分批、限价'
                    for c, v in liq.items() if v < LOW_LIQUIDITY_YUAN}
     return etf_notes, stock_notes
@@ -326,15 +366,20 @@ def allocation_page(
     channel: str = '',
     share_class: str = 'A',
     account: str = '',
+    concise: str = 'top8',
 ):
     m = _norm_mode(channel or mode)
     sc = _norm_share_class(share_class)
-    data = _allocation(scheme, capital)
+    sources = _allocation_sources()
+    full_data = _allocation(scheme, capital, sources)
+    data = _apply_concise(full_data, concise)
     otc_plan = otc_funds.build_otc_allocation_plan(data, share_class=sc) if m == 'otc' else None
+    etf_feeders = _etf_feeders(data['etf_rows'], sc) if m == 'etf' else {}
     etf_premiums = _etf_premiums(data['etf_rows'], data['as_of']) if m == 'etf' else {}
-    etf_notes, stock_notes = _risk_notes(data, etf_premiums) if m == 'etf' else ({}, {})
+    stock_codes = [p['code'] for p in full_data['stock_picks']] if data['stock_picks'] else []
+    etf_notes, stock_notes = _risk_notes(data, etf_premiums, stock_codes) if m == 'etf' else ({}, {})
     bench_metrics = _load_clean_bench()
-    insights = allocation_phase1_insights_api()
+    insights = kit.cached_sig('alloc-phase1-insights', sources, _build_phase1_insights)
     scheme_4class = _extract_4class_targets(data)
     erp_4class = {
         'stock': float(insights['erp_weights_a2_2']['stock_weight']),
@@ -353,6 +398,9 @@ def allocation_page(
         'allocation.html',
         account=account,
         data=data,
+        concise_modes=CONCISE_MODES,
+        min_commission=MIN_COMMISSION,
+        etf_feeders=etf_feeders,
         etf_premiums=etf_premiums,
         etf_notes=etf_notes,
         stock_notes=stock_notes,
@@ -443,10 +491,14 @@ def allocation_export_csv(
     mode: str = 'etf',
     channel: str = '',
     share_class: str = 'A',
+    concise: str = '',
 ):
     m = _norm_mode(channel or mode)
     sc = _norm_share_class(share_class)
     data = _allocation(scheme, capital)
+    if concise:
+        data = _apply_concise(data, concise)
+    cap = data['capital']
 
     buf = io.StringIO()
     writer = csv.writer(buf)
@@ -460,7 +512,9 @@ def allocation_export_csv(
             '年运作费率(%)', '赎回费率说明', '限购与执行提醒',
         ])
         for r in plan['rows']:
-            nav_str = f"{r['unit_nav']:.4f}(万份)" if r['is_money'] else f"{r['unit_nav']:.4f}"
+            nav_str = '' if r['unit_nav'] is None else f"{r['unit_nav']:.4f}"
+            if nav_str and r['is_money']:
+                nav_str += '(万份)'
             buy_fee_str = f"{r['buy_fee'] * 100:.2f}" if r['buy_fee'] is not None else '未知'
             est_fee_str = f"{r['est_buy_fee']:.2f}" if r['est_buy_fee'] is not None else '未知'
             hold_fee_str = f"{r['annual_hold_fee'] * 100:.2f}" if r['annual_hold_fee'] is not None else '未知'
@@ -559,7 +613,7 @@ def allocation_export_csv(
         '整手余款留存现金',
         '现金余额',
         '整手取整汇总',
-        f"{(es['cash_residual'] / es['total_capital']) * 100:.2f}",
+        f"{es['cash_residual'] / cap * 100:.2f}" if cap else '',
         '0.00',
         '',
         '',

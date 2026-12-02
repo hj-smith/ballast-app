@@ -10,11 +10,13 @@ internal static class Program
     [STAThread]
     private static int Main(string[] args)
     {
+        bool forceRemote = args.Contains("--force-remote", StringComparer.OrdinalIgnoreCase);
+
         // 1. 命令行无头自检模式：Ballast.exe --probe
         if (args.Any(a => string.Equals(a, "--probe", StringComparison.OrdinalIgnoreCase)
                        || string.Equals(a, "-probe", StringComparison.OrdinalIgnoreCase)))
         {
-            return RunProbeMode();
+            return RunProbeMode(forceRemote);
         }
 
         // 2. 优雅退出已有实例：Ballast.exe --exit
@@ -39,8 +41,9 @@ internal static class Program
 
         ApplicationConfiguration.Initialize();
 
-        using var backend = new BackendManager();
-        using var mainForm = new MainForm(backend, initialPath);
+        using var backend = BackendManager.FindLocalBackend(forceRemote);
+        var serviceUrl = backend is null ? BackendManager.ResolveRemoteUrl() : new Uri(BackendManager.BaseUrl);
+        using var mainForm = new MainForm(backend, serviceUrl, initialPath);
 
         singleInstance.StartListening(cmd => mainForm.HandleIpcCommand(cmd));
         Application.Run(mainForm);
@@ -59,7 +62,7 @@ internal static class Program
         return null;
     }
 
-    private static int RunProbeMode()
+    private static int RunProbeMode(bool forceRemote)
     {
         bool attachedConsole = false;
         if (!Console.IsOutputRedirected)
@@ -82,18 +85,22 @@ internal static class Program
 
             bool webView2Ok = !string.IsNullOrWhiteSpace(webView2Version);
 
-            using var backend = new BackendManager();
-            bool runWorkbenchExists = File.Exists(backend.RunWorkbenchPath);
-            bool pythonwExists = File.Exists(backend.PythonwPath);
-            var health = backend.ProbeHealthAsync(1500).GetAwaiter().GetResult();
+            using var backend = BackendManager.FindLocalBackend(forceRemote);
+            var serviceUrl = backend is null ? BackendManager.ResolveRemoteUrl() : new Uri(BackendManager.BaseUrl);
+            bool runWorkbenchExists = backend is not null && File.Exists(backend.RunWorkbenchPath);
+            bool pythonwExists = backend is not null && File.Exists(backend.PythonwPath);
+            var health = backend?.ProbeHealthAsync(1500).GetAwaiter().GetResult();
 
             var issues = new List<string>();
             if (!webView2Ok) issues.Add($"WebView2 Runtime 不可用: {webView2Error ?? "未安装"}");
-            if (!runWorkbenchExists) issues.Add($"未找到工作台入口: {backend.RunWorkbenchPath}");
-            if (!pythonwExists) issues.Add($"未找到 Python 解释器: {backend.PythonwPath}");
-            if (!health.IsHealthy) issues.Add($"本机 8870 服务健康检查未通过: {health.Error ?? health.Status}");
+            if (backend is not null)
+            {
+                if (!runWorkbenchExists) issues.Add($"未找到工作台入口: {backend.RunWorkbenchPath}");
+                if (!pythonwExists) issues.Add($"未找到 Python 解释器: {backend.PythonwPath}");
+            }
+            if (health is { IsHealthy: false }) issues.Add($"本机 8870 服务健康检查未通过: {health.Error ?? health.Status}");
 
-            bool overallOk = webView2Ok && runWorkbenchExists && pythonwExists && health.IsHealthy;
+            bool overallOk = issues.Count == 0;
 
             var payload = new
             {
@@ -103,15 +110,16 @@ internal static class Program
                 timestamp_bj = BackendManager.BeijingNowString(),
                 webview2_available = webView2Ok,
                 webview2_version = webView2Version ?? string.Empty,
-                ballast_home = backend.BallastHome,
+                mode = backend is null ? "remote" : "local",
+                ballast_home = backend?.BallastHome,
                 run_workbench_exists = runWorkbenchExists,
-                pythonw_path = backend.PythonwPath,
+                pythonw_path = backend?.PythonwPath,
                 pythonw_exists = pythonwExists,
-                log_file = backend.LogFilePath,
-                service_url = BackendManager.BaseUrl,
-                health = health.IsHealthy ? "ok" : health.Status,
-                health_app = health.App,
-                health_latency_ms = health.LatencyMs,
+                log_file = backend?.LogFilePath,
+                service_url = serviceUrl.AbsoluteUri,
+                health = health is { IsHealthy: true } ? "ok" : health?.Status ?? "not_checked",
+                health_app = health?.App,
+                health_latency_ms = health?.LatencyMs,
                 user_data_dir = WindowStateStore.WebView2UserDataDir,
                 issues,
             };

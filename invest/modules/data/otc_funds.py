@@ -8,6 +8,7 @@ FundMNPeriodIncrease 阶段收益 + pingzhongdata / lsjz 历史净值曲线）�
 from __future__ import annotations
 
 import json
+import logging
 import math
 import re
 import subprocess
@@ -19,6 +20,8 @@ import pandas as pd
 import requests
 
 from invest.platform.runtime.paths import STD_ROOT
+
+logger = logging.getLogger(__name__)
 
 BJ = timezone(timedelta(hours=8))
 OTC_ROOT = STD_ROOT / "otc_funds"
@@ -399,6 +402,14 @@ def _fetch_history_money(code: str, session: requests.Session, published_at: str
     return rows
 
 
+def _purchase_terms(row: dict, is_money: bool) -> tuple[str, float | None, str, float | None]:
+    status = _clean_text(row.get('申购状态')) or '未知'
+    limit, limit_text = _format_limit(status, row.get('日累计限定金额'), is_money)
+    raw_fee = _clean_text(row.get('手续费'))
+    fee = round(float(raw_fee) / 100.0, 6) if raw_fee else None
+    return status, limit, limit_text, fee
+
+
 def _fetch_one_fund(spec: dict, purchase_row: dict) -> tuple[dict, list[dict]]:
     code = spec["code"]
     is_money = spec["category"] == "CASH"
@@ -445,15 +456,11 @@ def _fetch_one_fund(spec: dict, purchase_row: dict) -> tuple[dict, list[dict]]:
             daily_chg = chg_est
 
     # 缺失状态与费率绝不默认成开放/0费率，一律标为 "未知" 或 None
-    purchase_status = _clean_text(purchase_row.get("申购状态")) or "未知"
+    purchase_status, daily_limit, daily_limit_text, buy_fee = _purchase_terms(purchase_row, is_money)
     redeem_status = _clean_text(purchase_row.get("赎回状态")) or "未知"
-    daily_limit, daily_limit_text = _format_limit(purchase_status, purchase_row.get("日累计限定金额"), is_money)
 
     raw_min = purchase_row.get("购买起点")
     min_purchase = float(raw_min) if raw_min is not None and not (isinstance(raw_min, float) and math.isnan(raw_min)) else None
-
-    buy_fee_raw = purchase_row.get("手续费")
-    buy_fee = None if (buy_fee_raw is None or (isinstance(buy_fee_raw, float) and math.isnan(buy_fee_raw)) or str(buy_fee_raw).strip() in ("", "--")) else round(float(buy_fee_raw) / 100.0, 6)
 
     mgmt_fee = _parse_pct_str(detail.get("MGREXP"))
     custody_fee = _parse_pct_str(detail.get("TRUSTEXP"))
@@ -627,11 +634,78 @@ def _allocate_exact_cents(weights: list[float], capital: float) -> list[float]:
     return [round(c / 100.0, 2) for c in floors]
 
 
+def allocation_otc_code(row: dict, share_class: str) -> str:
+    feeder = row.get('otc_feeder') or {}
+    return (ETF_TO_OTC_MAP.get(row['code'], {}).get(share_class)
+            or feeder.get('code' if share_class == 'A' else 'c_code') or '000198')
+
+
+def _allocation_purchase_map() -> dict:
+    try:
+        return ak.fund_purchase_em().set_index('基金代码').to_dict('index')
+    except requests.RequestException:
+        logger.warning('读取场外申购状态失败', exc_info=True)
+        return {}
+
+
+def _allocation_fund_meta(spec: dict, purchase_row: dict) -> dict:
+    from invest.modules.data import ensure_otc_fund, latest_asset_price
+    from invest.modules.data.multi_asset_nav import _user_funds, search_otc_fund
+
+    code = spec['code']
+    today = datetime.now(BJ).date()
+    security = _user_funds().get(code)
+    try:
+        security = ensure_otc_fund(code)
+    except (requests.RequestException, RuntimeError):
+        logger.warning('刷新场外基金 %s 净值失败', code, exc_info=True)
+
+    is_money = spec['category'] == 'CASH'
+    price, day, _ = latest_asset_price(security, today) if security and not is_money else (None, None, None)
+    nav = {}
+    if price is None:
+        history = load_otc_history(code, days=30)
+        if history:
+            nav = history[-1]
+    name = security['name'] if security else search_otc_fund(code, limit=1)[0]['name']
+    status, limit, limit_text, fee = _purchase_terms(purchase_row, is_money)
+    return {
+        **spec,
+        'name': name,
+        'category_label': CATEGORY_MAP[spec['category']],
+        'purchase_status': status,
+        'daily_limit': limit,
+        'daily_limit_text': limit_text,
+        'buy_fee': fee,
+        'nav_date': day.isoformat() if day else nav.get('date', ''),
+        'nav_published_at': nav.get('nav_published_at', ''),
+        'unit_nav': float(price) if price is not None else nav.get('unit_nav'),
+        'is_money': is_money,
+        'seven_day_yield': nav.get('seven_day_yield'),
+        'ret_1y': None,
+    }
+
+
+def _allocation_missing_funds(codes: list[str]) -> dict[str, dict]:
+    from invest.app import kit
+
+    specs = {spec['code']: spec for spec in OTC_UNIVERSE}
+    interval = int(datetime.now(BJ).timestamp() // 1800)
+
+    def load(code):
+        return kit.cached_sig(('alloc-otc-meta', code), interval,
+                              lambda: _allocation_fund_meta(specs[code], purchases.get(code, {})))
+
+    purchases = kit.cached_sig('alloc-otc-purchases', interval, _allocation_purchase_map)
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        return dict(zip(codes, pool.map(load, codes)))
+
+
 def build_otc_allocation_plan(live_data: dict, share_class: str = "A") -> dict:
     """将跨资产配置方案的实时目标权重映射为场外开放式基金申购清单（区分目标金额/今日可申购额/暂停限额未安排余款）。"""
     sc = "C" if str(share_class).upper() == "C" else "A"
-    fund_map = load_otc_fund_map()
     catalog = load_otc_catalog()
+    fund_map = {fund['code']: fund for fund in catalog['funds']}
     capital = float(live_data["capital"])
 
     # 聚合同一只场外基金的目标权重与说明
@@ -667,10 +741,12 @@ def build_otc_allocation_plan(live_data: dict, share_class: str = "A") -> dict:
                 add_bucket(otc_code, w * ratio, row["name"], "512890/510880", desc)
         else:
             etf_code = row["code"]
-            mapped = ETF_TO_OTC_MAP.get(etf_code, {"A": "000198", "C": "000198"})
-            otc_code = mapped[sc]
+            otc_code = allocation_otc_code(row, sc)
             add_bucket(otc_code, w, f"{row['name']}({etf_code})", etf_code, row.get("note", ""))
 
+    missing = [code for code in buckets if code not in fund_map]
+    if missing:
+        fund_map.update(_allocation_missing_funds(missing))
     ordered = sorted(buckets.values(), key=lambda x: (-x["weight"], x["code"]))
     target_amounts = _allocate_exact_cents([b["weight"] for b in ordered], capital)
 
@@ -682,9 +758,7 @@ def build_otc_allocation_plan(live_data: dict, share_class: str = "A") -> dict:
 
     for item, target_amt in zip(ordered, target_amounts):
         code = item["code"]
-        meta = fund_map.get(code)
-        if meta is None:
-            raise KeyError(f"场外基金目录缺少 {code}，请先执行场外基金采集")
+        meta = fund_map[code]
 
         status = meta.get("purchase_status") or "未知"
         limit_val = meta.get("daily_limit")
@@ -772,7 +846,7 @@ def build_otc_allocation_plan(live_data: dict, share_class: str = "A") -> dict:
 
     return {
         "share_class": sc,
-        "as_of": catalog.get("as_of", ""),
+        "as_of": max((row['nav_date'] for row in rows), default=catalog.get('as_of', '')),
         "updated_at": catalog.get("updated_at", ""),
         "total_capital": round(capital, 2),
         "total_target_amount": total_target,

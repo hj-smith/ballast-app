@@ -1,5 +1,22 @@
 {% extends "base.html" %}
 {% block title %}导入持仓 · {{ account }} · Ballast{% endblock %}
+{% block headextra %}
+<style>
+.manual label { display: block; }
+.manual-field-name { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+@media (max-width: 700px) {
+  .manual-table { border: 0; background: transparent; }
+  .manual, .manual tbody { display: block; }
+  .manual thead { display: none; }
+  .manual tbody { display: grid; gap: 12px; }
+  .manual tr { display: grid; gap: 10px; padding: 14px; border: 1px solid var(--line); border-radius: 8px; background: var(--paper); }
+  .manual td { display: block; padding: 0; text-align: left; }
+  .manual tbody tr:hover td { background: transparent; }
+  .manual-field-name { position: static; display: block; width: auto; height: auto; clip-path: none; margin-bottom: 4px; color: var(--ink-2); }
+  .manual input { display: block; width: 100%; min-height: 44px; font-size: 16px; }
+}
+</style>
+{% endblock %}
 {% block main %}
 <div class="head">
   <div>
@@ -11,8 +28,8 @@
 
 <div class="grid3">
   <form class="dropcard" method="post" action="/import/file" enctype="multipart/form-data">
-    <h3><svg viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M4 2h7l3 3v11H4z"/><path d="M11 2v3h3M6.5 9h5M6.5 12h5"/></svg>券商导出文件</h3>
-    <p>券商软件里"持仓"或"成交"导出的 csv / txt / xlsx。列名不同、列序不同、表头前有说明行都能认；认不出的字段标"待确认"，不会丢。</p>
+    <h3><svg viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M4 2h7l3 3v11H4z"/><path d="M11 2v3h3M6.5 9h5M6.5 12h5"/></svg>导入表格</h3>
+    <p>支持券商、支付宝、天天基金和银行导出的 csv、txt、xlsx。场外基金和积存金可按持有金额换算数量。</p>
     <input type="hidden" name="account" value="{{ account }}">
     <div class="radios">
       <label><input type="radio" name="kind" value="POSITION_SNAPSHOT" checked> 持仓</label>
@@ -24,7 +41,7 @@
 
   <form class="dropcard" method="post" action="/import/screenshots" enctype="multipart/form-data">
     <h3><svg viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="4.5" y="1.5" width="9" height="15" rx="1.5"/><path d="M7.5 14h3M7 5h4M7 7.5h4M7 10h2.5"/></svg>持仓截图</h3>
-    <p>手机券商 App 的持仓页截图，可一次选多张（翻页截的都选上）。在这台电脑上本机识别，图片不外传；数字和"市值 = 数量 × 现价"对不上的格子会标出来让你核对。</p>
+    <p>可上传券商、支付宝、天天基金或银行积存金的持仓页截图，一次可选多张。图片在本机识别。</p>
     <input type="hidden" name="account" value="{{ account }}">
     <input type="file" name="files" accept="image/*" multiple required>
     <div><button class="primary">上传并识别</button></div>
@@ -33,7 +50,7 @@
 
   <div class="dropcard">
     <h3><svg viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M3 15l1-4 8-8 3 3-8 8z"/><path d="M10.5 4.5l3 3"/></svg>手工录入</h3>
-    <p>填代码或名称、数量即可；可用数和成本价有就填，没有留空（体检会标待确认）。</p>
+    <p>填代码或名称，再填数量。场外基金和积存金也可以填持有金额，有持有收益时可一起填。</p>
     <p class="muted">表格在下面。</p>
   </div>
 </div>
@@ -44,20 +61,32 @@
   <div class="actions" style="margin-bottom: 10px">
     <label class="f">快照日（这些数量是哪天的）<input type="date" name="statement_as_of" value="{{ today }}"></label>
   </div>
-  <table class="manual">
-    <thead><tr><th class="l">代码</th><th class="l">名称</th><th class="l">数量（股/份）</th><th class="l">可用</th><th class="l">成本价（元）</th></tr></thead>
-    <tbody>
-    {% for i in manual_rows %}
-    <tr>
-      <td><input name="code_{{ i }}" inputmode="numeric" placeholder="{{ '600036' if i == 0 }}"></td>
-      <td><input name="name_{{ i }}" placeholder="{{ '可只填名称' if i == 0 }}"></td>
-      <td><input name="qty_{{ i }}" inputmode="numeric"></td>
-      <td><input name="sellable_qty_{{ i }}" inputmode="numeric"></td>
-      <td><input name="cost_price_{{ i }}" inputmode="decimal"></td>
-    </tr>
-    {% endfor %}
-    </tbody>
-  </table>
+  {% set manual_fields = (
+    ('code', '代码', 'numeric', '600036'),
+    ('name', '名称', '', '可只填名称'),
+    ('qty', '数量（股/份/克）', 'decimal', ''),
+    ('market_value', '持有金额（元）', 'decimal', ''),
+    ('unrealized_pnl', '持有收益（元）', 'decimal', ''),
+    ('sellable_qty', '可用', 'decimal', ''),
+    ('cost_price', '成本价（元）', 'decimal', '')
+  ) %}
+  <div class="tablewrap manual-table">
+    <table class="manual">
+      <thead><tr>{% for field, label, mode, placeholder in manual_fields %}<th class="l" scope="col">{{ label }}</th>{% endfor %}</tr></thead>
+      <tbody>
+      {% for i in manual_rows %}
+      <tr>
+        {% for field, label, mode, placeholder in manual_fields %}
+        <td><label>
+          <span class="manual-field-name">{{ label }}</span>
+          <input name="{{ field }}_{{ i }}" {% if mode %}inputmode="{{ mode }}"{% endif %} {% if i == 0 and placeholder %}placeholder="{{ placeholder }}"{% endif %}>
+        </label></td>
+        {% endfor %}
+      </tr>
+      {% endfor %}
+      </tbody>
+    </table>
+  </div>
   <div style="margin-top: 10px"><button class="primary">提交并核对</button></div>
 </form>
 

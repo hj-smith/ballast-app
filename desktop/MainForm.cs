@@ -9,7 +9,8 @@ internal sealed class MainForm : Form
 {
     private const string WindowTitle = "Ballast · 压舱石";
 
-    private readonly BackendManager _backend;
+    private readonly BackendManager? _backend;
+    private readonly Uri _serviceUrl;
     private readonly WindowStateData _windowState;
     private readonly string _initialPath;
     private readonly Icon _appIcon;
@@ -38,9 +39,10 @@ internal sealed class MainForm : Form
     private string? _lastDownloadedPath;
     private string _pendingPath;
 
-    public MainForm(BackendManager backend, string initialPath = "/")
+    public MainForm(BackendManager? backend, Uri serviceUrl, string initialPath)
     {
         _backend = backend;
+        _serviceUrl = serviceUrl;
         _initialPath = NormalizePath(initialPath);
         _pendingPath = _initialPath;
         _windowState = WindowStateStore.Load();
@@ -121,10 +123,10 @@ internal sealed class MainForm : Form
         };
 
         // 3. 原生启动页与排障页（覆盖在最上层，页面就绪后无缝隐去）
-        _splash = new SplashAndErrorPanel();
+        _splash = new SplashAndErrorPanel(isRemote: _backend is null);
         _splash.RetryClicked += (_, _) => _ = BootstrapAsync(_pendingPath);
         _splash.OpenLogClicked += (_, _) => OpenLogFile();
-        _splash.OpenBrowserClicked += (_, _) => OpenInSystemBrowser(BackendManager.BaseUrl);
+        _splash.OpenBrowserClicked += (_, _) => OpenInSystemBrowser(_serviceUrl.AbsoluteUri);
 
         Controls.Add(_webView);
         Controls.Add(_downloadBar);
@@ -147,7 +149,7 @@ internal sealed class MainForm : Form
         _trayIcon = new NotifyIcon
         {
             Icon = _appIcon,
-            Text = "Ballast · 本地投资工作台",
+            Text = "Ballast · 投资工作台",
             ContextMenuStrip = _trayMenu,
             Visible = false,
         };
@@ -230,13 +232,16 @@ internal sealed class MainForm : Form
 
         menu.Items.Add(new ToolStripSeparator());
 
-        var openBrowser = new ToolStripMenuItem("在浏览器中打开 (127.0.0.1:8870)");
-        openBrowser.Click += (_, _) => OpenInSystemBrowser(BackendManager.BaseUrl);
+        var openBrowser = new ToolStripMenuItem("在浏览器中打开");
+        openBrowser.Click += (_, _) => OpenInSystemBrowser(_serviceUrl.AbsoluteUri);
         menu.Items.Add(openBrowser);
 
-        var restartSvc = new ToolStripMenuItem("重启本机后台服务");
-        restartSvc.Click += (_, _) => _ = RestartServiceAsync();
-        menu.Items.Add(restartSvc);
+        if (_backend is { } backend)
+        {
+            var restartSvc = new ToolStripMenuItem("重启本机后台服务");
+            restartSvc.Click += (_, _) => _ = RestartServiceAsync(backend);
+            menu.Items.Add(restartSvc);
+        }
 
         menu.Items.Add(new ToolStripSeparator());
 
@@ -258,31 +263,36 @@ internal sealed class MainForm : Form
         _bootCts = new CancellationTokenSource();
         var ct = _bootCts.Token;
 
-        _splash.ShowLoading("正在连接本机 Ballast 服务…");
+        _splash.ShowLoading(_backend is null ? "正在连接 Ballast 外网入口…" : "正在连接本机 Ballast 服务…");
 
         try
         {
-            // 并行初始化 WebView2 与探测 8870 后端，已有服务时可在 < 0.3s 完成加载
             var webViewTask = EnsureWebView2InitializedAsync();
-            var backendTask = _backend.EnsureBackendReadyAsync(
-                status => SafeUi(() => _splash.UpdateStatus(status)),
-                ct);
-
-            await Task.WhenAll(webViewTask, backendTask);
-            var backendRes = await backendTask;
-
-            if (!backendRes.Ready)
+            if (_backend is { } backend)
             {
-                var diag = BuildDiagnostics(backendRes.LogTail);
-                _splash.ShowError(
-                    "无法启动或连接 Ballast 本机服务",
-                    backendRes.ErrorMessage ?? "请检查本地工作台服务状态。",
-                    diag);
-                return;
+                // 本机模式并行初始化 WebView2 与探测后端
+                var backendTask = backend.EnsureBackendReadyAsync(
+                    status => SafeUi(() => _splash.UpdateStatus(status)),
+                    ct);
+
+                await Task.WhenAll(webViewTask, backendTask);
+                var backendRes = await backendTask;
+                ct.ThrowIfCancellationRequested();
+
+                if (!backendRes.Ready)
+                {
+                    _splash.ShowError(
+                        "无法启动或连接 Ballast 本机服务",
+                        backendRes.ErrorMessage ?? "请检查本地工作台服务状态。",
+                        BuildDiagnostics(backendRes.LogTail));
+                    return;
+                }
             }
 
+            await webViewTask;
+            ct.ThrowIfCancellationRequested();
             _splash.UpdateStatus("正在载入工作台…");
-            NavigateToLocalPath(_pendingPath);
+            NavigateToPath(_pendingPath);
         }
         catch (OperationCanceledException)
         {
@@ -300,7 +310,7 @@ internal sealed class MainForm : Form
             _splash.ShowError(
                 "Ballast 桌面端初始化遇到异常",
                 ex.Message,
-                BuildDiagnostics(_backend.ReadLogTail(16)));
+                BuildDiagnostics(_backend?.ReadLogTail(16)));
         }
     }
 
@@ -337,6 +347,17 @@ internal sealed class MainForm : Form
 
         core.NavigationCompleted += (_, e) =>
         {
+            if (_backend is null && (e.HttpStatusCode >= 500 ||
+                (!e.IsSuccess && e.HttpStatusCode == 0 && e.WebErrorStatus != CoreWebView2WebErrorStatus.OperationCanceled)))
+            {
+                string status = e.HttpStatusCode > 0 ? $"HTTP {e.HttpStatusCode}" : e.WebErrorStatus.ToString();
+                _splash.ShowError(
+                    "连不上台式机上的 Ballast（外网入口）",
+                    "请检查网络是否正常、台式机是否开机，然后点击「重试连接」。",
+                    $"外网入口：{_serviceUrl.AbsoluteUri}{Environment.NewLine}连接状态：{status}");
+                return;
+            }
+
             if (e.IsSuccess)
             {
                 _firstNavigationShown = true;
@@ -348,16 +369,16 @@ internal sealed class MainForm : Form
             if (e.WebErrorStatus == CoreWebView2WebErrorStatus.OperationCanceled)
                 return;
 
-            // 仅在加载主页面失败且当前还没显示页面时切回排障页
-            if (e.WebErrorStatus is CoreWebView2WebErrorStatus.ConnectionAborted
+            // 本机主页面连接中断时，允许重试并恢复后台服务
+            if (_backend is { } backend && e.WebErrorStatus is (CoreWebView2WebErrorStatus.ConnectionAborted
                 or CoreWebView2WebErrorStatus.CannotConnect
                 or CoreWebView2WebErrorStatus.Disconnected
-                or CoreWebView2WebErrorStatus.Timeout)
+                or CoreWebView2WebErrorStatus.Timeout))
             {
                 _splash.ShowError(
                     "本机工作台连接中断",
                     $"无法访问 127.0.0.1:8870（状态：{e.WebErrorStatus}）。点击「重试连接」将自动检测并恢复后台服务。",
-                    BuildDiagnostics(_backend.ReadLogTail(20)));
+                    BuildDiagnostics(backend.ReadLogTail(20)));
             }
         };
 
@@ -394,14 +415,19 @@ internal sealed class MainForm : Form
                  || uri.Host.Equals("localhost", StringComparison.OrdinalIgnoreCase))
                 && uri.Port == BackendManager.ServicePort;
 
-            if (isLocalBallast && !uri.AbsolutePath.StartsWith("/api/", StringComparison.OrdinalIgnoreCase))
+            bool useCurrentWindow = _backend is null
+                ? uri.GetLeftPart(UriPartial.Authority) == _serviceUrl.GetLeftPart(UriPartial.Authority)
+                  || (uri.Scheme == "blob" && uri.AbsolutePath.StartsWith(_serviceUrl.GetLeftPart(UriPartial.Authority) + "/", StringComparison.Ordinal))
+                : isLocalBallast && !uri.AbsolutePath.StartsWith("/api/", StringComparison.OrdinalIgnoreCase);
+
+            if (useCurrentWindow)
             {
                 e.Handled = true;
                 _webView.CoreWebView2?.Navigate(e.Uri);
                 return;
             }
 
-            // 外部公告/研报/原始 JSON 接口交由系统默认浏览器打开，避免丢失当前工作页
+            // 外部链接交由系统默认浏览器打开，保留当前工作页
             e.Handled = true;
             OpenInSystemBrowser(e.Uri);
         }
@@ -460,7 +486,7 @@ internal sealed class MainForm : Form
             _firstNavigationShown = false;
             _splash.ShowError(
                 "WebView2 渲染进程意外退出",
-                "点击「重试连接」可立即重新加载 Ballast 界面，不影响本机数据与后台服务。",
+                "点击「重试连接」可重新加载 Ballast 界面。",
                 $"ProcessFailedKind: {e.ProcessFailedKind}");
         }
         else
@@ -590,7 +616,7 @@ internal sealed class MainForm : Form
         }
     }
 
-    private async Task RestartServiceAsync()
+    private async Task RestartServiceAsync(BackendManager backend)
     {
         RestoreAndFocus();
         _bootCts?.Cancel();
@@ -611,7 +637,7 @@ internal sealed class MainForm : Form
 
         try
         {
-            var res = await _backend.RestartBackendAsync(
+            var res = await backend.RestartBackendAsync(
                 status => SafeUi(() => _splash.UpdateStatus(status)),
                 ct);
 
@@ -625,12 +651,12 @@ internal sealed class MainForm : Form
             }
 
             _splash.UpdateStatus("服务已重启，正在刷新界面…");
-            NavigateToLocalPath(currentPath);
+            NavigateToPath(currentPath);
         }
         catch (OperationCanceledException) { }
         catch (Exception ex)
         {
-            _splash.ShowError("重启本机后台服务异常", ex.Message, BuildDiagnostics(_backend.ReadLogTail(20)));
+            _splash.ShowError("重启本机后台服务异常", ex.Message, BuildDiagnostics(backend.ReadLogTail(20)));
         }
     }
 
@@ -661,7 +687,7 @@ internal sealed class MainForm : Form
         _pendingPath = NormalizePath(path);
         if (_webViewReady && _webView.CoreWebView2 is not null && !_splash.Visible)
         {
-            NavigateToLocalPath(_pendingPath);
+            NavigateToPath(_pendingPath);
         }
         else
         {
@@ -669,10 +695,11 @@ internal sealed class MainForm : Form
         }
     }
 
-    private void NavigateToLocalPath(string path)
+    private void NavigateToPath(string path)
     {
-        var normalized = NormalizePath(path);
-        var url = BackendManager.BaseUrl.TrimEnd('/') + normalized;
+        var url = path == "/"
+            ? _serviceUrl.AbsoluteUri
+            : _serviceUrl.GetLeftPart(UriPartial.Path).TrimEnd('/') + path;
         _webView.CoreWebView2?.Navigate(url);
     }
 
@@ -743,7 +770,7 @@ internal sealed class MainForm : Form
         catch { }
 
         // 仅优雅关闭由本桌面壳拉起的后端，外部计划任务服务保持常驻不误杀
-        _backend.StopOwnedBackendIfAny();
+        _backend?.StopOwnedBackendIfAny();
     }
 
     private void ScheduleSaveState()
@@ -802,14 +829,16 @@ internal sealed class MainForm : Form
 
     private void OpenLogFile()
     {
+        if (_backend is not { } backend) return;
+
         try
         {
-            if (File.Exists(_backend.LogFilePath))
+            if (File.Exists(backend.LogFilePath))
             {
-                Process.Start(new ProcessStartInfo(_backend.LogFilePath) { UseShellExecute = true });
+                Process.Start(new ProcessStartInfo(backend.LogFilePath) { UseShellExecute = true });
                 return;
             }
-            var dir = Path.GetDirectoryName(_backend.LogFilePath);
+            var dir = Path.GetDirectoryName(backend.LogFilePath);
             if (!string.IsNullOrEmpty(dir) && Directory.Exists(dir))
             {
                 Process.Start("explorer.exe", dir);
@@ -829,11 +858,13 @@ internal sealed class MainForm : Form
 
     private string BuildDiagnostics(string? logTail)
     {
+        if (_backend is null) return $"外网入口：{_serviceUrl.AbsoluteUri}";
+
         var lines = new List<string>
         {
             $"Ballast 根目录：{_backend.BallastHome}",
             $"Python 环境：{_backend.PythonwPath}",
-            $"服务地址：{BackendManager.BaseUrl}",
+            $"服务地址：{_serviceUrl.AbsoluteUri}",
             $"启动日志：{_backend.LogFilePath}",
         };
         if (!string.IsNullOrWhiteSpace(logTail))

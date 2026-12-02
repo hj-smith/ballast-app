@@ -13,7 +13,7 @@ import numpy as np
 import pandas as pd
 
 from invest.app import kit
-from invest.modules.data import get_security
+from invest.modules.data import classify_asset_sleeve, get_security, latest_asset_price, load_asset_price_series
 from invest.modules.data.bars import DAILY_ROOT, _read_partitions
 from invest.modules.data.corporate_actions import STD_CORPORATE_ACTIONS_PATH, load_corporate_actions
 from invest.modules.data.index_bars import load_index_daily
@@ -30,6 +30,8 @@ DEMO = "内置演示"
 EXTERNAL = {"CASH_ADJUST", "DEPOSIT", "WITHDRAW", "WITHDRAWAL"}
 INTERNAL = {"BUY_PRINCIPAL", "SELL_PROCEEDS", "FEE", "DIVIDEND", "DIVIDEND_TAX"}
 CASH_ACTION = "CASH_DIVIDEND"
+FRACTIONAL_TYPES = {"OTC_FUND", "GOLD_ACCUM"}
+SLEEVE_LABELS = {"STOCK": "A 股权益", "GOLD": "黄金", "US_EQ": "美股", "BOND": "债券", "CASH": "现金", "OTHER": "其他"}
 TARGET_SCHEMA = """CREATE TABLE IF NOT EXISTS portfolio_target_weight (
     scope TEXT, security_id TEXT, weight TEXT NOT NULL, PRIMARY KEY(scope, security_id))"""
 
@@ -38,12 +40,20 @@ def list_accounts():
     if not ACCOUNTS_DB.exists():
         return [], []
     with closing(sqlite3.connect(ACCOUNTS_DB)) as conn:
-        exists = conn.execute("SELECT 1 FROM sqlite_master WHERE name='ledger_account'").fetchone()
-        rows = conn.execute("SELECT account_id, account_type, cash FROM ledger_account ORDER BY account_id").fetchall() if exists else []
-    usable = [(identity, kind, Decimal(cash)) for identity, kind, cash in rows]
-    real = [row for row in usable if row[1] == "REAL"]
-    simulated = [row for row in usable if row[1] == "PAPER"]
-    return real, simulated
+        tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        if "ledger_account" not in tables:
+            return [], []
+        if "account_profile" in tables:
+            rows = conn.execute("SELECT a.account_id, a.account_type, a.cash, p.name FROM ledger_account a "
+                                "LEFT JOIN account_profile p USING (account_id) "
+                                "WHERE p.deleted_at IS NULL ORDER BY a.account_id")
+        else:
+            rows = conn.execute("SELECT account_id, account_type, cash, NULL FROM ledger_account ORDER BY account_id")
+        usable = [(identity, kind, Decimal(cash), name or identity) for identity, kind, cash, name in rows]
+    users = [row for row in usable if row[1] == "REAL" or
+             (row[1] == "PAPER" and not row[0].startswith(("SIM:", "PORT:")))]
+    simulated = [row for row in usable if row[1] == "PAPER" and row[0].startswith("SIM:")]
+    return users, simulated
 
 
 def _rules():
@@ -128,6 +138,8 @@ def dividends(states, actions, holdings, end):
         gross_by_action = defaultdict(Decimal)
         for lot, sales in _lots(state):
             security = holdings[lot.security_id]
+            if security["instrument_type"] in FRACTIONAL_TYPES:
+                continue
             for action in actions[lot.security_id]:
                 if action["action_type"] != CASH_ACTION or not action["cash_per_share"]:
                     continue
@@ -406,7 +418,7 @@ def stress(holdings, equity, betas, custom=-.10):
 
 
 def attribution(holdings, adjusted, index, sessions):
-    """Brinson–Fachler 单期分解，期初的固定股数权重对比同池等权代理。"""
+    """Brinson–Fachler 单期分解，期初的固定持有数量权重对比同池等权代理。"""
     if not holdings or any(h["value"] is None for h in holdings):
         return None
     ids = [h["sid"] for h in holdings]
@@ -418,7 +430,7 @@ def attribution(holdings, adjusted, index, sessions):
         levels = levels.loc[paired]
     start, end = levels.index[0], levels.index[-1]
     # 后复权价的首末比是总收益近似；跨证券权重须用同日原价。
-    values = np.array([h["qty"] * h["raw"].loc[start] for h in holdings])
+    values = np.array([float(h["qty"]) * h["raw"].loc[start] for h in holdings])
     wp = values / values.sum()
     wb = np.full(len(ids), 1 / len(ids))
     returns_ = (levels.iloc[-1] / levels.iloc[0] - 1).to_numpy()
@@ -450,17 +462,27 @@ def _account_holdings(state, securities, raw, prices, day):
     for sid, items in lots.items():
         security = securities[sid]
         qty = sum(lot.qty_remaining for lot in items)
-        recent = prices[sid].iloc[-1] if len(prices[sid]) else np.nan
-        price = None if pd.isna(recent) else Decimal(str(recent))
+        type_ = security["instrument_type"]
+        sleeve = classify_asset_sleeve({**security, "security_id": sid})
+        fractional = type_ in FRACTIONAL_TYPES
+        price_note = None
+        if fractional:
+            price, price_date, price_note = latest_asset_price(security, day)
+            group = "场外基金" if type_ == "OTC_FUND" else "积存金"
+            unit = "份" if type_ == "OTC_FUND" else "克"
+        else:
+            recent = prices[sid].iloc[-1] if len(prices[sid]) else np.nan
+            price = None if pd.isna(recent) else Decimal(str(recent))
+            price_date = raw[sid].index[-1] if not raw[sid].empty else None
+            board = security["board"]
+            board_label = {"MAIN": "主板", "STAR": "科创板", "CHINEXT": "创业板", "BSE": "北交所"}.get(board, board)
+            group = f"股票 · {board_label}" if type_ == "STOCK" else type_
+            unit = "股" if type_ == "STOCK" else "份"
         cost = sum((lot.cost_basis for lot in items), ZERO) if all(
             lot.basis_status == "CONFIRMED" and lot.cost_basis is not None for lot in items) else None
-        type_ = security["instrument_type"]
-        board = security["board"]
-        board_label = {"MAIN": "主板", "STAR": "科创板", "CHINEXT": "创业板", "BSE": "北交所"}.get(board, board)
-        group = f"股票 · {board_label}" if type_ == "STOCK" else {"ETF": "ETF"}.get(type_, type_)
         rows.append(dict(sid=sid, code=security["code"], name=security["name"], group=group,
-                         security=security, qty=qty, raw=raw[sid], price=price,
-                         price_date=raw[sid].index[-1] if not raw[sid].empty else None,
+                         security=security, qty=qty, raw=raw[sid], price=price, sleeve=sleeve,
+                         price_date=price_date, price_note=price_note, unit=unit, fractional=fractional,
                          sellable=sellable_qty(state, sid, day),
                          value=None if price is None else qty * price, cost=cost,
                          sellable_unknown=sum(lot.qty_remaining for lot in items if lot.sellable_from is None)))
@@ -489,9 +511,12 @@ def analyze(identities, end):
         ids = {lot.security_id for state in states for lot in state.lots} | {
             fill.security_id for state in states for fill in state.fills}
     start -= timedelta(days=30)
-    for sid in ids - securities.keys():
-        securities[sid] = get_security(sid, end)
-    raw, adjusted, actions, index, action_coverage = _market(ids, start, end)
+    securities = {sid: get_security(sid, end) for sid in ids}
+    fractional = {sid for sid, security in securities.items() if security["instrument_type"] in FRACTIONAL_TYPES}
+    raw, adjusted, actions, index, action_coverage = _market(ids - fractional, start, end)
+    for sid in fractional:
+        raw[sid], total_return = load_asset_price_series(securities[sid], start, end)
+        adjusted[sid] = total_return.reindex(raw[sid].index).dropna()
     if demo:
         states = [_demo(spec, raw, actions, rules)] if len(ids) == 2 else []
     for state in states:
@@ -518,15 +543,15 @@ def analyze(identities, end):
     receivable = sum((a["receivable"] for a in accounts), ZERO)
     value, equity = _exposure(holdings, cash, receivable)
     dividend_rows, unknown, unbooked, remaining_net = dividends(states, actions, securities, end)
-    unknown |= {h["code"] for h in holdings if not action_coverage or not actions[h["sid"]]}
+    unknown |= {h["code"] for h in holdings if not h["fractional"] and (not action_coverage or not actions[h["sid"]])}
     unknown |= {securities[lot.security_id]["code"] for state in states for lot in state.lots
-                if lot.qty_remaining and lot.acquired_trading_date is None}
+                if lot.qty_remaining and lot.acquired_trading_date is None and lot.security_id not in fractional}
     for h in holdings:
         h["weight"] = h["value"] / value if value else None
         h["nav_weight"] = h["value"] / equity if h["value"] is not None and equity is not None and equity > 0 else None
         h["original_basis"] = h["cost"] / h["qty"] if h["cost"] is not None else None
         h["net_basis"] = ((h["cost"] - remaining_net[h["sid"]]) / h["qty"]
-                          if h["cost"] is not None and h["code"] not in unknown else None)
+                          if h["cost"] is not None and not h["fractional"] and h["code"] not in unknown else None)
     weights = [h["weight"] for h in holdings] if value else []
     risk_start = end - timedelta(days=365)
     # 用窗口前一交易日收盘价算窗口首日收益。
@@ -593,7 +618,7 @@ def rebalance(model, targets, cash_change):
     for h in holdings:
         weight = targets[h["sid"]]
         difference = weight * equity - h["value"]
-        desired = int(difference / (h["price"] * 100)) * 100
+        desired = 0 if h.get("fractional") else int(difference / (h["price"] * 100)) * 100
         shares = -min(-desired, h["sellable"] // 100 * 100) if desired < 0 else 0
         fees = fee(h, shares)
         cash -= shares * h["price"] + fees

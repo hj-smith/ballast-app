@@ -24,28 +24,47 @@
 {% if batch.status == 'DUPLICATE_FILE' %}<div class="note">这个文件以前导入过（内容一模一样），这次不会重复记账。</div>{% endif %}
 {% if counts.get('PENDING') %}<div class="note">有 {{ counts.PENDING }} 行待确认：陶土色底的格子是没认准或材料没给的。展开那一行，改好后点"确认这一行"。待确认的行不入账，也不会丢，随时回来补。</div>{% endif %}
 
+{% set amount_labels = {'market_value': '持有金额（元）', 'unrealized_pnl': '持有收益（元）', 'cost_amount': '持仓成本（元）'} %}
+{% set extra = namespace(fields=[]) %}
+{% if batch.statement_kind == 'POSITION_SNAPSHOT' %}
+  {% for f in amount_labels if f not in fields %}
+    {% for row in rows if row.normalized_fields.get(f) is not none or row.field_states.get(f, {}).get('raw_text') %}
+      {% if loop.first %}{% set extra.fields = extra.fields + [f] %}{% endif %}
+    {% endfor %}
+  {% endfor %}
+{% endif %}
 <div class="tablewrap">
 <table>
   <thead><tr>
     <th class="l">行</th><th class="l">状态</th>
-    {% for f in fields %}<th class="{{ 'l' if f in ('code', 'name', 'side', 'source_fill_id', 'order_id') }}">{{ FIELD_LABELS.get(f, f) }}</th>{% endfor %}
+    {% for f in fields|list + extra.fields %}<th class="{{ 'l' if f in ('code', 'name', 'side', 'source_fill_id', 'order_id') }}">{{ amount_labels[f] if f in extra.fields else FIELD_LABELS.get(f, f) }}</th>{% endfor %}
   </tr></thead>
   <tbody>
   {% for row in rows %}
+  {% set cells = namespace(items=row.cells) %}
+  {% for f in extra.fields %}
+    {% set value = row.normalized_fields.get(f) %}
+    {% set state = row.field_states.get(f, {}) %}
+    {% set raw = state.get('raw_text') %}
+    {% set cells.items = cells.items + [{'field': f, 'status': state.get('status', 'MISSING'), 'reason': state.get('reason'),
+       'text': value|money if value is not none else raw, 'input': value if value is not none else (raw or '')}] %}
+  {% endfor %}
   <tr>
     <td class="l">{{ row.line_number }}</td>
     <td class="l"><span class="chip {{ row.row_status }}">{{ STATUS_LABELS.get(row.row_status, row.row_status) }}</span>
       {% if row.reason %}<span class="s">{{ row.reason }}</span>{% endif %}</td>
-    {% for c in row.cells %}
+    {% for c in cells.items %}
     <td class="{{ 'l' if c.field in ('code', 'name', 'side', 'source_fill_id', 'order_id') else 'num' }}">
       {% if c.status == 'CONFIRMED' %}{{ c.text|stock if c.field == 'code' and row.normalized_fields.security_id else c.text }}
+        {% set state = row.field_states.get(c.field, {}) %}
+        {% if state.get('derived') %}<span class="s">{{ state.reason }}</span>{% endif %}
       {% elif c.text %}<span class="pend" title="{{ c.reason }}">{{ c.text }}</span><span class="s">{{ c.reason }}</span>
       {% else %}<span class="s">{{ '未提供' if c.status == 'MISSING' else c.reason }}</span>{% endif %}
     </td>
     {% endfor %}
   </tr>
   {% if row.row_status in ('PENDING', 'CONFIRMED') %}
-  <tr class="editrow"><td colspan="{{ fields|length + 2 }}">
+  <tr class="editrow"><td colspan="{{ fields|length + extra.fields|length + 2 }}">
     <details {% if row.row_status == 'PENDING' %}open{% endif %}>
       <summary>{{ '核对并补全这一行' if row.row_status == 'PENDING' else '修改这一行' }}</summary>
       {% if row.ocr %}<div class="ocr">识别原文：{{ row.ocr }}</div>{% endif %}
@@ -58,8 +77,8 @@
       {% endif %}
       <form class="editform" method="post" action="/batch/{{ batch.batch_id }}/edit">
         <input type="hidden" name="account" value="{{ account }}"><input type="hidden" name="row_id" value="{{ row.row_id }}">
-        {% for c in row.cells %}
-        <label class="f">{{ FIELD_LABELS.get(c.field, c.field) }}
+        {% for c in cells.items %}
+        <label class="f">{{ amount_labels[c.field] if c.field in extra.fields else FIELD_LABELS.get(c.field, c.field) }}
           {% if c.field == 'side' %}
           <select name="f_side"><option value=""></option><option value="BUY" {% if c.input == 'BUY' %}selected{% endif %}>买入</option><option value="SELL" {% if c.input == 'SELL' %}selected{% endif %}>卖出</option></select>
           {% elif c.field in ('trading_date', 'statement_as_of') %}
@@ -82,7 +101,7 @@
 </div>
 
 {% if diff %}
-<h2>和账本对一下 <span class="hint">数量单位：股/份</span></h2>
+<h2>和账本对一下 <span class="hint">数量单位：股/份/克</span></h2>
 <div class="tablewrap">
 <table>
   <thead><tr><th class="l">证券</th><th>这次快照</th><th>账本</th><th>差额</th><th>快照可用</th><th class="l"></th></tr></thead>

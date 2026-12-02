@@ -46,20 +46,24 @@ $existingExe = Join-Path $OutputDir "Ballast.exe"
 $running = Get-Process -Name "Ballast" -ErrorAction SilentlyContinue
 if ($running) {
     Write-Host "[2/4] 检测到正在运行的 Ballast.exe，正在优雅关闭..." -ForegroundColor Yellow
-    if (Test-Path $existingExe) {
-        & $existingExe --exit | Out-Null
-        Start-Sleep -Milliseconds 800
-    }
-    Get-Process -Name "Ballast" -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue
-    Start-Sleep -Milliseconds 400
+    Start-Process -FilePath $existingExe -ArgumentList "--exit" -Wait
+    $running | Wait-Process -Timeout 10
 } else {
     Write-Host "[2/4] 无正在运行的 Ballast.exe 实例" -ForegroundColor DarkGray
 }
 
-# 3. 清理并发布
-if (Test-Path $OutputDir) {
-    Remove-Item -LiteralPath $OutputDir -Recurse -Force
+# 3. 外网入口默认地址：从本机 remote_url.local.txt 生成 RemoteDefaults.g.cs（两者都不进公开仓库）
+$remoteUrl = (Get-Content -LiteralPath (Join-Path $PSScriptRoot "remote_url.local.txt") -Raw -Encoding utf8).Trim()
+Set-Content -LiteralPath (Join-Path $PSScriptRoot "RemoteDefaults.g.cs") -Encoding utf8 -Value @"
+namespace Ballast.Desktop;
+
+internal static class RemoteDefaults
+{
+    public const string Url = "$remoteUrl";
 }
+"@
+
+# 4. 就地发布，保留用户的 Ballast.json
 New-Item -ItemType Directory -Path $OutputDir -Force | Out-Null
 
 $selfContained = if ($FrameworkDependent) { "false" } else { "true" }
@@ -75,6 +79,7 @@ $publishArgs = @(
     "-p:EnableCompressionInSingleFile=true",
     "-p:DebugType=none",
     "-p:DebugSymbols=false",
+    "-clp:Summary",
     "-o", $OutputDir
 )
 
@@ -83,10 +88,7 @@ if ($LASTEXITCODE -ne 0) {
     throw "dotnet publish 失败，退出码 $LASTEXITCODE"
 }
 
-# 4. 清理无关调试符号与文档 XML，输出产物清单
-Get-ChildItem -LiteralPath $OutputDir -File -ErrorAction SilentlyContinue |
-    Where-Object { $_.Extension -in ".pdb", ".xml" } |
-    Remove-Item -Force
+# 4. 输出产物清单
 
 Write-Host "[4/4] 发布完成，产物清单：" -ForegroundColor Green
 $files = @(Get-ChildItem -LiteralPath $OutputDir -File | Sort-Object Name)

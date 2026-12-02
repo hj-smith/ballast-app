@@ -1863,7 +1863,9 @@ def _valuation_row(holding):
 def _valuation_job(account_id, on_date):
     status = VAL_REFRESH[account_id]
     try:
-        ids = _held(account_id)
+        # 公司估值只对场内股票、基金；场外基金按净值、积存金按克价，不走公司估值
+        ids = [sid for sid in _held(account_id)
+               if get_security(sid, on_date)["instrument_type"] not in ("OTC_FUND", "GOLD_ACCUM")]
         status["total"] = len(ids)
         for index, security in enumerate(ids, 1):
             sec = get_security(security, on_date)
@@ -1980,7 +1982,7 @@ def import_images(account: str = Form(...), files: list[UploadFile] = File(...))
 async def import_manual(request: Request):
     form = await request.form()
     account = form["account"]
-    fields = ("code", "name", "qty", "sellable_qty", "cost_price")
+    fields = ("code", "name", "qty", "sellable_qty", "cost_price", "market_value", "unrealized_pnl")
     indices = set()
     for key in form:
         field, _, index = key.rpartition("_")

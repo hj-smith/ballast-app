@@ -17,6 +17,30 @@ _SLEEVES = ("STOCK", "GOLD", "US_EQ", "BOND", "CASH", "OTHER")
 _OTC_ROOT = STD_ROOT / "otc_funds"
 _GOLD_PATH = STD_ROOT / "other_assets" / "gold_au9999.parquet"
 _RF = 0.02
+_ERP_SCHEME = "erp_gravity_balanced"
+
+
+def _erp_reference() -> tuple[list[str], dict] | None:
+    from invest.modules.research.erp_allocation import _load_erp_model_json
+
+    evidence = _load_erp_model_json()
+    if evidence is None:
+        return None
+    backtest = evidence["backtest_11y"]
+    for strategy in backtest["strategies"]:
+        if strategy["id"] == "erp_a2_2_core_tilt":
+            return backtest["dates"], {**strategy, "group": "cross_asset"}
+    return None
+
+
+def available_target_schemes() -> set[str]:
+    if not multi_year.CURVES_JSON_PATH.is_file():
+        return set()
+    data = multi_year.load_multi_year_data(rebuild_if_missing=False)
+    schemes = {row["id"] for row in data["strategies"] if row["group"] == "cross_asset"}
+    if _erp_reference() is not None:
+        schemes.add(_ERP_SCHEME)
+    return schemes
 
 
 def _sleeve(security: dict) -> str:
@@ -279,10 +303,18 @@ def run_holdings_backtest(
     scheme = target_scheme.removeprefix("alloc:")
     data = multi_year.load_multi_year_data(rebuild_if_missing=False)
     strategies = {row["id"]: row for row in data["strategies"]}
-    target = strategies[scheme]
     bench = strategies[data["meta"]["benchmark_id"]]
-    dates = pd.to_datetime(data["dates"])
-    reference = pd.DataFrame({"target": target["nav"], "bench": bench["nav"]}, index=dates)
+    target_dates = dates = pd.to_datetime(data["dates"])
+    if scheme == _ERP_SCHEME:
+        erp = _erp_reference()
+        if erp is None:
+            raise ValueError("ERP 估值重力增强方案没有可用的历史净值")
+        erp_dates, target = erp
+        target_dates = pd.to_datetime(erp_dates)
+    else:
+        target = strategies[scheme]
+    reference = pd.DataFrame({"target": pd.Series(target["nav"], index=target_dates, dtype=float),
+                              "bench": pd.Series(bench["nav"], index=dates, dtype=float)})
     reference = reference.where(np.isfinite(reference) & (reference > 0)).dropna()
     reference = reference.loc[reference.index[-1] - pd.DateOffset(years=years):]
     dates = reference.index

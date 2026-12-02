@@ -1,4 +1,4 @@
-"""持仓截图本机 CPU OCR；两行布局、算术核对后送入导入暂存区。"""
+"""持仓截图本机 CPU OCR，识别券商、场外基金与银行积存金布局。"""
 import hashlib
 import json
 import re
@@ -11,10 +11,19 @@ from time import perf_counter
 from rapidocr_onnxruntime import RapidOCR
 
 from invest.modules.data import lookup_by_name, universe
-from .staging import BJ, _connect, _json, stage_rows
+from .staging import BJ, GOLD_WORDS, _connect, _json, stage_rows
 
-NUMBER = r"[+\-]?[\d,]+(?:\.\d+)?"
+NUMBER = r"[+\-]?\d(?:[\d,]*\d)?(?:\.\d+)?"
 NUMERIC_FIELDS = ("market_value", "unrealized_pnl", "qty", "sellable_qty", "cost_price", "price")
+FUND_PAGE = re.compile(r"我的基金|基金持仓|持有基金|基金持有|持仓基金|天天基金|支付宝")
+APP_LABEL = re.compile(
+    r"(?P<ignored>持有收益率|持仓收益率|累计收益率|收益率|日收益|昨日收益|当日收益|单位净值)"
+    r"|(?P<market_value>持有金额|持仓市值|持仓金额|参考市值|参考金额|市值|持有资产|金额)"
+    r"|(?P<unrealized_pnl>持有收益|持仓收益|累计收益|浮动盈亏|持仓盈亏)"
+    r"|(?P<qty>持有份额|持仓份额|持有克数|积存克数|克数|持有重量|重量)"
+)
+APP_VALUE = rf"[¥￥]?\s*{NUMBER}\s*(?:元|克|份|%)?"
+APP_SUMMARY = re.compile(r"^(?:基金名称|产品名称|总资产|资产总览|资产合计|总金额|总收益|全部基金|全部持仓|关注|交易记录|收益明细)")
 
 
 @lru_cache(maxsize=1)
@@ -25,7 +34,7 @@ def _engine():
 
 
 def _clean(text):
-    text = text.replace("−", "-").replace("，", ",")
+    text = text.translate(str.maketrans("−－＋，", "--+,"))
     # 只修复千分位加两位小数的明确形状，不改三位小数价格。
     return re.sub(r"(\d)[.,](\d{3})[.,](\d{2})(?!\d)", r"\1,\2.\3", text)
 
@@ -61,6 +70,91 @@ def _parse(lines):
                    ocr_confidence=min(top_score, bottom_score) if detail else 0.0,
                    name_confidence=top_score, ocr_row=text + "\n" + bottom)
         rows.append(row)
+    return rows
+
+
+def _app_numbers(text):
+    text = text.strip(" :：")
+    if not re.fullmatch(rf"{APP_VALUE}(?:\s+{APP_VALUE})*", text):
+        return []
+    return [str(Decimal(number.replace(",", ""))) for number in re.findall(NUMBER, text)]
+
+
+def _parse_app(lines):
+    text = re.sub(r"\s+", "", "\n".join(text for text, _ in lines))
+    if GOLD_WORDS.search(text) and not FUND_PAGE.search(text):
+        kind = "gold"
+    elif FUND_PAGE.search(text) or ("持有金额" in text and "持有收益" in text):
+        kind = "fund"
+    else:
+        return []
+
+    rows, row = [], None
+    columns = ["market_value", "unrealized_pnl"]
+
+    def record(numbers, fields, text, score):
+        if row is None or not numbers:
+            return
+        row["ocr_row"] += "\n" + text
+        row["ocr_confidence"] = min(row["ocr_confidence"], score)
+        for field, number in zip(fields, numbers):
+            if field != "ignored":
+                row[field] = number
+
+    def finish():
+        if row and ("market_value" in row or "qty" in row):
+            rows.append(row)
+
+    def start(name, score):
+        nonlocal row
+        finish()
+        row = {"name": name, "asset_image": kind, "name_confidence": score, "ocr_confidence": score,
+               "ocr_row": name}
+
+    for index, (line, score) in enumerate(lines):
+        line = line.strip()
+        compact = re.sub(r"\s+", "", line)
+        labels = list(APP_LABEL.finditer(line))
+        if labels:
+            # 表头给出数字列顺序；带数值的标签也可单独组成卡片的一格。
+            first = line[:labels[0].start()].strip()
+            if not first or APP_SUMMARY.match(first) or (kind == "gold" and GOLD_WORDS.search(first)):
+                pairs = []
+                for label_index, label in enumerate(labels):
+                    end = labels[label_index + 1].start() if label_index + 1 < len(labels) else len(line)
+                    tail = re.sub(r"^[（(](?:元|克|份|%)[）)]", "", line[label.end():end].strip())
+                    pairs.extend((label.lastgroup, number) for number in _app_numbers(tail)[:1])
+                if first and kind == "gold" and GOLD_WORDS.search(first):
+                    start(first, score)
+                    first = ""
+                if pairs and not first:
+                    fields, numbers = zip(*pairs)
+                    record(numbers, fields, line, score)
+                else:
+                    columns = [label.lastgroup for label in labels]
+                continue
+        numbers = _app_numbers(line)
+        if numbers:
+            previous = lines[index - 1][0] if index else ""
+            following = lines[index + 1][0] if index + 1 < len(lines) else ""
+            below = [label.lastgroup for label in APP_LABEL.finditer(following)]
+            if len(numbers) == len(below) and not APP_LABEL.search(previous) and not any(char.isdigit() for char in following):
+                fields = below
+            else:
+                fields = ["qty"] if kind == "gold" and line.endswith("克") else columns
+            record(numbers, fields, line, score)
+            continue
+        if APP_SUMMARY.match(compact) or (kind == "fund" and FUND_PAGE.search(compact)):
+            continue
+        top = re.fullmatch(rf"(.+?)\s+({APP_VALUE}(?:\s+{APP_VALUE})*)", line)
+        name = (top[1] if top else line).strip()
+        if not re.search(r"[\u3400-\u9fffA-Za-z]", name) or (kind == "gold" and not GOLD_WORDS.search(name)):
+            continue
+        start(name, score)
+        if top:
+            fields = ["qty"] if kind == "gold" and line.endswith("克") else columns
+            record(_app_numbers(top[2]), fields, line, score)
+    finish()
     return rows
 
 
@@ -135,6 +229,8 @@ def import_screenshots(paths: list[str], account_id) -> str:
         materials.append({"name": path.name, "sha256": digest, "ocr_text": text,
                           "ocr_result": result, "elapsed_seconds": elapsed})
         parsed = _parse(lines)
+        if not any(row["ocr_confidence"] for row in parsed):
+            parsed = _parse_app(lines) or parsed
         # 无法组成持仓行时也保留材料供人工核对。
         if not parsed:
             parsed = [{**dict.fromkeys(NUMERIC_FIELDS), "name": "", "code": None,
@@ -155,6 +251,11 @@ def import_screenshots(paths: list[str], account_id) -> str:
         stored = conn.execute("SELECT row_id FROM imports_row WHERE batch_id=? ORDER BY line_number", (batch,)).fetchall()
         duplicate_batch = conn.execute("SELECT status FROM imports_batch WHERE batch_id=?", (batch,)).fetchone()[0] == "DUPLICATE_FILE"
         for record, raw in zip(stored, rows):
+            if raw.get("asset_image"):
+                if duplicate_batch or raw["duplicate_image"]:
+                    conn.execute("UPDATE imports_row SET row_status='DUPLICATE', reason='重复图片' WHERE row_id=?",
+                                 (record[0],))
+                continue
             values, states, status = _evaluate(raw, securities)
             if duplicate_batch or raw["duplicate_image"]:
                 status = "DUPLICATE"

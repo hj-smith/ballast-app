@@ -20,6 +20,8 @@ internal sealed record BackendEnsureResult(
 internal sealed class BackendManager : IDisposable
 {
     public const string BaseUrl = "http://127.0.0.1:8870/";
+    // 外网入口地址不写进源码（源码仓库是公开的）：构建时由 build_desktop.ps1 从本机的 remote_url.local.txt 生成 RemoteDefaults.g.cs。
+    private static string DefaultRemoteUrl => RemoteDefaults.Url;
     public const string HealthUrl = "http://127.0.0.1:8870/api/health";
     public const int ServicePort = 8870;
     public const string DefaultBallastHome = @"N:\投资系统\系统";
@@ -38,9 +40,9 @@ internal sealed class BackendManager : IDisposable
         get { lock (_sync) return _startedByDesktop; }
     }
 
-    public BackendManager()
+    private BackendManager(string ballastHome)
     {
-        BallastHome = ResolveBallastHome();
+        BallastHome = ballastHome;
         PythonwPath = ResolvePythonw(BallastHome);
         LogFilePath = ResolveLogPath(BallastHome);
 
@@ -62,7 +64,26 @@ internal sealed class BackendManager : IDisposable
         return bj.ToString("yyyy-MM-dd HH:mm:ss+08:00");
     }
 
-    public static string ResolveBallastHome()
+    public static BackendManager? FindLocalBackend(bool forceRemote)
+    {
+        var home = forceRemote ? null : ResolveBallastHome();
+        return home is null ? null : new BackendManager(home);
+    }
+
+    public static Uri ResolveRemoteUrl()
+    {
+        var configPath = Path.Combine(AppContext.BaseDirectory, "Ballast.json");
+        if (!File.Exists(configPath)) return new Uri(DefaultRemoteUrl);
+
+        using var config = JsonDocument.Parse(File.ReadAllText(configPath));
+        var value = config.RootElement.GetProperty("remote_url").GetString();
+        if (!Uri.TryCreate(value, UriKind.Absolute, out var url) || url.Scheme is not ("https" or "http"))
+            throw new FormatException($"{configPath} 中的 remote_url 必须是完整的 HTTPS 或 HTTP 地址。");
+
+        return url;
+    }
+
+    private static string? ResolveBallastHome()
     {
         // 1. 环境变量 BALLAST_HOME 优先
         var envHome = Environment.GetEnvironmentVariable("BALLAST_HOME")?.Trim();
@@ -93,8 +114,8 @@ internal sealed class BackendManager : IDisposable
             }
         }
 
-        // 3. 默认路径
-        return DefaultBallastHome;
+        // 3. 默认路径也有启动脚本时才使用本机模式
+        return File.Exists(Path.Combine(DefaultBallastHome, "run_workbench.py")) ? DefaultBallastHome : null;
     }
 
     private static string ResolvePythonw(string ballastHome)

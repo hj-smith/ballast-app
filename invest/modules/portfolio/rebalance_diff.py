@@ -4,6 +4,7 @@ from __future__ import annotations
 from contextlib import closing
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
+from decimal import Decimal, ROUND_DOWN
 import re
 import sqlite3
 import threading
@@ -12,8 +13,10 @@ from pathlib import Path
 import duckdb
 import pandas as pd
 
-from invest.app.kit import cached
+from invest.app.kit import cached, cached_sig, file_sig
 from invest.modules.allocation import engine as alloc_engine
+from invest.modules.data import classify_asset_sleeve, latest_asset_price
+from invest.modules.imports.staging import qty_of
 from invest.modules.screening import alpha_rules
 from invest.platform.calendar.trading_calendar import next_trading_day
 from invest.platform.runtime import paths
@@ -70,20 +73,24 @@ BOARD_LABELS = {
     "STAR": "科创板",
     "BSE": "北交所",
     "ETF": "场内ETF",
+    "OTC_FUND": "场外基金",
+    "GOLD_ACCUM": "积存金",
 }
 
 CLASS_LABELS = {
-    "STOCK": "A股个股",
-    "GOLD": "黄金ETF",
-    "US_EQ": "美股ETF",
-    "BOND": "国债/债券ETF",
-    "OTHER_ETF": "其他场内ETF",
-    "CASH": "可用现金",
+    "STOCK": "A股权益",
+    "GOLD": "黄金",
+    "US_EQ": "美股",
+    "BOND": "债券",
+    "CASH": "现金",
+    "OTHER": "其他资产",
 }
 
-_SEC_BY_CODE_CACHE: dict[str, dict] | None = None
-_SEC_BY_SID_CACHE: dict[str, dict] | None = None
-_SEC_BY_NAME_CACHE: dict[str, dict] | None = None
+FRACTIONAL_TYPES = ("OTC_FUND", "GOLD_ACCUM")
+HOLDING_UNITS = {"STOCK": "股", "ETF": "份", "OTC_FUND": "份", "GOLD_ACCUM": "克"}
+Qty = int | Decimal
+
+SECURITIES_PATH = paths.STD_ROOT / "securities" / "securities.parquet"
 
 
 @dataclass(frozen=True)
@@ -103,25 +110,38 @@ def _connect_ro(db_file: Path) -> sqlite3.Connection:
 
 def is_star_stock(code: str, instrument_type: str) -> bool:
     """科创板个股（688 开头）判定：单笔买入须 ≥ 200 股，超出按 1 股递增。"""
-    return instrument_type == "STOCK" and str(code).startswith("688")
+    return instrument_type == "STOCK" and str(code).startswith(("688", "689"))
 
 
-def asset_class_of(code: str, instrument_type: str) -> str:
-    if instrument_type == "STOCK":
-        return "STOCK"
-    if code == "518880":
-        return "GOLD"
-    if code in ("513100", "513500"):
-        return "US_EQ"
-    if code in ("511010", "511260", "511220"):
-        return "BOND"
-    return "OTHER_ETF"
+def asset_class_of(code: str, meta: dict) -> str:
+    return meta.get("sleeve") or classify_asset_sleeve({"code": code, **meta})
 
 
-def calc_fee_detail(instrument_type: str, side: str, amount: float) -> FeeDetail:
+def position_value(qty: Qty, price: float | Decimal) -> float:
+    if isinstance(qty, Decimal):
+        return float(qty * Decimal(str(price)))
+    return float(qty * price)
+
+
+def _fractional_qty(kind: str, qty: Decimal) -> Decimal:
+    step = Decimal("0.0001") if kind == "GOLD_ACCUM" else Decimal("0.01")
+    return qty.quantize(step, rounding=ROUND_DOWN)
+
+
+def _min_lot_amount(code: str, kind: str, price: float) -> float:
+    if kind == "OTC_FUND":
+        return 0.01
+    if kind == "GOLD_ACCUM":
+        return max(0.01, price * 0.0001)
+    return price * (200 if is_star_stock(code, kind) else 100)
+
+
+def calc_fee_detail(instrument_type: str, side: str, amount: float, *, short_fee: float = 0.0) -> FeeDetail:
     """精确计算交易费用（免五比例与传统单笔最低 5 元佣金双口径）。"""
     if amount <= 0:
         return FeeDetail(0.0, 0.0, 0.0, 0.0, 0.0)
+    if instrument_type in FRACTIONAL_TYPES:
+        return FeeDetail(short_fee, 0.0, short_fee, short_fee, 0.0)
     if instrument_type == "ETF":
         comm = round(amount * ETF_FEE_RATE, 2)
         stamp = 0.0
@@ -145,23 +165,28 @@ def calc_fee_detail(instrument_type: str, side: str, amount: float) -> FeeDetail
     )
 
 
-def calc_target_qty(code: str, instrument_type: str, price: float, target_amount: float) -> int:
-    """按 A 股整手规则计算目标持仓股数。"""
+def calc_target_qty(code: str, instrument_type: str, price: float, target_amount: float) -> Qty:
+    """从目标市值换算参考持仓数量。"""
     if price <= 0 or target_amount <= 0:
         return 0
+    if instrument_type in FRACTIONAL_TYPES:
+        qty = Decimal(str(target_amount)) / Decimal(str(price))
+        return _fractional_qty(instrument_type, qty)
     if is_star_stock(code, instrument_type):
         raw = int(target_amount // price)
         return raw if raw >= 200 else 0
     return int((target_amount / price) // 100) * 100
 
 
-def calc_sell_qty(code: str, instrument_type: str, sellable_qty: int, target_qty: int) -> int:
+def calc_sell_qty(code: str, instrument_type: str, sellable_qty: Qty, target_qty: Qty) -> Qty:
     """计算合法卖出股数：严格受限于当日可卖股数 `sellable_qty`；清仓允许全卖（含零股）。"""
     if sellable_qty <= 0 or sellable_qty <= target_qty:
         return 0
     if target_qty <= 0:
         return sellable_qty
     diff = sellable_qty - target_qty
+    if instrument_type in FRACTIONAL_TYPES:
+        return _fractional_qty(instrument_type, Decimal(diff))
     if is_star_stock(code, instrument_type):
         if diff < 200:
             return 0
@@ -181,12 +206,20 @@ def calc_buy_qty_for_cash(
     code: str,
     instrument_type: str,
     price: float,
-    desired_qty: int,
+    desired_qty: Qty,
     available_cash: float,
-) -> int:
-    """在可用现金约束下求最大可买合法整手股数，严格保证 buy_amount + buy_fee <= available_cash。"""
+) -> Qty:
+    """在可用现金约束下求最大可买合法数量。"""
     if price <= 0 or desired_qty <= 0 or available_cash <= 0:
         return 0
+    if instrument_type in FRACTIONAL_TYPES:
+        px = Decimal(str(price))
+        budget = Decimal(str(available_cash))
+        if instrument_type == "OTC_FUND":
+            estimated_amount = round(Decimal(desired_qty) * px, 12)
+            amount = min(estimated_amount, budget).quantize(Decimal("0.01"), rounding=ROUND_DOWN)
+            return amount / px
+        return _fractional_qty(instrument_type, min(Decimal(desired_qty), budget / px))
     star = is_star_stock(code, instrument_type)
     unit = 1 if star else 100
     min_lot = 200 if star else 100
@@ -228,14 +261,15 @@ def _limit_ratio(code: str, instrument_type: str, meta: dict | None) -> float:
 
 
 def _load_security_maps() -> tuple[dict[str, dict], dict[str, dict], dict[str, dict]]:
-    """从标准证券主表构建按代码、security_id、名称索引的只读映射。"""
-    global _SEC_BY_CODE_CACHE, _SEC_BY_SID_CACHE, _SEC_BY_NAME_CACHE
-    if _SEC_BY_CODE_CACHE is not None and _SEC_BY_SID_CACHE is not None and _SEC_BY_NAME_CACHE is not None:
-        return _SEC_BY_CODE_CACHE, _SEC_BY_SID_CACHE, _SEC_BY_NAME_CACHE
+    """导入新登记的场外产品后，随证券主表更新只读索引。"""
+    return cached_sig("rb-securities", file_sig(SECURITIES_PATH), _read_security_maps)
 
-    sec = pd.read_parquet(paths.STD_ROOT / "securities" / "securities.parquet")
+
+def _read_security_maps() -> tuple[dict[str, dict], dict[str, dict], dict[str, dict]]:
+    sec = pd.read_parquet(SECURITIES_PATH)
     cur = sec[sec["valid_to"].isna()].sort_values("valid_from").drop_duplicates("security_id", keep="last")
-    cur = cur[cur["instrument_type"].isin(["STOCK", "ETF"])]
+    cur = cur[cur["instrument_type"].isin(("STOCK", "ETF", *FRACTIONAL_TYPES))]
+    listed_codes = set(cur.loc[cur["instrument_type"].isin(("STOCK", "ETF")), "code"])
 
     by_code: dict[str, dict] = {}
     by_sid: dict[str, dict] = {}
@@ -244,24 +278,27 @@ def _load_security_maps() -> tuple[dict[str, dict], dict[str, dict], dict[str, d
         code = str(row.code).strip()
         name = str(row.name).strip()
         inst = str(row.instrument_type).strip()
-        board = "ETF" if inst == "ETF" else str(row.board or "MAIN").strip()
+        if inst in FRACTIONAL_TYPES:
+            board = inst
+        else:
+            board = "ETF" if inst == "ETF" else str(row.board or "MAIN").strip()
         info = {
             "security_id": str(row.security_id),
             "code": code,
+            "position_key": f"{row.exchange}:{code}" if inst in FRACTIONAL_TYPES and code in listed_codes else code,
+            "exchange": row.exchange,
             "name": name,
             "instrument_type": inst,
+            "rule_class": row.rule_class if pd.notna(row.rule_class) else None,
             "board": board,
             "board_label": BOARD_LABELS.get(board, board),
             "limit_20pct": bool(row.limit_20pct) if pd.notna(row.limit_20pct) else False,
             "risk_status": str(row.risk_status or "NORMAL"),
         }
-        by_code[code] = info
+        by_code[info["position_key"]] = info
         by_sid[info["security_id"]] = info
         by_name[name] = info
 
-    _SEC_BY_CODE_CACHE = by_code
-    _SEC_BY_SID_CACHE = by_sid
-    _SEC_BY_NAME_CACHE = by_name
     return by_code, by_sid, by_name
 
 
@@ -306,9 +343,13 @@ def fetch_market_snapshots(
     if not code_list:
         return {}, ""
 
+    valuation_day = datetime.now(BJ).date()
+
     def _query() -> tuple[dict[str, dict], str]:
         by_code, _, _ = _load_security_maps()
-        sid_to_code = {by_code[c]["security_id"]: c for c in code_list if c in by_code}
+        special = {c: by_code[c] for c in code_list
+                   if c in by_code and by_code[c]["instrument_type"] in FRACTIONAL_TYPES}
+        sid_to_code = {by_code[c]["security_id"]: c for c in code_list if c in by_code and c not in special}
         files = sorted(str(p) for p in (paths.STD_ROOT / "daily_bars").glob("year=*/*.parquet"))[-2:]
         if not files:
             return {}, ""
@@ -395,17 +436,22 @@ def fetch_market_snapshots(
                         and premium > CROSS_BORDER_PREMIUM_ALERT
                     ),
                 }
+        for code, security in special.items():
+            price, price_day, note = latest_asset_price(security, valuation_day)
+            snaps[code] = {"close": price, "price_date": price_day.isoformat() if price_day else "",
+                           "is_missing_price": price is None, "price_note": note}
         return snaps, market_latest_day
 
     db_key = str(Path(paths.BUSINESS_DB if db_path is None else db_path).resolve())
-    snaps, market_day = cached(("rb-mkt-snaps-v2", tuple(code_list), db_key), 60, _query)
+    snaps, market_day = cached(("rb-mkt-snaps-v2", tuple(code_list), db_key, valuation_day, file_sig(SECURITIES_PATH)),
+                              60, _query)
     return {k: dict(v) for k, v in snaps.items()}, market_day
 
 
 def fetch_latest_prices(codes: list[str] | set[str]) -> tuple[dict[str, float], str]:
     """兼容接口：返回 `{code: close}` 与全市场最新行情日。"""
     snaps, market_day = fetch_market_snapshots(codes)
-    prices = {c: s["close"] for c, s in snaps.items() if s.get("close") and s["close"] > 0}
+    prices = {c: float(s["close"]) for c, s in snaps.items() if s.get("close") and s["close"] > 0}
     return prices, market_day
 
 
@@ -466,8 +512,18 @@ def list_strategy_catalog() -> dict:
     }
 
 
+def _ledger_accounts(conn: sqlite3.Connection, tables: set[str]) -> list[sqlite3.Row]:
+    profile = "LEFT JOIN account_profile p USING (account_id)" if "account_profile" in tables else ""
+    profile_name = "COALESCE(NULLIF(p.name, ''), a.account_id)" if profile else "a.account_id"
+    active = "WHERE p.deleted_at IS NULL" if profile else ""
+    return conn.execute(f"""SELECT a.*, {profile_name} AS name,
+        (a.account_type = 'REAL' OR (a.account_type = 'PAPER' AND a.account_id NOT LIKE 'SIM:%'
+        AND a.account_id NOT LIKE 'PORT:%')) AS is_user_account
+        FROM ledger_account a {profile} {active} ORDER BY a.account_id""").fetchall()
+
+
 def list_account_sources(db_path: Path | str | None = None) -> dict:
-    """严格按 `account_type == 'REAL'` 识别真实账户，其余账户归入模拟演练列表。"""
+    """列出用户账户、策略模拟盘与组合模拟盘。"""
     db_file = Path(paths.BUSINESS_DB if db_path is None else db_path)
     real_accounts: list[dict] = []
     sim_accounts: list[dict] = []
@@ -485,7 +541,7 @@ def list_account_sources(db_path: Path | str | None = None) -> dict:
             if "ledger_position_lot" in tables:
                 for row in conn.execute(
                     """SELECT account_id, COUNT(DISTINCT security_id) AS cnt
-                       FROM ledger_position_lot WHERE qty_remaining > 0 GROUP BY account_id"""
+                       FROM ledger_position_lot WHERE CAST(qty_remaining AS NUMERIC) > 0 GROUP BY account_id"""
                 ).fetchall():
                     lot_counts[str(row["account_id"])] = int(row["cnt"])
 
@@ -494,18 +550,15 @@ def list_account_sources(db_path: Path | str | None = None) -> dict:
                 for row in conn.execute("SELECT account_id, name FROM strategy_account").fetchall():
                     strat_names[str(row["account_id"])] = str(row["name"])
 
-            for row in conn.execute(
-                "SELECT account_id, account_type, cash, as_of FROM ledger_account ORDER BY account_id"
-            ).fetchall():
+            for row in _ledger_accounts(conn, tables):
                 aid = str(row["account_id"])
-                kind = str(row["account_type"] or "").upper()
                 cash_val = float(row["cash"])
                 pos_cnt = lot_counts.get(aid, 0)
-                if kind == "REAL":
+                if row["is_user_account"]:
                     real_accounts.append({
                         "source_id": f"ledger:{aid}",
                         "account_id": aid,
-                        "label": f"{aid}（持仓 {pos_cnt} 只 · 现金 {cash_val:,.0f} 元）",
+                        "label": f"{row['name']}（持仓 {pos_cnt} 只 · 现金 {cash_val:,.0f} 元）",
                         "cash": cash_val,
                         "position_count": pos_cnt,
                         "as_of": str(row["as_of"] or ""),
@@ -554,15 +607,52 @@ def list_account_sources(db_path: Path | str | None = None) -> dict:
     }
 
 
+def _ledger_holdings(conn, account_id, name, by_sid, exec_day):
+    holdings, sellable, reasons, lots_by_code = {}, {}, {}, {}
+    unmatched = []
+    for lot in conn.execute(
+        """SELECT security_id, acquired_trading_date, sellable_from, qty_remaining
+           FROM ledger_position_lot WHERE account_id = ? AND CAST(qty_remaining AS NUMERIC) > 0""",
+        (account_id,),
+    ):
+        sid = lot["security_id"]
+        qty = qty_of(lot["qty_remaining"])
+        info = by_sid.get(sid)
+        if info is None:
+            unmatched.append({
+                "account_id": name, "code": sid, "name": sid, "instrument_type": "UNKNOWN",
+                "board_label": "未匹配", "held_qty": qty, "sellable_qty": 0, "restricted_qty": qty,
+                "price": None, "price_date": "", "market_value": None, "status": "主数据未匹配",
+                "reason": f"证券标识 {sid} 未在标准证券主表中找到当前有效代码，暂不可执行交易",
+            })
+            continue
+
+        code = info["position_key"]
+        if info["instrument_type"] not in FRACTIONAL_TYPES:
+            qty = int(qty)
+        holdings[code] = holdings.get(code, 0) + qty
+        sfrom = lot["sellable_from"]
+        lots_by_code.setdefault(code, []).append({
+            "qty": qty, "acquired_date": lot["acquired_trading_date"], "sellable_from": sfrom,
+        })
+        if sfrom and (not exec_day or sfrom <= exec_day):
+            sellable[code] = sellable.get(code, 0) + qty
+        else:
+            sellable.setdefault(code, 0)
+            reasons[code] = f"锁定至 {sfrom}" if sfrom else "可卖起始日未知"
+    return {"holdings": holdings, "sellable_holdings": sellable, "restricted_reasons": reasons,
+            "unmatched_items": unmatched, "lots_by_code": lots_by_code}
+
+
 def load_account_holdings_by_account(
     source_mode: str,
     source_id: str = "",
     exec_day: str = "",
     db_path: Path | str | None = None,
 ) -> dict:
-    """分户读取各账户独立现金、总持仓、执行日可卖股数（`sellable_from <= exec_day`）与未匹配受限证券。"""
+    """分户读取现金、持仓数量、执行日可卖数量及账本批次。"""
     db_file = Path(paths.BUSINESS_DB if db_path is None else db_path)
-    by_code, by_sid, _ = _load_security_maps()
+    _, by_sid, _ = _load_security_maps()
     accounts_out: list[dict] = []
     warnings: list[str] = []
 
@@ -577,82 +667,20 @@ def load_account_holdings_by_account(
         if source_mode == "real":
             if "ledger_account" not in tables:
                 return {"accounts": [], "label": "真实账户", "warnings": ["业务库暂无账本表"]}
+            rows = [a for a in _ledger_accounts(conn, tables) if a["is_user_account"]]
             if source_id and source_id != "ALL":
                 aid = source_id.removeprefix("ledger:")
-                rows = conn.execute(
-                    "SELECT account_id, cash, as_of FROM ledger_account WHERE account_id = ? AND account_type = 'REAL'",
-                    (aid,),
-                ).fetchall()
-                label = f"真实账户 · {aid}"
+                rows = [a for a in rows if a["account_id"] == aid]
+                label = f"用户账户 · {rows[0]['name'] if rows else aid}"
             else:
-                rows = conn.execute(
-                    "SELECT account_id, cash, as_of FROM ledger_account WHERE account_type = 'REAL' ORDER BY account_id"
-                ).fetchall()
-                label = f"全部真实账户分户闭合视图（共 {len(rows)} 个）"
+                label = f"全部用户账户（共 {len(rows)} 个）"
 
             if not rows:
-                warnings.append("业务库中尚未导入真实账户（account_type = 'REAL'），请先导入持仓或改用手工快录/模拟账户演练。")
-            else:
-                for acct in rows:
-                    aid = str(acct["account_id"])
-                    cash_val = round(float(acct["cash"]), 2)
-                    holdings: dict[str, int] = {}
-                    sellable: dict[str, int] = {}
-                    restricted_reasons: dict[str, str] = {}
-                    unmatched_items: list[dict] = []
-
-                    if "ledger_position_lot" in tables:
-                        lots = conn.execute(
-                            """SELECT security_id, sellable_from, qty_remaining
-                               FROM ledger_position_lot
-                               WHERE account_id = ? AND qty_remaining > 0""",
-                            (aid,),
-                        ).fetchall()
-                        for lot in lots:
-                            sid = str(lot["security_id"])
-                            qty = int(lot["qty_remaining"])
-                            sfrom = str(lot["sellable_from"]).strip() if lot["sellable_from"] else None
-                            info = by_sid.get(sid)
-                            if info is None:
-                                unmatched_items.append({
-                                    "account_id": aid,
-                                    "code": sid,
-                                    "name": sid,
-                                    "instrument_type": "UNKNOWN",
-                                    "board_label": "未匹配",
-                                    "held_qty": qty,
-                                    "sellable_qty": 0,
-                                    "restricted_qty": qty,
-                                    "price": None,
-                                    "price_date": "",
-                                    "market_value": None,
-                                    "status": "主数据未匹配",
-                                    "reason": f"证券标识 {sid} 未在标准证券主表中找到当前有效代码，暂不可执行交易",
-                                })
-                                warnings.append(f"[{aid}] 持仓 {sid}（{qty:,} 股）未匹配当前证券代码，已单列至不可执行清单。")
-                                continue
-
-                            code = info["code"]
-                            holdings[code] = holdings.get(code, 0) + qty
-                            is_sellable = bool(sfrom and (not exec_day or sfrom <= exec_day))
-                            if is_sellable:
-                                sellable[code] = sellable.get(code, 0) + qty
-                            else:
-                                sellable.setdefault(code, sellable.get(code, 0))
-                                restricted_reasons[code] = (
-                                    f"T+N 锁定至 {sfrom}（{exec_day} 当日不可卖）"
-                                    if sfrom
-                                    else "可卖起始日未知（受限不可卖）"
-                                )
-
-                    accounts_out.append({
-                        "account_id": aid,
-                        "cash": cash_val,
-                        "holdings": holdings,
-                        "sellable_holdings": sellable,
-                        "restricted_reasons": restricted_reasons,
-                        "unmatched_items": unmatched_items,
-                    })
+                warnings.append("未找到所选用户账户，请选择其他账户或使用手工快录。")
+            for acct in rows:
+                details = (_ledger_holdings(conn, acct["account_id"], acct["name"], by_sid, exec_day)
+                           if "ledger_position_lot" in tables else {"holdings": {}})
+                accounts_out.append({"account_id": acct["name"], "cash": round(float(acct["cash"]), 2), **details})
 
         elif source_mode == "sim":
             if source_id.startswith("port:"):
@@ -694,36 +722,10 @@ def load_account_holdings_by_account(
                     else None
                 )
                 disp = str(srow["name"]) if srow else aid
-                holdings = {}
-                sellable = {}
-                restricted_reasons = {}
-                if "ledger_position_lot" in tables:
-                    for lot in conn.execute(
-                        """SELECT security_id, sellable_from, qty_remaining
-                           FROM ledger_position_lot WHERE account_id = ? AND qty_remaining > 0""",
-                        (aid,),
-                    ).fetchall():
-                        info = by_sid.get(str(lot["security_id"]))
-                        if info is None:
-                            continue
-                        c = info["code"]
-                        q = int(lot["qty_remaining"])
-                        sfrom = str(lot["sellable_from"]).strip() if lot["sellable_from"] else None
-                        holdings[c] = holdings.get(c, 0) + q
-                        if sfrom and (not exec_day or sfrom <= exec_day):
-                            sellable[c] = sellable.get(c, 0) + q
-                        else:
-                            sellable.setdefault(c, sellable.get(c, 0))
-                            restricted_reasons[c] = f"锁定至 {sfrom}" if sfrom else "可卖起始日未知"
+                details = (_ledger_holdings(conn, aid, disp, by_sid, exec_day)
+                           if "ledger_position_lot" in tables else {"holdings": {}})
                 label = f"模拟账户演练 · {disp}"
-                accounts_out.append({
-                    "account_id": disp,
-                    "cash": round(float(acct["cash"]), 2),
-                    "holdings": holdings,
-                    "sellable_holdings": sellable,
-                    "restricted_reasons": restricted_reasons,
-                    "unmatched_items": [],
-                })
+                accounts_out.append({"account_id": disp, "cash": round(float(acct["cash"]), 2), **details})
         else:
             raise ValueError(f"不支持的账户来源模式: {source_mode}")
 
@@ -737,7 +739,7 @@ def load_account_holdings(
 ) -> dict:
     """兼容旧单口调用：返回汇总口径 `holdings` / `cash` 及 `accounts` 明细。"""
     pack = load_account_holdings_by_account(source_mode, source_id, db_path=db_path)
-    merged: dict[str, int] = {}
+    merged: dict[str, Qty] = {}
     cash = 0.0
     for a in pack["accounts"]:
         cash = round(cash + a["cash"], 2)
@@ -752,10 +754,10 @@ def load_account_holdings(
     }
 
 
-def parse_manual_holdings(text: str) -> tuple[dict[str, int], list[str]]:
-    """解析用户快速粘贴的持仓文本，支持“代码 股数”“sh600036, 2000”“518880 黄金ETF 10000”“招商银行 2000”。"""
+def parse_manual_holdings(text: str) -> tuple[dict[str, Qty], list[str]]:
+    """解析用户粘贴的证券代码或简称及数量。"""
     by_code, _, by_name = _load_security_maps()
-    holdings: dict[str, int] = {}
+    holdings: dict[str, Qty] = {}
     warnings: list[str] = []
 
     for line_no, raw_line in enumerate((text or "").splitlines(), start=1):
@@ -764,15 +766,7 @@ def parse_manual_holdings(text: str) -> tuple[dict[str, int], list[str]]:
             continue
         parts = [p for p in re.split(r"[\s,，;；\t]+", line) if p]
         if len(parts) < 2:
-            warnings.append(f"第 {line_no} 行格式不完整（需要“代码 股数”）：{line}")
-            continue
-
-        qty_token = parts[-1].replace("股", "").replace("份", "")
-        if not re.fullmatch(r"\d+", qty_token):
-            warnings.append(f"第 {line_no} 行股数须为正整数：{line}")
-            continue
-        qty = int(qty_token)
-        if qty <= 0:
+            warnings.append(f"第 {line_no} 行格式不完整（需要“代码 数量”）：{line}")
             continue
 
         raw_key = parts[0].strip()
@@ -783,7 +777,16 @@ def parse_manual_holdings(text: str) -> tuple[dict[str, int], list[str]]:
         if info is None:
             warnings.append(f"第 {line_no} 行未在本地证券库找到“{raw_key}”，已忽略。")
             continue
-        holdings[info["code"]] = holdings.get(info["code"], 0) + qty
+        fractional = info["instrument_type"] in FRACTIONAL_TYPES
+        token = parts[-1].removesuffix(HOLDING_UNITS[info["instrument_type"]])
+        pattern = r"\d+(?:\.\d+)?" if fractional else r"\d+"
+        if not re.fullmatch(pattern, token):
+            warnings.append(f"第 {line_no} 行数量格式有误：{line}")
+            continue
+        qty = Decimal(token) if fractional else int(token)
+        if qty > 0:
+            key = info["position_key"]
+            holdings[key] = holdings.get(key, 0) + qty
 
     return holdings, warnings
 
@@ -834,6 +837,7 @@ def build_target_weights(
                 "weight": float(r["weight"]),
                 "close": float(r["close"]),
                 "source": r["role"],
+                "sleeve": r["group"] if r["group"] in ("GOLD", "BOND", "CASH") else None,
             }
         by_code, _, _ = _load_security_maps()
         for p in data["stock_picks"]:
@@ -1042,13 +1046,125 @@ def _consolidate_stock_sleeve(
     return effective, dropped
 
 
+def allocate_sleeve_budgets(portfolios: list[list[dict]], capitals: list[float], target_weights: dict) -> list[dict]:
+    """先用全组合现仓抵扣大类目标，再按各账户剩余资金分配净缺口。"""
+    capital = sum(capitals)
+    weights = dict(target_weights)
+    total = sum(weights.values())
+    if total > 1.0:
+        weights = {sleeve: weight / total for sleeve, weight in weights.items()}
+    weights["CASH"] = weights.get("CASH", 0.0) + max(0.0, 1.0 - total)
+    sleeves = dict.fromkeys([*weights, *(row["sleeve"] for rows in portfolios for row in rows)])
+    budgets = [dict.fromkeys(sleeves, 0.0) for _ in portfolios]
+    gaps = {}
+    for sleeve in sleeves:
+        gap = weights.get(sleeve, 0.0) * capital
+        # 同一大类只在全组合超配时减仓，并优先保留场外持仓。
+        for fractional in (True, False):
+            values = [sum(row["market_value"] for row in rows if row["sleeve"] == sleeve
+                          and (row["instrument_type"] in FRACTIONAL_TYPES) == fractional)
+                      for rows in portfolios]
+            total = sum(values)
+            if total > 0:
+                keep = min(gap, total)
+                for budget, value in zip(budgets, values):
+                    budget[sleeve] += keep * value / total
+                gap -= keep
+        gaps[sleeve] = gap
+    spare = [max(0.0, amount - sum(budget.values())) for amount, budget in zip(capitals, budgets)]
+    total_gap = sum(gaps.values())
+    if total_gap:
+        for budget, room in zip(budgets, spare):
+            for sleeve, gap in gaps.items():
+                budget[sleeve] += room * gap / total_gap
+    return budgets
+
+
+def _targets_by_sleeve(targets, tradable, held_values, sellable, prices, classes, get_meta, capital, allocate, budgets):
+    """以大类净差额控制配置方案的买卖，同类现仓先抵扣目标金额。"""
+    if budgets is None:
+        budgets = {}
+        for code, target in targets.items():
+            sleeve = classes[code]
+            budgets[sleeve] = budgets.get(sleeve, 0.0) + target["weight"] * capital
+        budgets["CASH"] = budgets.get("CASH", 0.0) + max(0.0, capital - sum(budgets.values()))
+    positions: dict[str, list[str]] = {}
+    candidates: dict[str, list[str]] = {}
+    for code, value in held_values.items():
+        if value and (allocate or get_meta(code)["instrument_type"] in FRACTIONAL_TYPES):
+            positions.setdefault(classes[code], []).append(code)
+    for code, target in tradable.items():
+        if target["weight"] > 0:
+            candidates.setdefault(classes[code], []).append(code)
+
+    effective = {} if allocate else dict(tradable)
+    for sleeve in dict.fromkeys([*budgets, *positions]):
+        held = positions.get(sleeve, [])
+        target_codes = candidates.get(sleeve, [])
+        value = sum(held_values[c] for c in held)
+        budget = budgets.get(sleeve, 0.0)
+        if sleeve == "CASH":
+            # 货币基金先抵扣现金目标；超过现金目标的部分才赎回。
+            explicit = sum(targets[c]["weight"] * capital for c in targets if classes[c] == sleeve)
+            budget = min(budget, max(value, explicit))
+        delta = budget - value
+        values = {c: held_values[c] for c in held}
+        if delta < 0:
+            excess = -delta
+            for code in sorted(held, key=lambda c: (
+                get_meta(c)["instrument_type"] in FRACTIONAL_TYPES, c in targets, -held_values[c], c,
+            )):
+                sale = min(excess, round(position_value(sellable[code], prices[code]), 2))
+                values[code] -= sale
+                excess -= sale
+        elif delta > 0:
+            reusable = [c for c in held if c in prices and get_meta(c)["instrument_type"] in FRACTIONAL_TYPES]
+            # 持有同类场外基金或积存金时，直接用原持仓补足缺口。
+            if allocate and reusable and sleeve != "CASH":
+                key = max(reusable, key=held_values.__getitem__)
+                values[key] += delta
+            else:
+                weight = sum(tradable[c]["weight"] for c in target_codes)
+                for code in target_codes:
+                    base = values.get(code, 0) if allocate else 0
+                    values[code] = base + delta * tradable[code]["weight"] / weight
+        for code in target_codes:
+            if not allocate and code not in values:
+                values[code] = 0.0
+        for code, amount in values.items():
+            effective[code] = {**get_meta(code), **tradable.get(code, {}), "weight": max(0.0, amount / capital),
+                               "sleeve_target": allocate or code in held}
+    return effective
+
+
+def _desired_buy_qty(code: str, kind: str, price: float, amount: float) -> Qty:
+    if kind == "OTC_FUND":
+        return Decimal(str(max(0.0, amount))) / Decimal(str(price))
+    return calc_target_qty(code, kind, price, amount)
+
+
+def _otc_short_fee(lots: list[dict], qty: Qty, price: float, exec_day: str) -> float:
+    short_qty = 0
+    cutoff = (date.fromisoformat(exec_day) - timedelta(days=7)).isoformat()
+    for lot in sorted(lots, key=lambda row: row["acquired_date"] or ""):
+        if not lot["sellable_from"] or lot["sellable_from"] > exec_day:
+            continue
+        used = min(qty, lot["qty"])
+        if cutoff < (lot["acquired_date"] or "") <= exec_day:
+            short_qty += used
+        qty -= used
+        if qty <= 0:
+            break
+    return round(position_value(short_qty, price) * 0.015, 2)
+
+
 def _build_class_compare_and_band(
     *,
-    clean_holdings: dict[str, int],
-    final_qty: dict[str, int],
+    clean_holdings: dict[str, Qty],
+    final_qty: dict[str, Qty],
     target_items: dict[str, dict],
     prices: dict[str, float],
-    get_meta,
+    classes: dict[str, str],
     cur_cash: float,
     add_cash: float,
     ending_cash: float,
@@ -1065,21 +1181,22 @@ def _build_class_compare_and_band(
     target_cls: dict[str, float] = {}
     for code, qty in clean_holdings.items():
         if qty > 0 and prices.get(code, 0.0) > 0:
-            cls = asset_class_of(code, get_meta(code)["instrument_type"])
-            before_cls[cls] = before_cls.get(cls, 0.0) + qty * prices[code]
+            cls = classes[code]
+            before_cls[cls] = before_cls.get(cls, 0.0) + round(position_value(qty, prices[code]), 2)
     for code, qty in final_qty.items():
         if qty > 0 and prices.get(code, 0.0) > 0:
-            cls = asset_class_of(code, get_meta(code)["instrument_type"])
-            after_cls[cls] = after_cls.get(cls, 0.0) + qty * prices[code]
+            cls = classes[code]
+            after_cls[cls] = after_cls.get(cls, 0.0) + round(position_value(qty, prices[code]), 2)
     for code, t in target_items.items():
-        cls = asset_class_of(code, t["instrument_type"])
+        cls = classes[code]
         target_cls[cls] = target_cls.get(cls, 0.0) + float(t["weight"])
 
-    before_cls["CASH"] = cur_cash + add_cash
-    after_cls["CASH"] = ending_cash
-    target_cls["CASH"] = max(0.0, 1.0 - sum(target_cls.values()))
+    before_cls["CASH"] = before_cls.get("CASH", 0.0) + cur_cash
+    after_cls["CASH"] = after_cls.get("CASH", 0.0) + ending_cash
+    target_cls["CASH"] = target_cls.get("CASH", 0.0) + max(0.0, 1.0 - sum(target_cls.values()))
 
-    class_order = ("STOCK", "GOLD", "US_EQ", "BOND", "OTHER_ETF", "CASH")
+    class_order = CLASS_LABELS
+    current_assets = current_market_value + cur_cash
     class_compare = []
     # 偏离带判定的分母：有在投资产时只计「在投资产 + 本次主动新增现金」，不把既有整手残留现金算成资产低配
     band_denom = (
@@ -1091,7 +1208,7 @@ def _build_class_compare_and_band(
     breached_invested = []
 
     for cls in class_order:
-        bw_total = before_cls.get(cls, 0.0) / post_deposit_assets if post_deposit_assets > 0 else 0.0
+        bw_total = before_cls.get(cls, 0.0) / current_assets if current_assets > 0 else 0.0
         aw = after_cls.get(cls, 0.0) / ending_total_assets if ending_total_assets > 0 else 0.0
         tw = target_cls.get(cls, 0.0)
         if bw_total == 0 and aw == 0 and tw == 0:
@@ -1197,16 +1314,18 @@ def _attach_risk_flags(order: dict, snap: dict | None, side: str) -> list[str]:
 
 def compute_rebalance_plan(
     *,
-    holdings: dict[str, int],
+    holdings: dict[str, Qty],
     current_cash: float,
     target_items: dict[str, dict],
     extra_cash: float = 0.0,
     incremental_only: bool = False,
     min_trade_pct: float = DEFAULT_MIN_TRADE_PCT,
     cash_policy: str = "invest_all",
-    sellable_holdings: dict[str, int] | None = None,
+    sellable_holdings: dict[str, Qty] | None = None,
     restricted_reasons: dict[str, str] | None = None,
     unmatched_items: list[dict] | None = None,
+    lots_by_code: dict[str, list[dict]] | None = None,
+    sleeve_budgets: dict[str, float] | None = None,
     price_map: dict[str, float | None] | None = None,
     market_snapshots: dict[str, dict] | None = None,
     meta_map: dict[str, dict] | None = None,
@@ -1233,7 +1352,7 @@ def compute_rebalance_plan(
             f"[{acct_tag}] 现金余额为负（{cur_cash:,.2f} 元），将优先用新增转入或卖出回笼填补欠款，填平前不生成买单。"
         )
 
-    clean_holdings = {str(c).strip(): int(q) for c, q in holdings.items() if int(q) > 0}
+    clean_holdings = {str(c).strip(): qty_of(q) for c, q in holdings.items() if qty_of(q) > 0}
     all_codes = sorted(set(clean_holdings.keys()) | set(target_items.keys()))
 
     # 合并逐券行情快照与参考价
@@ -1281,9 +1400,9 @@ def compute_rebalance_plan(
             inst = t["instrument_type"]
             board = t.get("board") or ("ETF" if inst == "ETF" else ("STAR" if code.startswith("688") else "MAIN"))
             return {
+                **sec_by_code.get(code, {}),
+                **t,
                 "code": code,
-                "name": t["name"],
-                "instrument_type": inst,
                 "board": board,
                 "board_label": t.get("board_label") or BOARD_LABELS.get(board, board),
             }
@@ -1300,11 +1419,13 @@ def compute_rebalance_plan(
             "board_label": BOARD_LABELS.get(board, board),
         }
 
+    classes = {code: asset_class_of(code, get_meta(code)) for code in all_codes}
+
     # 识别缺价 / 停牌 / 受限不可卖数量
     unexecutable_items: list[dict] = [dict(x) for x in (unmatched_items or ())]
     suspended_codes: set[str] = set()
     missing_price_codes: set[str] = set()
-    sellable_map: dict[str, int] = {}
+    sellable_map: dict[str, Qty] = {}
     held_values: dict[str, float] = {}
     unvalued_count = len(unexecutable_items)
 
@@ -1322,6 +1443,9 @@ def compute_rebalance_plan(
         meta = get_meta(code)
         px = prices.get(code, 0.0)
         pdate = price_dates.get(code, "")
+        note = snaps.get(code, {}).get("price_note")
+        if note:
+            warn_list.append(f"[{acct_tag}] {code}({meta['name']})：{note}")
         if code in missing_price_codes:
             held_values[code] = 0.0
             sellable_map[code] = 0
@@ -1338,13 +1462,13 @@ def compute_rebalance_plan(
                 "price": None,
                 "price_date": pdate,
                 "market_value": None,
-                "status": "缺最新收盘价",
-                "reason": "缺乏有效收盘价，不计入可交易市值，禁止买卖",
+                "status": "缺参考价",
+                "reason": "缺少有效收盘价、净值或克价，暂不计入市值与交易指令",
             })
-            warn_list.append(f"[{acct_tag}] 持仓 {code}({meta['name']}) 缺少有效收盘价，已单列为不可交易/待核价。")
+            warn_list.append(f"[{acct_tag}] 持仓 {code}({meta['name']}) 缺少有效估值价格，已单列为待核价。")
             continue
 
-        held_values[code] = round(qty * px, 2)
+        held_values[code] = round(position_value(qty, px), 2)
         if code in suspended_codes:
             sellable_map[code] = 0
             unexecutable_items.append({
@@ -1366,7 +1490,7 @@ def compute_rebalance_plan(
             continue
 
         # 正常交易日：计算可卖与受限股数
-        s_qty = qty if sellable_holdings is None else min(qty, max(0, int(sellable_holdings.get(code, 0))))
+        s_qty = qty if sellable_holdings is None else min(qty, max(0, qty_of(sellable_holdings.get(code, 0))))
         sellable_map[code] = s_qty
         r_qty = qty - s_qty
         if r_qty > 0:
@@ -1382,11 +1506,23 @@ def compute_rebalance_plan(
                 "restricted_qty": r_qty,
                 "price": px,
                 "price_date": pdate,
-                "market_value": round(r_qty * px, 2),
+                "market_value": round(position_value(r_qty, px), 2),
                 "status": "受限不可卖",
                 "reason": why,
             })
-            warn_list.append(f"[{acct_tag}] {code}({meta['name']}) 有 {r_qty:,} 股处于受限状态（{why}），已排除卖出清单。")
+            unit = HOLDING_UNITS[meta["instrument_type"]]
+            warn_list.append(f"[{acct_tag}] {code}({meta['name']}) 有 {r_qty:,} {unit}处于受限状态（{why}），已排除卖出清单。")
+
+    current_holdings = [
+        {**get_meta(code), "account_id": acct_tag, "code": get_meta(code).get("code", code),
+         "sleeve": classes[code], "qty": qty, "price": prices.get(code) if code not in missing_price_codes else None,
+         "price_date": price_dates.get(code, ""), "market_value": held_values[code] if code not in missing_price_codes else None,
+         "is_suspended": code in suspended_codes, "lots": (lots_by_code or {}).get(code, [])}
+        for code, qty in clean_holdings.items()
+    ] + [
+        {**row, "sleeve": "OTHER", "qty": row["held_qty"]}
+        for row in unmatched_items or ()
+    ]
 
     current_market_value = round(sum(held_values.values()), 2)
     current_total_assets = round(current_market_value + cur_cash, 2)
@@ -1416,6 +1552,12 @@ def compute_rebalance_plan(
             continue
         tradable_targets[code] = t
 
+    target_assets = [
+        {**t, "sleeve": classes[code], "price": prices.get(code), "is_suspended": code not in tradable_targets}
+        for code, t in target_items.items()
+    ]
+    portfolio_inputs = {"current_holdings": current_holdings, "target_assets": target_assets}
+
     ref_day_candidates = [d for d in price_dates.values() if d]
     ref_day_str = max(ref_day_candidates) if ref_day_candidates else (as_of or datetime.now(BJ).date().isoformat())
     ref_day = date.fromisoformat(as_of) if as_of else date.fromisoformat(ref_day_str)
@@ -1435,6 +1577,7 @@ def compute_rebalance_plan(
             "incremental_only": incremental_only,
             "min_trade_pct": min_pct,
             "warnings": [*warn_list, f"[{acct_tag}] 当前净资产（持仓市值 + 现金 + 新增资金）不大于 0，无法生成买入调仓指令。"],
+            **portfolio_inputs,
             "sell_orders": [],
             "buy_orders": [],
             "hold_items": [],
@@ -1507,10 +1650,22 @@ def compute_rebalance_plan(
     hold_items: list[dict] = []
     skipped_targets: list[dict] = list(consolidated_skipped)
 
-    final_qty: dict[str, int] = dict(clean_holdings)
+    allocate_by_sleeve = strategy_key.startswith("alloc:") and (bool(clean_holdings) or sleeve_budgets is not None)
+    use_sleeves = allocate_by_sleeve or any(get_meta(c)["instrument_type"] in FRACTIONAL_TYPES for c in clean_holdings)
+    if use_sleeves:
+        eff_targets = _targets_by_sleeve(target_items, eff_targets, held_values, sellable_map, prices,
+                                         classes, get_meta, target_capital, allocate_by_sleeve, sleeve_budgets)
+
+    final_qty: dict[str, Qty] = dict(clean_holdings)
     handled_as_trade: set[str] = set()
-    total_target_w = sum(float(t["weight"]) for t in eff_targets.values())
-    cash_floor = round(max(0.0, (1.0 - total_target_w) * target_capital), 2)
+    cash_weights = target_items if use_sleeves else eff_targets
+    cash_target = max(0.0, 1.0 - sum(t["weight"] for t in cash_weights.values()))
+    if use_sleeves:
+        cash_target += sum(t["weight"] for c, t in target_items.items() if classes[c] == "CASH")
+        if sleeve_budgets is not None:
+            cash_target = sleeve_budgets.get("CASH", 0.0) / target_capital
+        cash_target -= sum(t["weight"] for c, t in eff_targets.items() if classes[c] == "CASH")
+    cash_floor = round(max(0.0, cash_target * target_capital), 2)
     reserved_cash = cur_cash if (policy == "residual_keep" and current_market_value > 0 and cur_cash > 0) else 0.0
 
     # ------------------------------------------------------------
@@ -1523,6 +1678,8 @@ def compute_rebalance_plan(
         deficits: list[dict] = []
 
         for code, t in eff_targets.items():
+            if code in suspended_codes or code in missing_price_codes:
+                continue
             px = prices.get(code, 0.0)
             if px <= 0:
                 continue
@@ -1556,12 +1713,12 @@ def compute_rebalance_plan(
             scale = min(1.0, deploy_budget / total_deficit)
             for d in deficits:
                 alloc_amt = d["deficit"] * scale
-                desired = calc_target_qty(d["code"], d["meta"]["instrument_type"], d["price"], alloc_amt)
+                desired = _desired_buy_qty(d["code"], d["meta"]["instrument_type"], d["price"], alloc_amt)
                 buy_qty = calc_buy_qty_for_cash(
                     d["code"], d["meta"]["instrument_type"], d["price"], desired, deploy_budget
                 )
                 if buy_qty > 0:
-                    amt = round(buy_qty * d["price"], 2)
+                    amt = round(position_value(buy_qty, d["price"]), 2)
                     fee = calc_fee_detail(d["meta"]["instrument_type"], "BUY", amt)
                     cost = round(amt + fee.total, 2)
                     deploy_budget = round(deploy_budget - cost, 2)
@@ -1572,8 +1729,15 @@ def compute_rebalance_plan(
                 inst = d["meta"]["instrument_type"]
                 px = d["price"]
                 already = bought_by_code.get(code, 0)
-                rem_deficit = d["deficit"] - already * px
+                rem_deficit = d["deficit"] - position_value(already, px)
                 if rem_deficit <= 0 or deploy_budget <= 0:
+                    continue
+                if inst in FRACTIONAL_TYPES:
+                    desired = _desired_buy_qty(code, inst, px, rem_deficit)
+                    add_q = calc_buy_qty_for_cash(code, inst, px, desired, deploy_budget)
+                    deploy_budget = round(deploy_budget - round(position_value(add_q, px), 2), 2)
+                    if add_q:
+                        bought_by_code[code] = already + add_q
                     continue
                 unit = 1 if is_star_stock(code, inst) else 100
                 min_lot = 200 if is_star_stock(code, inst) else 100
@@ -1615,7 +1779,7 @@ def compute_rebalance_plan(
         for code, d in deficit_map.items():
             buy_qty = bought_by_code.get(code, 0)
             if buy_qty > 0:
-                amt = round(buy_qty * d["price"], 2)
+                amt = round(position_value(buy_qty, d["price"]), 2)
                 fee = calc_fee_detail(d["meta"]["instrument_type"], "BUY", amt)
                 cost = round(amt + fee.total, 2)
                 final_qty[code] = d["held"] + buy_qty
@@ -1627,7 +1791,8 @@ def compute_rebalance_plan(
                 )
                 order_obj = {
                     "account_id": acct_tag,
-                    "code": code,
+                    "code": d["meta"].get("code", code),
+                    "position_key": code,
                     "name": d["meta"]["name"],
                     "instrument_type": d["meta"]["instrument_type"],
                     "board_label": d["meta"]["board_label"],
@@ -1652,7 +1817,7 @@ def compute_rebalance_plan(
                 warn_list.extend(_attach_risk_flags(order_obj, snaps.get(code), "BUY"))
                 buy_orders.append(order_obj)
             elif d["held"] == 0:
-                min_need = d["price"] * (200 if is_star_stock(code, d["meta"]["instrument_type"]) else 100)
+                min_need = _min_lot_amount(code, d["meta"]["instrument_type"], d["price"])
                 skipped_targets.append({
                     "code": code,
                     "name": d["meta"]["name"],
@@ -1673,7 +1838,9 @@ def compute_rebalance_plan(
             cur_w = cur_val / target_capital if target_capital > 0 else 0.0
             t = eff_targets.get(code)
             tgt_w = float(t["weight"]) if t else 0.0
-            if tgt_w <= 0:
+            if t and t.get("sleeve_target"):
+                reason = f"计入{CLASS_LABELS[classes[code]]}大类，现仓抵扣同类目标"
+            elif tgt_w <= 0:
                 reason = "定投不卖模式：策略外持仓暂保留，免缴印花税"
             elif cur_w >= tgt_w:
                 reason = "定投不卖模式：当前已超配，暂不加仓靠新资金自然稀释"
@@ -1681,7 +1848,7 @@ def compute_rebalance_plan(
                 reason = "定投不卖模式：可分配现金不足 1 手，暂保持现仓"
             hold_items.append({
                 "account_id": acct_tag,
-                "code": code,
+                "code": meta.get("code", code),
                 "name": meta["name"],
                 "instrument_type": meta["instrument_type"],
                 "board_label": meta["board_label"],
@@ -1713,6 +1880,8 @@ def compute_rebalance_plan(
             tgt_w = float(t["weight"]) if t else 0.0
             tgt_amt = target_capital * tgt_w
             tgt_qty = calc_target_qty(code, meta["instrument_type"], px, tgt_amt) if (px > 0 and tgt_w > 0) else 0
+            if t and t.get("sleeve_target") and abs(tgt_amt - cur_val) < 0.005:
+                tgt_qty = held
             plan_rows[code] = {
                 "code": code,
                 "meta": meta,
@@ -1740,25 +1909,32 @@ def compute_rebalance_plan(
                 continue
 
             # 若有部分受限股，目标卖后余仓不低于受限部分，最多卖掉全部可卖份额
-            max_reduce = row["held"] - row["tgt_qty"]
-            desired_after = max(row["held"] - row["sellable"], row["tgt_qty"])
-            sell_qty = calc_sell_qty(code, row["meta"]["instrument_type"], row["sellable"], max(0, row["sellable"] - max_reduce))
-            if row["tgt_qty"] <= 0:
+            inst = row["meta"]["instrument_type"]
+            t = eff_targets.get(code, {})
+            if t.get("sleeve_target") and row["tgt_amt"] > 0:
+                max_reduce = calc_target_qty(code, inst, row["price"], row["cur_val"] - row["tgt_amt"])
+            else:
+                max_reduce = row["held"] - row["tgt_qty"]
+            sell_qty = calc_sell_qty(code, inst, row["sellable"], max(0, row["sellable"] - max_reduce))
+            if row["tgt_w"] <= 0:
                 sell_qty = row["sellable"]
             if sell_qty <= 0 or sell_qty > row["sellable"]:
                 continue
-            _ = desired_after
 
-            gross = round(sell_qty * row["price"], 2)
-            fee = calc_fee_detail(row["meta"]["instrument_type"], "SELL", gross)
+            gross = round(position_value(sell_qty, row["price"]), 2)
+            short_fee = (_otc_short_fee((lots_by_code or {}).get(code, []), sell_qty, row["price"], exec_day)
+                         if inst == "OTC_FUND" else 0.0)
+            fee = calc_fee_detail(inst, "SELL", gross, short_fee=short_fee)
             net_proceeds = round(gross - fee.total, 2)
             final_qty[code] = row["held"] - sell_qty
             handled_as_trade.add(code)
             sold_codes.add(code)
 
-            if row["tgt_w"] <= 0:
+            if t.get("sleeve_target"):
+                reason = f"{CLASS_LABELS[classes[code]]}大类超配，按大类净差额减仓"
+            elif row["tgt_w"] <= 0:
                 reason = (
-                    f"策略已剔除，卖出全部可卖股数（另有 {row['held'] - sell_qty:,} 股受限锁定）"
+                    f"策略已剔除，卖出全部可卖数量（另有 {row['held'] - sell_qty:,} 受限锁定）"
                     if sell_qty < row["held"]
                     else "策略已剔除，清仓回笼现金"
                 )
@@ -1771,7 +1947,8 @@ def compute_rebalance_plan(
                 )
             order_obj = {
                 "account_id": acct_tag,
-                "code": code,
+                "code": row["meta"].get("code", code),
+                "position_key": code,
                 "name": row["meta"]["name"],
                 "instrument_type": row["meta"]["instrument_type"],
                 "board_label": row["meta"]["board_label"],
@@ -1795,6 +1972,9 @@ def compute_rebalance_plan(
                 "source": row["source"],
             }
             warn_list.extend(_attach_risk_flags(order_obj, snaps.get(code), "SELL"))
+            if inst == "OTC_FUND":
+                order_obj["risk_tags"].append(f"7天内赎回费预计 {short_fee:,.2f} 元" if short_fee
+                                              else "持有不足7天赎回费较高，请核对各笔持有天数")
             sell_orders.append(order_obj)
 
         # 卖出净回笼 + 现有现金 + 新增转入 = 本户买单绝对现金上限
@@ -1811,12 +1991,15 @@ def compute_rebalance_plan(
                 continue
             if row["held"] > 0 and abs(row["cur_w"] - row["tgt_w"]) < min_pct:
                 continue
-            if row["tgt_qty"] <= row["held"]:
-                continue
-            raw_buy = row["tgt_qty"] - row["held"]
-            inst = row["meta"]["instrument_type"]
-            desired_buy = raw_buy if (is_star_stock(code, inst) and raw_buy >= 200) else (0 if is_star_stock(code, inst) else (raw_buy // 100) * 100)
             gap_amt = max(0.0, row["tgt_amt"] - row["cur_val"])
+            inst = row["meta"]["instrument_type"]
+            if eff_targets[code].get("sleeve_target"):
+                desired_buy = _desired_buy_qty(code, inst, row["price"], gap_amt)
+            else:
+                raw_buy = row["tgt_qty"] - row["held"]
+                if raw_buy <= 0:
+                    continue
+                desired_buy = raw_buy if is_star_stock(code, inst) else (raw_buy // 100) * 100
             buy_candidates.append((gap_amt, desired_buy, row))
 
         buy_qty_map: dict[str, int] = {}
@@ -1829,9 +2012,10 @@ def compute_rebalance_plan(
             inst = row["meta"]["instrument_type"]
             px = row["price"]
             pass1_desired_map[code] = desired_buy
-            buy_qty = calc_buy_qty_for_cash(code, inst, px, desired_buy, remaining_cash)
+            buy_cash = max(0.0, round(remaining_cash - cash_floor, 2)) if use_sleeves else remaining_cash
+            buy_qty = calc_buy_qty_for_cash(code, inst, px, desired_buy, buy_cash)
             if buy_qty > 0:
-                amt = round(buy_qty * px, 2)
+                amt = round(position_value(buy_qty, px), 2)
                 fee = calc_fee_detail(inst, "BUY", amt)
                 cost = round(amt + fee.total, 2)
                 remaining_cash = round(remaining_cash - cost, 2)
@@ -1841,12 +2025,14 @@ def compute_rebalance_plan(
         # 第二步·第 2 轮：余款逐手补齐（优先最低配大类与标的，严守不透支现金）
         target_cls_val: dict[str, float] = {}
         for c, t in eff_targets.items():
-            cls = asset_class_of(c, t["instrument_type"])
+            cls = classes[c]
             target_cls_val[cls] = target_cls_val.get(cls, 0.0) + float(t["weight"]) * target_capital
 
         sweep_codes = [
             c for c, row in plan_rows.items()
             if row["tgt_w"] > 0 and row["price"] > 0 and c not in sold_codes
+            and row["meta"]["instrument_type"] not in FRACTIONAL_TYPES
+            and (not use_sleeves or row["tgt_amt"] > row["cur_val"])
             and c not in suspended_codes and c not in missing_price_codes
         ]
         while remaining_cash > cash_floor + 1.0 and sweep_codes:
@@ -1854,8 +2040,8 @@ def compute_rebalance_plan(
             cur_cls_val: dict[str, float] = {}
             for c, q in final_qty.items():
                 if q > 0 and prices.get(c, 0.0) > 0:
-                    cls = asset_class_of(c, get_meta(c)["instrument_type"])
-                    cur_cls_val[cls] = cur_cls_val.get(cls, 0.0) + q * prices[c]
+                    cls = classes[c]
+                    cur_cls_val[cls] = cur_cls_val.get(cls, 0.0) + position_value(q, prices[c])
 
             best_pick = None
             best_score = None
@@ -1879,9 +2065,9 @@ def compute_rebalance_plan(
                 if delta_cost > sweepable + 1e-9 or delta_cost > remaining_cash + 1e-9:
                     continue
 
-                cls = asset_class_of(c, inst)
+                cls = classes[c]
                 cls_gap = target_cls_val.get(cls, 0.0) - cur_cls_val.get(cls, 0.0)
-                asset_gap = row["tgt_amt"] - final_qty.get(c, 0) * px
+                asset_gap = row["tgt_amt"] - position_value(final_qty.get(c, 0), px)
                 step_val = step_qty * px
 
                 reduces_cls_err = cls_gap > 0 and (step_val < 2.0 * cls_gap)
@@ -1920,7 +2106,7 @@ def compute_rebalance_plan(
             px = row["price"]
             buy_qty = buy_qty_map.get(code, 0)
             if buy_qty > 0:
-                amt = round(buy_qty * px, 2)
+                amt = round(position_value(buy_qty, px), 2)
                 fee = calc_fee_detail(inst, "BUY", amt)
                 cost = round(amt + fee.total, 2)
                 handled_as_trade.add(code)
@@ -1932,13 +2118,16 @@ def compute_rebalance_plan(
                     extra_tip = "（按余款顺延整手）"
                 else:
                     extra_tip = ""
-                if row["held"] == 0:
+                if eff_targets[code].get("sleeve_target"):
+                    reason = f"{CLASS_LABELS[classes[code]]}大类低配，按大类净差额补仓{extra_tip}"
+                elif row["held"] == 0:
                     reason = f"新建目标仓位（目标 {row['tgt_w'] * 100:.2f}%）{extra_tip}"
                 else:
                     reason = f"低配补仓（现 {row['cur_w'] * 100:.1f}% → 目标 {row['tgt_w'] * 100:.1f}%）{extra_tip}"
                 order_obj = {
                     "account_id": acct_tag,
-                    "code": code,
+                    "code": row["meta"].get("code", code),
+                    "position_key": code,
                     "name": row["meta"]["name"],
                     "instrument_type": inst,
                     "board_label": row["meta"]["board_label"],
@@ -1963,7 +2152,8 @@ def compute_rebalance_plan(
                 warn_list.extend(_attach_risk_flags(order_obj, snaps.get(code), "BUY"))
                 buy_orders.append(order_obj)
             elif row["held"] == 0:
-                min_need = px * (200 if is_star_stock(code, inst) else 100)
+                min_lot_amount = _min_lot_amount(code, inst, px)
+                skipped_reason = f"可分配金额不足最低下单金额 {min_lot_amount:,.2f} 元"
                 skipped_targets.append({
                     "code": code,
                     "name": row["meta"]["name"],
@@ -1971,13 +2161,8 @@ def compute_rebalance_plan(
                     "target_weight": row["tgt_w"],
                     "price": px,
                     "price_date": price_dates.get(code, ""),
-                    "min_lot_amount": round(min_need, 2),
-                    "reason": (
-                        f"目标金额 {row['tgt_amt']:,.0f} 元不足 1 手（"
-                        f"{'科创板 200 股起' if is_star_stock(code, inst) else '100 股整手'}约需 {min_need:,.0f} 元）"
-                        if row["tgt_qty"] == 0
-                        else f"留存现金 {remaining_cash:,.0f} 元不足买 1 手（约需 {min_need:,.0f} 元）"
-                    ),
+                    "min_lot_amount": round(min_lot_amount, 2),
+                    "reason": skipped_reason,
                 })
 
         for code, qty in clean_holdings.items():
@@ -1985,7 +2170,9 @@ def compute_rebalance_plan(
                 continue
             row = plan_rows[code]
             diff_w = row["cur_w"] - row["tgt_w"]
-            if row["tgt_w"] > 0 and abs(diff_w) < min_pct:
+            if eff_targets.get(code, {}).get("sleeve_target"):
+                reason = f"计入{CLASS_LABELS[classes[code]]}大类，现仓抵扣同类目标"
+            elif row["tgt_w"] > 0 and abs(diff_w) < min_pct:
                 reason = f"偏差 {diff_w * 100:+.2f}% 在 ±{min_pct * 100:.1f}% 容忍带内，无需折腾"
             elif row["sellable"] == 0 and row["tgt_w"] <= 0:
                 reason = "持有全部处于受限不可卖状态，保留待解锁"
@@ -1995,7 +2182,7 @@ def compute_rebalance_plan(
                 reason = "差额不足 1 手或余款不足，保持现仓省手续费"
             hold_items.append({
                 "account_id": acct_tag,
-                "code": code,
+                "code": row["meta"].get("code", code),
                 "name": row["meta"]["name"],
                 "instrument_type": row["meta"]["instrument_type"],
                 "board_label": row["meta"]["board_label"],
@@ -2031,7 +2218,8 @@ def compute_rebalance_plan(
 
     ending_cash = round(available_cash_for_buy - buy_total_cost, 2)
     ending_market_value = round(
-        sum(q * prices[c] for c, q in final_qty.items() if q > 0 and prices.get(c, 0.0) > 0),
+        sum(round(position_value(q, prices[c]), 2) for c, q in final_qty.items()
+            if q > 0 and prices.get(c, 0.0) > 0 and c not in missing_price_codes),
         2,
     )
     total_commission = round(sell_commission + buy_fee, 2)
@@ -2050,7 +2238,7 @@ def compute_rebalance_plan(
         final_qty=final_qty,
         target_items=target_items,
         prices=prices,
-        get_meta=get_meta,
+        classes=classes,
         cur_cash=cur_cash,
         add_cash=add_cash,
         ending_cash=ending_cash,
@@ -2089,12 +2277,17 @@ def compute_rebalance_plan(
                 # 寻找该大类下最小一手金额，判断是否为单手门槛引起
                 cls_targets = [
                     (c, prices.get(c, 0.0)) for c, t in target_items.items()
-                    if asset_class_of(c, t["instrument_type"]) == cc["key"] and prices.get(c, 0.0) > 0
+                    if classes[c] == cc["key"] and prices.get(c, 0.0) > 0
                 ]
                 min_lot_amt = min(
                     (px * (200 if is_star_stock(c, "STOCK") else 100) for c, px in cls_targets),
                     default=0.0,
                 )
+                if not cls_targets or (use_sleeves and any(
+                    classes[c] == cc["key"] and get_meta(c)["instrument_type"] in FRACTIONAL_TYPES
+                    for c in clean_holdings
+                )):
+                    continue
                 hint = LOW_LOT_OTC_HINTS.get(cc["key"], "场外同类指数基金")
                 msg = (
                     f"单手门槛破带警告：调仓后【{cc['label']}】预计占比 {cc['after_weight'] * 100:.1f}%"
@@ -2120,6 +2313,7 @@ def compute_rebalance_plan(
         "incremental_only": incremental_only,
         "min_trade_pct": min_pct,
         "warnings": dedup_warnings,
+        **portfolio_inputs,
         "sell_orders": sell_orders,
         "buy_orders": buy_orders,
         "hold_items": hold_items,
@@ -2226,6 +2420,7 @@ def compute_multi_account_rebalance_plan(
             sellable_holdings=a.get("sellable_holdings"),
             restricted_reasons=a.get("restricted_reasons"),
             unmatched_items=a.get("unmatched_items"),
+            lots_by_code=a.get("lots_by_code"),
             price_map=price_map,
             market_snapshots=market_snapshots,
             meta_map=meta_map,
@@ -2259,6 +2454,42 @@ def compute_multi_account_rebalance_plan(
         if mkt_day and mkt_day > as_of:
             as_of = mkt_day
 
+    sec_by_code = meta_map if meta_map is not None else _load_security_maps()[0]
+    prices = {c: sp["close"] for c, sp in snaps.items() if sp.get("close") and not sp.get("is_missing_price")}
+    for c, t in target_items.items():
+        if c not in prices and t.get("close") and not snaps.get(c, {}).get("is_missing_price"):
+            prices[c] = float(t["close"])
+    for c, px in (price_map or {}).items():
+        if px and float(px) > 0:
+            prices[c] = float(px)
+        else:
+            prices.pop(c, None)
+
+    classes = {
+        c: asset_class_of(c, {**sec_by_code.get(c, {"instrument_type": "ETF" if c.startswith(("51", "15", "56", "58", "50")) else "STOCK"}),
+                              **target_items.get(c, {})})
+        for c in all_codes
+    }
+    local_budgets = [None] * len(accounts)
+    if strategy_key.startswith("alloc:") and any(
+        sec_by_code.get(c, {}).get("instrument_type") in FRACTIONAL_TYPES for a in accounts for c in a["holdings"]
+    ):
+        portfolio_rows = [[
+            {"sleeve": classes[c], "instrument_type": sec_by_code.get(c, {}).get("instrument_type"),
+             "market_value": round(position_value(q, prices[c]), 2)}
+            for c, q in a["holdings"].items() if c in prices and q > 0
+        ] for a in accounts]
+        capitals = []
+        for account, rows, added in zip(accounts, portfolio_rows, per_acct_extra):
+            invested = sum(row["market_value"] for row in rows)
+            cash = account["cash"]
+            capitals.append(max(0.0, invested + added + (0.0 if cash_policy == "residual_keep" and invested and cash > 0 else cash)))
+        target_weights = {}
+        for c, t in target_items.items():
+            sleeve = classes[c]
+            target_weights[sleeve] = target_weights.get(sleeve, 0.0) + t["weight"]
+        local_budgets = allocate_sleeve_budgets(portfolio_rows, capitals, target_weights)
+
     sub_plans = []
     for idx, a in enumerate(accounts):
         sp = compute_rebalance_plan(
@@ -2272,6 +2503,8 @@ def compute_multi_account_rebalance_plan(
             sellable_holdings=a.get("sellable_holdings"),
             restricted_reasons=a.get("restricted_reasons"),
             unmatched_items=a.get("unmatched_items"),
+            lots_by_code=a.get("lots_by_code"),
+            sleeve_budgets=local_budgets[idx],
             price_map=price_map,
             market_snapshots=snaps,
             meta_map=meta_map,
@@ -2332,39 +2565,26 @@ def compute_multi_account_rebalance_plan(
     )
     agg_summary["cash_conserved"] = all(sp["summary"]["cash_conserved"] for sp in sub_plans)
 
-    # 汇总大类前后对照（仅作全局视角；具体执行严格受各分户资金约束）
-    sec_by_code = meta_map if meta_map is not None else _load_security_maps()[0]
-    prices = {c: snaps[c]["close"] for c in snaps if snaps[c].get("close")}
-    if price_map:
-        for c, px in price_map.items():
-            if px and float(px) > 0:
-                prices[c] = float(px)
-    for c, t in target_items.items():
-        if c not in prices and t.get("close") and float(t["close"]) > 0:
-            prices[c] = float(t["close"])
-
-    def _get_meta(code: str) -> dict:
-        if code in target_items:
-            return target_items[code]
-        return sec_by_code.get(code, {"instrument_type": "ETF" if code.startswith(("51", "15", "56", "58", "50")) else "STOCK"})
-
-    total_before_h: dict[str, int] = {}
-    total_final_h: dict[str, int] = {}
+    # 汇总大类前后对照，交易与现金仍在原账户内核算。
+    total_before_h: dict[str, Qty] = {}
+    total_final_h: dict[str, Qty] = {}
     for a in accounts:
         for c, q in a["holdings"].items():
             total_before_h[c] = total_before_h.get(c, 0) + q
             total_final_h[c] = total_final_h.get(c, 0) + q
     for o in merged_sells:
-        total_final_h[o["code"]] = total_final_h.get(o["code"], 0) - o["trade_qty"]
+        key = o.get("position_key", o["code"])
+        total_final_h[key] = total_final_h.get(key, 0) - o["trade_qty"]
     for o in merged_buys:
-        total_final_h[o["code"]] = total_final_h.get(o["code"], 0) + o["trade_qty"]
+        key = o.get("position_key", o["code"])
+        total_final_h[key] = total_final_h.get(key, 0) + o["trade_qty"]
 
     class_compare, band_status = _build_class_compare_and_band(
         clean_holdings=total_before_h,
         final_qty=total_final_h,
         target_items=target_items,
         prices=prices,
-        get_meta=_get_meta,
+        classes=classes,
         cur_cash=agg_summary["current_cash"],
         add_cash=agg_summary["extra_cash"],
         ending_cash=agg_summary["ending_cash"],
@@ -2393,6 +2613,9 @@ def compute_multi_account_rebalance_plan(
         "incremental_only": incremental_only,
         "min_trade_pct": max(0.0, float(min_trade_pct)),
         "warnings": merged_warnings,
+        "current_holdings": [{**row, "account_index": index}
+                             for index, sp in enumerate(sub_plans) for row in sp["current_holdings"]],
+        "target_assets": sub_plans[0]["target_assets"],
         "sell_orders": merged_sells,
         "buy_orders": merged_buys,
         "hold_items": merged_holds,
@@ -2487,7 +2710,7 @@ def generate_rebalance_plan(
     all_held_codes = sorted({c for a in accounts_list for c in a["holdings"]})
     held_snaps, mkt_day = fetch_market_snapshots(all_held_codes, db_path=db_path)
     est_mv = sum(
-        q * held_snaps[c]["close"]
+        position_value(q, held_snaps[c]["close"])
         for a in accounts_list
         for c, q in a["holdings"].items()
         if c in held_snaps and held_snaps[c].get("close")

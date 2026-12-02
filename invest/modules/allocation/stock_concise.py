@@ -102,6 +102,35 @@ def _etf_quotes(codes, day):
     return {mapping[r.security_id]: float(r.close) for r in frame.itertuples()}
 
 
+def resize_live_allocation(alloc_data: dict, capital: float) -> dict:
+    """使用同一套行情、标的和权重，按新本金重算整手金额。"""
+    from invest.modules.allocation.engine import _calc_stock_lots
+
+    data = deepcopy(alloc_data)
+    data['capital'] = capital
+    for row in data['rows']:
+        amount = capital * row['weight']
+        row['amount'] = row['target_amount'] = amount
+        if row['is_stock_sleeve']:
+            continue
+        close = row['close']
+        shares = int(amount / close // 100) * 100 if close > 0 else 0
+        row['shares'] = shares
+        row['actual_amount'] = round(shares * close, 2)
+        note = row['note'].split('当前资金不足 1 手', 1)[0].rstrip('；')
+        if shares == 0 and close > 0:
+            short_tip = f'当前资金不足 1 手（100 份约需 {close * 100:,.0f} 元），余款并入现金'
+            note = f'{note}；{short_tip}' if note else short_tip
+        row['note'] = note
+    for pick in data['stock_picks']:
+        pick['target_amount'] = capital * pick['total_weight']
+        pick['shares'], pick['actual_amount'], pick['note'] = _calc_stock_lots(
+            pick['code'], pick['close'], pick['target_amount']
+        )
+    _summarize_execution(data)
+    return data
+
+
 def apply_concise_mode_to_allocation(alloc_data: dict, mode: str = 'top8') -> dict:
     from datetime import date
 
@@ -159,9 +188,16 @@ def apply_concise_mode_to_allocation(alloc_data: dict, mode: str = 'top8') -> di
         data['rows'] = sorted(rows, key=lambda r: -r['weight'])
         data['etf_rows'] = list(data['rows'])
         data['stock_weight'] = 0.0
+    _summarize_execution(data)
+    return data
+
+
+def _summarize_execution(data: dict) -> None:
+    capital = data['capital']
     s = data['execution_summary']
     etfs, stocks = data['etf_rows'], data['stock_picks']
     s.update(
+        total_capital=capital,
         etf_target_amount=sum(x['target_amount'] for x in etfs),
         etf_actual_amount=round(sum(x['actual_amount'] for x in etfs), 2),
         stock_target_amount=sum(x['target_amount'] for x in stocks),
@@ -174,4 +210,3 @@ def apply_concise_mode_to_allocation(alloc_data: dict, mode: str = 'top8') -> di
     )
     s['total_actual_amount'] = round(s['etf_actual_amount'] + s['stock_actual_amount'], 2)
     s['cash_residual'] = round(capital - s['total_actual_amount'], 2)
-    return data

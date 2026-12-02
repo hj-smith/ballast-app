@@ -11,6 +11,7 @@ from fastapi.responses import HTMLResponse, Response
 
 from invest.app.kit import page, today
 from invest.modules.portfolio import rebalance_diff as rd
+from invest.modules.portfolio.staged_rebalance import build_staged_rebalance_plan, export_staged_csv
 from invest.platform.calendar import next_trading_day
 
 router = APIRouter()
@@ -101,7 +102,7 @@ def _generate_plan(*, extra_cash, **options):
         cash_policy = "residual_keep" if any(row.get("is_band_sim") for row in accounts) else "invest_all"
     codes = {code for row in accounts for code in row["holdings"]}
     held_quotes, _ = rd.fetch_market_snapshots(sorted(codes))
-    equity = sum(row["cash"] + sum(qty * (held_quotes.get(code, {}).get("close") or 0)
+    equity = sum(row["cash"] + sum(rd.position_value(qty, held_quotes.get(code, {}).get("close") or 0)
                                     for code, qty in row["holdings"].items()) for row in accounts)
     target = rd.build_target_weights(options["strategy_key"], capital=equity, held_codes=codes)
     quotes, market_day = rd.fetch_market_snapshots(sorted(codes | target["targets"].keys()))
@@ -112,15 +113,52 @@ def _generate_plan(*, extra_cash, **options):
         warnings=warnings, **{k: target[k] for k in ("strategy_meta", "strategy_key", "strategy_note",
                                                       "is_band_scheme", "band_pct")},
     )
-    selected = next(row for row in plan["account_plans"] if row["account_id"] == source["account_id"])
+    selected = plan["account_plans"][accounts.index(source)]
     for summary in (plan["summary"], selected):
         summary["extra_cash"] = -withdrawal
         summary["current_cash"] = round(summary["current_cash"] + withdrawal, 2)
         summary["current_total_assets"] = round(summary["current_total_assets"] + withdrawal, 2)
+    for sleeve in plan["class_compare"]:
+        if sleeve["key"] == "CASH":
+            sleeve["before_amount"] = round(sleeve["before_amount"] + withdrawal, 2)
+        sleeve["before_weight"] = sleeve["before_amount"] / plan["summary"]["current_total_assets"]
+        sleeve["before_drift"] = sleeve["before_weight"] - sleeve["target_weight"]
     plan.update(resolved_source_mode=mode, resolved_source_id=source_id, manual_holdings_text=holdings_text,
                 manual_cash=manual_cash, used_demo_fallback=demo, account_sources=sources,
                 strategy_catalog=rd.list_strategy_catalog())
     return plan
+
+
+def _staged_results(plan: dict, stages: int, monthly_cash: float, incremental: bool) -> list[dict]:
+    accounts = plan.get("account_plans", [])
+    if not accounts:
+        return []
+    funded = max(range(len(accounts)), key=lambda index: accounts[index]["current_cash"])
+    portfolios = [[] for _ in accounts]
+    for row in plan["current_holdings"]:
+        portfolios[row.get("account_index", 0)].append(row)
+    budgets = [None] * len(accounts)
+    if len(accounts) > 1 and plan["strategy_key"].startswith("alloc:") and any(
+        row["instrument_type"] in rd.FRACTIONAL_TYPES for row in plan["current_holdings"]
+    ):
+        targets = {}
+        for asset in plan["target_assets"]:
+            sleeve = asset["sleeve"]
+            targets[sleeve] = targets.get(sleeve, 0.0) + asset["weight"]
+        capitals = [max(0.0, a["current_total_assets"] + (monthly_cash * stages if idx == funded else 0.0))
+                    for idx, a in enumerate(accounts)]
+        valued = [[row for row in rows if row["market_value"] is not None] for rows in portfolios]
+        budgets = rd.allocate_sleeve_budgets(valued, capitals, targets)
+    results = []
+    for index, account in enumerate(accounts):
+        result = build_staged_rebalance_plan(
+            portfolios[index], account["current_cash"], target_scheme=plan["strategy_key"], stages=stages,
+            monthly_cash=monthly_cash if index == funded else 0.0, incremental_only=incremental,
+            # 只买不卖：账户里原有的闲置现金和每期新增资金都可以分期投进去，只是不卖出现有持仓
+            target_assets=plan["target_assets"], sleeve_budgets=budgets[index], new_cash_only=False,
+        )
+        results.append({"account": account["account_id"], **result})
+    return results
 
 
 def _build_csv_response(plan: dict) -> Response:
@@ -131,47 +169,50 @@ def _build_csv_response(plan: dict) -> Response:
 
     writer.writerow([
         "执行阶段", "所属账户", "方向", "代码", "名称", "板块/类别",
-        "现持仓(股)", "目标股数(股)", "委托整手(股)", "参考收盘价(元)", "价格日期",
-        "预计交易金额(元)", "免五佣金(元)", "预计印花税(元)", "最低5元口径费(元)", "现金变动/市值(元)",
-        "当前权重(%)", "目标权重(%)", "风控标记", "调仓原因",
+        "现持仓数量", "目标持仓数量", "下单数量", "参考价(元)", "价格日期",
+        "预计交易金额(元)", "免五佣金或赎回费(元)", "预计印花税(元)", "最低5元口径费(元)", "现金变动/市值(元)",
+        "当前权重(%)", "目标权重(%)", "风控标记", "调仓原因", "持仓单位", "下单单位",
     ])
 
     for o in plan["sell_orders"]:
+        unit = rd.HOLDING_UNITS[o["instrument_type"]]
         writer.writerow([
             "第一步·先卖", o.get("account_id", ""), "卖出", o["code"], o["name"], o["board_label"],
-            o["held_qty"], o["target_qty"], o["trade_qty"], f"{o['price']:.3f}", o.get("price_date", ""),
+            o["held_qty"], o["target_qty"], o["trade_qty"], str(o["price"]), o.get("price_date", ""),
             f"{o['trade_amount']:.2f}", f"{o['commission']:.2f}", f"{o['stamp_duty']:.2f}",
             f"{o['fee_min5']:.2f}", f"+{o['cash_impact']:.2f}",
             f"{o['current_weight'] * 100:.2f}", f"{o['target_weight'] * 100:.2f}",
-            "、".join(o.get("risk_tags") or []), o["reason"],
+            "、".join(o.get("risk_tags") or []), o["reason"], unit, unit,
         ])
 
     for o in plan["buy_orders"]:
+        unit = rd.HOLDING_UNITS[o["instrument_type"]]
+        otc = o["instrument_type"] == "OTC_FUND"
         writer.writerow([
             "第二步·后买", o.get("account_id", ""), "买入", o["code"], o["name"], o["board_label"],
-            o["held_qty"], o["target_qty"], o["trade_qty"], f"{o['price']:.3f}", o.get("price_date", ""),
+            o["held_qty"], o["target_qty"], o["trade_amount"] if otc else o["trade_qty"], str(o["price"]), o.get("price_date", ""),
             f"{o['trade_amount']:.2f}", f"{o['commission']:.2f}", "0.00",
             f"{o['fee_min5']:.2f}", f"-{o['cash_impact']:.2f}",
             f"{o['current_weight'] * 100:.2f}", f"{o['target_weight'] * 100:.2f}",
-            "、".join(o.get("risk_tags") or []), o["reason"],
+            "、".join(o.get("risk_tags") or []), o["reason"], unit, "元" if otc else unit,
         ])
 
     for h in plan["hold_items"]:
         writer.writerow([
             "第三步·保留不动", h.get("account_id", ""), "保留", h["code"], h["name"], h["board_label"],
-            h["held_qty"], h["target_qty"], 0, f"{h['price']:.3f}", h.get("price_date", ""),
+            h["held_qty"], h["target_qty"], 0, str(h["price"]), h.get("price_date", ""),
             "0.00", "0.00", "0.00", "0.00", f"{h['market_value']:.2f}",
             f"{h['current_weight'] * 100:.2f}", f"{h['target_weight'] * 100:.2f}",
-            "", h["reason"],
+            "", h["reason"], rd.HOLDING_UNITS[h["instrument_type"]], "",
         ])
 
     for u in plan.get("unexecutable_items", []):
         writer.writerow([
             "冻结/不可执行", u.get("account_id", ""), u["status"], u["code"], u["name"], u["board_label"],
-            u["held_qty"], 0, 0, "" if u["price"] is None else f"{u['price']:.3f}", u.get("price_date", ""),
+            u["held_qty"], 0, 0, "" if u["price"] is None else str(u["price"]), u.get("price_date", ""),
             "0.00", "0.00", "0.00", "0.00",
             "" if u["market_value"] is None else f"{u['market_value']:.2f}",
-            "", "", u["status"], u["reason"],
+            "", "", u["status"], u["reason"], rd.HOLDING_UNITS.get(u["instrument_type"], ""), "",
         ])
 
     writer.writerow([])
@@ -208,7 +249,7 @@ def _build_csv_response(plan: dict) -> Response:
     )
 
 
-def _export_query_url(plan: dict) -> str:
+def _export_query_url(plan: dict, **stage_options) -> str:
     params = {
         "source_mode": plan["resolved_source_mode"],
         "source_id": plan["resolved_source_id"],
@@ -221,10 +262,12 @@ def _export_query_url(plan: dict) -> str:
     if plan["resolved_source_mode"] == "manual":
         params["manual_holdings"] = plan["manual_holdings_text"]
         params["manual_cash"] = f"{plan['manual_cash']:.2f}"
-    return "/rebalance/export.csv?" + urlencode(params)
+    return "/rebalance/export.csv?" + urlencode({**params, **stage_options})
 
 
-def _render_plan_page(request: Request, account: str, plan: dict) -> HTMLResponse:
+def _render_plan_page(request: Request, account: str, plan: dict, *,
+                      staged=False, stages=3, monthly_cash=0.0, staged_incremental=False) -> HTMLResponse:
+    stage_options = {"stages": stages, "monthly_cash": monthly_cash, "staged_incremental": int(staged_incremental)}
     return page(
         request,
         "rebalance.html",
@@ -235,7 +278,12 @@ def _render_plan_page(request: Request, account: str, plan: dict) -> HTMLRespons
         min_trade_options=MIN_TRADE_OPTIONS,
         cash_policy_options=CASH_POLICY_OPTIONS,
         quick_extra_cash=QUICK_EXTRA_CASH,
-        export_csv_url=_export_query_url(plan),
+        holding_units=rd.HOLDING_UNITS,
+        class_labels=rd.CLASS_LABELS,
+        staged=staged,
+        stage_options=stage_options,
+        staged_results=_staged_results(plan, stages, monthly_cash, staged_incremental) if staged else [],
+        export_csv_url=_export_query_url(plan, **stage_options) if staged else _export_query_url(plan),
     )
 
 
@@ -286,19 +334,25 @@ def rebalance_plan_post(
     cash_policy: str = Form("auto"),
     manual_holdings: str = Form(""),
     manual_cash: str = Form(str(rd.DEFAULT_MANUAL_CASH)),
+    plan_mode: str = Form("single"),
+    stages: int = Form(3, ge=1, le=12),
+    monthly_cash: float = Form(0.0, ge=0),
+    staged_incremental: str = Form("0"),
 ):
+    staged = plan_mode == "staged"
     plan = _generate_plan(
         source_mode=source_mode,
         source_id=source_id,
         manual_holdings=manual_holdings,
         manual_cash=_as_float(manual_cash, 0.0),
         strategy_key=strategy,
-        extra_cash=_as_float(extra_cash, 0.0),
+        extra_cash=0.0 if staged else _as_float(extra_cash, 0.0),
         incremental_only=_as_bool(incremental_only),
         min_trade_pct=_as_float(min_trade_pct, rd.DEFAULT_MIN_TRADE_PCT),
         cash_policy=cash_policy,
     )
-    return _render_plan_page(request, account, plan)
+    return _render_plan_page(request, account, plan, staged=staged, stages=stages,
+                             monthly_cash=monthly_cash, staged_incremental=_as_bool(staged_incremental))
 
 
 @router.get("/rebalance/export.csv")
@@ -312,6 +366,9 @@ def rebalance_export_csv_get(
     cash_policy: str = "auto",
     manual_holdings: str = "",
     manual_cash: float = rd.DEFAULT_MANUAL_CASH,
+    stages: int = 0,
+    monthly_cash: float = 0.0,
+    staged_incremental: str = "0",
 ):
     plan = _generate_plan(
         source_mode=source_mode,
@@ -324,6 +381,14 @@ def rebalance_export_csv_get(
         min_trade_pct=min_trade_pct,
         cash_policy=cash_policy,
     )
+    if stages:
+        results = _staged_results(plan, stages, monthly_cash, _as_bool(staged_incremental))
+        stage_rows = [{**stage, "account": result["account"]} for result in results for stage in result["stages"]]
+        stage_rows.sort(key=lambda row: row["stage"])
+        return Response(
+            content=export_staged_csv({"stages": stage_rows}), media_type="text/csv; charset=utf-8",
+            headers={"Content-Disposition": f'attachment; filename="staged_rebalance_{plan["as_of"]}.csv"'},
+        )
     return _build_csv_response(plan)
 
 

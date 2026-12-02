@@ -5,20 +5,28 @@
 ## 核心特性
 
 1. **单实例与窗口唤醒**：命名 `Mutex` + 本地命名管道 IPC；重复双击 `Ballast.exe` 自动唤起并恢复已有窗口到前台。
-2. **原生无闪烁启动页与后台自启**：
-   - 启动即显示暖象牙纸底（`#F6F2EA`）、深墨绿（`#0E6E50`）、暗金（`#B68228`）品牌启动页；
-   - 并行初始化 WebView2 并探测 `http://127.0.0.1:8870/api/health`（严格校验 `status=="ok"` 且 `app=="ballast"`）；
-   - 8870 已就绪时直接复用、瞬间进入工作台；未运行时自动按 `BALLAST_HOME` → 同级/上级目录 → `N:\投资系统\系统` 定位目录，以 `pythonw.exe -X utf8 -B run_workbench.py` 隐身无黑框拉起服务（日志写入 `数据\runlog\工作台_desktop.log`），最多轮询 20 秒，失败则展示简体中文排障页与「重试连接」按钮。
+2. **自动连接工作台**：
+   - 按 `BALLAST_HOME` → 同级或上级目录 → `N:\投资系统\系统` 查找 `run_workbench.py`。找到后使用本机模式，探测 `http://127.0.0.1:8870/api/health`，并校验 `status` 为 `ok`、`app` 为 `ballast`。服务尚未启动时，由桌面端在后台启动，日志写入 `数据\runlog\工作台_desktop.log`。
+   - 未找到本机后端时使用远程模式，直接连接外网入口。首次打开时在分享平台登录，可勾选「30 天记住设备」。外网入口连不上时，窗口会提示检查网络和台式机，并提供「重试连接」。
 3. **系统托盘与原生交互**：
-   - 用户数据目录隔离在 `%LOCALAPPDATA%\Ballast\WebView2`，窗口尺寸/位置/最大化/缩放比例保存在 `%LOCALAPPDATA%\Ballast\window.json`；
-   - 点击右上角「×」默认最小化到系统托盘（首次弹出提示），右键托盘支持：打开主窗口、快捷直达（总览 / 持仓体检 / 导入持仓 / 实盘调仓 / 规则回测）、浏览器打开、重启本机后台服务、彻底退出 Ballast；
+   - WebView2 将远程登录状态保存在 `%LOCALAPPDATA%\Ballast\WebView2`。窗口尺寸、位置、最大化状态和缩放比例保存在 `%LOCALAPPDATA%\Ballast\window.json`。
+   - 点击右上角「×」可最小化到托盘。托盘菜单支持打开主窗口、快捷直达、在浏览器中打开当前入口和退出。使用本机模式时，还可重启本机后台服务。
    - 退出时仅关闭桌面壳亲手拉起的后端进程，绝不误杀由计划任务 `InvestWorkbench` 守护的常驻服务；
    - 支持 `<input type="file">` 文件上传（CSV/Excel/持仓截图）与原生下载导出提示条（自动保存至下载目录，一键打开文件或所在文件夹）；
    - 支持快捷键：`F5` / `Ctrl+R` 刷新、`Ctrl+Shift+R` 强刷、`Alt+Left/Right` 前进后退、`Ctrl+= / - / 0` 缩放、`F11` 全屏切换。
 4. **命令行无头自检模式**：
-   - `Ballast.exe --probe`：不弹窗口，检测 WebView2 运行时、Ballast 根目录、Python 环境与 8870 健康检查，打印 JSON 并以退出码 `0`（正常）或 `1`（异常）结束。
+   - `Ballast.exe --probe`：打印 JSON，包含 `mode`（`local` 或 `remote`）、`service_url` 和 WebView2 状态。本机模式还检查 Python 环境及 8870 服务健康状态。远程模式显示 `health: not_checked`，外网连通性由桌面窗口实际加载时验证。
+   - `Ballast.exe --force-remote --probe`：即使当前电脑有本机后端，也按远程模式自检。去掉 `--probe` 可在退出已有实例后启动远程窗口。
    - `Ballast.exe --exit`：向正在运行的桌面端实例发送优雅退出指令。
    - `Ballast.exe --navigate /checkup`：启动或唤醒窗口并直达指定页面。
+
+## 修改外网入口
+
+默认地址在构建时从本机的 `desktop\remote_url.local.txt`（一行地址，不进仓库）写进程序。需要换地址时，在 `Ballast.exe` 同目录新建 `Ballast.json`，填入完整入口地址并重新启动桌面端。
+
+```json
+{"remote_url": "https://<分享平台域名>/invest/"}
+```
 
 ## 构建与发布
 

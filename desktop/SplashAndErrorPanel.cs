@@ -37,7 +37,7 @@ internal sealed class SplashAndErrorPanel : Panel
     public event EventHandler? OpenLogClicked;
     public event EventHandler? OpenBrowserClicked;
 
-    public SplashAndErrorPanel()
+    public SplashAndErrorPanel(bool isRemote)
     {
         Dock = DockStyle.Fill;
         BackColor = WarmIvory;
@@ -103,10 +103,11 @@ internal sealed class SplashAndErrorPanel : Panel
         _openLogButton = CreateStyledButton("查看启动日志", primary: false);
         _openLogButton.Location = new Point(164, 328);
         _openLogButton.Size = new Size(126, 38);
+        _openLogButton.Visible = !isRemote;
         _openLogButton.Click += (_, _) => OpenLogClicked?.Invoke(this, EventArgs.Empty);
 
         _openBrowserButton = CreateStyledButton("浏览器打开", primary: false);
-        _openBrowserButton.Location = new Point(302, 328);
+        _openBrowserButton.Location = new Point(isRemote ? 164 : 302, 328);
         _openBrowserButton.Size = new Size(116, 38);
         _openBrowserButton.Click += (_, _) => OpenBrowserClicked?.Invoke(this, EventArgs.Empty);
 
@@ -176,9 +177,8 @@ internal sealed class SplashAndErrorPanel : Panel
         _animTimer.Stop();
         _errTitle.Text = title;
         _errMessage.Text = detail;
-        _errLogBox.Text = string.IsNullOrWhiteSpace(diagnostics)
-            ? "暂无额外日志输出。可点击「重试连接」或检查 N:\\投资系统\\数据\\runlog\\工作台_desktop.log。"
-            : diagnostics;
+        _errLogBox.Text = diagnostics ?? string.Empty;
+        _errLogBox.Visible = !string.IsNullOrWhiteSpace(diagnostics);
         _errorHost.Visible = true;
         CenterErrorCard();
         Visible = true;
@@ -241,7 +241,7 @@ internal sealed class SplashAndErrorPanel : Panel
         using var sf = new StringFormat { Alignment = StringAlignment.Center };
 
         g.DrawString("Ballast", titleFont, inkBrush, cx, cy - 6f, sf);
-        g.DrawString("压舱石 · 本地投资工作台", subFont, subBrush, cx, cy + 32f, sf);
+        g.DrawString("压舱石 · 投资工作台", subFont, subBrush, cx, cy + 32f, sf);
 
         // 细腻进度轨道（深墨绿 + 暗金高光滑块）
         float trackW = 224f;

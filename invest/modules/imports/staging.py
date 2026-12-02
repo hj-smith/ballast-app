@@ -3,13 +3,15 @@ import json
 import re
 import sqlite3
 from datetime import date, datetime, timedelta, timezone
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from uuid import uuid4
 
 import pandas as pd
+from requests import RequestException
 
 from invest.modules.data import (
-    ensure_gold_accum, ensure_otc_fund, get_security, lookup_by_name, remember_alias, resolve, search_otc_fund,
+    ensure_gold_accum, ensure_otc_fund, get_security, latest_asset_price, load_asset_price_series,
+    lookup_by_name, remember_alias, resolve, search_otc_fund,
 )
 from invest.modules.ledger import (
     FeeItem, Fill, Lot, apply_fill, load_seed, load_state, save_state, total_qty,
@@ -60,26 +62,35 @@ def _exchange(code):
 
 
 LISTED = ("SSE", "SZSE", "BSE")
+SNAPSHOT_MONEY = ("market_value", "unrealized_pnl", "cost_amount")
+FUND_COLUMNS = ("基金代码", "基金名称", "基金简称", "持有份额", "持仓份额", "可用份额", "份额", "成本净值")
 # 银行和支付平台的积存金、账户金都按上海金交所 Au99.99 克价走，统一记成一只"积存金"。
-GOLD_WORDS = re.compile(r"积存金|存金|黄金积存|账户金|纸黄金|如意金|AU99\.?99", re.I)
+GOLD_WORDS = re.compile(r"积存金|存金|黄金积存|账户金|黄金账户|纸黄金|如意金|AU99\.?99", re.I)
 
 
 def _plain(text):
     return "".join((text or "").casefold().split()).replace("（", "(").replace("）", ")")
 
 
-def match_security(code, name, day):
-    """认证券：名称别名 → 积存金 → 场内代码 → 场外基金代码 → 场外基金名称。返回 (security_id, 认不出的原因)。
-    同一个 6 位代码场内有就按场内（券商持仓），场内没有再按场外基金（支付宝、银行、基金公司持仓）。"""
+def match_security(code, name, day, *, fund=False):
+    """认证券并返回 (security_id, 认不出的原因)。基金列中的代码优先按场外基金查。"""
     code = (code or "").strip().upper()
+    if GOLD_WORDS.search(code) or GOLD_WORDS.search(name or ""):
+        return ensure_gold_accum(fetch_nav=False)["security_id"], None
+    if fund and re.fullmatch(r"[0-9]{1,6}", code):
+        code = code.zfill(6)
+        try:
+            return ensure_otc_fund(code, name, fetch_nav=False)["security_id"], None
+        except LookupError as error:
+            return None, str(error)
     if name:
         candidates = lookup_by_name(name, day)
+        if fund:
+            candidates = [sid for sid in candidates if get_security(sid, day)["instrument_type"] == "OTC_FUND"]
         if len(candidates) == 1:
             return candidates[0], None
         if len(candidates) > 1:
             return None, "名称别名存在多个候选：" + ", ".join(candidates)
-    if GOLD_WORDS.search(code) or GOLD_WORDS.search(name or ""):
-        return ensure_gold_accum(fetch_nav=False)["security_id"], None
     reason = "代码和名称都没认出来"
     exchange = _exchange(code)
     if exchange:
@@ -106,6 +117,8 @@ def match_security(code, name, day):
 
 def _qty_value(number, exchange):
     """场内证券按整股；场外基金份额、积存金克数可以带小数。返回 (值, 不能用的原因)。"""
+    if exchange in ("OTC", "SGE"):
+        return format(number, "f"), None
     if number == number.to_integral_value():
         return int(number), None
     if exchange in LISTED:
@@ -114,8 +127,101 @@ def _qty_value(number, exchange):
 
 
 def qty_of(value):
-    """账本用的数量：整数原样，小数（存成文字）转 Decimal。"""
+    """账本用的数量：场内整数原样，场外份额与克数转 Decimal。"""
     return value if isinstance(value, int) or value is None else Decimal(value)
+
+
+def _numeric_text(text):
+    return re.sub(r"[\s,，¥￥]", "", text.replace("−", "-").removesuffix("元"))
+
+
+def _snapshot_security(security_id, day, received_day):
+    try:
+        return get_security(security_id, day)
+    except LookupError:
+        # 首次登记场外品种时，主数据从导入日起生效。历史快照仍按它自己的日期取价。
+        security = get_security(security_id, received_day)
+        if security["instrument_type"] in ("OTC_FUND", "GOLD_ACCUM"):
+            return security
+        raise
+
+
+def _snapshot_price(security, day):
+    price, price_day, note = latest_asset_price(security, day)
+    if price is not None:
+        return price, price_day, note
+    try:
+        if security["instrument_type"] == "OTC_FUND":
+            ensure_otc_fund(security["code"], security["name"])
+        else:
+            ensure_gold_accum()
+    except (RequestException, OSError, RuntimeError, ValueError, LookupError) as error:
+        note = f"{note}；获取行情失败：{error}"
+    else:
+        price, price_day, note = latest_asset_price(security, day)
+        if price is not None:
+            return price, price_day, note
+    history, _ = load_asset_price_series(security, date.min, day)
+    if not history.empty:
+        return latest_asset_price(security, history.index[-1])
+    return None, None, note
+
+
+def _derive_snapshot(values, states, security, day):
+    """有原始数量则沿用；否则按行情换算。单位成本的换算单独保留总成本。"""
+    values.pop("cost_basis", None)
+    for field in ("qty", "cost_price"):
+        if states[field].get("derived"):
+            values[field] = None
+            states[field].update(status="MISSING", reason="材料未提供", value=None, derived=False)
+    if not security or security["instrument_type"] not in ("OTC_FUND", "GOLD_ACCUM"):
+        return
+    gold = security["instrument_type"] == "GOLD_ACCUM"
+    states["qty"]["unit"] = states["sellable_qty"]["unit"] = "克" if gold else "份"
+
+    def derived(field, value, reason, status="CONFIRMED"):
+        values[field] = value
+        states[field].update(status=status, reason=reason, value=value, derived=True)
+
+    amount = values.get("market_value")
+    if amount is not None and states["qty"]["status"] == "MISSING":
+        date_field = states.get("statement_as_of") or {}
+        if date_field.get("status") == "PENDING":
+            derived("qty", None, "快照日期无法识别，请核对后换算", "PENDING")
+            return
+        price, price_day, note = _snapshot_price(security, day)
+        if price is None:
+            derived("qty", None, f"{note}，请补填数量", "PENDING")
+        else:
+            qty = (Decimal(amount) / price).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+            clue = f"按 {price_day} {'克价' if gold else '净值'} {price:f} 由金额换算"
+            if qty <= 0:
+                derived("qty", None, f"{clue}后数量为 0，请补填数量", "PENDING")
+            else:
+                derived("qty", _qty_value(qty, security["exchange"])[0],
+                        "；".join(filter(None, (clue, note))))
+
+    qty = qty_of(values["qty"])
+    if not qty or states["cost_price"]["status"] != "MISSING":
+        return
+    pnl = values.get("unrealized_pnl")
+    if amount is not None and pnl is not None:
+        cost = Decimal(amount) - Decimal(pnl)
+        reason = f"（持有金额 {Decimal(amount):,.2f} − 持有收益 {Decimal(pnl):,.2f}）÷ {'克数' if gold else '份额'}"
+    elif values.get("cost_amount") is not None:
+        cost = Decimal(values["cost_amount"])
+        reason = f"持仓成本 {cost:,.2f} ÷ {'克数' if gold else '份额'}"
+    else:
+        return
+    if cost < 0:
+        derived("cost_price", None, "持有收益高于持有金额，请核对成本", "PENDING")
+        return
+    values["cost_basis"] = str(cost)
+    derived("cost_price", str(cost / qty), reason)
+
+
+def _is_fund_row(raw):
+    return raw.get("asset_image") == "fund" or any(raw.get(field) for field in FUND_COLUMNS)
 
 
 def _normalize(raw, spec, kind, received_at):
@@ -132,15 +238,15 @@ def _normalize(raw, spec, kind, received_at):
         states[field].update(status="PENDING", reason=reason)
         values[field] = None
 
-    for field in ("qty", "sellable_qty", "cost_price", "price", "fee_total", *FEE_FIELDS):
+    for field in ("qty", "sellable_qty", "cost_price", "price", *SNAPSHOT_MONEY, "fee_total", *FEE_FIELDS):
         if values[field] is None:
             continue
         try:
-            number = Decimal(values[field].replace(",", ""))
+            number = Decimal(_numeric_text(values[field]))
         except InvalidOperation:
             pending(field, "数值含义不明确")
             continue
-        if not number.is_finite() or number < 0:
+        if not number.is_finite() or (number < 0 and field != "unrealized_pnl"):
             pending(field, "数值含义不明确")
         elif field in ("qty", "sellable_qty"):
             values[field] = number     # 认出证券后再按场内整股 / 场外小数定
@@ -154,7 +260,7 @@ def _normalize(raw, spec, kind, received_at):
                 pending(field, f"数量单位 {unit} 待确认，未换算")
     states["qty"]["unit"] = unit
     states["sellable_qty"]["unit"] = unit
-    for field in ("cost_price", "price", "fee_total", *FEE_FIELDS):
+    for field in ("cost_price", "price", *SNAPSHOT_MONEY, "fee_total", *FEE_FIELDS):
         states[field]["unit"] = spec.money_unit
 
     for field in ("trading_date", "statement_as_of"):
@@ -190,18 +296,28 @@ def _normalize(raw, spec, kind, received_at):
                 values["trading_date"] = moment.astimezone(BJ).date().isoformat()
                 states["trading_date"].update(status="CONFIRMED", reason="由明确成交时刻取得北京时间交易日")
 
-    day = date.fromisoformat(values["trading_date"] or values["statement_as_of"] or
-                            received_at.astimezone(BJ).date().isoformat())
+    snapshot = kind == "POSITION_SNAPSHOT"
+    received_day = received_at.astimezone(BJ).date()
+    day = date.fromisoformat((values["statement_as_of"] if snapshot else values["trading_date"])
+                            or values["statement_as_of"] or values["trading_date"] or received_day.isoformat())
     exchange = _exchange(values["code"] or "")
-    name = next((str(raw[key]).strip() for key in
-                 ("name", "证券名称", "股票名称", "证券简称", "基金名称", "基金简称", "产品名称", "名称")
-                 if raw.get(key)), None)
-    values["name"] = name
-    security_id, reason = match_security(values["code"], name, day)
+    name = values["name"]
+    fund = snapshot and _is_fund_row(raw)
+    security = None
+    if raw.get("asset_image") and raw["name_confidence"] < 0.7:
+        security_id, reason = None, "图片名称识别待核对"
+    else:
+        security_id, reason = match_security(values["code"], name, day, fund=fund)
+    if raw.get("asset_image") and raw["ocr_confidence"] < 0.7:
+        for field in ("qty", "market_value", "unrealized_pnl"):
+            if values[field] is not None:
+                pending(field, "图片数字识别待核对")
     if security_id:
-        security = get_security(security_id, day)
+        security = _snapshot_security(security_id, day, received_day) if snapshot else get_security(security_id, day)
         exchange, values["code"] = security["exchange"], security["code"]
         values["name"] = name or security["name"]
+        if not name and "name" in states:
+            states["name"].update(status="CONFIRMED", reason="按代码从证券资料补上", value=security["name"])
     for field in ("qty", "sellable_qty"):
         if isinstance(values[field], Decimal):
             values[field], problem = _qty_value(values[field], exchange)
@@ -213,9 +329,14 @@ def _normalize(raw, spec, kind, received_at):
     required = ["security_id", "qty"]
     if kind == "FILLS":
         required += ["side", "price", "trading_date", "executed_at"]
-    if values["qty"] == 0:
+    if snapshot and (not raw.get("ocr_row") or raw.get("asset_image")):
+        _derive_snapshot(values, states, security, day)
+    if qty_of(values["qty"]) == 0:
         pending("qty", "零数量不生成账本事实")
     ready = all(states[field]["status"] == "CONFIRMED" for field in required)
+    if raw.get("asset_image"):
+        ready = ready and not any(states[field]["status"] == "PENDING" for field in SNAPSHOT_MONEY)
+    ready = ready and not (states["cost_price"].get("derived") and states["cost_price"]["status"] == "PENDING")
     for field, value in values.items():
         if field in states:
             states[field]["value"] = value
@@ -282,9 +403,11 @@ def confirm_row_security(batch_id, row_id, security_id):
     batch = dict(conn.execute("SELECT * FROM imports_batch WHERE batch_id=?", (batch_id,)).fetchone())
     row = next(row for row in _rows(conn, batch_id) if row["row_id"] == row_id)
     values, states = row["normalized_fields"], row["field_states"]
-    day = date.fromisoformat(values.get("trading_date") or values.get("statement_as_of") or
-                            datetime.fromisoformat(batch["received_at"]).astimezone(BJ).date().isoformat())
-    security = get_security(security_id, day)
+    snapshot = batch["statement_kind"] == "POSITION_SNAPSHOT"
+    received_day = datetime.fromisoformat(batch["received_at"]).astimezone(BJ).date()
+    day = date.fromisoformat((values.get("statement_as_of") if snapshot else values.get("trading_date"))
+                            or values.get("statement_as_of") or values.get("trading_date") or received_day.isoformat())
+    security = _snapshot_security(security_id, day, received_day) if snapshot else get_security(security_id, day)
     name = values["name"]
     if name:
         remember_alias(name, security_id, day)
@@ -294,10 +417,15 @@ def confirm_row_security(batch_id, row_id, security_id):
         states[field] = {"status": "CONFIRMED", "reason": "用户指定证券并确认",
                          "value": value}
     required = ["security_id", "qty"]
-    if batch["source_kind"] == "IMAGE":
+    asset_image = row["raw_fields"].get("asset_image")
+    if batch["source_kind"] == "IMAGE" and not asset_image:
         required = list(states)
     elif batch["statement_kind"] == "FILLS":
         required += ["side", "price", "trading_date", "executed_at"]
+    else:
+        _derive_snapshot(values, states, security, day)
+        required += [field for field in (*SNAPSHOT_MONEY, "cost_price")
+                     if states.get(field, {}).get("status") == "PENDING"]
     status = "CONFIRMED" if all(states[field]["status"] == "CONFIRMED" for field in required) else "PENDING"
     with conn:
         conn.execute("UPDATE imports_row SET normalized_fields=?, field_states=?, row_status=?, reason=NULL "
@@ -345,18 +473,25 @@ def confirm(batch_id, row_ids=None):
                 # 没给可用数量、或可用大于总数（多半是识别错）时可卖日期留空，体检显示待确认。
                 # 快照日缺省取导入当天（北京时间）。
                 cost = values["cost_price"]
-                as_of = date.fromisoformat(values.get("statement_as_of") or datetime.fromisoformat(
-                    batch["received_at"]).astimezone(BJ).date().isoformat())
+                as_of = date.fromisoformat(values.get("statement_as_of") or values.get("trading_date") or
+                                           datetime.fromisoformat(batch["received_at"]).astimezone(BJ).date().isoformat())
                 qty, sellable = qty_of(values["qty"]), qty_of(values.get("sellable_qty"))
                 exchange = values["exchange"] if values["exchange"] in LISTED else "SSE"   # 场外按上交所交易日
                 pieces = ([(ref, qty, None)] if sellable is None or sellable > qty else
                           [(ref, sellable, as_of),
                            (ref + ":次日可卖", qty - sellable, calendar.next_trading_day(exchange, as_of))])
-                for lot_id, qty, sellable_from in pieces:
-                    if qty:
+                basis = values.get("cost_basis")
+                remaining_cost = Decimal(basis) if basis is not None else None
+                remaining_qty = qty
+                for lot_id, part, sellable_from in pieces:
+                    if part:
+                        lot_cost = None if cost is None else Decimal(cost) * part
+                        if remaining_cost is not None:
+                            lot_cost = remaining_cost if part == remaining_qty else lot_cost
+                            remaining_cost -= lot_cost
+                            remaining_qty -= part
                         state.lots.append(Lot(lot_id, values["security_id"], "OPENING", None, sellable_from,
-                                              qty, None if cost is None else Decimal(cost) * qty,
-                                              "PENDING" if cost is None else "CONFIRMED"))
+                                              part, lot_cost, "PENDING" if lot_cost is None else "CONFIRMED"))
         else:
             duplicate = row["dedup_key"] in seen or conn.execute(
                 "SELECT row_id FROM imports_row WHERE dedup_key=? AND row_status='APPLIED' LIMIT 1",
@@ -426,8 +561,7 @@ def diff_against_ledger(account_id, batch_id) -> pd.DataFrame:
     return pd.DataFrame(result, columns=["security_id", "code", "broker_qty", "ledger_qty", "difference", "broker_sellable_qty"], dtype=object)
 
 
-NUMBER_FIELDS = ("qty", "sellable_qty", "cost_price", "price", "market_value", "unrealized_pnl",
-                 "fee_total", *FEE_FIELDS)
+NUMBER_FIELDS = ("qty", "sellable_qty", "cost_price", "price", *SNAPSHOT_MONEY, "fee_total", *FEE_FIELDS)
 
 
 def batch_detail(batch_id):
@@ -472,15 +606,19 @@ def edit_row(batch_id, row_id, updates: dict):
     for field, text in updates.items():
         if field == "code":
             continue
-        text = text.strip().replace(",", "")
+        text = _numeric_text(text) if field in NUMBER_FIELDS else text.strip()
+        previous = states.get(field, {})
+        if previous.get("derived") and text == str(previous.get("value") or ""):
+            continue
         if not text:
             value = None
-        elif field in NUMBER_FIELDS and not _is_number(text):
-            raise ValueError(f"{field} 填的「{text}」不是数字")
-        elif field in ("qty", "sellable_qty"):
-            value = Decimal(text)      # 认完证券再按场内整股 / 场外小数定
         elif field in NUMBER_FIELDS:
-            value = str(Decimal(text))
+            if not _is_number(text):
+                raise ValueError(f"{field} 填的「{text}」不是数字")
+            number = Decimal(text)
+            if number < 0 and field != "unrealized_pnl":
+                raise ValueError(f"{field} 填的「{text}」不能为负数")
+            value = number if field in ("qty", "sellable_qty") else str(number)
         elif field in ("trading_date", "statement_as_of"):
             value = date.fromisoformat(text).isoformat()
         elif field == "executed_at":
@@ -489,16 +627,22 @@ def edit_row(batch_id, row_id, updates: dict):
         else:
             value = text
         values[field] = value
-        states[field] = {**states.get(field, {}), "status": "MISSING" if value is None else "CONFIRMED",
-                         "reason": "用户核对后留空" if value is None else "用户核对并确认", "value": value}
+        states[field] = {**previous, "status": "MISSING" if value is None else "CONFIRMED",
+                         "reason": "用户核对后留空" if value is None else "用户核对并确认",
+                         "value": value, "derived": False}
     code = updates.get("code", "").strip()
-    if code:
-        day = date.fromisoformat(values.get("trading_date") or values.get("statement_as_of") or
-                                datetime.fromisoformat(batch["received_at"]).astimezone(BJ).date().isoformat())
-        security_id, reason = match_security(code, None, day)
+    snapshot = batch["statement_kind"] == "POSITION_SNAPSHOT"
+    received_day = datetime.fromisoformat(batch["received_at"]).astimezone(BJ).date()
+    day = date.fromisoformat((values.get("statement_as_of") if snapshot else values.get("trading_date"))
+                            or values.get("statement_as_of") or values.get("trading_date") or received_day.isoformat())
+    security = None
+    if code or (not values.get("security_id") and values.get("name")):
+        name = None if code else values["name"]
+        fund = snapshot and (values.get("exchange") == "OTC" or _is_fund_row(row["raw_fields"]))
+        security_id, reason = match_security(code, name, day, fund=fund)
         if security_id is None:
-            raise LookupError(f"代码「{code}」{reason}")
-        security = get_security(security_id, day)
+            raise LookupError(f"「{code or name}」{reason}")
+        security = _snapshot_security(security_id, day, received_day) if snapshot else get_security(security_id, day)
         if values.get("name"):
             remember_alias(values["name"], security_id, day)
         for field, value in (("security_id", security_id), ("code", security["code"]),
@@ -508,11 +652,18 @@ def edit_row(batch_id, row_id, updates: dict):
     for field in ("qty", "sellable_qty"):
         if isinstance(values.get(field), Decimal):
             values[field], problem = _qty_value(values[field], values.get("exchange"))
+            states[field]["value"] = values[field]
             if problem:
-                values[field] = None
-                states[field] = {**states[field], "status": "PENDING", "reason": problem, "value": None}
+                states[field].update(status="PENDING", reason=problem)
     required = ["security_id", "qty"]
-    if batch["statement_kind"] == "FILLS":
+    if snapshot and (batch["source_kind"] != "IMAGE" or row["raw_fields"].get("asset_image")):
+        if security is None and values.get("security_id"):
+            security = _snapshot_security(values["security_id"], day, received_day)
+        _derive_snapshot(values, states, security, day)
+    if qty_of(values["qty"]) == 0:
+        values["qty"] = None
+        states["qty"].update(status="PENDING", reason="零数量不生成账本事实", value=None)
+    if not snapshot:
         required += ["side", "price", "trading_date", "executed_at"]
     ready = (all(states.get(field, {}).get("status") == "CONFIRMED" for field in required)
              and not any(state["status"] == "PENDING" for state in states.values()))

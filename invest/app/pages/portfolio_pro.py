@@ -10,18 +10,21 @@ import sqlite3
 from contextlib import closing
 from datetime import date, datetime, timedelta
 from decimal import Decimal
+from typing import Literal
 
 import numpy as np
 import pandas as pd
-from fastapi import APIRouter, Request
+from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import HTMLResponse
+from pydantic import FiniteFloat
 
 from invest.app import kit
+from invest.modules.allocation.engine import SCHEMES
 from invest.modules.data.rates import treasury_yield
 from invest.modules.ledger import Account, AccountState, Fill, apply_fill
 from invest.modules.ledger.core import apply_cash_dividend
-from invest.modules.portfolio import advanced
+from invest.modules.portfolio import advanced, holdings_backtest
 from invest.platform import calendar
 from invest.platform.runtime.paths import BUSINESS_DB, RAW_ROOT, SYSTEM_ROOT
 
@@ -30,6 +33,8 @@ NAV = [dict(group="线 1 · 持仓", title="组合分析", path="/portfolio", se
             icon='<path d="M8 8V2a6 6 0 1 1-6 6h6zM5 2.7A6 6 0 0 0 2.7 5H5z"/>')]
 ZERO = Decimal(0)
 DEMO_OPENING_CASH = Decimal("200000")
+REBALANCE_MODES = {"NONE": "不再平衡", "Q": "季度再平衡", "BAND5": "±5 个百分点偏离带"}
+COMPARISON_SERIES = (("user", "现有持仓"), ("target", "目标方案"), ("bench", "沪深 300"))
 
 
 def _sw_industry_map() -> dict[str, str]:
@@ -104,17 +109,17 @@ def _selection(account: str):
     real, simulated = advanced.list_accounts()
     sim_names, port_rows = _sim_and_port_catalog()
     labels: dict[str, str] = {advanced.DEMO: "内置演示组合（资金守恒版）"}
-    for aid, _, _ in real:
-        labels[aid] = aid
-    for aid, _, _ in simulated:
+    for aid, _, _, name in real:
+        labels[aid] = name
+    for aid, _, _, _ in simulated:
         labels[aid] = sim_names.get(aid) or "短线策略模拟盘"
     for p in port_rows:
         labels[p["account_id"]] = f"{p['name']}（{p['category']}）"
 
     options: list[tuple[str, str]] = []
     if real:
-        options.append(("", "全部真实账户"))
-        options.extend((row[0], row[0]) for row in real)
+        options.append(("", "全部自建账户"))
+        options.extend((row[0], row[3]) for row in real)
     else:
         options.append((advanced.DEMO, "内置演示组合（资金守恒版）"))
     for p in port_rows:
@@ -136,7 +141,9 @@ def _industry_concentration(holdings: list[dict], equity: Decimal | None, value:
     buckets: dict[str, dict] = {}
     for h in holdings:
         sec = h.get("security") or {}
-        if sec.get("instrument_type") == "ETF":
+        if h.get("fractional") or h.get("sleeve") in {"GOLD", "US_EQ", "BOND", "CASH", "OTHER"}:
+            ind = advanced.SLEEVE_LABELS[h["sleeve"]]
+        elif sec.get("instrument_type") == "ETF":
             ind = "ETF / 指数工具"
         else:
             ind = sw_map.get(h["code"]) or h.get("group") or "未分类行业"
@@ -365,31 +372,36 @@ def _port_paper_model(account_id: str, end: date) -> dict:
     )
 
 
+def _portfolio_model(identities, day):
+    if identities == (advanced.DEMO,):
+        return kit.cached(("portfolio-pro-demo-v2", day), 60, lambda: _demo_model(day))
+    if len(identities) == 1 and identities[0].startswith("PORT:"):
+        sig = (kit.db_sig(BUSINESS_DB), identities[0], day)
+        return kit.cached_sig("portfolio-pro-port", sig, lambda: _port_paper_model(identities[0], day))
+
+    def build():
+        model = advanced.analyze(identities, day)
+        industries, ind_hhi = _industry_concentration(model["holdings"], model["equity"], model["value"])
+        return {**model, "industries": industries, "industry_hhi": ind_hhi,
+                "pending_preview": False, "pending_count": 0}
+
+    db = advanced.ACCOUNTS_DB
+    return kit.cached_sig("portfolio-pro-model", (db, kit.db_sig(db), identities, day), build)
+
+
 def _render(request, account, *, fragment=False, action=None, form=None):
     real, simulated, port_rows, options, selected, identities, labels = _selection(account)
     context = dict(
         real=real, simulated=simulated, port_rows=port_rows, options=options,
-        selected=selected, selected_label=labels.get(selected, selected or "全部真实账户"),
+        selected=selected, selected_label=labels.get(selected, selected or "全部自建账户"),
         labels=labels, day=kit.today(), model=None, fragment=fragment, plan=None, saved=False,
     )
+    if not fragment:
+        ready = holdings_backtest.available_target_schemes()
+        context.update(schemes={key: scheme for key, scheme in SCHEMES.items() if key in ready},
+                       rebalance_modes=REBALANCE_MODES)
     if fragment or action:
-        day = context["day"]
-        if identities == (advanced.DEMO,):
-            model = kit.cached(("portfolio-pro-demo-v2", day), 60, lambda: _demo_model(day))
-        elif len(identities) == 1 and identities[0].startswith("PORT:"):
-            pid = identities[0]
-            brevision = BUSINESS_DB.stat().st_mtime_ns if BUSINESS_DB.exists() else None
-            model = kit.cached_sig("portfolio-pro-port", (brevision, pid, day),
-                               lambda: _port_paper_model(pid, day))
-        else:
-            db = advanced.ACCOUNTS_DB
-            revision = db.stat().st_mtime_ns if db.exists() else None
-            model = kit.cached_sig("portfolio-pro-model", (db, revision, identities, day),
-                               lambda: advanced.analyze(identities, day))
-            industries, ind_hhi = _industry_concentration(model["holdings"], model["equity"], model["value"])
-            model = {**model, "industries": industries, "industry_hhi": ind_hhi,
-                     "pending_preview": False, "pending_count": 0}
-
+        model = _portfolio_model(identities, context["day"])
         demo = identities == (advanced.DEMO,)
         is_port = len(identities) == 1 and identities[0].startswith("PORT:")
         scope = None if (demo or is_port) else json.dumps(identities, ensure_ascii=False)
@@ -419,6 +431,46 @@ def _render(request, account, *, fragment=False, action=None, form=None):
 @router.get("/portfolio", response_class=HTMLResponse)
 def portfolio(request: Request, account: str = "", detail: bool = False):
     return _render(request, account, fragment=detail)
+
+
+@router.get("/portfolio/backtest", response_class=HTMLResponse)
+def portfolio_backtest(
+    request: Request,
+    account: str = "",
+    target_scheme: str = "core_band_rebal",
+    years: Literal["3", "5", "10"] = "5",
+    rebal_freq: Literal["NONE", "Q", "BAND5"] = "Q",
+    mc_years: Literal["5", "10"] = "5",
+    monthly_dca: FiniteFloat = Query(0, ge=0),
+):
+    if target_scheme not in SCHEMES or target_scheme not in holdings_backtest.available_target_schemes():
+        raise HTTPException(422, "所选方案没有可用的历史净值")
+    real, _, _, _, selected, identities, _ = _selection(account)
+    model = _portfolio_model(identities, kit.today())
+    missing = [h["code"] for h in model["holdings"] if h["value"] is None]
+    if missing:
+        raise HTTPException(422, f"缺少最新估值：{'、'.join(missing)}。取得行情后可回测。")
+    if model["cash"] < 0 or model["cash"] + model["value"] <= 0:
+        raise HTTPException(422, "回测需要非负账本现金和正的期初本金。")
+    names = {h["sid"]: h["name"] for h in model["holdings"]}
+    holdings = [{**h["security"], "security_id": h["sid"], "market_value": h["value"]}
+                for h in model["holdings"]]
+    try:
+        result = holdings_backtest.run_holdings_backtest(
+            holdings, target_scheme=target_scheme, years=int(years), rebal_freq=rebal_freq,
+            cash_amount=float(model["cash"]), mc_years=int(mc_years), monthly_dca=monthly_dca,
+        )
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    for row in result["coverage"]:
+        row["name"] = names[row["security_id"]]
+    return kit.fragment(
+        request, "portfolio_pro.html", fragment=True, comparison=result,
+        comparison_series=COMPARISON_SERIES, scheme=SCHEMES[target_scheme]["short"],
+        rebal_label=REBALANCE_MODES[rebal_freq],
+        rebalance_url=kit.page_url("/rebalance", account=selected, strategy=f"alloc:{target_scheme}")
+        if real and (not selected or any(row[0] == selected for row in real)) else None,
+    )
 
 
 @router.post("/portfolio/rebalance", response_class=HTMLResponse)

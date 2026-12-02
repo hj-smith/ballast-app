@@ -3,3 +3,5 @@ obj/
 *.user
 *.suo
 .vs/
+remote_url.local.txt
+RemoteDefaults.g.cs
