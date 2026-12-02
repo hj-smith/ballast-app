@@ -66,7 +66,8 @@ rule_prior.groups.0.closed_r.mean；不要加 refs. 或 scan. 前缀，不要填
 比例用小数存储，正文换算百分比，价格单位元，成交额单位元。理由最多三条，总正文约250汉字。
 holding_days 是建议观察交易日数，结合规则默认观察期给出；stop 是建议止损价格或可执行条件，明确称建议。
 建议观察期和止损是模型建议，明确写清适用条件。
-严格输出指定 JSON，不加 Markdown 围栏。"""
+严格输出以下字段结构的纯 JSON 对象（不加 Markdown 围栏，字段名必须完全一致）：
+{"rating":"值得买或观望或剔除","confidence":"高或中或低","reasons":["理由1","理由2"],"risk":"主要风险","holding_days":15,"stop":"建议止损条件","refs":["事实表字段路径"]}"""
 
 
 ALPHA_RULE_ORDER = tuple(ALPHA_RULES)
@@ -356,8 +357,14 @@ def _review(candidate, day, prior, industries):
         if content.startswith("```"):
             content = re.sub(r"^```(?:json)?\s*|\s*```$", "", content)
         output = json.loads(content)
+        if output.get("rating") not in VALID_RATINGS and output.get("decision") in VALID_RATINGS:
+            output["rating"] = output.pop("decision")
         if output.get("rating") not in VALID_RATINGS:
             raise ValueError(f"模型返回无效评级: {output.get('rating')!r}")
+        output.setdefault("risk", "")
+        output.setdefault("confidence", "中")
+        output.setdefault("reasons", [])
+        output.setdefault("refs", [])
         output["status"] = "SUCCEEDED"
     except Exception as error:
         # 逐只独立：完整保存本只原文失败，继续下一只，不重试。
