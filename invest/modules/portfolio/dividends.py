@@ -19,7 +19,7 @@ import sqlite3
 from datetime import date, timedelta
 from decimal import Decimal, ROUND_HALF_UP
 
-from invest.modules.data import get_security, load_corporate_actions, load_daily
+from invest.modules.data import get_security, latest_asset_price, load_corporate_actions, load_daily
 from invest.modules.ledger import load_seed, load_state, merge_actions, total_qty
 from invest.platform.runtime.paths import ACCOUNTS_DB, SEED_ROOT
 
@@ -87,7 +87,11 @@ def _pending_from(actions: list[dict], on_date: date) -> list[dict]:
 
 
 def _close(security_id: str, on_date: date) -> tuple[Decimal | None, date | None]:
-    """估值日当日或之前最近一个交易日的收盘价（原价）。"""
+    """估值日当日或之前最近一个交易日的收盘价（原价）；场外基金取单位净值，积存金取克价。"""
+    security = get_security(security_id, on_date)
+    if security["instrument_type"] in ("OTC_FUND", "GOLD_ACCUM"):
+        price, price_date, _ = latest_asset_price(security, on_date)
+        return price, price_date
     bars = load_daily(security_id, on_date - timedelta(days=TTM_DAYS), on_date)
     if bars.empty:
         return None, None
@@ -121,7 +125,11 @@ def _holding_row(state, security_id: str, on_date: date) -> dict:
     qty = total_qty(state, security_id)
     price, price_date = _close(security_id, on_date)
     actions = _actions(security_id)
-    if not actions:
+    if security["instrument_type"] == "GOLD_ACCUM":
+        ttm, ttm_reason = ZERO, "积存金没有分红"
+    elif security["instrument_type"] == "OTC_FUND":
+        ttm, ttm_reason = ZERO, "场外基金分红默认红利再投资，收益已体现在净值里，这里不单列"
+    elif not actions:
         note = ("该 ETF 无分红记录"
                 if security["instrument_type"] == "ETF"
                 else "公司行动表里没有这只证券的记录，TTM 每股分红未知")

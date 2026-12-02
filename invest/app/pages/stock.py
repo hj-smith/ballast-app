@@ -23,7 +23,8 @@ NAV = [dict(group="行情", title="个股详情", path="/stock", section="stock"
             icon='<path d="M4 2v12M4 5h-1.5v6H4M10 3v10M10 6H8.5v4H10M13.5 4v8"/>')]
 
 COMMON_CODES = {"600036": "招商银行", "600941": "中国移动", "510300": "沪深300ETF"}
-BOARD_LABELS = {"MAIN": "主板", "CHINEXT": "创业板", "STAR": "科创板", "BSE": "北交所", "ETF": "场内基金"}
+BOARD_LABELS = {"MAIN": "主板", "CHINEXT": "创业板", "STAR": "科创板", "BSE": "北交所", "ETF": "场内基金",
+                "OTC_FUND": "按单位净值", "GOLD_ACCUM": "按上海金交所 Au99.99 克价"}
 
 RULE_LABELS = {
     **{rid.split("@")[0]: meta["name"] for rid, meta in ALPHA_RULES.items()},
@@ -80,15 +81,24 @@ def _hot_codes():
 @router.get("/stock/{code}", response_class=HTMLResponse)
 def stock_page(request: Request, code: str, account: str = ""):
     sec = kit.find_security(code)
+    if sec is None and code.isdigit() and len(code) == 6:
+        # 场外基金第一次看：从全市场名录登记并拉历史净值
+        from invest.modules.data import ensure_otc_fund, search_otc_fund
+        if search_otc_fund(code, 1):
+            ensure_otc_fund(code)
+            sec = kit.find_security(code)
     if sec is None:
         return kit.page(request, "stock_index.html", account, q=code, recent=_hot_codes(),
                         error=f"没找到 {code}")
     bars = kit.daily_bars(sec["security_id"], adjust="none")
     head = _header(bars)
-    panels = sorted(kit.STOCK_PANELS, key=lambda p: p.get("order", 50))
-    return kit.page(request, "stock.html", account, sec=sec, head=head, panels=panels,
+    off_exchange = sec["instrument_type"] in kit.OFF_EXCHANGE
+    panels = sorted((p for p in kit.STOCK_PANELS if not off_exchange or p["key"] in ("ai", "signals")),
+                    key=lambda p: p.get("order", 50))
+    return kit.page(request, "stock.html", account, sec=sec, head=head, panels=panels, off_exchange=off_exchange,
                     board_label=BOARD_LABELS.get(sec["board"], sec["board"]),
-                    INSTRUMENT={"STOCK": "股票", "ETF": "ETF"}.get(sec["instrument_type"], sec["instrument_type"]))
+                    INSTRUMENT={"STOCK": "股票", "ETF": "ETF", "OTC_FUND": "场外基金",
+                                "GOLD_ACCUM": "积存金"}.get(sec["instrument_type"], sec["instrument_type"]))
 
 
 def _header(bars):

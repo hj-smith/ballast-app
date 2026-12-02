@@ -10,7 +10,13 @@
       <span class="verdict fair" style="font-size:12px;margin-left:6px">{{ INSTRUMENT }} · {{ board_label }}</span>
       {% if sec.risk_status and sec.risk_status != 'NORMAL' %}<span class="verdict dear">{{ sec.risk_status }}</span>{% endif %}
     </h1>
-    {% if head %}
+    {% if head and off_exchange %}
+    <p class="sub">
+      最新 {{ head.date }}：{{ '净值' if sec.instrument_type == 'OTC_FUND' else '克价' }} <strong class="mono {{ 'up' if (head.chg or 0) > 0 else ('down' if (head.chg or 0) < 0 else '') }}">{{ '%.4f'|format(head.close) if sec.instrument_type == 'OTC_FUND' else '%.2f 元/克'|format(head.close) }}</strong>
+      {% if head.chg is not none %}（<span class="{{ 'up' if head.chg > 0 else ('down' if head.chg < 0 else '') }}">{{ '%+.2f%%'|format(head.chg * 100) }}</span>）{% endif %}
+      · 近一年 {{ '%.4f'|format(head.low52) }} ~ {{ '%.4f'|format(head.high52) }} · 数据自 {{ head.first }}
+    </p>
+    {% elif head %}
     <p class="sub">
       最新 {{ head.date }}：收 <strong class="mono {{ 'up' if (head.chg or 0) > 0 else ('down' if (head.chg or 0) < 0 else '') }}">{{ '%.2f'|format(head.close) }}</strong>
       {% if head.chg is not none %}（<span class="{{ 'up' if head.chg > 0 else ('down' if head.chg < 0 else '') }}">{{ '%+.2f%%'|format(head.chg * 100) }}</span>）{% endif %}

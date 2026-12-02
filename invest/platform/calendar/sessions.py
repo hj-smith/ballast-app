@@ -27,6 +27,9 @@ SESSIONS: dict[str, Session] = {
     "SSE": Session("SSE", "Asia/Shanghai", time(9, 15), time(9, 30), time(11, 30), time(13, 0), time(15, 0)),
     "SZSE": Session("SZSE", "Asia/Shanghai", time(9, 15), time(9, 30), time(11, 30), time(13, 0), time(15, 0)),
     "BSE": Session("BSE", "Asia/Shanghai", time(9, 15), time(9, 30), time(11, 30), time(13, 0), time(15, 0)),
+    # 场外基金：A 股交易日 15:00 前申赎按当日净值；积存金按上海金交所 Au99.99 日盘 09:00–15:30 收盘价
+    "OTC": Session("OTC", "Asia/Shanghai", time(9, 30), time(9, 30), None, None, time(15, 0)),
+    "SGE": Session("SGE", "Asia/Shanghai", time(9, 0), time(9, 0), time(11, 30), time(13, 30), time(15, 30)),
     # 港股：开市前竞价 09:00、开盘 09:30、午休 12:00–13:00、收盘 16:00
     "HKEX": Session("HKEX", "Asia/Hong_Kong", time(9, 0), time(9, 30), time(12, 0), time(13, 0), time(16, 0)),
     # 美股：开盘竞价即 09:30，无午休，收盘 16:00（美东）
@@ -35,7 +38,7 @@ SESSIONS: dict[str, Session] = {
 }
 
 # 共用 CN 交易日历的交易所
-CN_EXCHANGES = frozenset({"SSE", "SZSE", "BSE"})
+CN_EXCHANGES = frozenset({"SSE", "SZSE", "BSE", "OTC", "SGE"})   # 场外基金、上海金交所与 A 股同一套节假日
 
 
 def session_for(exchange: str) -> Session:

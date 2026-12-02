@@ -13,11 +13,11 @@ import akshare as ak
 import pandas as pd
 import requests
 
-from invest.modules.data import get_security, load_daily
+from invest.modules.data import get_security, load_asset_price_series, load_daily
 from invest.modules.data.collect.config import CollectConfig
 from invest.modules.data.collect.runner import Context
 from invest.modules.data.financials import statement_asof, ttm
-from invest.modules.portfolio.checkup import checkup
+from invest.modules.portfolio.checkup import OFF_EXCHANGE, checkup
 from invest.modules.valuation.company import valuation_summary
 from invest.modules.valuation.store import load_latest_valuation
 from invest.platform.calendar import trading_days_between
@@ -219,7 +219,14 @@ def _news(security, days):
 
 
 def _market(security_id, day):
-    bars = load_daily(security_id, day - timedelta(days=370), day)
+    security = get_security(security_id, day)
+    if security["instrument_type"] in OFF_EXCHANGE:
+        # 场外基金用单位净值、积存金用克价，当成只有收盘价的日线
+        raw, _ = load_asset_price_series(security, day - timedelta(days=370), day)
+        bars = pd.DataFrame({"trading_date": list(raw.index), "close": raw.to_numpy(dtype=float)})
+        bars["high"] = bars["low"] = bars["close"]
+    else:
+        bars = load_daily(security_id, day - timedelta(days=370), day)
     if bars.empty:
         return {"close": None, "close_date": None, **{f"return_{n}d": None for n in (1, 5, 20, 60)},
                 "year_high": None, "year_low": None, "year_position": None,
@@ -291,6 +298,17 @@ def _fact_sheet(account_id, security_id, day, portfolio):
     dividend = next(row for row in portfolio["dividend"]["holdings"] if row["security_id"] == security_id)
     market = _market(security_id, day)
     days = _window(security, day)
+    off_exchange = security["instrument_type"] in OFF_EXCHANGE
+    if off_exchange:
+        announcements, news = [], []
+        event_basis = "场外基金、积存金没有个股公告和个股新闻，看净值 / 金价走势即可"
+    else:
+        announcements = _announcements(security, days)
+        try:
+            news, event_basis = _news(security, days), ("按公告日期与新闻发布时间筛当天及前一交易日；"
+                                                         "新闻接口只提供近期搜索结果，空列表不证明无事件")
+        except Exception as error:   # 东财新闻接口连不上时，结论照出，写明新闻没取到
+            news, event_basis = [], f"新闻这次没取到（{type(error).__name__}），结论只看行情、持仓、估值和公告"
     return _plain({"account": account_id, "security_id": security_id, "day": day,
                    "security": {key: security[key] for key in ("name", "code", "instrument_type", "board", "exchange")},
                    "units": {"price": "元/股或元/份", "money": "元", "ratio": "小数", "quantity": "股或份"},
@@ -299,9 +317,8 @@ def _fact_sheet(account_id, security_id, day, portfolio):
                    "dividend": dividend,
                    "financials": _financials(security, day),
                    "valuation": _valuation(security_id, market, dividend, day),
-                   "event_days": days, "announcements": _announcements(security, days),
-                   "news": _news(security, days),
-                   "event_basis": "按公告日期与新闻发布时间筛当天及前一交易日；新闻接口只提供近期搜索结果，空列表不证明无事件"})
+                   "event_days": days, "announcements": announcements,
+                   "news": news, "event_basis": event_basis})
 
 
 def fact_sheet(account_id, security_id, day):

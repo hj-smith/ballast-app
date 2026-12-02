@@ -167,7 +167,7 @@ def find_security(text: str) -> dict | None:
     """按代码（600036 / sh600036）或名称找证券；名称先精确再包含。"""
     text = text.strip().lower().removeprefix("sh").removeprefix("sz").removeprefix("bj")
     table = securities()
-    hit = table[table["code"] == text]
+    hit = table[table["code"].str.lower() == text]
     if hit.empty:
         hit = table[table["name"] == text]
     if hit.empty:
@@ -178,8 +178,30 @@ def find_security(text: str) -> dict | None:
 def search_securities(text: str, limit: int = 12) -> list[dict]:
     text = text.strip().lower()
     table = securities()
-    hit = table[table["code"].str.startswith(text) | table["name"].str.contains(text, regex=False)]
-    return hit.head(limit)[["code", "name", "instrument_type"]].to_dict("records")
+    hit = table[table["code"].str.lower().str.startswith(text) | table["name"].str.contains(text, regex=False)]
+    rows = hit.head(limit)[["code", "name", "instrument_type"]].to_dict("records")
+    if len(rows) < limit and len(text) >= 2:
+        # 场内没有的再到全市场场外基金名录里找（支付宝、银行买的基金）
+        funds = _fund_catalog()
+        key = "".join(text.split())
+        found = funds[funds["code"].str.startswith(key) | funds["key"].str.contains(key, regex=False)]
+        found = found.assign(rank=(found["key"] != key) * 2 + ~found["key"].str.startswith(key),
+                             size=found["key"].str.len()).sort_values(["rank", "size", "code"])
+        seen = {row["code"] for row in rows}
+        rows += [{"code": code, "name": name, "instrument_type": "OTC_FUND"}
+                 for code, name in found[["code", "name"]].head(limit).itertuples(index=False)
+                 if code not in seen][:limit - len(rows)]
+    return rows
+
+
+def _fund_catalog() -> pd.DataFrame:
+    from invest.modules.data.multi_asset_nav import FUND_CATALOG, refresh_all_fund_catalog
+
+    def build():
+        frame = refresh_all_fund_catalog()[["code", "name"]].copy()
+        frame["key"] = frame["name"].str.casefold().str.replace(r"\s+", "", regex=True)
+        return frame
+    return cached_sig("fund-catalog", file_sig(FUND_CATALOG), build)
 
 
 def security_by_id(security_id: str) -> dict:
@@ -263,6 +285,9 @@ def daily_bars(security_id: str, start: date | None = None, end: date | None = N
     """
     end = end or today()
     start = start or date(1990, 1, 1)
+    info = securities().set_index("security_id")
+    if security_id in info.index and info.at[security_id, "instrument_type"] in OFF_EXCHANGE:
+        return _off_exchange_bars(info.loc[security_id].to_dict() | {"security_id": security_id}, start, end, adjust)
     bars = _daily_source(security_id, start, end)
     bars = bars[["trading_date", "open", "high", "low", "close", "volume", "amount"]].copy()
     for column in ("open", "high", "low", "close", "volume", "amount"):
@@ -281,6 +306,28 @@ def daily_bars(security_id: str, start: date | None = None, end: date | None = N
         for column in ("open", "high", "low", "close"):
             bars[column] = bars[column] * factor
     return bars.reset_index(drop=True)
+
+
+OFF_EXCHANGE = ("OTC_FUND", "GOLD_ACCUM")
+
+
+def _off_exchange_bars(security: dict, start: date, end: date, adjust: str) -> pd.DataFrame:
+    """场外基金按单位净值、积存金按 Au99.99 克价，做成开高低收同价、无成交量的日线，K 线图和表头照常用。
+    复权：基金分红按累计复权净值换算，qfq 最新价不变、hfq 首日价不变。"""
+    from invest.modules.data import load_asset_price_series
+    raw, adjusted = load_asset_price_series(security, start, end)
+    if adjust == "none" or raw.empty:
+        price = raw
+    else:
+        anchor = -1 if adjust == "qfq" else 0
+        price = adjusted * (raw.iloc[anchor] / adjusted.iloc[anchor])
+    bars = pd.DataFrame({"trading_date": list(price.index), "close": price.to_numpy(dtype=float)})
+    for column in ("open", "high", "low"):
+        bars[column] = bars["close"]
+    bars["volume"] = 0.0
+    bars["amount"] = 0.0
+    bars["factor"] = (price / raw.reindex(price.index)).to_numpy(dtype=float) if not raw.empty else []
+    return bars[["trading_date", "open", "high", "low", "close", "volume", "amount", "factor"]]
 
 
 def resample(bars: pd.DataFrame, period: str) -> pd.DataFrame:

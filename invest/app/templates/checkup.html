@@ -166,7 +166,9 @@
   {% for v in valuations %}{% set h = v.holding %}
   <tr>
     <td class="l">{{ h.code|stock(h.name) }}</td>
-    {% if not v.run %}
+    {% if h.instrument_type in ('OTC_FUND', 'GOLD_ACCUM') %}
+    <td class="l" colspan="5"><span class="muted">{{ '按每日单位净值估值，不做公司估值' if h.instrument_type == 'OTC_FUND' else '按上海金交所 Au99.99 克价估值' }}</span></td><td></td>
+    {% elif not v.run %}
     <td class="l" colspan="5"><span class="muted">还没估值</span></td><td></td>
     {% else %}{% set s = v.summary %}
     <td class="l">{{ v.label }}</td>
