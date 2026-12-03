@@ -95,6 +95,19 @@ def run(ctx) -> None:
     from . import jobs
 
     ctx.detail["http_interval_seconds"] = ctx.config.eastmoney_interval_seconds
+    timeouts = 0  # 连续超时 5 只 = 新闻接口本轮连不上，剩下的不再每只空等 1 分钟
+
+    def fetch(code):
+        nonlocal timeouts
+        if timeouts >= 5:
+            raise RuntimeError("东财新闻接口本轮连续超时，跳过")
+        try:
+            frame = fetch_stock_news(code)
+        except Exception as exc:
+            timeouts = timeouts + 1 if "timed out" in str(exc).lower() or "Timeout" in type(exc).__name__ else 0
+            raise
+        timeouts = 0
+        return frame
+
     for row in jobs._rotation(ctx).itertuples():
-        ctx.item(row.code, "eastmoney", "stock_news_em",
-                 lambda c=row.code: fetch_stock_news(c), {"symbol": row.code})
+        ctx.item(row.code, "eastmoney", "stock_news_em", lambda c=row.code: fetch(c), {"symbol": row.code})

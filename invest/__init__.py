@@ -16,3 +16,7 @@ if _sys.platform == "win32":
 if _sys.stdout is None:  # pythonw 下没有控制台：进度条、print 写到空设备
     import os as _os
     _sys.stdout = _sys.stderr = open(_os.devnull, "w", encoding="utf-8")
+
+from invest.platform.runtime import direct_dns as _direct_dns
+
+_direct_dns.install()
