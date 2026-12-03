@@ -1,4 +1,4 @@
-"""国内数据源直连：本机代理软件（假 IP 模式）会把部分东财、乐咕域名转到走不通的线路，
+"""国内数据源直连：本机代理软件（假 IP 模式）会把部分东财、乐咕、申万域名转到走不通的线路，
 这里改向阿里公共 DNS（DoH）查真实 IP 再直连，requests 与 curl_cffi（akshare）都生效。
 阿里 DNS 查不到时照常走系统解析。"""
 from __future__ import annotations
@@ -10,7 +10,7 @@ import time
 import urllib.request
 from urllib.parse import urlsplit
 
-DIRECT_DOMAINS = ("eastmoney.com", "legulegu.com")
+DIRECT_DOMAINS = ("eastmoney.com", "legulegu.com", "swsresearch.com")
 DOH_URL = "https://223.5.5.5/resolve?name={host}&type=A"
 TTL_SECONDS = 600
 
@@ -77,15 +77,15 @@ def install() -> None:
 
 
 def _ascii_cacert(curl_module) -> None:
-    """libcurl 读不了中文路径（N:\投资系统\…）下的证书文件：复制一份到纯英文路径给它用。"""
+    """证书包 = certifi + extra_ca.pem（申万官网直连时不带中间证书），写到纯英文路径：
+    libcurl 读不了中文路径（N:\投资系统\…）下的证书文件；requests 也改用这份。"""
     import os
-    import shutil
     from pathlib import Path
-    source = Path(curl_module.DEFAULT_CACERT)
-    if str(source).isascii():
-        return
+    import certifi
+    bundle = Path(certifi.where()).read_bytes() + b"\n" + (Path(__file__).with_name("extra_ca.pem")).read_bytes()
     target = Path(os.environ.get("LOCALAPPDATA") or Path.home()) / "Ballast" / "cacert.pem"
-    if not target.exists() or target.stat().st_size != source.stat().st_size:
+    if not target.exists() or target.read_bytes() != bundle:
         target.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(source, target)
+        target.write_bytes(bundle)
     curl_module.DEFAULT_CACERT = str(target)
+    os.environ.setdefault("REQUESTS_CA_BUNDLE", str(target))
