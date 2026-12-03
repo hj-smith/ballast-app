@@ -371,7 +371,28 @@ def _fetch_history_standard(code: str, session: requests.Session, published_at: 
 
 
 def _fetch_history_money(code: str, session: requests.Session, published_at: str, pages: int = 8) -> list[dict]:
-    """货币基金：通过 lsjz 抓取近 160 个交易日万份收益（DWJZ）与七日年化%（LJJZ）。"""
+    """货币基金：通过 lsjz 抓取近 160 个交易日万份收益（DWJZ）与七日年化%（LJJZ）；lsjz 连不上改用 pingzhongdata。"""
+    try:
+        return _fetch_history_money_lsjz(code, session, published_at, pages)
+    except requests.exceptions.RequestException:
+        return _fetch_history_money_pingzhong(code, session, published_at, pages * 20)
+
+
+def _fetch_history_money_pingzhong(code: str, session: requests.Session, published_at: str, keep: int) -> list[dict]:
+    txt = _http_get_text(PINGZHONG_URL.format(code=code), session, timeout=20)
+    def series(name):
+        m = re.search(rf"{name}\s*=\s*(\[.*?\]);", txt, re.S)
+        return {datetime.fromtimestamp(x / 1000, BJ).strftime("%Y-%m-%d"): v for x, v in (json.loads(m.group(1)) if m else [])}
+    wanfen, seven = series("Data_millionCopiesIncome"), series("Data_sevenDaysYearIncome")
+    return [{
+        "code": code, "nav_date": day, "nav_published_at": published_at,
+        "unit_nav": float(wanfen[day]),
+        "acc_nav": float(seven[day]) if seven.get(day) is not None else None,
+        "daily_chg": float(wanfen[day]) / 10000.0,
+    } for day in sorted(wanfen)[-keep:] if wanfen[day] is not None]
+
+
+def _fetch_history_money_lsjz(code: str, session: requests.Session, published_at: str, pages: int) -> list[dict]:
     rows: list[dict] = []
     for page_idx in range(1, pages + 1):
         txt = _http_get_text(
@@ -416,9 +437,13 @@ def _fetch_one_fund(spec: dict, purchase_row: dict) -> tuple[dict, list[dict]]:
     session = requests.Session()
     published_at = datetime.now(BJ).strftime("%Y-%m-%d %H:%M:%S")
 
-    detail = _fetch_detail(code, session)
-    periods = _fetch_period_returns(code, session)
-    live_etf_code, live_etf_name = _fetch_contract_etf(code, session)
+    # 费率规模、阶段收益、联接 ETF 来自东财手机接口；连不上时留空，由 refresh_otc_funds 用上次目录补
+    try:
+        detail = _fetch_detail(code, session)
+        periods = _fetch_period_returns(code, session)
+        live_etf_code, live_etf_name = _fetch_contract_etf(code, session)
+    except requests.exceptions.RequestException:
+        detail, periods, (live_etf_code, live_etf_name) = {}, {}, ("", "")
     hist = _fetch_history_money(code, session, published_at) if is_money else _fetch_history_standard(code, session, published_at)
 
     if not hist:
@@ -551,6 +576,18 @@ def refresh_otc_funds(max_workers: int = 4) -> dict:
             except Exception as exc:
                 errors.append({"code": spec["code"], "error": f"{type(exc).__name__}: {exc}"})
 
+    # 本轮没取到的字段用上次目录补；整只失败的基金保留上次记录，目录不因一时连不上而变空
+    previous = {}
+    if CATALOG_PATH.exists():
+        previous = {r["code"]: r for r in json.loads(CATALOG_PATH.read_text(encoding="utf-8")).get("funds", [])}
+    for rec in records:
+        old = previous.get(rec["code"], {})
+        for key, value in old.items():
+            if rec.get(key) in (None, "") and value not in (None, ""):
+                rec[key] = value
+    got = {r["code"] for r in records}
+    records.extend(r for code, r in previous.items() if code not in got)
+
     order = {spec["code"]: i for i, spec in enumerate(OTC_UNIVERSE)}
     records.sort(key=lambda r: order.get(r["code"], 999))
 
@@ -568,6 +605,8 @@ def refresh_otc_funds(max_workers: int = 4) -> dict:
     CATALOG_PATH.write_text(json.dumps(catalog, ensure_ascii=False, indent=2), encoding="utf-8")
 
     hist_df = pd.DataFrame(all_hist)
+    if HISTORY_PATH.exists():
+        hist_df = pd.concat([pd.read_parquet(HISTORY_PATH), hist_df], ignore_index=True)
     hist_df = hist_df.drop_duplicates(["code", "nav_date"], keep="last").sort_values(["code", "nav_date"]).reset_index(drop=True)
     hist_df.to_parquet(HISTORY_PATH, index=False)
 

@@ -347,7 +347,11 @@ def _review(candidate, day, prior, industries):
         record["fact_sheet"] = _facts(candidate, day, prior, industries)
         security = get_security(candidate["security_id"], day)
         record["fact_sheet"]["announcements"] = _plain(_announcements(security, [day]))
-        record["fact_sheet"]["news"] = _plain(_news(security, [day]))
+        try:
+            record["fact_sheet"]["news"] = _plain(_news(security, [day]))
+        except Exception as error:  # 个股新闻只是参考资料：接口连不上就注明没取到，照常评级
+            record["fact_sheet"]["news"] = []
+            record["fact_sheet"]["news_note"] = f"当日个股新闻没取到（{type(error).__name__}），只按公告与行情评"
         reply = llm.chat([
             {"role": "system", "content": SYSTEM_PROMPT},
             {"role": "user", "content": dumps(record["fact_sheet"])}],
