@@ -295,16 +295,21 @@ def premium_monitor(limit_codes: list[str] | None = None) -> dict:
     return _cached(f"premium:{','.join(sorted(codes))}", 300, build)
 
 
+_LSJZ_DOWN = False  # lsjz 所在域名本进程内超时过一次，后面的基金直接走 pingzhongdata
+
+
 def fetch_nav(codes: list[str], pages: int = 6) -> list[dict]:
     """按需抓取单位净值（每页 20 条，默认取 6 页≈120 个交易日），抓到落 etf_nav；失败原文回传。"""
+    global _LSJZ_DOWN
     output = []
     for code in codes:
         saved = 0
-        error = None
-        for page in range(1, pages + 1):
+        error = "lsjz 本轮已连不上，直接走备用源" if _LSJZ_DOWN else None
+        for page in range(1, 1 if _LSJZ_DOWN else pages + 1):
             payload, error = _http_json(
                 f"{NAV_URL}?fundCode={code}&pageIndex={page}&pageSize=20", headers=UA)
             if payload is None:
+                _LSJZ_DOWN = "timed out" in error or "Timeout" in error
                 break
             items = ((payload.get("Data") or {}).get("LSJZList")) or []
             for item in items:
@@ -319,9 +324,39 @@ def fetch_nav(codes: list[str], pages: int = 6) -> list[dict]:
                 saved += 1
             if len(items) < 20:
                 break
+        if not saved:
+            saved, pz_error = _fetch_nav_pingzhong(code, pages * 20)
+            if pz_error:
+                error = f"{error}；pingzhongdata: {pz_error}"
         output.append({"code": code, "ok": saved > 0, "saved": saved,
                        "error": None if saved else (error or "接口没有返回 DWJZ/FSRQ")})
     return output
+
+
+PINGZHONG_URL = "https://fund.eastmoney.com/pingzhongdata/{code}.js"
+
+
+def _fetch_nav_pingzhong(code: str, keep: int) -> tuple[int, str | None]:
+    """lsjz 所在的 api.fund.eastmoney.com 整域连不上时，改从同站 pingzhongdata 取单位净值走势（取最近 keep 天）。"""
+    import re
+    import requests
+    try:
+        text = requests.get(PINGZHONG_URL.format(code=code), headers=UA, timeout=20).text
+        match = re.search(r"Data_netWorthTrend\s*=\s*(\[.*?\]);", text, re.S)
+        points = json.loads(match.group(1)) if match else []
+    except Exception as exc:
+        return 0, f"{type(exc).__name__}: {exc}"
+    beijing = timezone(timedelta(hours=8))
+    saved = 0
+    for point in points[-keep:]:
+        if point.get("y") in (None, ""):
+            continue
+        day = datetime.fromtimestamp(point["x"] / 1000, beijing).date().isoformat()
+        chg = point.get("equityReturn")
+        store.save_nav(code, day, float(point["y"]), "天天基金 fund.eastmoney.com/pingzhongdata（备用源）",
+                       nav_chg=float(chg) / 100 if chg not in (None, "", "--") else None)
+        saved += 1
+    return saved, None if saved else "没有 Data_netWorthTrend"
 
 
 # ---------------------------------------------------------------- 05-05 跟踪误差与费率
