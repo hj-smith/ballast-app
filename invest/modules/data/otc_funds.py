@@ -443,7 +443,8 @@ def _fetch_one_fund(spec: dict, purchase_row: dict) -> tuple[dict, list[dict]]:
         periods = _fetch_period_returns(code, session)
         live_etf_code, live_etf_name = _fetch_contract_etf(code, session)
     except requests.exceptions.RequestException:
-        detail, periods, (live_etf_code, live_etf_name) = {}, {}, ("", "")
+        detail, (live_etf_code, live_etf_name) = {}, ("", "")
+        periods = dict.fromkeys(("ret_1m", "ret_3m", "ret_6m", "ret_1y", "ret_3y", "ret_ytd"))
     hist = _fetch_history_money(code, session, published_at) if is_money else _fetch_history_standard(code, session, published_at)
 
     if not hist:
