@@ -114,11 +114,9 @@ async def lifespan(app):
         allocation.allocation_page(request("/allocation"))
 
     stop = threading.Event()
-    for jobs in (
-        (warm_backtest, warm_industry, warm_etf),
-        (warm_calendar, warm_allocation),
-    ):
-        threading.Thread(target=_warm_startup, args=(stop, jobs), daemon=True).start()
+    # Finish the allocation scan before other preloads compete for CPU and disk.
+    jobs = (warm_allocation, warm_backtest, warm_industry, warm_etf, warm_calendar)
+    threading.Thread(target=_warm_startup, args=(stop, jobs), daemon=True).start()
     try:
         yield
     finally:

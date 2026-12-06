@@ -231,7 +231,16 @@ def _financials(db, end):
           AND value IS NOT NULL
           AND std_item IN {fin_items}''',
         [_parquets('financials', start_fin, end), start_fin, end, cutoff, cutoff]).df()
-    rows = select_cross_section_values(rows, as_of=None, prefer_standard='CAS')
+    # The TTM calculations below use the latest report, two comparable periods,
+    # and the previous two year ends. Keep every source/version for those dates.
+    report_dates = rows.report_date
+    latest_dates = rows.groupby('security_id', sort=False).report_date.transform('max')
+    year_lag = latest_dates.dt.year - report_dates.dt.year
+    year_ends = (report_dates.dt.month == 12) & (report_dates.dt.day == 31) & year_lag.isin([1, 2])
+    needed = (report_dates.eq(latest_dates) | year_ends
+              | report_dates.eq(latest_dates - pd.DateOffset(years=1))
+              | report_dates.eq(latest_dates - pd.DateOffset(years=2)))
+    rows = select_cross_section_values(rows.loc[needed], as_of=None, prefer_standard='CAS')
     rows = rows.rename(columns={'value': 'val'})
     asset_cls = (rows.sort_values('report_date')
                      .drop_duplicates('security_id', keep='last')
@@ -297,7 +306,8 @@ def _financials(db, end):
 
 def _dividends(actions, end, ids, close):
     by_event = actions.groupby(['security_id', 'ex_date'], sort=True)[['cash', 'shares']].sum()
-    after = (1 + by_event.shares).groupby(level=0).transform(lambda s: s.iloc[::-1].cumprod().iloc[::-1])
+    reversed_factors = (1 + by_event.shares).iloc[::-1]
+    after = reversed_factors.groupby(level=0, sort=False).cumprod().iloc[::-1]
     cash = by_event.cash / after
     ex = cash.index.get_level_values('ex_date')
     yearly = np.stack([cash[(ex > end - pd.DateOffset(years=k + 1)) & (ex <= end - pd.DateOffset(years=k))]
@@ -341,25 +351,26 @@ def _features(day):
     listing = calendar.searchsorted(meta.list_date)
     age = calendar.get_indexer(days)[:, None] - listing + 1
     active = np.zeros(shape, dtype=bool)
-    for rec in sec.itertuples(index=False):
-        start = days.searchsorted(max(rec.list_date, rec.valid_from))
-        stop = min([days.searchsorted(d) for d in (rec.delist_date, rec.valid_to) if pd.notna(d)], default=len(days))
-        active[start:stop, ids.get_loc(rec.security_id)] = True
+    start_dates = sec.list_date.where(~sec.valid_from.gt(sec.list_date), sec.valid_from)
+    starts = days.searchsorted(start_dates)
+    stops = np.minimum(days.searchsorted(sec.delist_date), days.searchsorted(sec.valid_to))
+    for start, stop, column in zip(starts, stops, ids.get_indexer(sec.security_id)):
+        active[start:stop, column] = True
     history = pd.read_parquet(std / 'name_history/name_history.parquet').dropna(subset=['valid_from'])
     history = history[history.valid_from.le(end) & (history.valid_to.isna() | history.valid_to.gt(days[0]))]
     history = history[history.security_id.isin(ids)].sort_values('valid_from')
     normal = np.zeros(shape, dtype=bool)
     risky = np.zeros(shape, dtype=bool)
     names = meta.name.to_numpy(copy=True)
-    for rec in history.itertuples(index=False):
-        start = days.searchsorted(rec.valid_from)
-        stop = len(days) if pd.isna(rec.valid_to) else days.searchsorted(rec.valid_to)
-        j = ids.get_loc(rec.security_id)
+    starts = days.searchsorted(history.valid_from)
+    stops = days.searchsorted(history.valid_to)
+    columns = ids.get_indexer(history.security_id)
+    for start, stop, column, rec in zip(starts, stops, columns, history.itertuples(index=False)):
         if start <= len(days) - 1 < stop:
-            names[j] = rec.name
+            names[column] = rec.name
         bad = (rec.risk_status != 'NORMAL' or rec.delisting_period or '退市' in rec.name
                or rec.name.upper().startswith(('ST', '*ST', 'SST', 'S*ST')))
-        (risky if bad else normal)[start:stop, j] = True
+        (risky if bad else normal)[start:stop, column] = True
     eligible = active & normal & ~risky & tradable
     actions = _action_fields(_actions(end))
     price_events = actions[actions.ex_date.ge(days[0]) & actions.security_id.isin(ids)]

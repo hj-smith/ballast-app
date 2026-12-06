@@ -318,9 +318,8 @@ def select_cross_section_values(
     std_prio = dict(STANDARD_PRIORITY)
     if prefer_standard in std_prio:
         std_prio[prefer_standard] = -1
-    work = work.copy()
-    work["_std_rank"] = work["accounting_standard"].map(lambda s: std_prio.get(str(s), 3))
-    work["_src_rank"] = (work["source"] != "sina").astype(int)
+    work["_std_rank"] = work["accounting_standard"].map(std_prio).fillna(3).astype("int8")
+    work["_src_rank"] = work["source"].ne("sina").astype("int8")
     work = work.sort_values(
         ["_std_rank", "_src_rank", "available_at", "version_seen_at"],
         ascending=[True, True, False, False],
