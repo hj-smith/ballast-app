@@ -1173,11 +1173,11 @@
         legend: { top: 0, textStyle: { fontSize: 12 } },
         grid: { left: 48, right: 20, top: 34, bottom: 28 },
         xAxis: { type: 'category', data: r.tenors, boundaryGap: false },
-        yAxis: { type: 'value', scale: true, axisLabel: { formatter: v => v.toFixed(1) + '%' }, splitLine: { lineStyle: { color: '#ece6d8' } } },
+        yAxis: { type: 'value', scale: true, axisLabel: { formatter: v => v.toFixed(1) + '%' }, splitLine: { lineStyle: { color: '#e6e9ee' } } },
         series: [
-          { name: '当前 (' + r.curves.current.date + ')', type: 'line', smooth: 0.25, symbolSize: 6, lineStyle: { width: 3, color: '#b55432' }, itemStyle: { color: '#b55432' }, areaStyle: { color: 'rgba(181,84,50,0.08)' }, data: r.curves.current.values },
+          { name: '当前 (' + r.curves.current.date + ')', type: 'line', smooth: 0.25, symbolSize: 6, lineStyle: { width: 3, color: '#1f5f8b' }, itemStyle: { color: '#1f5f8b' }, areaStyle: { color: 'rgba( 31, 95, 139,0.08)' }, data: r.curves.current.values },
           { name: '1 年前 (' + r.curves.ago_1y.date + ')', type: 'line', smooth: 0.25, symbolSize: 5, lineStyle: { width: 2, type: 'dashed', color: '#4c6782' }, itemStyle: { color: '#4c6782' }, data: r.curves.ago_1y.values },
-          { name: '3 年前 (' + r.curves.ago_3y.date + ')', type: 'line', smooth: 0.25, symbolSize: 4, lineStyle: { width: 1.8, type: 'dotted', color: '#8a8478' }, itemStyle: { color: '#8a8478' }, data: r.curves.ago_3y.values }
+          { name: '3 年前 (' + r.curves.ago_3y.date + ')', type: 'line', smooth: 0.25, symbolSize: 4, lineStyle: { width: 1.8, type: 'dotted', color: '#858b95' }, itemStyle: { color: '#858b95' }, data: r.curves.ago_3y.values }
         ]
       }, true);
     } else {
@@ -1188,11 +1188,11 @@
         grid: { left: 48, right: 48, top: 34, bottom: 32 },
         xAxis: { type: 'category', data: hist.map(x => x.date) },
         yAxis: [
-          { type: 'value', name: '利率%', scale: true, axisLabel: { formatter: v => v.toFixed(1) + '%' }, splitLine: { lineStyle: { color: '#ece6d8' } } },
+          { type: 'value', name: '利率%', scale: true, axisLabel: { formatter: v => v.toFixed(1) + '%' }, splitLine: { lineStyle: { color: '#e6e9ee' } } },
           { type: 'value', name: '利差bp', splitLine: { show: false } }
         ],
         series: [
-          { name: '10Y 国债%', type: 'line', showSymbol: false, lineStyle: { width: 2.2, color: '#b55432' }, itemStyle: { color: '#b55432' }, data: hist.map(x => x.y10) },
+          { name: '10Y 国债%', type: 'line', showSymbol: false, lineStyle: { width: 2.2, color: '#1f5f8b' }, itemStyle: { color: '#1f5f8b' }, data: hist.map(x => x.y10) },
           { name: '2Y 国债%', type: 'line', showSymbol: false, lineStyle: { width: 1.6, color: '#4c6782' }, itemStyle: { color: '#4c6782' }, data: hist.map(x => x.y2) },
           { name: '10Y-2Y(bp)', type: 'bar', yAxisIndex: 1, itemStyle: { color: 'rgba(79,107,58,0.28)' }, data: hist.map(x => x.spread_bp) }
         ]
@@ -1214,9 +1214,9 @@
         legend: { top: 0, textStyle: { fontSize: 12 } },
         grid: { left: 48, right: 20, top: 34, bottom: 32 },
         xAxis: { type: 'category', data: s.map(x => x.date) },
-        yAxis: { type: 'value', axisLabel: { formatter: v => (v * 100).toFixed(1) + '%' }, splitLine: { lineStyle: { color: '#ece6d8' } } },
+        yAxis: { type: 'value', axisLabel: { formatter: v => (v * 100).toFixed(1) + '%' }, splitLine: { lineStyle: { color: '#e6e9ee' } } },
         series: [
-          { name: '股债利差 ERP', type: 'line', showSymbol: false, lineStyle: { width: 2.5, color: '#b55432' }, itemStyle: { color: '#b55432' }, areaStyle: { color: 'rgba(181,84,50,0.12)' }, data: s.map(x => x.spread) },
+          { name: '股债利差 ERP', type: 'line', showSymbol: false, lineStyle: { width: 2.5, color: '#1f5f8b' }, itemStyle: { color: '#1f5f8b' }, areaStyle: { color: 'rgba( 31, 95, 139,0.12)' }, data: s.map(x => x.spread) },
           { name: '沪深300 盈利收益率', type: 'line', showSymbol: false, lineStyle: { width: 1.5, color: '#4c6782' }, itemStyle: { color: '#4c6782' }, data: s.map(x => x.ey) },
           { name: '10Y 国债收益率', type: 'line', showSymbol: false, lineStyle: { width: 1.5, type: 'dashed', color: '#4f6b3a' }, itemStyle: { color: '#4f6b3a' }, data: s.map(x => x.rf) }
         ]
@@ -1231,11 +1231,11 @@
         grid: { left: 48, right: 54, top: 34, bottom: 28 },
         xAxis: { type: 'category', data: s.map(x => x.date.slice(5)) },
         yAxis: [
-          { type: 'value', min: 0, max: 100, axisLabel: { formatter: v => v + '%' }, splitLine: { lineStyle: { color: '#ece6d8' } } },
+          { type: 'value', min: 0, max: 100, axisLabel: { formatter: v => v + '%' }, splitLine: { lineStyle: { color: '#e6e9ee' } } },
           { type: 'value', name: '成交额(亿)', splitLine: { show: false } }
         ],
         series: [
-          { name: '站上 MA20 (%)', type: 'line', smooth: 0.2, lineStyle: { width: 2.4, color: '#b55432' }, itemStyle: { color: '#b55432' }, data: s.map(x => x.above_ma20 == null ? null : +(x.above_ma20 * 100).toFixed(1)) },
+          { name: '站上 MA20 (%)', type: 'line', smooth: 0.2, lineStyle: { width: 2.4, color: '#1f5f8b' }, itemStyle: { color: '#1f5f8b' }, data: s.map(x => x.above_ma20 == null ? null : +(x.above_ma20 * 100).toFixed(1)) },
           { name: '站上 MA60 (%)', type: 'line', smooth: 0.2, lineStyle: { width: 2, color: '#4c6782' }, itemStyle: { color: '#4c6782' }, data: s.map(x => x.above_ma60 == null ? null : +(x.above_ma60 * 100).toFixed(1)) },
           { name: '成交额(亿)', type: 'bar', yAxisIndex: 1, itemStyle: { color: 'rgba(138,132,120,0.22)' }, data: s.map(x => x.amount_bn) }
         ]
@@ -1287,7 +1287,7 @@
 
   // ==================== 页签 2：31 申万一级行业全景矩阵 ====================
   const STYLE_COLORS = {
-    '科技成长': '#b55432',
+    '科技成长': '#1f5f8b',
     '高端制造': '#3b6ea5',
     '周期资源': '#b07d2b',
     '医药消费': '#4f7a58',
@@ -1333,7 +1333,7 @@
       type: 'scatter',
       data: byStyle[st],
       symbolSize: d => 14 + Math.min(34, Math.sqrt(Math.max(d[2], 0.2)) * 10),
-      itemStyle: { color: STYLE_COLORS[st] || '#b55432', opacity: 0.84, borderColor: '#fffdf8', borderWidth: 1.2 },
+      itemStyle: { color: STYLE_COLORS[st] || '#1f5f8b', opacity: 0.84, borderColor: '#ffffff', borderWidth: 1.2 },
       label: { show: true, formatter: p => p.name, position: 'top', fontSize: 11, color: '#2b2824' },
       labelLayout: { hideOverlap: true },
       markLine: idx === 0 ? {
@@ -1356,13 +1356,13 @@
             `${isCrowd ? '成交拥挤度分位' : '中位 ROE'}：${d[1]}%<br>` +
             `今日成交额占比：${d[2]}%<br>` +
             `中位 PE：${d[3] == null ? '—' : d[3].toFixed(1)} · MA20 宽度：${d[4] == null ? '—' : (d[4] * 100).toFixed(0) + '%'}<br>` +
-            `<span style="color:#8a8478">点击气泡定位并展开龙头</span>`;
+            `<span style="color:#858b95">点击气泡定位并展开龙头</span>`;
         }
       },
       legend: { top: 2, textStyle: { fontSize: 12 } },
       grid: { left: 56, right: 28, top: 58, bottom: 44 },
-      xAxis: { type: 'value', name: '近 60 日动量 (%)', nameLocation: 'middle', nameGap: 26, axisLabel: { formatter: v => v + '%' }, splitLine: { lineStyle: { color: '#efe9dc' } } },
-      yAxis: { type: 'value', name: isCrowd ? '成交拥挤度 1Y 分位 (%)' : '中位 ROE (%)', min: isCrowd ? 0 : undefined, max: isCrowd ? 100 : undefined, axisLabel: { formatter: v => v + '%' }, splitLine: { lineStyle: { color: '#efe9dc' } } },
+      xAxis: { type: 'value', name: '近 60 日动量 (%)', nameLocation: 'middle', nameGap: 26, axisLabel: { formatter: v => v + '%' }, splitLine: { lineStyle: { color: '#eceef2' } } },
+      yAxis: { type: 'value', name: isCrowd ? '成交拥挤度 1Y 分位 (%)' : '中位 ROE (%)', min: isCrowd ? 0 : undefined, max: isCrowd ? 100 : undefined, axisLabel: { formatter: v => v + '%' }, splitLine: { lineStyle: { color: '#eceef2' } } },
       series
     }, true);
 
@@ -1510,13 +1510,13 @@
             return `<strong>${esc(d[3])}</strong><br>卡脖子分 C：${d[0]}<br>环节毛利率：${d[1].toFixed(1)}%<br>环节营收：${d[2].toFixed(1)} 亿`;
           }
         },
-        xAxis: { type: 'value', name: '卡脖子分 C', min: 0, max: 100, nameLocation: 'middle', nameGap: 26, splitLine: { lineStyle: { color: '#efe9dc' } } },
-        yAxis: { type: 'value', name: '毛利率 %', axisLabel: { formatter: v => v.toFixed(0) + '%' }, splitLine: { lineStyle: { color: '#efe9dc' } } },
+        xAxis: { type: 'value', name: '卡脖子分 C', min: 0, max: 100, nameLocation: 'middle', nameGap: 26, splitLine: { lineStyle: { color: '#eceef2' } } },
+        yAxis: { type: 'value', name: '毛利率 %', axisLabel: { formatter: v => v.toFixed(0) + '%' }, splitLine: { lineStyle: { color: '#eceef2' } } },
         series: [{
           type: 'scatter',
           data: MATRIX.points.map(p => [p.x, p.y, p.revenue, p.name]),
           symbolSize: d => 14 + 28 * Math.sqrt(Math.max(d[2], 0) / maxRev),
-          itemStyle: { color: '#b55432', opacity: 0.8, borderColor: '#fffdf8', borderWidth: 1.2 },
+          itemStyle: { color: '#1f5f8b', opacity: 0.8, borderColor: '#ffffff', borderWidth: 1.2 },
           label: { show: true, formatter: p => p.data[3], position: 'top', distance: 5, fontSize: 10.5, color: '#3a352d' },
           labelLayout: { hideOverlap: true },
           markLine: {

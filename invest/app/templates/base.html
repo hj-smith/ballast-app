@@ -38,7 +38,7 @@
     {% if account %}<input type="hidden" name="account" value="{{ account }}">{% endif %}
     <input name="q" placeholder="代码 / 名称，回车看个股" list="gsearch-list" oninput="gsearchHint(this)">
     <datalist id="gsearch-list"></datalist>
-    <small id="gsearch-status" role="status" style="color:#f0bd9f" hidden></small>
+    <small id="gsearch-status" role="status" style="color:#9cc3e4" hidden></small>
   </form>
   <div class="rail-scroll">
     <ul class="nav">
@@ -154,17 +154,17 @@ document.querySelector('[data-switch-account]')?.addEventListener('change', func
 </dialog>
 <style>
 .fb-fab { position: fixed; right: 18px; bottom: 18px; z-index: 50; display: flex; gap: 6px; align-items: center;
-  padding: 8px 14px; border-radius: 20px; border: 1px solid var(--line); background: var(--paper, #faf7f0);
+  padding: 8px 14px; border-radius: 20px; border: 1px solid var(--line); background: var(--paper, #f5f6f8);
   color: var(--ink-2, #444); font: inherit; font-size: 13px; cursor: pointer; box-shadow: 0 2px 10px rgba(0,0,0,.08); }
 .fb-fab svg { width: 15px; height: 15px; }
-.fb-fab:hover { color: #b55432; border-color: #b55432; }
-.fb-dlg { border: 1px solid var(--line); border-radius: 10px; padding: 18px; width: min(92vw, 460px); background: var(--paper, #faf7f0); }
+.fb-fab:hover { color: #1f5f8b; border-color: #1f5f8b; }
+.fb-dlg { border: 1px solid var(--line); border-radius: 10px; padding: 18px; width: min(92vw, 460px); background: var(--paper, #f5f6f8); }
 .fb-dlg::backdrop { background: rgba(0,0,0,.25); }
 .fb-dlg h3 { margin: 0 0 10px; }
 .fb-dlg textarea { width: 100%; box-sizing: border-box; font: inherit; padding: 8px; border: 1px solid var(--line); border-radius: 6px; }
 .fb-check { display: block; font-size: 13px; margin-top: 8px; color: var(--ink-2); }
 #fb-shot { display: block; max-width: 100%; max-height: 180px; margin-top: 8px; border: 1px solid var(--line); border-radius: 4px; }
-.fb-msg { min-height: 1.2em; font-size: 13px; color: #b55432; }
+.fb-msg { min-height: 1.2em; font-size: 13px; color: #1f5f8b; }
 .fb-btns { display: flex; gap: 8px; justify-content: flex-end; }
 @media print { .fb-fab { display: none; } }
 </style>

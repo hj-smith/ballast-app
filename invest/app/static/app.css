@@ -1,14 +1,14 @@
 /* Ballast（压舱石）· 调色板 B：炭黑侧栏、象牙底、陶土色点缀。与持仓体检单文件报告同一套变量。 */
 :root {
-  --rail: #1f2124; --rail-2: #2b2e33; --rail-line: #32353a;
-  --rail-text: #d8d3c8; --rail-muted: #8e8a80; --rail-active: #c86a45;
-  --page: #faf7f0; --card: #f3efe4; --paper: #fffdf8; --head: #ece6d8;
-  --line: #dcd5c5; --line-soft: #e8e2d4;
-  --ink: #22201d; --ink-2: #57524a; --ink-3: #8a8478;
-  --clay: #b55432; --clay-soft: #efe2da; --clay-deep: #8c3b22;
+  --rail: #17212b; --rail-2: #223040; --rail-line: #2a3a4b;
+  --rail-text: #d6dae0; --rail-muted: #8a9099; --rail-active: #5b9bd0;
+  --page: #f5f6f8; --card: #eef0f3; --paper: #ffffff; --head: #e6e9ee;
+  --line: #d9dde3; --line-soft: #e6e9ed;
+  --ink: #1e2228; --ink-2: #4d535c; --ink-3: #858b95;
+  --clay: #1f5f8b; --clay-soft: #e3edf5; --clay-deep: #164466;
   --up: #b23a2a; --down: #2f7a55;          /* A 股习惯：涨红跌绿 */
   --ok: #4f6b3a; --ok-soft: #e4ead9;
-  --cash: #c9bfa8;
+  --cash: #c2c8d0;
 }
 * { box-sizing: border-box; }
 html { -webkit-text-size-adjust: 100%; }

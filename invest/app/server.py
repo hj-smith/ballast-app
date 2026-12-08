@@ -168,7 +168,7 @@ INPUT_LABELS = {
 }
 RATIO_INPUTS = {"roe_ttm", "roe1", "tax_rate", "roic", "pretax_debt_cost", "wacc"}
 # 持仓按市值从大到小用同一陶土色系由深到浅，现金用米灰：一种意思一种颜色。
-SEGMENT_COLORS = ("#8c3b22", "#b55432", "#c66f4c", "#d38a69", "#dea488", "#e6bba5", "#eecdbd")
+SEGMENT_COLORS = ("#164466", "#1f5f8b", "#c66f4c", "#d38a69", "#dea488", "#e6bba5", "#eecdbd")
 
 STATUS_LABELS = {"CONFIRMED": "可入账", "PENDING": "待确认", "APPLIED": "已入账",
                  "OBSERVED": "仅对账", "DUPLICATE": "重复", "MISSING": "未提供"}
@@ -410,8 +410,8 @@ templates.env.globals["JOB_NAME_LABELS"] = JOB_NAME_LABELS
 @app.get("/favicon.ico", include_in_schema=False)
 def favicon():
     return Response('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">'
-                    '<rect width="32" height="32" rx="7" fill="#b55432"/>'
-                    '<path d="m6 22 6-6 5 3 9-10" fill="none" stroke="#fffdf8" stroke-width="2.5"/>'
+                    '<rect width="32" height="32" rx="7" fill="#1f5f8b"/>'
+                    '<path d="m6 22 6-6 5 3 9-10" fill="none" stroke="#ffffff" stroke-width="2.5"/>'
                     '</svg>', media_type="image/svg+xml")
 
 
@@ -1624,7 +1624,7 @@ def _data_status():
 BACKTEST_JSON = DATA_ROOT / "报告缓存" / "规则回测.json"
 SCENARIO_LABELS = {"OPEN_SCENARIO": "开盘成交", "DAY_SCENARIO": "全日均价"}
 EXIT_LABELS = {"HORIZON": "到期退出", "TURTLE_LOW10": "10 日低点退出"}
-STRATEGY_COLOR, BENCH_COLOR = "#b55432", "#2b6cb0"   # 作图规范校验通过（底色 #fffdf8）
+STRATEGY_COLOR, BENCH_COLOR = "#1f5f8b", "#2b6cb0"   # 作图规范校验通过（底色 #ffffff）
 
 
 def _hist_svg(hist):

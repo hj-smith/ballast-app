@@ -26,7 +26,7 @@
 .rc-seg button.on {background:var(--rail); color:#f6f3ee; font-weight:600;}
 .rc-tag {display:inline-block; font-size:11px; padding:1px 7px; border-radius:10px; white-space:nowrap;}
 .rc-tag.alpha_core {background:var(--ok-soft); color:var(--ok);}
-.rc-tag.alpha_pv {background:#ece8df; color:var(--ink-2);}
+.rc-tag.alpha_pv {background:#e8eaed; color:var(--ink-2);}
 .rc-tag.classic {background:#f6ead6; color:#8a5614;}
 .rc-st-ACTIVE {background:#e6f2eb; color:#1f6841; font-weight:600;}
 .rc-st-WATCH {background:#eef2f7; color:#33557a;}
@@ -428,7 +428,7 @@ document.addEventListener('DOMContentLoaded', () => {
     const data = rule.event_study.find(r => r.horizon === Number(value('horizon'))).histogram;
     chart('event-chart',{tooltip:{trigger:'axis'},grid:{left:50,right:16,bottom:55},
       xAxis:{type:'category',name:'事件收益',data:data.map(b => b.lower == null ? `<${pct(b.upper)}` : (b.upper == null ? `≥${pct(b.lower)}` : `${pct(b.lower)} 至 ${pct(b.upper)}`)), axisLabel:{hideOverlap:true}},
-      yAxis:{type:'value',minInterval:1,name:'样本数'},series:[{type:'bar',data:data.map(b=>b.count),itemStyle:{color:'#b55432'}}]});
+      yAxis:{type:'value',minInterval:1,name:'样本数'},series:[{type:'bar',data:data.map(b=>b.count),itemStyle:{color:'#1f5f8b'}}]});
   }
   byId('event-rule').addEventListener('change', renderEvents);
   byId('horizon').addEventListener('change', renderEvents);
@@ -474,7 +474,7 @@ document.addEventListener('DOMContentLoaded', () => {
       tooltip:{formatter:({data:p}) => `总收益 ${typeof p[2] === 'number' ? p[2].toFixed(2)+'%' : '—'}<br>信号 ${p[3]} · 成交 ${p[4]}`},
       xAxis:{type:'category',data:data.x,name:labels[data.axes[0].parameter]||data.axes[0].parameter, nameLocation:'middle',nameGap:32},
       yAxis:{type:'category',data:data.y,name:labels[data.axes[1].parameter]||data.axes[1].parameter},
-      visualMap:{dimension:2,min:-scale,max:scale,calculable:true,right:0,top:'center',inRange:{color:['#417862','#f5eee2','#b55432']}},
+      visualMap:{dimension:2,min:-scale,max:scale,calculable:true,right:0,top:'center',inRange:{color:['#417862','#f5eee2','#1f5f8b']}},
       series:[{type:'heatmap',data:points,encode:{x:0,y:1,value:2},label:{show:points.length<=36,formatter:({data:p}) => typeof p[2] === 'number' ? p[2].toFixed(1)+'%' : '—'}}]});
   }
   function walk(data) {

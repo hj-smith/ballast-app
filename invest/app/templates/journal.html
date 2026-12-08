@@ -372,13 +372,13 @@ td form { margin: 0; }
         }
       },
       xAxis: {type: 'value', name: 'MAE %', nameLocation: 'middle', nameGap: 26,
-        axisLine: {lineStyle: {color: '#dcd5c5'}}, splitLine: {lineStyle: {color: '#ece6d8'}}},
-      yAxis: {type: 'value', name: 'MFE %', axisLine: {lineStyle: {color: '#dcd5c5'}},
-        splitLine: {lineStyle: {color: '#ece6d8'}}},
+        axisLine: {lineStyle: {color: '#d9dde3'}}, splitLine: {lineStyle: {color: '#e6e9ee'}}},
+      yAxis: {type: 'value', name: 'MFE %', axisLine: {lineStyle: {color: '#d9dde3'}},
+        splitLine: {lineStyle: {color: '#e6e9ee'}}},
       series: [{
         type: 'scatter',
         symbolSize: 11,
-        itemStyle: {color: '#b55432', opacity: 0.75},
+        itemStyle: {color: '#1f5f8b', opacity: 0.75},
         data: rows.map(function (row) { return [row.mae, row.mfe]; })
       }]
     });

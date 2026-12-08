@@ -81,7 +81,7 @@ const __btDataPromise = fetch(btApi('multi-year'), { cache: 'no-cache' })
 }
 .bt-tag.cross_asset { background: var(--clay-soft); color: var(--clay-deep); }
 .bt-tag.alpha_core { background: var(--ok-soft); color: var(--ok); }
-.bt-tag.alpha_pv { background: #ece8df; color: var(--ink-2); }
+.bt-tag.alpha_pv { background: #e8eaed; color: var(--ink-2); }
 .bt-tag.classic { background: #f6ead6; color: #8a5614; }
 .bt-tag.ai_shadow { background: #eee6f5; color: #5b2c6f; }
 .bt-tag.benchmark { background: #e3edf7; color: #22548a; }
@@ -589,8 +589,8 @@ document.addEventListener('DOMContentLoaded', async () => {
       tooltip: {
         trigger: 'axis',
         backgroundColor: 'rgba(255,253,248,0.96)',
-        borderColor: '#dcd5c5',
-        textStyle: { color: '#22201d', fontSize: 12.5 },
+        borderColor: '#d9dde3',
+        textStyle: { color: '#1e2228', fontSize: 12.5 },
         formatter: params => {
           if (!params || !params.length) return '';
           const day = params[0].axisValue;
@@ -611,18 +611,18 @@ document.addEventListener('DOMContentLoaded', async () => {
         type: 'category',
         data: DATES,
         boundaryGap: false,
-        axisLine: { lineStyle: { color: '#dcd5c5' } },
-        axisLabel: { color: '#57524a', fontSize: 11.5 },
+        axisLine: { lineStyle: { color: '#d9dde3' } },
+        axisLabel: { color: '#4d535c', fontSize: 11.5 },
       },
       yAxis: {
         type: 'value',
         scale: true,
         axisLabel: {
-          color: '#57524a',
+          color: '#4d535c',
           fontSize: 11.5,
           formatter: v => isPct ? `${v >= 0 ? '+' : ''}${v.toFixed(0)}%` : v.toFixed(2),
         },
-        splitLine: { lineStyle: { color: '#ece6d8' } },
+        splitLine: { lineStyle: { color: '#e6e9ee' } },
       },
       dataZoom: [
         { type: 'inside', startValue: loIdx, endValue: hiIdx, filterMode: 'none' },
@@ -632,10 +632,10 @@ document.addEventListener('DOMContentLoaded', async () => {
           endValue: hiIdx,
           height: 28,
           bottom: 14,
-          borderColor: '#dcd5c5',
-          fillerColor: 'rgba(181,84,50,0.16)',
-          handleStyle: { color: '#b55432', borderColor: '#8c3b22' },
-          textStyle: { color: '#57524a', fontSize: 11 },
+          borderColor: '#d9dde3',
+          fillerColor: 'rgba( 31, 95, 139,0.16)',
+          handleStyle: { color: '#1f5f8b', borderColor: '#164466' },
+          textStyle: { color: '#4d535c', fontSize: 11 },
           filterMode: 'none',
         },
       ],
@@ -778,8 +778,8 @@ document.addEventListener('DOMContentLoaded', async () => {
       tooltip: {
         trigger: 'axis',
         backgroundColor: 'rgba(255,253,248,0.96)',
-        borderColor: '#dcd5c5',
-        textStyle: { color: '#22201d', fontSize: 12.5 },
+        borderColor: '#d9dde3',
+        textStyle: { color: '#1e2228', fontSize: 12.5 },
         formatter: params => {
           const day = params[0]?.axisValue || '';
           const rows = params.filter(p => p.data != null).sort((a, b) => b.data - a.data);
@@ -790,13 +790,13 @@ document.addEventListener('DOMContentLoaded', async () => {
       xAxis: {
         type: 'category',
         data: DATES.slice(w),
-        axisLine: { lineStyle: { color: '#dcd5c5' } },
-        axisLabel: { color: '#57524a', fontSize: 11.5 },
+        axisLine: { lineStyle: { color: '#d9dde3' } },
+        axisLabel: { color: '#4d535c', fontSize: 11.5 },
       },
       yAxis: {
         type: 'value',
-        axisLabel: { color: '#57524a', fontSize: 11.5, formatter: v => `${v >= 0 ? '+' : ''}${v}%` },
-        splitLine: { lineStyle: { color: '#ece6d8' } },
+        axisLabel: { color: '#4d535c', fontSize: 11.5, formatter: v => `${v >= 0 ? '+' : ''}${v}%` },
+        splitLine: { lineStyle: { color: '#e6e9ee' } },
       },
       series: [
         ...series,
@@ -806,7 +806,7 @@ document.addEventListener('DOMContentLoaded', async () => {
           silent: true,
           symbol: 'none',
           tooltip: { show: false },
-          lineStyle: { width: 1, type: 'dashed', color: '#8a8478' },
+          lineStyle: { width: 1, type: 'dashed', color: '#858b95' },
           data: new Array(N - w).fill(0),
         },
       ],
@@ -819,22 +819,22 @@ document.addEventListener('DOMContentLoaded', async () => {
     const activeList = STRATEGIES.filter(s => visible.has(s.id)).slice(0, 8);
     yearChart.setOption({
       animation: false,
-      legend: { top: 0, textStyle: { color: '#57524a', fontSize: 12 } },
+      legend: { top: 0, textStyle: { color: '#4d535c', fontSize: 12 } },
       grid: { left: 52, right: 18, top: 38, bottom: 32 },
       tooltip: {
         trigger: 'axis',
         axisPointer: { type: 'shadow' },
         backgroundColor: 'rgba(255,253,248,0.96)',
-        borderColor: '#dcd5c5',
-        textStyle: { color: '#22201d', fontSize: 12.5 },
+        borderColor: '#d9dde3',
+        textStyle: { color: '#1e2228', fontSize: 12.5 },
         formatter: params => {
           const yr = params[0]?.axisValue || '';
           return `<div style="font-weight:600;margin-bottom:4px">${yr} 年收益率</div>` +
             params.map(p => `<div style="display:flex;justify-content:space-between;gap:14px"><span>${p.marker}${p.seriesName}</span><b>${p.data == null ? '—' : (p.data >= 0 ? '+' : '') + p.data.toFixed(1) + '%'}</b></div>`).join('');
         },
       },
-      xAxis: { type: 'category', data: YEARS.map(String), axisLine: { lineStyle: { color: '#dcd5c5' } }, axisLabel: { color: '#57524a' } },
-      yAxis: { type: 'value', axisLabel: { color: '#57524a', formatter: v => `${v >= 0 ? '+' : ''}${v}%` }, splitLine: { lineStyle: { color: '#ece6d8' } } },
+      xAxis: { type: 'category', data: YEARS.map(String), axisLine: { lineStyle: { color: '#d9dde3' } }, axisLabel: { color: '#4d535c' } },
+      yAxis: { type: 'value', axisLabel: { color: '#4d535c', formatter: v => `${v >= 0 ? '+' : ''}${v}%` }, splitLine: { lineStyle: { color: '#e6e9ee' } } },
       series: activeList.map(st => ({
         name: st.short,
         type: 'bar',

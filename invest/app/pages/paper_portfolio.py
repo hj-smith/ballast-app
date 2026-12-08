@@ -20,7 +20,7 @@ from invest.modules.simulation import portfolio_paper as pp
 router = APIRouter()
 NAV: list[dict] = []
 
-STRATEGY_COLOR = "#b55432"
+STRATEGY_COLOR = "#1f5f8b"
 BENCH_COLOR = "#2b6cb0"
 
 GROUP_ORDER = (
