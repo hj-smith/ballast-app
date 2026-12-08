@@ -440,15 +440,49 @@ def mobile_rebalance(
     except Exception as exc:
         raise HTTPException(500, f"生成调仓方案失败：{exc}") from exc
 
+    def _norm_order(side: str, o: dict) -> dict:
+        itype = str(o.get("instrument_type") or "")
+        unit = "克" if itype == "GOLD_ACCUM" else ("份" if itype in ("ETF", "OTC_FUND") else "股")
+        raw_qty = o.get("trade_qty")
+        if raw_qty is not None:
+            fq = float(raw_qty)
+            qty_out = round(fq, 4) if itype == "GOLD_ACCUM" else (round(fq, 2) if itype == "OTC_FUND" else int(round(fq)))
+        else:
+            qty_out = None
+        return {
+            "side": side,
+            "account": o.get("account_id"),
+            "code": o.get("code"),
+            "name": o.get("name"),
+            "instrument_type": itype,
+            "unit": unit,
+            "qty": qty_out,
+            "amount": round(float(o["trade_amount"]), 2) if o.get("trade_amount") is not None else None,
+            "price": o.get("price"),
+            "fee": o.get("fee"),
+            "current_weight": o.get("current_weight"),
+            "target_weight": o.get("target_weight"),
+            "reason": o.get("reason") or o.get("source") or "",
+        }
+
+    sells = [_norm_order("SELL", o) for o in (plan.get("sell_orders") or [])]
+    buys = [_norm_order("BUY", o) for o in (plan.get("buy_orders") or [])]
+    orders = (sells + buys)[:50]
+
     return _plain({
         "has_real_account": True,
         "source_id": source_id,
+        "source_label": plan.get("source_label"),
         "scheme": scheme,
         "as_of": plan.get("as_of"),
-        "totals": plan.get("totals") or plan.get("summary"),
-        "bucket_diffs": plan.get("bucket_diffs") or plan.get("asset_class_summary") or [],
-        "orders": (plan.get("orders") or plan.get("trades") or [])[:40],
-        "notes": plan.get("notes") or [],
+        "exec_day": plan.get("exec_day"),
+        "totals": plan.get("summary") or plan.get("totals"),
+        "band_status": plan.get("band_status"),
+        "bucket_diffs": plan.get("class_compare") or [],
+        "sell_orders": sells[:25],
+        "buy_orders": buys[:25],
+        "orders": orders,
+        "notes": (plan.get("warnings") or [])[:10],
     })
 
 

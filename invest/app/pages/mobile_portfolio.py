@@ -293,7 +293,11 @@ def _commit_rows_to_account(account_name: str, rows: list[CommitRow], mode: str 
             row_dict["ocr_confidence"] = 1.0
             row_dict["quantity_unit"] = "克"
         if q_dec is not None:
-            row_dict["qty"] = str(int(q_dec) if sec.get("exchange") in ("SSE", "SZSE", "BSE") else q_dec)
+            q_str = str(int(q_dec) if sec.get("exchange") in ("SSE", "SZSE", "BSE") else q_dec)
+            row_dict["qty"] = q_str
+            # 截图未单独标明可用数量时，既有持仓快照默认全部可卖，避免调仓引擎全部误判为受限不可卖
+            if item.sellable_qty is None:
+                row_dict["sellable_qty"] = q_str
         if item.sellable_qty is not None:
             sq = _to_decimal(item.sellable_qty)
             if sq is not None:

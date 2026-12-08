@@ -378,7 +378,7 @@ def classify_asset_sleeve(security: dict) -> str:
     ):
         return "OTHER"
     if rule == "ETF_DOMESTIC_EQUITY" or any(
-        word in description for word in ("A股", "偏股", "股票", "红利", "指数增强", "沪深", "中证", "上证", "深证", "创业板", "科创")
+        word in description for word in ("A股", "偏股", "股票", "混合", "红利", "指数增强", "沪深", "中证", "上证", "深证", "创业板", "科创")
     ):
         return "STOCK"
     return "OTHER"
