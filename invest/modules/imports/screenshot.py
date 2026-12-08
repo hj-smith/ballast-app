@@ -207,8 +207,57 @@ def _evaluate(raw, securities):
     return values, states, status
 
 
+def _stage_vision_rows(paths: list[str], account_id) -> str | None:
+    """优先走桌面端多模态视觉模型识图（codex/gpt-6.2-sol），直接生成高可信暂存批次；失败返回 None 回退本机 OCR。"""
+    from .vision import parse_holdings_images
+
+    materials, image_inputs = [], []
+    for filename in paths:
+        path = Path(filename)
+        raw_bytes = path.read_bytes()
+        digest = hashlib.sha256(raw_bytes).hexdigest()
+        materials.append({"name": path.name, "sha256": digest})
+        image_inputs.append((path.name, raw_bytes))
+    try:
+        parsed = parse_holdings_images(image_inputs)
+    except Exception as exc:
+        print(f"多模态识图失败，回退本机 OCR：{type(exc).__name__}: {exc}")
+        return None
+
+    today_str = datetime.now(BJ).date().isoformat()
+    staged_rows = []
+    for item in parsed.get("rows") or []:
+        row = {
+            "name": item.get("name") or item.get("raw_name") or "",
+            "code": item.get("code") or "",
+            "statement_as_of": today_str,
+            "vision_model": parsed.get("model"),
+        }
+        if item.get("kind") == "fund":
+            row["asset_image"] = "fund"
+        elif item.get("kind") == "gold":
+            row["asset_image"] = "gold"
+        for field in ("qty", "sellable_qty", "cost_price", "price", "market_value", "unrealized_pnl"):
+            val = item.get(field)
+            if val is not None:
+                row[field] = str(val)
+        staged_rows.append(row)
+    if not staged_rows:
+        return None
+    digest = materials[0]["sha256"] if len(materials) == 1 else hashlib.sha256(
+        "\n".join(m["sha256"] for m in materials).encode()).hexdigest()
+    meta = {"engine": "vision", "model": parsed.get("model"), "elapsed_seconds": parsed.get("elapsed_seconds"),
+            "account_hint": parsed.get("account_hint"), "cash": parsed.get("cash"), "files": materials}
+    return stage_rows(account_id, staged_rows, "POSITION_SNAPSHOT", "generic", file_sha256=digest,
+                      raw_name=", ".join(m["name"] for m in materials),
+                      raw_content=_json(meta).encode("utf-8"), encoding="utf-8", source_kind="IMAGE")
+
+
 def import_screenshots(paths: list[str], account_id) -> str:
-    """每次调用生成一个暂存批次；多图合并预览，每张原图按 SHA256 去重。"""
+    """每次调用生成一个暂存批次；优先走多模态视觉模型识图，失败再回退本机 RapidOCR。"""
+    vision_batch = _stage_vision_rows(paths, account_id)
+    if vision_batch is not None:
+        return vision_batch
     securities = universe(datetime.now(BJ).date(), instrument_types=("STOCK", "ETF", "LOF", "REIT"))
     materials, rows, seen = [], [], set()
     conn = _connect()

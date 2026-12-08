@@ -171,7 +171,7 @@ a.b{{display:block;text-align:center;background:#1f5f8b;color:#fff;text-decorati
 .n{{font-size:14px;color:#858b95}}</style></head><body><div class="w">
 <h1>连接电脑上的 Ballast</h1><p>点下面的按钮打开 Ballast App，会自动完成配对。</p>
 <a class="b" href="{deep}">在 Ballast App 里打开</a>
-<p>打不开时（比如在微信里扫的），打开 Ballast →「更多」→「扫码连接电脑」，在下面手动填这个配对码：</p>
+<p>打不开时（比如在微信里扫的），打开 Ballast → 右上角齿轮（旧版是「更多」）→「扫码连接电脑」，在下面手动填这个配对码：</p>
 <div class="code">{code}</div>
 <p class="n">电脑地址：{PUBLIC_URL}　·　配对码 10 分钟内有效，用一次作废。</p>
 </div><script>setTimeout(function(){{location.href="{deep}"}},300)</script></body></html>"""

@@ -1,0 +1,534 @@
+"""手机 App 连电脑模式的持仓与多模态导入接口（像 Praxis 一样，连上电脑即以电脑账本为唯一真相）。
+
+- 读：账户列表（含现金/持仓数）、全部或指定账户的实盘持仓（数量、成本、收盘/净值、市值、盈亏）。
+- 写：新建/改名账户、改现金、手工新增/编辑/删除持仓、记一笔买入/卖出、手机本地持仓一键同步到电脑。
+- 截图导入：手机发截图给电脑 → 电脑直接调用多模态视觉模型（Magpie codex/gpt-6.2-sol）结构化识别
+  → 手机清晰核对修改 → 一键入账到电脑实盘账本（支持覆盖/相加、自动建账户、更新现金）。
+"""
+from __future__ import annotations
+
+import base64
+import threading
+from datetime import datetime
+from decimal import Decimal, InvalidOperation
+
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile
+from pydantic import BaseModel
+
+from invest.app import kit
+from invest.app.pages.mobile import _plain, device_from_request
+
+router = APIRouter()
+
+ROW_FIELDS = ("code", "name", "qty", "sellable_qty", "cost_price", "price", "market_value", "unrealized_pnl")
+STATUS_LABELS = {"PENDING": "待确认", "READY": "可入账", "CONFIRMED": "可入账", "APPLIED": "已入账", "OBSERVED": "仅对账",
+                 "DUPLICATE": "重复", "REJECTED": "不入账"}
+
+
+def _real_accounts():
+    from invest.app import server
+    return [
+        {"account_id": a["account_id"], "name": a["name"], "type": a["account_type"], "cash": a["cash"]}
+        for a in server._accounts()
+        if a.get("account_type") == "REAL"
+    ]
+
+
+def _ensure_real_account(name: str, opening_cash: Decimal = Decimal("0")) -> str:
+    """若已有同名实盘账户则复用，否则自动新建一个实盘账户并返回 account_id。"""
+    from invest.app import server
+    from invest.modules.ledger import Account, AccountState, save_state
+
+    clean = (name or "").strip() or "我的账户"
+    # 若该名字是某个已有账户的别名（展示名），也直接复用
+    for a in _real_accounts():
+        if a["account_id"] == clean or a["name"] == clean:
+            return a["account_id"]
+    conn = server._conn()
+    try:
+        row = conn.execute(
+            "SELECT account_id FROM ledger_account WHERE account_id=? AND account_type='REAL'", (clean,)
+        ).fetchone()
+        if row:
+            return row[0]
+        used = {r[0] for r in conn.execute("SELECT account_id FROM ledger_account")}
+        account_id, n = clean, 2
+        while account_id in used:
+            account_id, n = f"{clean} ({n})", n + 1
+        save_state(conn, AccountState(Account(account_id, "REAL", opening_cash=opening_cash,
+                                              opening_as_of=server._today())))
+        return account_id
+    finally:
+        conn.close()
+
+
+def _to_decimal(val, default: Decimal | None = None) -> Decimal | None:
+    if val is None or val == "":
+        return default
+    try:
+        d = Decimal(str(val).replace(",", "").strip())
+        return d if d.is_finite() else default
+    except InvalidOperation:
+        return default
+
+
+def _trigger_multi_asset_refresh():
+    from invest.modules.data import refresh_held_multi_assets
+    threading.Thread(target=refresh_held_multi_assets, daemon=True).start()
+
+
+# ---------- 账户管理 ----------
+
+@router.get("/api/m/accounts")
+def accounts(device: dict = Depends(device_from_request)):
+    return _plain({"accounts": _real_accounts()})
+
+
+class NewAccount(BaseModel):
+    name: str
+    cash: str = "0"
+
+
+@router.post("/api/m/accounts/new")
+def account_new(body: NewAccount, device: dict = Depends(device_from_request)):
+    from invest.app import server
+    from invest.modules.ledger import Account, AccountState, save_state
+
+    name = body.name.strip() or "我的账户"
+    cash = _to_decimal(body.cash, Decimal("0")) or Decimal("0")
+    conn = server._conn()
+    try:
+        used = {row[0] for row in conn.execute("SELECT account_id FROM ledger_account")}
+        account_id, n = name, 2
+        while account_id in used:
+            account_id, n = f"{name} ({n})", n + 1
+        save_state(conn, AccountState(Account(account_id, "REAL", opening_cash=cash,
+                                              opening_as_of=server._today())))
+    finally:
+        conn.close()
+    return _plain({"account_id": account_id, "accounts": _real_accounts()})
+
+
+class SetCashBody(BaseModel):
+    cash: str
+
+
+@router.post("/api/m/accounts/{account_id}/cash")
+def account_set_cash(account_id: str, body: SetCashBody, device: dict = Depends(device_from_request)):
+    """把该账户当前现金调整为指定金额（记录一笔资金调整，不丢历史）。"""
+    from invest.app import server
+    from invest.modules.ledger import CashMovement, load_seed, load_state, save_state
+    from invest.platform.runtime.paths import SEED_ROOT
+
+    target = _to_decimal(body.cash)
+    if target is None or target < 0:
+        raise HTTPException(400, "请输入正确的非负现金金额")
+    conn = server._conn()
+    try:
+        state = load_state(conn, account_id, load_seed(SEED_ROOT / "A股交易规则种子.csv"))
+        diff = target - (state.cash or Decimal("0"))
+        if diff != 0:
+            now = datetime.now(kit.BJ)
+            state.cash_movements.append(CashMovement(
+                "DEPOSIT" if diff > 0 else "WITHDRAW",
+                diff,
+                server._today(),
+                f"MOBILE:{now.strftime('%Y%m%d%H%M%S%f')}",
+            ))
+            state.cash = target
+            save_state(conn, state)
+    finally:
+        conn.close()
+    return _plain({"ok": True, "account_id": account_id, "cash": target, "accounts": _real_accounts()})
+
+
+# ---------- 实盘持仓读取与维护 ----------
+
+@router.get("/api/m/holdings")
+def holdings(account: str = "", device: dict = Depends(device_from_request)):
+    """全部（或某个）电脑实盘账户的持仓：数量、成本来自电脑账本，价格为电脑最近收盘/净值。"""
+    from invest.app import server
+    from invest.modules.portfolio import checkup
+
+    accts = _real_accounts()
+    names = {a["account_id"]: a["name"] for a in accts}
+    ids = [account] if account and account in names else list(names)
+    today = server._today()
+    positions, cash = [], Decimal(0)
+    for aid in ids:
+        result = checkup(aid, today)
+        acct_cash = result["totals"]["cash"] or Decimal(0)
+        cash += acct_cash
+        for h in result["holdings"]:
+            cost_price = h.cost_total / h.qty if h.cost_total is not None and h.qty else None
+            positions.append({
+                "id": f"{aid}::{h.security_id}",
+                "account_id": aid,
+                "account_name": names.get(aid, aid),
+                "security_id": h.security_id,
+                "code": h.code,
+                "name": h.name,
+                "instrument_type": h.instrument_type,
+                "board": h.board,
+                "qty": h.qty,
+                "sellable_qty": h.sellable_qty,
+                "cost_total": h.cost_total,
+                "cost_price": cost_price,
+                "price": h.price,
+                "price_date": h.price_date,
+                "market_value": h.market_value,
+                "pnl": h.pnl,
+                "pnl_pct": h.pnl_pct,
+            })
+    return _plain({"accounts": accts, "positions": positions, "cash": cash, "as_of": today})
+
+
+class CommitRow(BaseModel):
+    name: str = ""
+    code: str = ""
+    kind: str = "stock"          # stock / fund / gold / other
+    qty: float | None = None
+    sellable_qty: float | None = None
+    cost_price: float | None = None
+    price: float | None = None
+    market_value: float | None = None
+    unrealized_pnl: float | None = None
+
+
+class CommitHoldingsBody(BaseModel):
+    account: str
+    mode: str = "replace"        # replace = 同证券覆盖为最新数量和成本；add = 同证券数量相加并摊薄成本
+    cash: float | None = None
+    rows: list[CommitRow]
+
+
+def _commit_rows_to_account(account_name: str, rows: list[CommitRow], mode: str = "replace",
+                            cash: float | None = None) -> dict:
+    """把核对好的持仓行写入电脑账本（自动建实盘账户、自动匹配证券、写 Lot、可选更新现金）。"""
+    from invest.app import server
+    from invest.modules.imports import add_manual_rows, batch_detail, confirm, edit_row
+    from invest.modules.imports.staging import _snapshot_security, match_security, qty_of
+    from invest.modules.ledger import CashMovement, Lot, load_seed, load_state, save_state
+    from invest.platform.runtime.paths import SEED_ROOT
+
+    if not rows:
+        raise HTTPException(400, "没有可写入的持仓")
+
+    opening_cash = _to_decimal(cash, Decimal("0")) or Decimal("0")
+    account_id = _ensure_real_account(account_name, opening_cash=opening_cash)
+    today = server._today()
+    day_str = today.isoformat()
+
+    # 若账户原本已存在且用户明确给了现金余额，也同步调整到目标现金
+    if cash is not None:
+        target_cash = _to_decimal(cash)
+        if target_cash is not None and target_cash >= 0:
+            conn = server._conn()
+            try:
+                state = load_state(conn, account_id, load_seed(SEED_ROOT / "A股交易规则种子.csv"))
+                diff = target_cash - (state.cash or Decimal("0"))
+                if diff != 0:
+                    now = datetime.now(kit.BJ)
+                    state.cash_movements.append(CashMovement(
+                        "DEPOSIT" if diff > 0 else "WITHDRAW",
+                        diff,
+                        today,
+                        f"IMPORT_CASH:{now.strftime('%Y%m%d%H%M%S%f')}",
+                    ))
+                    state.cash = target_cash
+                    save_state(conn, state)
+            finally:
+                conn.close()
+
+    # 若是 add 模式，先查当前账本里已有的同证券持仓，把数量与加权成本合并后再走标准快照确认
+    existing_by_sid: dict[str, tuple[Decimal, Decimal]] = {}
+    if mode == "add":
+        conn = server._conn()
+        try:
+            state = load_state(conn, account_id, load_seed(SEED_ROOT / "A股交易规则种子.csv"))
+            for lot in state.lots:
+                if lot.qty_remaining and lot.qty_remaining > 0:
+                    q0, c0 = existing_by_sid.get(lot.security_id, (Decimal(0), Decimal(0)))
+                    existing_by_sid[lot.security_id] = (q0 + Decimal(lot.qty_remaining), c0 + (lot.cost_total or Decimal(0)))
+        finally:
+            conn.close()
+
+    staged_inputs = []
+    skipped = []
+    for item in rows:
+        code = (item.code or "").strip()
+        name = (item.name or "").strip()
+        is_fund = item.kind == "fund"
+        sid, reason = match_security(code, name, today, fund=is_fund, off_exchange=is_fund)
+        if not sid:
+            skipped.append({"name": name, "code": code, "reason": reason or "证券代码/名称无法识别"})
+            continue
+        sec = _snapshot_security(sid, today, today)
+        q_dec = _to_decimal(item.qty)
+        cost_dec = _to_decimal(item.cost_price)
+        mv_dec = _to_decimal(item.market_value)
+        pnl_dec = _to_decimal(item.unrealized_pnl)
+
+        if mode == "add" and sid in existing_by_sid and q_dec is not None and q_dec > 0:
+            old_q, old_cost_total = existing_by_sid[sid]
+            new_q = old_q + q_dec
+            if cost_dec is not None:
+                new_cost_total = old_cost_total + cost_dec * q_dec
+                cost_dec = (new_cost_total / new_q).quantize(Decimal("0.0001"))
+            q_dec = new_q
+
+        row_dict: dict[str, str] = {
+            "code": sec["code"],
+            "name": sec["name"],
+            "statement_as_of": day_str,
+        }
+        if sec.get("instrument_type") == "OTC_FUND":
+            row_dict["asset_image"] = "fund"
+        elif sec.get("instrument_type") == "GOLD_ACCUM":
+            row_dict["asset_image"] = "gold"
+        if q_dec is not None:
+            row_dict["qty"] = str(int(q_dec) if sec.get("exchange") in ("SSE", "SZSE", "BSE") else q_dec)
+        if item.sellable_qty is not None:
+            sq = _to_decimal(item.sellable_qty)
+            if sq is not None:
+                row_dict["sellable_qty"] = str(int(sq) if sec.get("exchange") in ("SSE", "SZSE", "BSE") else sq)
+        if cost_dec is not None:
+            row_dict["cost_price"] = str(cost_dec)
+        if item.price is not None:
+            row_dict["price"] = str(_to_decimal(item.price))
+        if mv_dec is not None:
+            row_dict["market_value"] = str(mv_dec)
+        if pnl_dec is not None:
+            row_dict["unrealized_pnl"] = str(pnl_dec)
+        staged_inputs.append(row_dict)
+
+    if not staged_inputs:
+        return {
+            "account_id": account_id,
+            "applied": 0,
+            "pending": 0,
+            "observed": 0,
+            "skipped": skipped,
+            "error": skipped[0]["reason"] if skipped else "没有识别出有效证券",
+        }
+
+    batch_id = add_manual_rows(account_id, staged_inputs)
+    # 若某些行因缺成本/金额换算标记 PENDING，自动做一次整行确认提交，确保用户确认过的行都能顺畅入账
+    _, b_rows = batch_detail(batch_id)
+    for br in b_rows:
+        if br["row_status"] == "PENDING":
+            vals = br["normalized_fields"]
+            if vals.get("security_id") and vals.get("qty"):
+                try:
+                    edit_row(batch_id, br["row_id"], {
+                        "code": str(vals.get("code") or ""),
+                        "qty": str(vals.get("qty") or ""),
+                        "cost_price": "" if vals.get("cost_price") is None else str(vals["cost_price"]),
+                    })
+                except Exception:
+                    pass
+
+    result = confirm(batch_id)
+    _trigger_multi_asset_refresh()
+    return {
+        "account_id": account_id,
+        "batch_id": batch_id,
+        "applied": len(result.get("applied") or []),
+        "duplicates": len(result.get("duplicates") or []),
+        "pending": len(result.get("pending") or []),
+        "observed": len(result.get("observed") or []),
+        "skipped": skipped,
+    }
+
+
+@router.post("/api/m/import/vision")
+async def import_vision_api(request: Request, device: dict = Depends(device_from_request)):
+    """多模态视觉模型识别持仓截图（支持 multipart/form-data 上传图片，或 JSON base64 数组）。
+
+    直接调用电脑端配置的视觉模型（默认 Magpie codex/gpt-6.2-sol），不走脆弱的本地 OCR。
+    返回结构化持仓行、券商名称提示、现金余额，供手机核对后一键入账电脑。
+    """
+    from invest.modules.imports.vision import parse_holdings_images
+
+    ctype = (request.headers.get("content-type") or "").lower()
+    images: list[tuple[str, bytes]] = []
+
+    if "multipart/form-data" in ctype:
+        form = await request.form()
+        for item in form.getlist("files"):
+            if isinstance(item, UploadFile) and item.filename:
+                raw = await item.read()
+                if raw:
+                    images.append((item.filename, raw))
+        if not images:
+            for key in ("file", "image"):
+                item = form.get(key)
+                if isinstance(item, UploadFile):
+                    raw = await item.read()
+                    if raw:
+                        images.append((item.filename or "screenshot.jpg", raw))
+    else:
+        body = await request.json()
+        for idx, item in enumerate(body.get("images") or []):
+            b64 = item.get("base64") if isinstance(item, dict) else str(item)
+            name = (item.get("name") if isinstance(item, dict) else None) or f"screenshot_{idx + 1}.jpg"
+            if not b64:
+                continue
+            if "," in b64 and b64.lstrip().startswith("data:"):
+                b64 = b64.split(",", 1)[1]
+            images.append((name, base64.b64decode(b64)))
+
+    if not images:
+        raise HTTPException(400, "请先选择至少一张持仓截图")
+
+    try:
+        parsed = parse_holdings_images(images)
+    except Exception as exc:
+        raise HTTPException(502, f"电脑视觉模型识图失败：{exc}") from exc
+
+    parsed["accounts"] = _real_accounts()
+    return _plain(parsed)
+
+
+@router.post("/api/m/import/commit")
+def import_commit_api(body: CommitHoldingsBody, device: dict = Depends(device_from_request)):
+    """把手机上核对好的持仓（截图识别 / 手工录入 / 手机本地迁移）一键写入电脑实盘账本。"""
+    out = _commit_rows_to_account(body.account, body.rows, mode=body.mode, cash=body.cash)
+    out["accounts"] = _real_accounts()
+    return _plain(out)
+
+
+class UpsertHoldingBody(BaseModel):
+    account: str
+    code: str
+    name: str = ""
+    kind: str = "stock"
+    qty: float
+    cost_price: float = 0.0
+    sellable_qty: float | None = None
+
+
+@router.post("/api/m/holdings/upsert")
+def holding_upsert(body: UpsertHoldingBody, device: dict = Depends(device_from_request)):
+    """在电脑账本里新增或修改一只持仓（覆盖为新的数量与成本价）。"""
+    row = CommitRow(
+        name=body.name, code=body.code, kind=body.kind,
+        qty=body.qty, sellable_qty=body.sellable_qty, cost_price=body.cost_price,
+    )
+    out = _commit_rows_to_account(body.account, [row], mode="replace")
+    if out.get("applied", 0) == 0 and out.get("error"):
+        raise HTTPException(400, out["error"])
+    return _plain(out)
+
+
+class DeleteHoldingBody(BaseModel):
+    account: str
+    security_id: str
+
+
+@router.post("/api/m/holdings/delete")
+def holding_delete(body: DeleteHoldingBody, device: dict = Depends(device_from_request)):
+    """从电脑实盘账户清掉一只通过快照录入的持仓。"""
+    from invest.modules.imports import drop_snapshot_position
+
+    try:
+        drop_snapshot_position(body.account, body.security_id)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
+    return _plain({"ok": True, "account": body.account, "security_id": body.security_id})
+
+
+# ---------- 兼容旧版分步暂存批次接口 ----------
+
+def _batch_view(batch_id: str) -> dict:
+    from invest.modules.imports import batch_detail
+
+    batch, rows = batch_detail(batch_id)
+    out = []
+    for row in rows:
+        values, states = row["normalized_fields"], row["field_states"]
+        reasons = [s.get("reason") for s in states.values() if isinstance(s, dict) and s.get("reason")
+                   and s.get("status") not in ("CONFIRMED", None)]
+        out.append({"row_id": row["row_id"], "status": row["row_status"],
+                    "status_label": STATUS_LABELS.get(row["row_status"], row["row_status"]),
+                    "reason": (row.get("reason") or (reasons[0] if reasons else None))
+                    if row["row_status"] not in ("CONFIRMED", "READY", "APPLIED") else None,
+                    "ocr": (row["raw_fields"] or {}).get("ocr_row"),
+                    **{f: values.get(f) for f in ROW_FIELDS}})
+    counts: dict[str, int] = {}
+    for row in out:
+        counts[row["status"]] = counts.get(row["status"], 0) + 1
+    return _plain({"batch_id": batch_id, "account_id": batch["account_id"], "source": batch["source_kind"],
+                   "rows": out, "counts": counts})
+
+
+class ManualBody(BaseModel):
+    account: str
+    rows: list[dict]
+
+
+@router.post("/api/m/import/manual")
+def import_manual(body: ManualBody, device: dict = Depends(device_from_request)):
+    from invest.app import server
+    from invest.modules.imports import add_manual_rows
+
+    account_id = _ensure_real_account(body.account)
+    day = server._today().isoformat()
+    rows = []
+    for r in body.rows:
+        row = {k: str(v).strip() for k, v in r.items() if k in ROW_FIELDS and v not in (None, "")}
+        if row:
+            rows.append({**row, "statement_as_of": day})
+    return _batch_view(add_manual_rows(account_id, rows))
+
+
+@router.post("/api/m/import/screenshots")
+def import_screenshots_api(account: str = Form(...), files: list[UploadFile] = File(...),
+                           device: dict = Depends(device_from_request)):
+    from invest.app import server
+    from invest.modules.imports import import_screenshots
+
+    account_id = _ensure_real_account(account)
+    paths = [str(server._save_upload(f)) for f in files if f.filename]
+    return _batch_view(import_screenshots(paths, account_id))
+
+
+@router.get("/api/m/batch/{batch_id}")
+def batch(batch_id: str, device: dict = Depends(device_from_request)):
+    return _batch_view(batch_id)
+
+
+class EditBody(BaseModel):
+    row_id: str
+    updates: dict
+
+
+@router.post("/api/m/batch/{batch_id}/edit")
+def batch_edit(batch_id: str, body: EditBody, device: dict = Depends(device_from_request)):
+    from invest.app import server
+    from invest.modules.imports import batch_detail, edit_row
+
+    batch_info, rows = batch_detail(batch_id)
+    row = next(r for r in rows if r["row_id"] == body.row_id)
+    fields = (server.FILL_FIELDS if batch_info["statement_kind"] == "FILLS" else
+              server.IMAGE_FIELDS if batch_info["source_kind"] == "IMAGE" else server.SNAPSHOT_FIELDS)
+    updates = {f: str(server._cell(row, f)["input"] or "") for f in fields}
+    updates.update({k: "" if v is None else str(v) for k, v in body.updates.items()})
+    try:
+        edit_row(batch_id, body.row_id, updates)
+    except (LookupError, ValueError, ArithmeticError) as error:
+        view = _batch_view(batch_id)
+        view["error"] = str(error)
+        return view
+    return _batch_view(batch_id)
+
+
+@router.post("/api/m/batch/{batch_id}/confirm")
+def batch_confirm(batch_id: str, device: dict = Depends(device_from_request)):
+    from invest.modules.imports import confirm
+
+    result = confirm(batch_id)
+    _trigger_multi_asset_refresh()
+    view = _batch_view(batch_id)
+    view["result"] = {k: len(v) for k, v in result.items() if isinstance(v, list)}
+    return view

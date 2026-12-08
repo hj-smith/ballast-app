@@ -57,6 +57,7 @@ TASKS = {
     "ai_debate": "个股多角色红蓝军辩论与自由追问",
     "report_reading": "长篇财报与公告精读对比",
     "nl_screening": "自然语言转选股条件",
+    "vision_import": "持仓截图与图表多模态识别",
 }
 
 TASK_LABELS_EXTRA = {
@@ -380,7 +381,17 @@ def effective_timeout(p, opts):
 
 
 def _message_chars(message):
-    total = len(message.get("content") or "")
+    content = message.get("content")
+    if isinstance(content, list):
+        total = 0
+        for part in content:
+            if isinstance(part, dict):
+                if part.get("type") == "text":
+                    total += len(part.get("text") or "")
+                elif part.get("type") == "image_url":
+                    total += 1500
+        return total
+    total = len(content or "")
     if message.get("tool_calls"):
         total += len(json.dumps(message["tool_calls"], ensure_ascii=False))
     return total
@@ -460,8 +471,13 @@ def _post_chat(p, model, messages, json_schema=None, max_tokens=4000, opts=None,
                 "name": "answer", "strict": True, "schema": json_schema}}
         else:
             payload["response_format"] = {"type": "json_object"}
-            messages = [dict(messages[0], content=messages[0]["content"] + "\n只输出一个 JSON 对象，结构照这个 JSON Schema：\n"
-                             + json.dumps(json_schema, ensure_ascii=False))] + messages[1:]
+            suffix = "\n只输出一个 JSON 对象，结构照这个 JSON Schema：\n" + json.dumps(json_schema, ensure_ascii=False)
+            first = dict(messages[0])
+            if isinstance(first.get("content"), list):
+                first["content"] = [*first["content"], {"type": "text", "text": suffix}]
+            else:
+                first["content"] = (first.get("content") or "") + suffix
+            messages = [first] + messages[1:]
             payload["messages"] = messages
     start = perf_counter()
     response = requests.post(p["base_url"].rstrip("/") + "/chat/completions", json=payload,

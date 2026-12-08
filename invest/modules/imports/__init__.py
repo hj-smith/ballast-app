@@ -5,6 +5,7 @@ from .staging import (
     list_batches, list_pending,
 )
 from .screenshot import import_screenshots
+from .vision import parse_holdings_images
 
 __all__ = ["import_csv", "add_manual_rows", "list_pending", "confirm", "confirm_row_security", "diff_against_ledger", "drop_snapshot_position", "import_screenshots",
-           "batch_detail", "list_batches", "edit_row"]
+           "parse_holdings_images", "batch_detail", "list_batches", "edit_row"]

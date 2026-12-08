@@ -170,13 +170,16 @@ def discount_inputs(security_id, as_of, beta_choice="ONE", params=None):
     # 行业使用当前快照；历史估值不能借用未来才可见的成分归属。
     if industry.sources.get("snapshot_at") and pd.Timestamp(industry.sources["snapshot_at"]) > _as_of(as_of):
         choices["INDUSTRY"] = None
-    scenarios = {key: cost_of_equity(treasury["value"], value, erp["value"])
+    anchor = settings.get("erp_anchor")
+    erp_used = Decimal(str(anchor)) if anchor is not None else erp["value"]
+    scenarios = {key: cost_of_equity(treasury["value"], value, erp_used)
                  for key, value in choices.items()}
     out = scenarios[beta_choice]
     out.intermediates.update({"treasury": treasury, "erp": erp, "regression": regression,
                               "industry": industry, "coe_scenarios": {k: v.value for k, v in scenarios.items()}})
     out.assumptions.update({"params": settings, "requested_params": params, "beta_choice": beta_choice,
                             "beta_used": "原始回归斜率；Blume另列，不用于主值",
-                            "erp_notes": erp["notes"]})
+                            "erp_notes": erp["notes"],
+                            "erp_used": erp_used, "erp_basis": "A股股权风险溢价中枢" if anchor is not None else "Damodaran 中国总ERP"})
     out.sources.update({"treasury": treasury, "erp": erp, "industry": industry.sources})
     return out

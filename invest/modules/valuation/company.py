@@ -13,6 +13,7 @@ from invest.modules.data.financials import current_shares, load_financials, stat
 from invest.modules.portfolio.dividends import _actions, _ttm_from
 from invest.platform.calendar import session_close_utc, trading_days_between
 from invest.platform.runtime.paths import RAW_ROOT
+from .domain import A_SHARE_ERP
 from .inputs import discount_inputs
 from .models import (bank_equity_bridge, coupled_growth_dcf, epv, equity_bridge,
                      implied_roe_from_pb, justified_pb, multistage_ddm, pe,
@@ -417,7 +418,8 @@ DEFAULT_PARAMS = {
     "debt_spread": Decimal("0.01"),
     "bank_years": 3,
     "industrial_years": 5,
-    "fcff_growths": (Decimal("0"), Decimal("0.05"), Decimal("0.10")),
+    # 显式期利润情景：回落 −5%/年、持平、增长 +5%/年（12-08 重标定，原 0/5/10% 没有回落情景）
+    "fcff_growths": (Decimal("-0.05"), Decimal("0"), Decimal("0.05")),
     "bank_terminal_payouts": ("STEADY", Decimal("0.80")),
     "cyclical_industries": ("煤炭", "有色金属", "钢铁", "石油石化", "基础化工", "建筑材料"),
     "normalization_years": 10,
@@ -431,6 +433,7 @@ DEFAULT_PARAMS = {
     "terminal_roe": None,
     "shares_future_days": 5,
     "bank_coe_floor": Decimal("0.11"),
+    "erp_anchor": A_SHARE_ERP,
 }
 
 
@@ -683,6 +686,6 @@ def valuation_summary(security_id):
         "implied_roe": implied["value"] if implied and implied_name == "IMPLIED_ROE" else None,
         "implied_status": implied["status"] if implied else "NOT_APPLICABLE",
         "implied_reason": implied["reason"] if implied else "该类别未使用此方法",
-        "assumptions": f"研究口径；β={run['params']['beta_choice']}；永续g={run['params']['g']}；TTM利润维持情景，财报期末B0未滚动至估值日{scenario}",
+        "assumptions": f"研究口径；β={run['params']['beta_choice']}；ERP={run['params'].get('erp_anchor', 'Damodaran')}；永续g={run['params']['g']}；TTM利润维持情景，财报期末B0未滚动至估值日{scenario}",
         "created_at": run["created_at"], "run_id": run["run_id"],
         "status": status}

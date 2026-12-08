@@ -281,7 +281,8 @@ def model_inputs(sec, rows, run, market, shares):
 
     instant = company._instant(market["date"])
     treasury = treasury_yield(instant)["value"]
-    discount = models.cost_of_equity(treasury, ONE, equity_risk_premium(instant)["value"]).value
+    anchor = run["params"].get("erp_anchor")
+    discount = models.cost_of_equity(treasury, ONE, anchor if anchor is not None else equity_risk_premium(instant)["value"]).value
     values["raw_discount"] = discount
     if run["asset_class"] == "BANK" and discount is not None and discount < bank_floor:
         discount = bank_floor

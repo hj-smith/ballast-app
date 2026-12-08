@@ -6,6 +6,9 @@ from .result import OperatorResult
 DEFAULT_G = Decimal("0.03")
 G_SENSITIVITY = (Decimal("0.02"), Decimal("0.03"), Decimal("0.04"))
 DEFAULT_ERP = Decimal("0.055")
+# A股估值用的股权风险溢价中枢（12-08 用户批准重标定）：股权成本=10年国债+β×6%。
+# Damodaran 中国 ERP 以美股隐含溢价为底、叠加国家溢价，对人民币低利率环境偏低，只作参考列示。
+A_SHARE_ERP = Decimal("0.06")
 ERP_SENSITIVITY = (Decimal("0.045"), Decimal("0.055"), Decimal("0.065"))
 
 
