@@ -153,9 +153,28 @@ NAV = [dict(group='设置', title='手机连接', path='/phone', section='phone'
 
 
 def _qr_svg(code: str) -> str:
+    """二维码装一个网址：App 里扫直接配对；系统相机 / 微信扫会打开 /pair 落地页，再一键跳进 App。"""
     import segno
-    payload = {"app": "ballast", "url": PUBLIC_URL, "code": code, "name": server_name()}
-    return segno.make(json.dumps(payload, ensure_ascii=False), error="m").svg_inline(scale=7, dark="#17212b", light="#ffffff")
+    return segno.make(f"{PUBLIC_URL}/pair?code={code}", error="m").svg_inline(scale=8, dark="#17212b", light="#ffffff")
+
+
+@router.get("/pair", response_class=HTMLResponse)
+def pair_landing(code: str = ""):
+    """手机系统相机扫码后打开的页面（公网可达、不需登录）：自动唤起 App，唤不起就显示配对码手动填。"""
+    deep = f"ballast://pair?code={code}&url={PUBLIC_URL}"
+    return f"""<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><title>连接 Ballast</title>
+<style>body{{margin:0;font:16px/1.6 -apple-system,"PingFang SC","Microsoft YaHei",sans-serif;background:#f5f6f8;color:#1e2228}}
+.w{{max-width:420px;margin:0 auto;padding:40px 20px}}h1{{font-size:22px;margin:0 0 6px}}p{{color:#4d535c;margin:6px 0}}
+.code{{font:600 40px/1.2 ui-monospace,Menlo,monospace;letter-spacing:8px;background:#fff;border:1px solid #d9dde3;border-radius:12px;padding:16px;text-align:center;margin:20px 0}}
+a.b{{display:block;text-align:center;background:#1f5f8b;color:#fff;text-decoration:none;border-radius:12px;padding:14px;font-weight:600;margin:16px 0}}
+.n{{font-size:14px;color:#858b95}}</style></head><body><div class="w">
+<h1>连接电脑上的 Ballast</h1><p>点下面的按钮打开 Ballast App，会自动完成配对。</p>
+<a class="b" href="{deep}">在 Ballast App 里打开</a>
+<p>打不开时（比如在微信里扫的），打开 Ballast →「更多」→「扫码连接电脑」，在下面手动填这个配对码：</p>
+<div class="code">{code}</div>
+<p class="n">电脑地址：{PUBLIC_URL}　·　配对码 10 分钟内有效，用一次作废。</p>
+</div><script>setTimeout(function(){{location.href="{deep}"}},300)</script></body></html>"""
 
 
 @router.get("/phone", response_class=HTMLResponse)
