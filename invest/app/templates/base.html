@@ -139,5 +139,74 @@ document.querySelector('[data-switch-account]')?.addEventListener('change', func
   matchMedia('(min-width: 901px)').addEventListener('change', function (e) { if (e.matches) toggle(false); });
 })();
 </script>
+<button type="button" class="fb-fab" id="fb-fab" title="一键反馈：问题、建议都行，会自动带上本页截图">
+  <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M2.5 3.5h11v7h-6l-3 2.5v-2.5h-2z"/></svg>反馈</button>
+<dialog class="fb-dlg" id="fb-dlg">
+  <form method="dialog" id="fb-form">
+    <h3>反馈问题或建议</h3>
+    <textarea id="fb-text" rows="5" placeholder="哪里不对、想要什么，一两句话就行"></textarea>
+    <label class="fb-check"><input type="checkbox" id="fb-shot-on" checked> 附上本页截图</label>
+    <img id="fb-shot" alt="" hidden>
+    <label class="fb-check">换一张图：<input type="file" id="fb-file" accept="image/*"></label>
+    <p class="fb-msg" id="fb-msg" role="status"></p>
+    <div class="fb-btns"><button value="cancel" formnovalidate>取消</button><button type="button" class="primary" id="fb-send">提交</button></div>
+  </form>
+</dialog>
+<style>
+.fb-fab { position: fixed; right: 18px; bottom: 18px; z-index: 50; display: flex; gap: 6px; align-items: center;
+  padding: 8px 14px; border-radius: 20px; border: 1px solid var(--line); background: var(--paper, #faf7f0);
+  color: var(--ink-2, #444); font: inherit; font-size: 13px; cursor: pointer; box-shadow: 0 2px 10px rgba(0,0,0,.08); }
+.fb-fab svg { width: 15px; height: 15px; }
+.fb-fab:hover { color: #b55432; border-color: #b55432; }
+.fb-dlg { border: 1px solid var(--line); border-radius: 10px; padding: 18px; width: min(92vw, 460px); background: var(--paper, #faf7f0); }
+.fb-dlg::backdrop { background: rgba(0,0,0,.25); }
+.fb-dlg h3 { margin: 0 0 10px; }
+.fb-dlg textarea { width: 100%; box-sizing: border-box; font: inherit; padding: 8px; border: 1px solid var(--line); border-radius: 6px; }
+.fb-check { display: block; font-size: 13px; margin-top: 8px; color: var(--ink-2); }
+#fb-shot { display: block; max-width: 100%; max-height: 180px; margin-top: 8px; border: 1px solid var(--line); border-radius: 4px; }
+.fb-msg { min-height: 1.2em; font-size: 13px; color: #b55432; }
+.fb-btns { display: flex; gap: 8px; justify-content: flex-end; }
+@media print { .fb-fab { display: none; } }
+</style>
+<script>
+(function () {
+  var errors = [];
+  window.addEventListener('error', function (e) { errors.push(String(e.message)); });
+  var dlg = document.getElementById('fb-dlg'), img = document.getElementById('fb-shot');
+  var msg = document.getElementById('fb-msg'), shot = '';
+  function loadLib(done) {
+    if (window.html2canvas) return done();
+    var s = document.createElement('script'); s.src = '/static/vendor/html2canvas.min.js'; s.onload = done; document.head.appendChild(s);
+  }
+  document.getElementById('fb-fab').addEventListener('click', function () {
+    msg.textContent = '正在截取本页…'; shot = ''; img.hidden = true;
+    loadLib(function () {
+      html2canvas(document.querySelector('main'), { scale: 1, logging: false, windowHeight: innerHeight }).then(function (c) {
+        shot = c.toDataURL('image/jpeg', 0.8); img.src = shot; img.hidden = false; msg.textContent = '';
+      }).catch(function () { msg.textContent = '截图没成功，可以自己选一张图'; });
+      dlg.showModal();
+    });
+  });
+  document.getElementById('fb-shot-on').addEventListener('change', function () { img.hidden = !this.checked || !shot; });
+  document.getElementById('fb-file').addEventListener('change', function () {
+    var f = this.files[0]; if (!f) return;
+    var r = new FileReader(); r.onload = function () { shot = r.result; img.src = shot; img.hidden = false; document.getElementById('fb-shot-on').checked = true; }; r.readAsDataURL(f);
+  });
+  document.getElementById('fb-send').addEventListener('click', function () {
+    var text = document.getElementById('fb-text').value.trim();
+    var withShot = document.getElementById('fb-shot-on').checked && shot;
+    if (!text && !withShot) { msg.textContent = '写一句话或附一张图再提交'; return; }
+    msg.textContent = '提交中…';
+    fetch('/api/feedback', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({
+      text: text, source: 'web', page: location.pathname + location.search + ' · ' + document.title,
+      screenshot: withShot ? shot : '', context: { errors: errors.slice(-10), width: innerWidth, height: innerHeight }
+    }) }).then(function (r) { return r.json(); }).then(function (d) {
+      msg.textContent = '收到（编号 ' + d.id + '），已通知掌门处理，结果在「反馈记录」页看。';
+      document.getElementById('fb-text').value = '';
+      setTimeout(function () { dlg.close(); }, 2200);
+    }).catch(function () { msg.textContent = '没发出去，网络断了？稍后再点一次提交。'; });
+  });
+})();
+</script>
 </body>
 </html>

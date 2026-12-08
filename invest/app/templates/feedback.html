@@ -1,0 +1,34 @@
+{% extends "base.html" %}
+{% block title %}反馈记录 · Ballast{% endblock %}
+{% block main %}
+<style>
+.fb-list { display: grid; gap: 10px; }
+.fb-item { border: 1px solid var(--line); border-radius: 8px; padding: 12px 14px; background: var(--paper); }
+.fb-head { display: flex; gap: 10px; align-items: baseline; flex-wrap: wrap; font-size: 12.5px; color: var(--ink-3); }
+.fb-text { margin: 6px 0 0; white-space: pre-wrap; }
+.fb-result { margin-top: 8px; padding: 8px 10px; border-radius: 6px; background: rgba(181, 84, 50, .07); white-space: pre-wrap; }
+.fb-tag { font-size: 12px; padding: 1px 8px; border-radius: 10px; border: 1px solid var(--line); color: var(--ink-2); }
+.fb-tag.new { border-color: #b55432; color: #b55432; }
+.fb-tag.done { border-color: #2f7a55; color: #2f7a55; }
+.fb-tag.ask { background: #b55432; border-color: #b55432; color: #fff; }
+.fb-shot { display: block; margin-top: 8px; max-width: min(100%, 520px); border: 1px solid var(--line); border-radius: 6px; }
+</style>
+<h1>反馈记录</h1>
+<p class="muted">网页右下角「反馈」和手机 App「更多 → 反馈问题」交的都在这里。交上来后会自动通知掌门，处理结果写在每条下面。</p>
+{% if not rows %}<p class="muted">还没有反馈。</p>{% endif %}
+<div class="fb-list">
+{% for r in rows %}
+  <div class="fb-item">
+    <div class="fb-head">
+      <span class="fb-tag {{ r.status }}">{{ STATUS.get(r.status, r.status) }}</span>
+      <span>{{ r.at }}</span>
+      <span>{{ {'web': '网页', 'android': '安卓', 'ios': 'iPhone'}.get(r.source, r.source) }}{% if r.appVersion %} {{ r.appVersion }}{% endif %}</span>
+      {% if r.page %}<span>{{ r.page }}</span>{% endif %}
+    </div>
+    <p class="fb-text">{{ r.text or '（只附了截图）' }}</p>
+    {% if r.screenshot %}<a href="/feedback/shot/{{ r.folder }}" target="_blank"><img class="fb-shot" src="/feedback/shot/{{ r.folder }}" alt="反馈截图" loading="lazy"></a>{% endif %}
+    {% if r.result %}<div class="fb-result">{{ r.result }}</div>{% endif %}
+  </div>
+{% endfor %}
+</div>
+{% endblock %}
