@@ -1,0 +1,51 @@
+{% extends "base.html" %}
+{% block title %}手机连接 · Ballast{% endblock %}
+{% block main %}
+<style>
+.ph-grid { display: grid; grid-template-columns: minmax(300px, 420px) 1fr; gap: 24px; align-items: start; }
+@media (max-width: 900px) { .ph-grid { grid-template-columns: 1fr; } }
+.ph-card { border: 1px solid var(--line); border-radius: 10px; background: var(--paper); padding: 20px 22px; }
+.ph-qr svg { display: block; width: 100%; max-width: 300px; height: auto; margin: 6px auto 0; }
+.ph-code { font-size: 34px; font-weight: 700; letter-spacing: 8px; text-align: center; margin: 8px 0 2px; }
+.ph-steps { margin: 0; padding-left: 20px; line-height: 1.9; color: var(--ink-2); }
+.ph-dev { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 10px 0; border-top: 1px solid var(--line-soft); }
+.ph-dev:first-of-type { border-top: 0; }
+.ph-dev small { color: var(--ink-3); display: block; margin-top: 2px; }
+.ph-off { color: var(--ink-3); }
+</style>
+<h1>手机连接</h1>
+<p class="muted">手机 App 不连电脑也能用（独立模式）；连上这台电脑后，手机上多出每日研究、候选评级和 18 套模拟盘。</p>
+<div class="ph-grid">
+  <div class="ph-card">
+    {% if pair %}
+      <div class="ph-qr">{{ pair.svg|safe }}</div>
+      <div class="ph-code">{{ pair.code }}</div>
+      <p class="muted" style="text-align:center;margin:0">{{ pair.expires }} 前有效（北京时间），用一次就作废</p>
+      <p style="text-align:center;margin:14px 0 0"><a class="btn" href="{{ url('/phone', account=account, new=1) }}">换一个码</a></p>
+    {% else %}
+      <p style="margin-top:0">点下面的按钮生成一个配对二维码，用手机扫一下就连上了。</p>
+      <p style="margin:16px 0 4px"><a class="btn primary" href="{{ url('/phone', account=account, new=1) }}">生成配对二维码</a></p>
+    {% endif %}
+  </div>
+  <div class="ph-card">
+    <h3 style="margin-top:0">怎么连</h3>
+    <ol class="ph-steps">
+      <li>手机上装好 Ballast 投资助手（安卓从 GitHub 下载，iPhone 用 TestFlight）。</li>
+      <li>打开 App：更多 → 扫码连接电脑 → 扫左边的二维码。</li>
+      <li>扫不了码就手动填：电脑地址 <code>{{ public_url }}</code>，再填 6 位配对码。</li>
+    </ol>
+    <h3>已连的手机</h3>
+    {% if not devices %}<p class="muted">还没有手机连过这台电脑（{{ server }}）。</p>{% endif %}
+    {% for d in devices %}
+      <div class="ph-dev">
+        <div class="{{ 'ph-off' if d.revoked_at }}">{{ d.name }}
+          <small>连上 {{ d.created_at[:16]|replace('T', ' ') }}{% if d.last_used_at %} · 最近使用 {{ d.last_used_at[:16]|replace('T', ' ') }}{% endif %}{% if d.revoked_at %} · 已断开 {{ d.revoked_at[:16]|replace('T', ' ') }}{% endif %}</small>
+        </div>
+        {% if not d.revoked_at %}
+        <form method="post" action="/phone/revoke/{{ d.id }}"><input type="hidden" name="account" value="{{ account or '' }}"><button class="btn">断开</button></form>
+        {% endif %}
+      </div>
+    {% endfor %}
+  </div>
+</div>
+{% endblock %}

@@ -18,7 +18,8 @@ from datetime import date, datetime
 from decimal import Decimal
 
 import numpy as np
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, Form, HTTPException, Request
+from fastapi.responses import HTMLResponse, RedirectResponse
 from pydantic import BaseModel
 
 from invest.app import kit
@@ -142,6 +143,41 @@ def revoke(device_id: str, device: dict = Depends(device_from_request)):
 def pair_code(device: dict = Depends(device_from_request)):
     """已配对的设备可以给另一台设备生成配对码（比如换手机）。"""
     return create_code()
+
+
+# ---------- 电脑版 / 网页里的「手机连接」页：生成配对二维码、看已连手机、断开 ----------
+
+PUBLIC_URL = "https://ring.iepose.cn/invest"
+NAV = [dict(group='设置', title='手机连接', path='/phone', section='phone', order=85,
+            icon='<rect x="4.5" y="1.5" width="7" height="13" rx="1.5"/><path d="M7 12.5h2"/>')]
+
+
+def _qr_svg(code: str) -> str:
+    import segno
+    payload = {"app": "ballast", "url": PUBLIC_URL, "code": code, "name": server_name()}
+    return segno.make(json.dumps(payload, ensure_ascii=False), error="m").svg_inline(scale=7, dark="#17212b", light="#ffffff")
+
+
+@router.get("/phone", response_class=HTMLResponse)
+def phone_page(request: Request, account: str = "", new: int = 0):
+    state = _read()
+    pair = None
+    if new:
+        code = create_code()
+        pair = {"code": code["code"], "expires": code["expires_at"][11:16], "svg": _qr_svg(code["code"])}
+    devices = [_public(d) for d in reversed(state["devices"])]
+    return kit.page(request, "phone.html", account, pair=pair, devices=devices, public_url=PUBLIC_URL,
+                    server=server_name())
+
+
+@router.post("/phone/revoke/{device_id}")
+def phone_revoke(device_id: str, account: str = Form("")):
+    state = _read()
+    for d in state["devices"]:
+        if d["id"] == device_id and not d.get("revoked_at"):
+            d["revoked_at"] = datetime.now(kit.BJ).isoformat(timespec="seconds")
+    _write(state)
+    return RedirectResponse(kit.page_url("/phone", account=account), status_code=303)
 
 
 # ---------- 只读数据 ----------
