@@ -422,6 +422,7 @@ def mobile_rebalance(
     account: str = "",
     extra_cash: float = 0.0,
     scheme: str = "core_band_rebal",
+    incremental_only: bool = False,
     device: dict = Depends(device_from_request),
 ):
     from invest.modules.portfolio import rebalance_diff as rd
@@ -436,6 +437,7 @@ def mobile_rebalance(
             source_id=source_id,
             strategy_key=f"alloc:{scheme}",
             extra_cash=float(extra_cash or 0.0),
+            incremental_only=bool(incremental_only),
         )
     except Exception as exc:
         raise HTTPException(500, f"生成调仓方案失败：{exc}") from exc
@@ -469,11 +471,15 @@ def mobile_rebalance(
     buys = [_norm_order("BUY", o) for o in (plan.get("buy_orders") or [])]
     orders = (sells + buys)[:50]
 
+    meta = plan.get("strategy_meta") or {}
     return _plain({
         "has_real_account": True,
         "source_id": source_id,
         "source_label": plan.get("source_label"),
         "scheme": scheme,
+        "scheme_name": meta.get("name") or meta.get("full_name") or scheme,
+        "scheme_expect": meta.get("forward_expect"),
+        "incremental_only": bool(plan.get("incremental_only")),
         "as_of": plan.get("as_of"),
         "exec_day": plan.get("exec_day"),
         "totals": plan.get("summary") or plan.get("totals"),
