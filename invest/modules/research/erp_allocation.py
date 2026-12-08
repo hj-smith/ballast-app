@@ -84,9 +84,12 @@ def _load_treasury_panel(days: pd.DatetimeIndex) -> pd.DataFrame:
             [files],
         ).df()
     df["trading_date"] = pd.to_datetime(df["trading_date"]).dt.normalize()
-    raw = df.set_index("trading_date").reindex(days)
-    last_y2_dt = raw["y2_cn"].last_valid_index()
-    ty = raw.ffill()
+    # 先在全历史上前向填充再取所需交易日：当天收益率晚间才发布时沿用上一日（增量刷新只传新交易日，不能只在 days 内填）
+    full = df.set_index("trading_date")
+    full = full[~full.index.duplicated(keep="last")]
+    filled = full.reindex(full.index.union(days)).ffill()
+    last_y2_dt = full["y2_cn"].last_valid_index()
+    ty = filled.reindex(days)
     y2_interp = 0.5 * (ty["y1"] + ty["y3"])
     if last_y2_dt is not None:
         ty["y2"] = np.where(days <= last_y2_dt, ty["y2_cn"], y2_interp)

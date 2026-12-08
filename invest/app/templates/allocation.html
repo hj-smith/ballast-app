@@ -184,7 +184,7 @@
   <div class="erp-head">
     <div class="erp-title">
       <span>全市场 PIT ERP 估值重力温度计</span>
-      <span class="alloc-badge {{ erp.tone }}">{{ erp.temperature_band }}（5年分位 {{ "%.1f%%"|format(erp.erp_percentile_5y * 100) }}）</span>
+      <span class="alloc-badge {{ erp.tone }}">{{ erp.temperature_band }}（5年分位 {{ "%.1f%%"|format(erp.erp_percentile_5y * 100) if erp.erp_percentile_5y is not none else "—" }}）</span>
       <span class="sub" style="font-weight:400;">截至 {{ erp.as_of }} · 严格滚动 5 年 PIT 零前视</span>
     </div>
     <div>
@@ -200,7 +200,7 @@
     <div class="erp-kpi">
       <div class="k">当日全市场市值加权 ERP</div>
       <div class="v">{{ erp.erp_pct_display }}</div>
-      <div class="n">滚动 5 年分位 <strong>{{ "%.1f%%"|format(erp.erp_percentile_5y * 100) }}</strong> · Z {{ "%+.2f"|format(erp.erp_zscore_5y) }}</div>
+      <div class="n">滚动 5 年分位 <strong>{{ "%.1f%%"|format(erp.erp_percentile_5y * 100) if erp.erp_percentile_5y is not none else "—" }}</strong> · Z {{ "%+.2f"|format(erp.erp_zscore_5y) if erp.erp_zscore_5y is not none else "—" }}</div>
     </div>
     <div class="erp-kpi">
       <div class="k">全市场市值加权 E/P</div>
@@ -209,8 +209,8 @@
     </div>
     <div class="erp-kpi">
       <div class="k">10 年期国债收益率</div>
-      <div class="v">{{ "%.2f%%"|format(erp.y10 * 100) }}</div>
-      <div class="n">10Y−2Y 期限利差 {{ "%+.2f%%"|format(erp.term_spread_10y_2y * 100) }}</div>
+      <div class="v">{{ "%.2f%%"|format(erp.y10 * 100) if erp.y10 is not none else "—" }}</div>
+      <div class="n">10Y−2Y 期限利差 {{ "%+.2f%%"|format(erp.term_spread_10y_2y * 100) if erp.term_spread_10y_2y is not none else "—" }}</div>
     </div>
     <div class="erp-kpi">
       <div class="k">A2-2 今日股债跷跷板目标</div>
