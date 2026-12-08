@@ -12,6 +12,7 @@ from datetime import timedelta
 from decimal import Decimal
 
 from fastapi import APIRouter, Depends, HTTPException
+from pydantic import BaseModel
 
 from invest.app import kit
 from invest.app.pages.mobile import _plain, device_from_request
@@ -140,7 +141,8 @@ def _stock_review(sec: dict) -> dict | None:
 
     for back in range(0, 10):
         day = kit.today() - timedelta(days=back)
-        hits = [r for r in load_candidate_reviews(day) if r["security_id"] == sec["security_id"]]
+        reviews = kit.cached(("mobile-candidate-reviews", str(day)), 300, lambda: load_candidate_reviews(day))
+        hits = [r for r in reviews if r["security_id"] == sec["security_id"]]
         if hits:
             best = min(hits, key=lambda r: RATING_ORDER.get((r.get("output") or {}).get("rating"), 3))
             return {"day": str(day), "rule": ((best.get("fact_sheet") or {}).get("rule") or {}).get("name"),
@@ -205,6 +207,36 @@ def stock_scan(code: str, device: dict = Depends(device_from_request)):
         "rule_hits": _stock_rule_hits(sec),
         "positive_events": events,
     })
+
+
+class HoldingsBody(BaseModel):
+    codes: list[str]
+
+
+@router.post("/api/m/holdings/check")
+def holdings_check(body: HoldingsBody, device: dict = Depends(device_from_request)):
+    """手机持仓逐只体检：排雷、估值便宜/偏贵、AI 评级、近 90 天风险公告、正向事件。只读，不存手机持仓。"""
+    from invest.app.pages import stock_events
+
+    lp = _model_json("phase1_a1_event_veto.json").get("live_positive_events") or {}
+    disclosures = kit.cached("research-disclosures", 300, stock_events._disclosure_index)
+    since = kit.today() - timedelta(days=90)
+    rows = []
+    for code in dict.fromkeys(c.strip() for c in body.codes if c.strip()):
+        sec = kit.find_security(code)
+        if sec is None or sec["instrument_type"] != "STOCK":
+            continue
+        bars = kit.cached(("bars", sec["security_id"], "qfq"), 300, lambda: kit.daily_bars(sec["security_id"], adjust="qfq"))
+        close = float(bars["close"].iloc[-1]) if len(bars) else None
+        val = _stock_valuation(sec, close)
+        review = _stock_review(sec)
+        flagged = [{"day": str(r["day"]), "title": r["title"], "flags": r["flags"], "url": r["url"]}
+                   for r in disclosures.get(sec["code"], []) if r["flags"] and r["day"] >= since][:3]
+        rows.append({"code": sec["code"], "name": sec["name"], "veto": _stock_veto(sec),
+                     "verdict": val["verdict"] if val else None, "rating": review["rating"] if review else None,
+                     "review_day": review["day"] if review else None, "flagged": flagged,
+                     "positive": [label for key, label in POSITIVE_POOLS for r in lp.get(key) or [] if str(r.get("code")) == sec["code"]]})
+    return _plain({"rows": rows, "as_of": str(kit.today())})
 
 
 @router.get("/api/m/market")
