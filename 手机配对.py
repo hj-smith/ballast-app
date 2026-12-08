@@ -7,7 +7,7 @@ import segno
 from invest.app.pages.mobile import create_code, server_name
 from invest.platform.runtime.paths import DATA_ROOT
 
-PUBLIC_URL = "https://ring.iepose.cn/invest"
+PUBLIC_URL = "https://47.100.48.178/invest"
 
 
 def main():

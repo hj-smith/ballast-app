@@ -2,7 +2,7 @@
 
 - 配对码只在台式机本机生成（`手机配对.py`），写进 `数据/手机配对.json`；手机扫码后用码换设备令牌。
 - 电脑只存令牌的 SHA-256；手机每个请求带 `Authorization: Bearer <令牌>`。
-- `/api/m/*` 全部要求设备令牌：公网入口 `ring.iepose.cn/invest/` 不做登录拦截，鉴权在这里。
+- `/api/m/*` 全部要求设备令牌：公网入口 `https://47.100.48.178/invest/` 不做登录拦截，鉴权在这里。
 """
 from __future__ import annotations
 
@@ -147,7 +147,7 @@ def pair_code(device: dict = Depends(device_from_request)):
 
 # ---------- 电脑版 / 网页里的「手机连接」页：生成配对二维码、看已连手机、断开 ----------
 
-PUBLIC_URL = "https://ring.iepose.cn/invest"
+PUBLIC_URL = "https://47.100.48.178/invest"
 NAV = [dict(group='设置', title='手机连接', path='/phone', section='phone', order=85,
             icon='<rect x="4.5" y="1.5" width="7" height="13" rx="1.5"/><path d="M7 12.5h2"/>')]
 
