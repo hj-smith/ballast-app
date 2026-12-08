@@ -248,6 +248,18 @@ def run_daily(trade_date: date, jobs: list[str] | None = None, sample: int | Non
         print(f"结束 {name}：成功 {stat['ok']}，失败 {stat['failed']}，用时 {stat['seconds']:.2f} 秒；"
               f"全量估计 {estimate}", flush=True)
 
+    # 新浪期货主连当日日线常到 17—18 点才陆续发布；16 点首取缺行的，等其余作业跑完再取一次
+    other = next((s for s in record["jobs"] if s["job"] == "other_assets"), None)
+    if other and any(i["key"] == "futures_main" and i["status"] == "failed" for i in other["items"]):
+        from .jobs import _update_futures_main
+        print(f"期货主连收尾重取，北京时间 {datetime.now(BJ):%H:%M:%S}", flush=True)
+        other["items"] = [i for i in other["items"] if i["key"] != "futures_main"]
+        other["failed"] -= 1
+        ctx.stat = other
+        with ctx.network():
+            ctx.item("futures_main", "sina", "other_assets_futures_main", lambda: _update_futures_main(ctx))
+        _save(record)
+
     record.update({"finished_at": _now(), "seconds": time.monotonic() - t0,
                    "ok": sum(s["ok"] for s in record["jobs"]),
                    "failed": sum(s["failed"] for s in record["jobs"]),
