@@ -17,9 +17,9 @@ from time import perf_counter
 from PIL import Image
 
 from invest.app import kit
-from invest.modules.data import ensure_gold_accum, search_otc_fund
+from invest.modules.data import ensure_gold_accum, get_security, search_otc_fund
 from invest.modules.research import llm
-from .staging import BJ, GOLD_WORDS, match_security
+from .staging import BJ, GOLD_WORDS, _snapshot_security, match_security
 
 MAX_IMAGE_WIDTH = 1600
 
@@ -135,6 +135,80 @@ def _pick_vision_target():
     return p, model
 
 
+def _lookup_security_by_id(sid: str, today) -> dict | None:
+    try:
+        return _snapshot_security(sid, today, today)
+    except Exception:
+        try:
+            return get_security(sid, today)
+        except Exception:
+            return None
+
+
+def _match_exchange_by_name_and_price(name: str, asset_type: str, price: float | None, today) -> dict | None:
+    """当名称带空格或对应多只同类场内 ETF/股票（如「标普 ETF」）时，结合名称词元与截图现价精确消歧。"""
+    clean = re.sub(r"\s+", "", name or "").upper()
+    if not clean:
+        return None
+    tokens = [t for t in re.findall(r"[\u4e00-\u9fff]+|[A-Z0-9]+", (name or "").upper()) if t]
+    want_etf = asset_type in ("ETF", "LOF", "REIT") or "ETF" in clean or "LOF" in clean
+
+    import pandas as pd
+    from invest.platform.runtime.paths import STD_ROOT
+    sec_path = STD_ROOT / "securities" / "securities.parquet"
+    if not sec_path.exists():
+        return None
+    df = pd.read_parquet(sec_path)
+    df = df.sort_values("valid_from").drop_duplicates("security_id", keep="last")
+    sub = df[df["exchange"].isin(["SSE", "SZSE", "BSE"])].copy()
+    if want_etf:
+        etf_sub = sub[sub["instrument_type"].isin(["ETF", "LOF", "REIT"])]
+        if not etf_sub.empty:
+            sub = etf_sub
+
+    names_norm = sub["name"].fillna("").str.replace(r"\s+", "", regex=True).str.upper()
+    exact = sub[names_norm == clean]
+    if len(exact) == 1:
+        return exact.iloc[0].to_dict()
+
+    cands = sub[names_norm.apply(lambda s: all(tok in s for tok in tokens))] if tokens else sub.iloc[0:0]
+    if cands.empty and len(clean) >= 2:
+        cands = sub[names_norm.str.contains(re.escape(clean), na=False)]
+    if cands.empty:
+        return None
+    if len(cands) == 1:
+        return cands.iloc[0].to_dict()
+
+    # 多只候选（如多只标普500ETF）且截图提供了现价：按最近收盘价与截图现价相对误差最小精确消歧
+    if price and price > 0:
+        import duckdb
+        from invest.platform.runtime.paths import STD_ROOT
+        sids = cands["security_id"].tolist()
+        bar_files = sorted(str(p) for p in (STD_ROOT / "daily_bars").glob("year=*/*.parquet"))[-2:]
+        if bar_files:
+            with duckdb.connect(config={"threads": 2}) as con:
+                px_df = con.execute(
+                    """SELECT security_id, close
+                       FROM read_parquet(?, union_by_name=true)
+                       WHERE security_id IN (SELECT UNNEST(?)) AND close > 0
+                       QUALIFY row_number() OVER (PARTITION BY security_id ORDER BY trading_date DESC) = 1""",
+                    [bar_files, sids],
+                ).df()
+            px_map = dict(zip(px_df["security_id"], px_df["close"]))
+            best_row = None
+            best_err = 999.0
+            for _, r in cands.iterrows():
+                cl = px_map.get(r["security_id"])
+                if cl and cl > 0:
+                    err = abs(float(cl) - float(price)) / float(cl)
+                    if err < best_err:
+                        best_err = err
+                        best_row = r.to_dict()
+            if best_row is not None and best_err <= 0.12:
+                return best_row
+    return None
+
+
 def _match_row(item: dict, today) -> dict:
     """对照电脑证券主数据匹配代码、标准名、资产类型与最新收盘/净值。"""
     name = str(item.get("name") or "").strip()
@@ -174,22 +248,28 @@ def _match_row(item: dict, today) -> dict:
             is_fund = asset_type == "FUND"
             sid, reason = match_security(code, name, today, fund=is_fund, off_exchange=is_fund)
             if sid:
-                sec = kit.find_security(sid) or {"security_id": sid, "code": code, "name": name,
-                                                 "instrument_type": "OTC_FUND" if is_fund else asset_type,
-                                                 "exchange": "OTC" if is_fund else ""}
+                sec = _lookup_security_by_id(sid, today) or {"security_id": sid, "code": code, "name": name,
+                                                             "instrument_type": "OTC_FUND" if is_fund else asset_type,
+                                                             "exchange": "OTC" if is_fund else ""}
             else:
                 match_note = reason
+        if sec is None and name and asset_type != "FUND":
+            sec = _match_exchange_by_name_and_price(name, asset_type, price, today)
+            if sec is not None:
+                match_note = None
         if sec is None and name:
-            hits = kit.search_securities(name)
-            if hits:
+            hits = kit.search_securities(re.sub(r"\s+", "", name))
+            if len(hits) == 1:
                 sec = hits[0]
                 match_note = None
-            else:
-                otc = search_otc_fund(name, limit=3)
+            elif not hits:
+                otc = search_otc_fund(re.sub(r"\s+", "", name), limit=3)
                 if otc:
                     hit = otc[0]
-                    sec = {"security_id": None, "code": hit["code"], "name": hit["name"],
-                           "instrument_type": "OTC_FUND", "exchange": "OTC"}
+                    # 防止把场内 ETF/LOF 误标为场外基金：若代码已在场内主数据里，优先采用场内记录
+                    exch_sec = kit.find_security(hit["code"])
+                    sec = exch_sec or {"security_id": None, "code": hit["code"], "name": hit["name"],
+                                       "instrument_type": "OTC_FUND", "exchange": "OTC"}
                     match_note = None
 
     final_code = (sec.get("code") if sec else None) or code
