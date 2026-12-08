@@ -29,6 +29,7 @@ from __future__ import annotations
 import argparse
 import ctypes
 from ctypes import wintypes
+from contextlib import closing
 import gc
 import hashlib
 import importlib.util
@@ -345,7 +346,10 @@ def step_wait_collect(day, options):
 
 def step_treasury(day, options):
     result = ingest_treasury_yield(day, day)
-    return STATUS_OK, {"条数": result["rows"], "起": str(result["start"]), "止": str(result["end"])}
+    detail = {"条数": result["rows"], "起": str(result["start"]), "止": str(result["end"])}
+    if not result["rows"]:
+        raise StepFailed(f"中债 {day} 国债收益率缺失", detail)
+    return STATUS_OK, detail
 
 
 def step_index_bars(day, options):
@@ -416,20 +420,24 @@ def step_paper(day, options):
 def step_disclosures(day, options):
     listed = fetch_disclosures(day)
     ingested = ingest_new_disclosures(day)
-    return STATUS_OK, {"清单条数": listed["rows"], "来源条数": listed["sources"],
-                       "对不上身份": len(listed["unmatched"]),
-                       "抓三表证券数": ingested["securities"], "新增行": ingested["rows_added"],
-                       "证据分类": ingested["rows_added_by_evidence"],
-                       "抓取失败": [item["code"] for item in ingested["failed"]]}
+    detail = {"清单条数": listed["rows"], "来源条数": listed["sources"],
+              "对不上身份": len(listed["unmatched"]),
+              "抓三表证券数": ingested["securities"], "新增行": ingested["rows_added"],
+              "证据分类": ingested["rows_added_by_evidence"], "抓取失败": ingested["failed"]}
+    if ingested["failed"]:
+        raise StepFailed(f"{len(ingested['failed'])} 只证券的财报抓取失败", detail)
+    return STATUS_OK, detail
 
 
 def real_accounts():
-    """正式账本里的真实账户：只认 `account_type = 'REAL'`，账户 ID 叫什么都不影响（PAPER 另在第 6 步推进）。"""
-    conn = sqlite3.connect(BUSINESS_DB)
-    init_schema(conn)
-    rows = conn.execute(
-        "SELECT account_id FROM ledger_account WHERE account_type = 'REAL' ORDER BY account_id").fetchall()
-    conn.close()
+    """读取未删除的真实账户。旧资料没有回收站表时，仍可使用。"""
+    with closing(sqlite3.connect(BUSINESS_DB)) as conn:
+        init_schema(conn)
+        has_profile = conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='account_profile'").fetchone()
+        profile = "LEFT JOIN account_profile p USING (account_id)" if has_profile else ""
+        active = "AND p.deleted_at IS NULL" if has_profile else ""
+        rows = conn.execute(f"SELECT a.account_id FROM ledger_account a {profile} "
+                            f"WHERE a.account_type='REAL' {active} ORDER BY a.account_id").fetchall()
     return [row[0] for row in rows]
 
 
@@ -588,7 +596,7 @@ def _input_stamp(key: str, day: date | None) -> str:
         except Exception:
             parts.append("idx300=err")
     if key in ("paper", "candidate_review") and BUSINESS_DB.exists():
-        with sqlite3.connect(f"file:{BUSINESS_DB}?mode=ro", uri=True) as conn:
+        with closing(sqlite3.connect(f"file:{BUSINESS_DB}?mode=ro", uri=True)) as conn:
             row = conn.execute(
                 "SELECT run_id, started_at, hit_count FROM scan_run WHERE trading_date=? ORDER BY started_at DESC LIMIT 1",
                 (day.isoformat(),),
@@ -612,14 +620,6 @@ def step_fingerprint(key, function, day: date | None = None):
 def load_record(day):
     path = RUNLOG_ROOT / f"research_{day.isoformat()}.json"
     return json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
-
-
-def reusable_steps(previous_steps, day: date | None = None):
-    """上次运行里指纹与当前实现+输入一致的成功步骤；旧版日志没有指纹或上游变动，一律重做。"""
-    fingerprints = {key: step_fingerprint(key, function, day) for key, _, function in STEPS}
-    return {key for key, step in previous_steps.items()
-            if step["status"] in (STATUS_OK, STATUS_CARRIED) and key in fingerprints
-            and step.get("fingerprint") == fingerprints[key]}
 
 
 def main():
@@ -659,17 +659,14 @@ def main():
     ensure_market_closed_gate(day, options.wait_minutes)
     previous = load_record(day)
     previous_steps = {step["step"]: step for step in previous.get("steps", [])}
-    done = reusable_steps(previous_steps, day)
-    stale = sorted(key for key, step in previous_steps.items()
-                   if step["status"] in (STATUS_OK, STATUS_CARRIED) and key not in done)
+    stale = []
     record = {"day": day.isoformat(), "started_at": began.isoformat(),
               "wait_minutes": options.wait_minutes, "skip": options.skip,
               "max_threads": DEFAULT_MAX_THREADS,
               "memory_limit": mem_limit,
               "上次记录": bool(previous), "指纹变化重做": stale, "steps": []}
     step_statuses: dict[str, str] = {}
-    say(f"开始：交易日 {day}；内存上限 {mem_limit}；--skip {options.skip or '无'}；runlog 里已成功且指纹一致 {sorted(done) or '无'}；"
-        f"旧版成功但指纹变了要重做 {stale or '无'}")
+    say(f"开始：交易日 {day}；内存上限 {mem_limit}；--skip {options.skip or '无'}")
     for key, label, function in STEPS:
         started = datetime.now(BJ)
         fingerprint = step_fingerprint(key, function, day)
@@ -695,11 +692,14 @@ def main():
                                     "error": err_msg, "traceback": None})
             say(f"{label}：{STATUS_FAILED}；{err_msg}")
             continue
-        if key in done:                     # 今天已用同一实现与输入成功过：沿用那次记录，不盖掉条数
-            step_statuses[key] = previous_steps[key]["status"]
-            record["steps"].append({**previous_steps[key], "本次": "沿用上次成功记录"})
-            say(f"{label}：runlog 已成功且实现与输入未变，跳过")
-            continue
+        previous_step = previous_steps.get(key, {})
+        if previous_step.get("status") in (STATUS_OK, STATUS_CARRIED):
+            if previous_step.get("fingerprint") == fingerprint:
+                step_statuses[key] = previous_step["status"]
+                record["steps"].append({**previous_step, "本次": "沿用上次成功记录"})
+                say(f"{label}：runlog 已成功且实现与输入未变，跳过")
+                continue
+            stale.append(key)
         clock = time.perf_counter()
         try:
             status, detail = function(day, options)
@@ -708,11 +708,9 @@ def main():
             status, detail = STATUS_FAILED, getattr(exc, "detail", {})
             error, error_trace = f"{type(exc).__name__}: {exc}", traceback.format_exc()
         gc.collect()
-        try:
-            import pyarrow as _pa
-            _pa.default_memory_pool().release_unused()
-        except Exception:
-            pass
+        _pa.default_memory_pool().release_unused()
+        if status in (STATUS_OK, STATUS_CARRIED) and key in ("wait_collect", "index_bars"):
+            fingerprint = step_fingerprint(key, function, day)
         mem_now = _memory_mb()
         step_statuses[key] = status
         record["steps"].append({"step": key, "名称": label, "status": status,
@@ -727,12 +725,13 @@ def main():
             + (f"；错误原文 {error}" if error else "")
             + (f"；{json.dumps(detail, ensure_ascii=False, default=str)}" if detail else ""))
     final_mem = _memory_mb()
+    collected = collection_record(day)
     record.update({
         "finished_at": datetime.now(BJ).isoformat(),
         "seconds": round((datetime.now(BJ) - began).total_seconds(), 3),
         "memory": final_mem,
-        "采集状态": (collection_record(day) or {}).get("status"),
-        "采集失败作业": failed_jobs(collection_record(day)),
+        "采集状态": (collected or {}).get("status"),
+        "采集失败作业": failed_jobs(collected),
         "输入token": sum(step["detail"].get("输入token") or 0 for step in record["steps"]),
         "输出token": sum(step["detail"].get("输出token") or 0 for step in record["steps"]),
     })

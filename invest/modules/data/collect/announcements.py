@@ -193,7 +193,7 @@ def fetch_cninfo_announcements(day: date, max_pages: int | None = None) -> list[
     return rows
 
 
-def save_announcements(day: date, rows: list[dict]) -> dict:
+def save_announcements(day: date, rows: list[dict], *, sample: bool = False) -> dict:
     """去重写入 业务.sqlite `market_announcement` 与 `std/announcements/day=<day>.parquet`。"""
     secs = universe(day, ("STOCK", "ETF"))
     code_to_sid = dict(zip(secs["code"].astype(str), secs["security_id"].astype(str)))
@@ -219,24 +219,31 @@ def save_announcements(day: date, rows: list[dict]) -> dict:
             }
     clean = list(dedup.values())
 
-    with closing(sqlite3.connect(BUSINESS_DB)) as conn, conn:
-        conn.executescript(SCHEMA)
-        conn.executemany(
-            """INSERT OR REPLACE INTO market_announcement
-               (notice_id, security_id, exchange, code, name, title, category,
-                published_at, trading_date, source, url, fetched_at)
-               VALUES (:notice_id, :security_id, :exchange, :code, :name, :title, :category,
-                       :published_at, :trading_date, :source, :url, :fetched_at)""",
-            clean,
-        )
-
-    df = pd.DataFrame(clean)
-    if not df.empty:
-        std_path = STD_ROOT / "announcements" / f"day={day.isoformat()}.parquet"
-        std_path.parent.mkdir(parents=True, exist_ok=True)
-        write_parquet(df, std_path)
-        write_sdk_frame("announcements", "market_announcement", {"trade_date": day.isoformat()}, df)
-    return {"trading_date": day.isoformat(), "rows": len(clean)}
+    summary = {"trading_date": day.isoformat(), "rows": len(clean)}
+    if not clean:
+        return summary
+    root = STD_ROOT / "samples" if sample else STD_ROOT
+    std_path = root / "announcements" / f"day={day.isoformat()}.parquet"
+    if sample:
+        df = pd.DataFrame(clean)
+    else:
+        with closing(sqlite3.connect(BUSINESS_DB)) as conn, conn:
+            conn.executescript(SCHEMA)
+            conn.executemany(
+                """INSERT OR REPLACE INTO market_announcement
+                   (notice_id, security_id, exchange, code, name, title, category,
+                    published_at, trading_date, source, url, fetched_at)
+                   VALUES (:notice_id, :security_id, :exchange, :code, :name, :title, :category,
+                           :published_at, :trading_date, :source, :url, :fetched_at)""",
+                clean,
+            )
+            df = pd.read_sql_query("SELECT * FROM market_announcement WHERE trading_date=?",
+                                   conn, params=(day.isoformat(),))
+        write_sdk_frame("announcements", "market_announcement", {"trade_date": day.isoformat()},
+                        pd.DataFrame(clean))
+    std_path.parent.mkdir(parents=True, exist_ok=True)
+    write_parquet(df, std_path)
+    return {**summary, "std_path": str(std_path)}
 
 
 def run(ctx) -> None:
@@ -263,5 +270,5 @@ def run(ctx) -> None:
             all_rows.extend(cn_rows)
 
     if all_rows:
-        summary = save_announcements(ctx.trade_date, all_rows)
+        summary = save_announcements(ctx.trade_date, all_rows, sample=ctx.sample is not None)
         ctx.detail.update(summary)

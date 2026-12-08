@@ -137,7 +137,9 @@ def fetch_etf_actions_from_sina(
         write_http_bytes("sina", "etf_actions_getJJFHAll", SINA_ETF_URL, {"symbol": code},
                          resp.content, requested_at, resp.status_code)
         resp.raise_for_status()
-        data = (resp.json().get("result") or {}).get("data") or {}
+        data = (resp.json().get("result") or {}).get("data")
+        if not isinstance(data, dict):
+            raise ValueError(f"新浪 ETF {code} 分红折算返回缺少数据对象")
 
         # 1) 份额拆分 / 折算 (cf)
         for item in data.get("cf") or []:
@@ -217,9 +219,14 @@ def fetch_etf_actions_from_sina(
 
 
 def build_etf_actions_table(codes: tuple[str, ...] | list[str] = CORE_ETF_CODES) -> pd.DataFrame:
-    """采集并原子落盘 std/etf_actions/actions.parquet。"""
+    """更新指定 ETF 的分红折算，保留本轮未请求的证券。"""
     df = fetch_etf_actions_from_sina(codes)
-    _atomic_write_actions(df, ETF_ACTIONS_PATH)
+    combined = df
+    if ETF_ACTIONS_PATH.exists():
+        previous = pd.read_parquet(ETF_ACTIONS_PATH)
+        requested = {str(code).zfill(6) for code in codes}
+        combined = pd.concat([previous[~previous["code"].isin(requested)], df], ignore_index=True)
+    _atomic_write_actions(combined.sort_values(["code", "ex_date", "event_type"]), ETF_ACTIONS_PATH)
     return df
 
 

@@ -13,6 +13,8 @@ from invest.modules.data import (
     ensure_gold_accum, ensure_otc_fund, get_security, latest_asset_price, load_asset_price_series,
     lookup_by_name, remember_alias, resolve, search_otc_fund,
 )
+from invest.modules.data.aliases import normalize_name
+from invest.modules.data.securities import SZSE_LISTED_FUND_TYPES, universe
 from invest.modules.ledger import (
     FeeItem, Fill, Lot, apply_fill, load_seed, load_state, save_state, total_qty,
 )
@@ -72,11 +74,21 @@ def _plain(text):
     return "".join((text or "").casefold().split()).replace("（", "(").replace("）", ")")
 
 
-def match_security(code, name, day, *, fund=False):
-    """认证券并返回 (security_id, 认不出的原因)。基金列中的代码优先按场外基金查。"""
+def match_security(code, name, day, *, fund=False, off_exchange=False):
+    """按材料的市场、代码或名称识别证券，返回 (security_id, 未识别原因)。"""
     code = (code or "").strip().upper()
     if GOLD_WORDS.search(code) or GOLD_WORDS.search(name or ""):
         return ensure_gold_accum(fetch_nav=False)["security_id"], None
+    if not off_exchange and ((fund and code.isdigit()) or (name and not code)):
+        listed_funds = universe(day, tuple(SZSE_LISTED_FUND_TYPES.values()))
+        if code.isdigit():
+            found = listed_funds[listed_funds["code"] == code.zfill(6)]
+        else:
+            found = listed_funds[listed_funds["name"].map(normalize_name) == normalize_name(name or "")]
+        if len(found) == 1:
+            return found.iloc[0]["security_id"], None
+        if len(found) > 1:
+            return None, "场内基金重名，请填写证券代码"
     if fund and re.fullmatch(r"[0-9]{1,6}", code):
         code = code.zfill(6)
         try:
@@ -307,7 +319,8 @@ def _normalize(raw, spec, kind, received_at):
     if raw.get("asset_image") and raw["name_confidence"] < 0.7:
         security_id, reason = None, "图片名称识别待核对"
     else:
-        security_id, reason = match_security(values["code"], name, day, fund=fund)
+        security_id, reason = match_security(values["code"], name, day, fund=fund,
+                                             off_exchange=raw.get("asset_image") == "fund")
     if raw.get("asset_image") and raw["ocr_confidence"] < 0.7:
         for field in ("qty", "market_value", "unrealized_pnl"):
             if values[field] is not None:
@@ -639,7 +652,9 @@ def edit_row(batch_id, row_id, updates: dict):
     if code or (not values.get("security_id") and values.get("name")):
         name = None if code else values["name"]
         fund = snapshot and (values.get("exchange") == "OTC" or _is_fund_row(row["raw_fields"]))
-        security_id, reason = match_security(code, name, day, fund=fund)
+        security_id, reason = match_security(code, name, day, fund=fund,
+                                             off_exchange=values.get("exchange") == "OTC"
+                                             or row["raw_fields"].get("asset_image") == "fund")
         if security_id is None:
             raise LookupError(f"「{code or name}」{reason}")
         security = _snapshot_security(security_id, day, received_day) if snapshot else get_security(security_id, day)

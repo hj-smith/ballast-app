@@ -12,7 +12,9 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
-from invest.modules.data.bars import DAILY_COLUMNS, DAILY_ROOT, _partition_paths, load_daily
+from invest.modules.data.bars import (
+    DAILY_COLUMNS, DAILY_ROOT, LISTED_FUND_DAILY, _partition_paths, load_daily, load_listed_fund_daily,
+)
 from invest.modules.data.corporate_actions import load_corporate_actions
 from invest.modules.data.securities import STD_SECURITIES_PATH, _load_std
 from invest.modules.screening.features import ACTION_SOURCE_PRIORITY, ex_date_factors
@@ -154,7 +156,7 @@ def background(key: str, fn, *args, **kwargs) -> dict:
 
 # ---------------------------------------------------------------- 证券
 def securities() -> pd.DataFrame:
-    """当前有效的全部股票和 ETF（每只一行）：security_id, exchange, code, name, board, instrument_type, list_date。"""
+    """当前生效的证券主数据（每个证券身份一行）。"""
     def build():
         std = _load_std()
         current = std[std["valid_to"].isna()].sort_values("valid_from").drop_duplicates("security_id", keep="last")
@@ -168,17 +170,25 @@ def find_security(text: str) -> dict | None:
     text = text.strip().lower().removeprefix("sh").removeprefix("sz").removeprefix("bj")
     table = securities()
     hit = table[table["code"].str.lower() == text]
+    listed_funds = hit[hit["instrument_type"].isin(LISTED_FUND_DAILY)]
+    if not listed_funds.empty:
+        hit = listed_funds
     if hit.empty:
-        hit = table[table["name"] == text]
+        hit = table[table["name"].str.lower() == text]
     if hit.empty:
-        hit = table[table["name"].str.contains(text, regex=False)]
+        hit = table[table["name"].str.lower().str.contains(text, regex=False)]
     return None if hit.empty else hit.iloc[0].to_dict()
 
 
 def search_securities(text: str, limit: int = 12) -> list[dict]:
     text = text.strip().lower()
     table = securities()
-    hit = table[table["code"].str.lower().str.startswith(text) | table["name"].str.contains(text, regex=False)]
+    hit = table[table["code"].str.lower().str.startswith(text)
+                | table["name"].str.lower().str.contains(text, regex=False)]
+    hit = (hit.assign(_listed_fund=hit["instrument_type"].isin(LISTED_FUND_DAILY),
+                      _exact=hit["code"].str.lower() == text)
+           .sort_values(["_exact", "_listed_fund"], ascending=False, kind="stable")
+           .drop_duplicates("code"))
     rows = hit.head(limit)[["code", "name", "instrument_type"]].to_dict("records")
     if len(rows) < limit and len(text) >= 2:
         # 场内没有的再到全市场场外基金名录里找（支付宝、银行买的基金）
@@ -286,13 +296,18 @@ def daily_bars(security_id: str, start: date | None = None, end: date | None = N
     end = end or today()
     start = start or date(1990, 1, 1)
     info = securities().set_index("security_id")
-    if security_id in info.index and info.at[security_id, "instrument_type"] in OFF_EXCHANGE:
-        return _off_exchange_bars(info.loc[security_id].to_dict() | {"security_id": security_id}, start, end, adjust)
-    bars = _daily_source(security_id, start, end)
+    security = info.loc[security_id].to_dict() | {"security_id": security_id} if security_id in info.index else {}
+    kind = security.get("instrument_type")
+    if kind in OFF_EXCHANGE:
+        return _off_exchange_bars(security, start, end, adjust)
+    if kind in LISTED_FUND_DAILY:
+        bars = load_listed_fund_daily(security, start, end)
+    else:
+        bars = _daily_source(security_id, start, end)
     bars = bars[["trading_date", "open", "high", "low", "close", "volume", "amount"]].copy()
     for column in ("open", "high", "low", "close", "volume", "amount"):
         bars[column] = bars[column].astype(float)
-    if adjust == "none":
+    if adjust == "none" or kind in LISTED_FUND_DAILY:
         bars["factor"] = 1.0
     else:
         closes = bars["close"].to_numpy()

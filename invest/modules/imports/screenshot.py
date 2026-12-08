@@ -209,7 +209,7 @@ def _evaluate(raw, securities):
 
 def import_screenshots(paths: list[str], account_id) -> str:
     """每次调用生成一个暂存批次；多图合并预览，每张原图按 SHA256 去重。"""
-    securities = universe(datetime.now(BJ).date(), instrument_types=("STOCK", "ETF"))
+    securities = universe(datetime.now(BJ).date(), instrument_types=("STOCK", "ETF", "LOF", "REIT"))
     materials, rows, seen = [], [], set()
     conn = _connect()
     for item in conn.execute("SELECT raw_fields FROM imports_row r JOIN imports_batch b USING(batch_id) "

@@ -17,11 +17,12 @@
       · 近一年 {{ '%.4f'|format(head.low52) }} ~ {{ '%.4f'|format(head.high52) }} · 数据自 {{ head.first }}
     </p>
     {% elif head %}
+    {% set decimals = '%.3f' if listed_fund else '%.2f' %}
     <p class="sub">
-      最新 {{ head.date }}：收 <strong class="mono {{ 'up' if (head.chg or 0) > 0 else ('down' if (head.chg or 0) < 0 else '') }}">{{ '%.2f'|format(head.close) }}</strong>
+      最新 {{ head.date }}：收 <strong class="mono {{ 'up' if (head.chg or 0) > 0 else ('down' if (head.chg or 0) < 0 else '') }}">{{ decimals|format(head.close) }}</strong>
       {% if head.chg is not none %}（<span class="{{ 'up' if head.chg > 0 else ('down' if head.chg < 0 else '') }}">{{ '%+.2f%%'|format(head.chg * 100) }}</span>）{% endif %}
-      · 开 {{ '%.2f'|format(head.open) }} 高 {{ '%.2f'|format(head.high) }} 低 {{ '%.2f'|format(head.low) }}
-      · 52周 {{ '%.2f'|format(head.low52) }} ~ {{ '%.2f'|format(head.high52) }}
+      · 开 {{ decimals|format(head.open) }} 高 {{ decimals|format(head.high) }} 低 {{ decimals|format(head.low) }}
+      · 52周 {{ decimals|format(head.low52) }} ~ {{ decimals|format(head.high52) }}
       · 额 {{ '%.2f'|format(head.amount / 1e8) }} 亿
     </p>
     {% else %}
@@ -42,11 +43,15 @@
       <button type="button" class="small" data-v="W">周K</button>
       <button type="button" class="small" data-v="M">月K</button>
     </div>
+    {% if listed_fund %}
+    <span class="hint">实际成交价</span>
+    {% else %}
     <div class="kgroup" data-kind="adjust">
       <button type="button" class="small on" data-v="qfq">前复权</button>
       <button type="button" class="small" data-v="hfq">后复权</button>
       <button type="button" class="small" data-v="none">不复权</button>
     </div>
+    {% endif %}
     <label class="kchk"><input type="checkbox" id="chk-ma" checked> 均线</label>
     <label class="kchk"><input type="checkbox" id="chk-td"> 神奇九转</label>
     <label class="kchk"><input type="checkbox" id="chk-mk"> 信号/除权/买卖点</label>
@@ -78,7 +83,7 @@
 <script>
 (function() {
   const CODE = {{ sec.code|tojson }};
-  const state = { period: 'D', adjust: 'qfq', data: null, cmpCode: '', cmpData: null, replayIdx: null, timer: null };
+  const state = { period: 'D', adjust: {{ ('none' if listed_fund else 'qfq')|tojson }}, data: null, cmpCode: '', cmpData: null, replayIdx: null, timer: null };
   let barsRequest = 0;
   const mainEl = document.getElementById('chart-main');
   const macdEl = document.getElementById('chart-macd');

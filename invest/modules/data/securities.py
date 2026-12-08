@@ -12,8 +12,8 @@
   valid_from。首版曾把 valid_from 记成抓取日，是对旧值的就地修正、不新建版本。
 - ETF 范围（INV-014）：两所官方基金列表的并集。上交所 FUND_LIST 返回的 fundType 一律
   "00"，subClass 十一类都是 ETF；深交所基金列表的 `基金类别` 原文 "ETF" 是 ETF，
-  "LOF"、"不动产基金" 等不是。官方有、主数据没有的 ETF 新建（名称用官方简称、
-  valid_from 用官方上市日）；新浪名单仍是一份来源。
+  "LOF"、"不动产基金" 分别作为场内 LOF 和公募 REIT 入库。官方名单新增品种使用官方简称、
+  valid_from 用官方上市日；新浪名单仍是一份 ETF 来源。
 - ETF 规则属性（INV-017）：rule_class 与可空的 limit_20pct 随SCD版本保存，来源另列并
   追加到 source。沪市按官方subClass、回转名单和20%分类；深市按投资类别及官方季度报告
   标题中的基金全称，名称判定标 NAME_RULE。未确认的类别/名单标记留空，不猜。
@@ -63,6 +63,7 @@ ETF_LIST_SZSE_PARAMS = {"SHOWTYPE": "xlsx", "CATALOGID": "1000_lf", "TABKEY": "t
 ETF_LIST_SZSE_HEADERS = {"Referer": "https://fund.szse.cn/marketdata/fundslist/index.html",
                          "User-Agent": USER_AGENT}
 LIST_DATE_SOURCE = {"SSE": "SSE_FUND_LIST", "SZSE": "SZSE_FUND_LIST"}
+SZSE_LISTED_FUND_TYPES = {"LOF": "LOF", "不动产基金": "REIT"}
 # 上交所 FUND_LIST 的 fundType 原文一律 "00"；subClass 是基金子类，本次 949 行的十一类
 # （原文 01/02/03/05/06/08/09/31/32/33/37）都是 ETF，名称全含 "ETF"。
 SSE_ETF_SUBCLASSES = frozenset({"01", "02", "03", "04", "05", "06", "07", "08", "09", "31", "32", "33", "34", "35", "36", "37", "38"})
@@ -289,11 +290,20 @@ def _szse_etf_class(name: str, investment: str, name_source: str = "UNKNOWN") ->
             "limit_20pct": limit, "limit_20pct_source": limit_source}
 
 
-def _official_etf_list() -> tuple[dict[tuple[str, str], dict], dict[str, int]]:
-    """两所官方基金列表里的 ETF：代码、官方简称、上市日；非 ETF 只计数。
+def _szse_listed_funds(frame: pd.DataFrame) -> dict[tuple[str, str], dict]:
+    funds = frame[frame["基金类别"].isin(SZSE_LISTED_FUND_TYPES)]
+    return {("SZSE", str(code).strip()): {
+        "name": str(name).strip(), "list_date": _to_date(list_date),
+        "instrument_type": SZSE_LISTED_FUND_TYPES[kind],
+    } for code, name, kind, list_date in funds[["基金代码", "基金简称", "基金类别", "上市日期"]]
+        .itertuples(index=False, name=None)}
+
+
+def _official_fund_lists() -> tuple[dict[tuple[str, str], dict], dict[tuple[str, str], dict], dict[str, int]]:
+    """读取两所官方 ETF 与深交所 LOF、REIT 名单及其他类别统计。
 
     上交所 FUND_LIST：fundType 原文 "00"，subClass 在 SSE_ETF_SUBCLASSES 里的算 ETF。
-    深交所基金列表 xlsx：`基金类别` 原文 "ETF" 算 ETF，其余（"LOF"、"不动产基金"）只计数。
+    深交所基金列表 xlsx 按 `基金类别` 原文分类。
     原文照 raw 落盘。
     """
     etfs: dict[tuple[str, str], dict] = {}
@@ -364,21 +374,22 @@ def _official_etf_list() -> tuple[dict[tuple[str, str], dict], dict[str, int]]:
         else:
             others[str(kind)] += 1
     time.sleep(PAUSE_SECONDS)
-    return etfs, dict(others)
+    return etfs, _szse_listed_funds(frame), dict(others)
 
 
-def _take_official_etfs(items: dict, etfs: dict) -> int:
-    """官方列表里有、主数据里没有的 ETF：新建，名称用官方简称，valid_from 用官方上市日。"""
+def _take_official_funds(items: dict, funds: dict) -> int:
+    """以官方简称与上市日接入尚未收录的场内基金。"""
     added = 0
-    for (exchange, code), info in etfs.items():
+    for (exchange, code), info in funds.items():
         if (exchange, code) in items:
             continue
+        instrument_type = info.get("instrument_type", "ETF")
         items[(exchange, code)] = {
             "exchange": exchange,
             "code": code,
             "name": info["name"],
-            "board": "ETF",
-            "instrument_type": "ETF",
+            "board": instrument_type,
+            "instrument_type": instrument_type,
             "list_date": info["list_date"],
             "delist_date": None,
             "source": f"{exchange.lower()}.fund_list|list_date={LIST_DATE_SOURCE[exchange]}",
@@ -462,9 +473,10 @@ def _snapshot(today: date) -> tuple[dict, list[str], dict]:
     df = ak.fund_etf_category_sina(symbol="ETF基金")
     write_sdk_frame("sina", "fund_etf_category_sina", {"symbol": "ETF基金"}, df)
     time.sleep(PAUSE_SECONDS)
-    official, official_non_etf = _official_etf_list()
+    official, listed_funds, official_non_etf = _official_fund_lists()
     _take_etf(items, unrecognized, df, official)
-    added = _take_official_etfs(items, official)
+    added = _take_official_funds(items, official)
+    _take_official_funds(items, listed_funds)
     delisted = _fill_history_dates(items, official, today)
 
     for key, item in items.items():
@@ -527,9 +539,14 @@ def _load_std() -> pd.DataFrame:
     return std
 
 
-def _next_security_id(conn: sqlite3.Connection) -> str:
-    last = conn.execute("SELECT max(security_id) FROM security").fetchone()[0]
-    return f"SEC{(int(last[3:]) if last else 0) + 1:08d}"
+def _latest_security_id(conn: sqlite3.Connection, std: pd.DataFrame) -> str:
+    db_last = conn.execute("SELECT max(security_id) FROM security").fetchone()[0]
+    std_last = None if std.empty else std["security_id"].max()
+    return max(db_last or "SEC00000000", std_last or "SEC00000000")
+
+
+def _next_security_id(last: str) -> str:
+    return f"SEC{int(last[3:]) + 1:08d}"
 
 
 def _id_for(conn: sqlite3.Connection, exchange: str, code: str) -> str | None:
@@ -565,11 +582,49 @@ def refresh_securities() -> dict:
     fetched_at = datetime.now(timezone.utc)
     today = fetched_at.astimezone(BJ).date()
     items, unrecognized, extras = _snapshot(today)
-    delisted = extras["delisted"]
+    stored = _store_snapshot(items, fetched_at, extras["delisted"])
+    return {
+        "total": len(items),
+        "exchanges": dict(Counter(item["exchange"] for item in items.values())),
+        "boards": dict(Counter(item["board"] for item in items.values())),
+        "instrument_types": dict(Counter(item["instrument_type"] for item in items.values())),
+        "list_date_sources": dict(Counter(
+            _list_date_tag(item["source"]) for item in items.values()
+            if item["instrument_type"] == "ETF")),
+        "missing_list_date": sorted(f"{exchange}.{code}" for (exchange, code), item
+                                    in items.items() if item["list_date"] is None),
+        "sina_etfs": extras["sina_etfs"],
+        "official_etf_added": extras["official_etf_added"],
+        "official_non_etf": extras["official_non_etf"],
+        "delisted_etfs": len(extras["delisted"]),
+        **stored,
+        "unrecognized": unrecognized,
+        "etf_rule_classes": dict(Counter(
+            item["rule_class"] or "UNKNOWN" for item in items.values()
+            if item["instrument_type"] == "ETF")),
+        "unclassified_etfs": sorted(f"{exchange}.{code}" for (exchange, code), item in items.items()
+                                    if item["instrument_type"] == "ETF" and item["rule_class"] is None),
+        "fetched_at": fetched_at.isoformat(),
+    }
 
+
+def ingest_szse_listed_funds(workbook: bytes) -> dict:
+    """从已保存的交易所原始名单写入场内 LOF 和公募 REIT。"""
+    frame = pd.read_excel(io.BytesIO(workbook), engine="openpyxl", dtype={"基金代码": str})
+    items = {}
+    _take_official_funds(items, _szse_listed_funds(frame))
+    for item in items.values():
+        item.update(dict.fromkeys(ETF_CLASS_COLUMNS))
+    stored = _store_snapshot(items, datetime.now(timezone.utc), {})
+    return {**stored, "instrument_types": dict(Counter(item["instrument_type"] for item in items.values()))}
+
+
+def _store_snapshot(items: dict, fetched_at: datetime, delisted: dict) -> dict:
+    today = fetched_at.astimezone(BJ).date()
     conn = _connect()
     conn.execute("BEGIN IMMEDIATE")
     std = _seed_etf_classes(_load_std(), items)
+    last_id = _latest_security_id(conn, std)
     new_ids = 0
     version_changes = 0
     corrected = 0
@@ -580,7 +635,7 @@ def refresh_securities() -> dict:
         version_start = item["list_date"] or today
         security_id = _id_for(conn, exchange, code)
         if security_id is None:
-            security_id = _next_security_id(conn)
+            security_id = last_id = _next_security_id(last_id)
             conn.execute(
                 "INSERT INTO security (security_id, instrument_type, first_seen_at) VALUES (?, ?, ?)",
                 (security_id, item["instrument_type"], fetched_at.isoformat()),
@@ -609,9 +664,11 @@ def refresh_securities() -> dict:
             "fetched_at": fetched_at,
             **{column: item[column] for column in ETF_CLASS_COLUMNS},
         }
-        current = std[(std["security_id"] == security_id) & std["valid_to"].isna()]
+        versions = std[(std["security_id"] == security_id)
+                       & (std["exchange"] == exchange) & (std["code"] == code)]
+        current = versions[versions["valid_to"].isna()]
         if current.empty:
-            closed = std[(std["security_id"] == security_id) & std["delist_date"].notna()]
+            closed = versions[versions["delist_date"].notna()]
             if not closed.empty:
                 # 已按 LAST_BAR 退市：退市日写在旧版 valid_to 里，不再开新版本
                 continue
@@ -656,30 +713,10 @@ def refresh_securities() -> dict:
     conn.close()
 
     return {
-        "total": len(items),
-        "exchanges": dict(Counter(item["exchange"] for item in items.values())),
-        "boards": dict(Counter(item["board"] for item in items.values())),
-        "instrument_types": dict(Counter(item["instrument_type"] for item in items.values())),
-        "list_date_sources": dict(Counter(
-            _list_date_tag(item["source"]) for item in items.values()
-            if item["instrument_type"] == "ETF")),
-        "missing_list_date": sorted(f"{exchange}.{code}" for (exchange, code), item
-                                    in items.items() if item["list_date"] is None),
-        "sina_etfs": extras["sina_etfs"],
-        "official_etf_added": extras["official_etf_added"],
-        "official_non_etf": extras["official_non_etf"],
-        "delisted_etfs": len(delisted),
         "delist_written": delist_written,
         "new_security_ids": new_ids,
         "version_changes": version_changes,
         "corrected_valid_from": corrected,
-        "unrecognized": unrecognized,
-        "etf_rule_classes": dict(Counter(
-            item["rule_class"] or "UNKNOWN" for item in items.values()
-            if item["instrument_type"] == "ETF")),
-        "unclassified_etfs": sorted(f"{exchange}.{code}" for (exchange, code), item in items.items()
-                                    if item["instrument_type"] == "ETF" and item["rule_class"] is None),
-        "fetched_at": fetched_at.isoformat(),
     }
 
 
@@ -701,12 +738,13 @@ def register_custom_security(
     today = now.astimezone(BJ).date()
     with closing(_connect(timeout=30)) as conn, conn:
         conn.execute("BEGIN IMMEDIATE")
+        std = _load_std()
         identity = conn.execute(
             "SELECT security_id, valid_from FROM security_identifier WHERE exchange = ? AND code = ?",
             (exchange, code),
         ).fetchone()
         if identity is None:
-            security_id = _next_security_id(conn)
+            security_id = _next_security_id(_latest_security_id(conn, std))
             start = list_date or today
             conn.execute("INSERT INTO security VALUES (?, ?, ?)",
                          (security_id, instrument_type, now.isoformat()))
@@ -718,8 +756,8 @@ def register_custom_security(
 
         security = {"security_id": security_id, "exchange": exchange, "code": code,
                     "name": name, "board": board, "instrument_type": instrument_type}
-        std = _load_std()
-        versions = std[std["security_id"] == security_id]
+        versions = std[(std["security_id"] == security_id)
+                       & (std["exchange"] == exchange) & (std["code"] == code)]
         current = versions[versions["valid_to"].isna()]
         if not current.empty:
             first = versions["valid_from"].idxmin()

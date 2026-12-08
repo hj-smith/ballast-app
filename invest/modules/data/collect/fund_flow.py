@@ -190,10 +190,12 @@ def run(ctx) -> None:
 
     if frame is not None and not frame.empty:
         out = normalize_fund_flow(frame, source_used, ctx.trade_date, datetime.now(timezone.utc))
-        std_path = STD_ROOT / "fund_flow" / f"day={ctx.trade_date.isoformat()}.parquet"
+        root = STD_ROOT if sample is None else STD_ROOT / "samples"
+        std_path = root / "fund_flow" / f"day={ctx.trade_date.isoformat()}.parquet"
         std_path.parent.mkdir(parents=True, exist_ok=True)
         write_parquet(out, std_path)
-        write_sdk_frame(source_used, "stock_fund_flow_std", {"trade_date": str(ctx.trade_date)}, out)
+        dataset = "stock_fund_flow_std" if sample is None else "stock_fund_flow_std_sample"
+        write_sdk_frame(source_used, dataset, {"trade_date": str(ctx.trade_date)}, out)
         ctx.detail["std_path"] = str(std_path)
         ctx.detail["rows"] = len(out)
         ctx.detail["source"] = source_used

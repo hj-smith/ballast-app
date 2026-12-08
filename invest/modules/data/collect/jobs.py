@@ -115,7 +115,13 @@ def snapshot_job(ctx):
         ctx.item(f"行情:{start}", "tencent", "spot_quotes", lambda b=batch: _quote_batch(ctx, b))
     if ctx.frames:
         frame = pd.concat(ctx.frames, ignore_index=True)
-        ctx.detail.update(_merge_daily(frame))
+        if ctx.sample is None:
+            ctx.detail.update(_merge_daily(frame))
+        else:
+            path = STD_ROOT / "samples" / "daily_bars" / f"day={ctx.trade_date.isoformat()}.parquet"
+            path.parent.mkdir(parents=True, exist_ok=True)
+            write_parquet(frame, path)
+            ctx.detail["std_path"] = str(path)
         ctx.detail["dated_rows"] = len(frame)
         ctx.detail["trading_dates"] = {str(d): int(n) for d, n in frame.trading_date.value_counts().items()}
         ctx.detail["missing_security_ids"] = sorted(set(securities.security_id) - set(frame.security_id))

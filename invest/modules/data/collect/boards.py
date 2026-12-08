@@ -68,7 +68,12 @@ def _run_sina_boards(ctx, kind: str, spot_indicator: str) -> None:
 
     if parts:
         combined = pd.concat(parts, ignore_index=True).drop_duplicates(["board_code", "code"])
-        out_path = STD_ROOT / "boards" / kind / f"day={ctx.trade_date.isoformat()}.parquet"
+        root = STD_ROOT if ctx.sample is None else STD_ROOT / "samples"
+        out_path = root / "boards" / kind / f"day={ctx.trade_date.isoformat()}.parquet"
+        if ctx.sample is None and out_path.exists():
+            previous = pd.read_parquet(out_path)
+            previous = previous[~previous["board_code"].isin(combined["board_code"])]
+            combined = pd.concat([previous, combined], ignore_index=True)
         out_path.parent.mkdir(parents=True, exist_ok=True)
         write_parquet(combined, out_path)
         ctx.detail["std_path"] = str(out_path)

@@ -46,8 +46,17 @@ say(f"开始：在市股票 {len(stocks)} 只；工作目录 {WORK.name}；"
     + (f"到 {STOP_AT:%m-%d %H:%M} 收尾停止" if STOP_AT else "跑到结束"))
 
 # ① 公司行动（新浪）
-done_path = WORK / "actions_done.json"
-done = set(json.loads(done_path.read_text(encoding="utf-8"))) if done_path.exists() else set()
+done_path = WORK / "actions_confirmed.json"
+legacy_done = WORK / "actions_done.json"
+if done_path.exists():
+    done = set(json.loads(done_path.read_text(encoding="utf-8")))
+elif legacy_done.exists():
+    done = set(json.loads(legacy_done.read_text(encoding="utf-8")))
+    failed_in_log = {parts[1].split("：", 1)[0] for line in LOG.read_text(encoding="utf-8").splitlines()
+                     if len(parts := line.split("公司行动失败 ", 1)) == 2}
+    done -= failed_in_log
+else:
+    done = set()
 todo = [sid for sid in stocks.security_id if sid not in done]
 say(f"① 公司行动：待取 {len(todo)} 只（已完成 {len(done)}）")
 for start in range(0, len(todo), 200):
@@ -60,11 +69,11 @@ for start in range(0, len(todo), 200):
     stats = result["sources"]["sina"]
     for sid, error in stats["errors"].items():
         say(f"   公司行动失败 {sid}：{error}")
-    done.update(batch)
+    done.update(set(batch) - stats["errors"].keys())
     done_path.write_text(json.dumps(sorted(done)), encoding="utf-8")
     say(f"   公司行动 {len(done)}/{len(stocks)}：本批成功 {stats['ok']} 失败 {stats['failed']}，写 std {result['rows_written']} 行，"
         f"{time.perf_counter() - began:.0f} 秒")
-say("① 公司行动完成")
+say(f"① 公司行动：成功 {len(done)}/{len(stocks)}，剩余失败 {len(stocks) - len(done)} 只可续跑")
 
 # ② 财报三表（新浪）
 classes = financial_asset_classes()

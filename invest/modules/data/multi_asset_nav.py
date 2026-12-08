@@ -18,7 +18,7 @@ from invest.platform.calendar import session_close_utc, trading_days_between
 from invest.platform.persistence.files import write_parquet
 from invest.platform.runtime.paths import ACCOUNTS_DB, BUSINESS_DB, STD_ROOT
 
-from .bars import ADJ_FACTOR_ROOT, _read_partitions, load_daily
+from .bars import ADJ_FACTOR_ROOT, LISTED_FUND_DAILY, _read_partitions, load_daily, load_listed_fund_daily
 from .etf_actions import build_etf_total_return_series
 from .otc_funds import BJ, PINGZHONG_URL, _http_get_text
 from .securities import register_custom_security, resolve, universe
@@ -286,6 +286,8 @@ def _price_frame(security: dict, start: date, end: date) -> tuple[pd.DataFrame, 
         path, field, columns = _fund_path(security["code"]), "unit_nav", ["unit_nav", "adj_nav"]
     elif kind == "GOLD_ACCUM":
         path, field, columns = GOLD_HISTORY, "close", ["close", "source"]
+    elif kind in LISTED_FUND_DAILY:
+        return load_listed_fund_daily(security, start, end).set_index("trading_date"), "close"
     elif kind == "STOCK" or kind.startswith("ETF"):
         frame = load_daily(security["security_id"], start, end)
         return frame.set_index("trading_date"), "close"

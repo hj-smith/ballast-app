@@ -26,6 +26,7 @@ BJ = timezone(timedelta(hours=8))
 DAILY_ROOT = STD_ROOT / "daily_bars"
 CHECK_ROOT = STD_ROOT / "daily_bars_check"
 ADJ_FACTOR_ROOT = STD_ROOT / "adj_factor"
+LISTED_FUND_DAILY = {"LOF": "commodity_lofs", "REIT": "reits"}
 PART_NAME = "part-000.parquet"
 
 DAILY_COLUMNS = [
@@ -204,6 +205,18 @@ def load_daily(security_id: str, start: date, end: date) -> pd.DataFrame:
         & (df["trading_date"] <= end)
     )
     return df[keep].sort_values("trading_date").reset_index(drop=True)[DAILY_COLUMNS]
+
+
+def load_listed_fund_daily(security: dict, start: date, end: date) -> pd.DataFrame:
+    """读取场内基金已采集的成交日线，沿用日线字段及实际价格。"""
+    table = LISTED_FUND_DAILY[security["instrument_type"]]
+    path = STD_ROOT / "other_assets" / f"{table}.parquet"
+    if not path.exists():
+        return pd.DataFrame(columns=DAILY_COLUMNS)
+    frame = pd.read_parquet(path, filters=[("code", "==", security["code"]),
+                                          ("trading_date", ">=", start), ("trading_date", "<=", end)])
+    return (frame.assign(security_id=security["security_id"])[DAILY_COLUMNS]
+            .sort_values("trading_date").reset_index(drop=True))
 
 
 def _ohlc_detail(row) -> str:

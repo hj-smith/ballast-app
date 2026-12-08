@@ -19,6 +19,7 @@ from decimal import Decimal, ROUND_HALF_UP
 from invest.modules.data import (
     get_security, ingest_daily, latest_asset_price, load_daily, refresh_held_multi_assets,
 )
+from invest.modules.data.bars import LISTED_FUND_DAILY
 from invest.modules.ledger import load_seed, load_state, sellable_qty, total_qty
 from .dividends import dividend_view
 from invest.platform.calendar import trading_days_between
@@ -91,7 +92,7 @@ OFF_EXCHANGE = ("OTC_FUND", "GOLD_ACCUM")
 def _latest_price(security: dict, on_date: date) -> tuple[Decimal | None, date | None, str | None]:
     """on_date 当日或之前最近的收盘价；超过 10 个交易日没有价格即不可用。
     场外基金取单位净值，积存金取上海金交所 Au99.99 克价。"""
-    if security["instrument_type"] in OFF_EXCHANGE:
+    if security["instrument_type"] in OFF_EXCHANGE or security["instrument_type"] in LISTED_FUND_DAILY:
         return latest_asset_price(security, on_date)
     bars = load_daily(security["security_id"],
                       on_date - timedelta(days=PRICE_LOOKBACK_DAYS), on_date)
@@ -236,6 +237,8 @@ def refresh_prices(account_id: str, end: date) -> dict:
     for security_id, security in securities.items():
         if security_id in off_exchange:
             continue
+        if security["instrument_type"] in LISTED_FUND_DAILY:
+            continue  # 由每日其他资产作业采集，不能走股票日线抓取。
         days = trading_days_between(security["exchange"],
                                     end - timedelta(days=60), end)[-STALE_TRADING_DAYS:]
         bars = load_daily(security_id, days[0], days[-1])

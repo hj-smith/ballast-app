@@ -46,7 +46,6 @@ class Context:
         self.trade_date = trade_date
         self.config = config
         self.sample = sample
-        self.tables = {}
         self.last_request = {}
         self.source = ""
         self.dataset = ""
@@ -115,7 +114,6 @@ class Context:
             result = fn()
             if isinstance(result, pd.DataFrame):
                 path = write_sdk_frame(source, dataset, params or {}, result)
-                self.tables[dataset] = result
                 item.update({"rows": len(result), "raw_path": str(path)})
             elif isinstance(result, dict):
                 item["result"] = result
@@ -214,7 +212,7 @@ def run_daily(trade_date: date, jobs: list[str] | None = None, sample: int | Non
             names.append("announcements")
     else:
         names = [aliases.get(name, name) for name in jobs]
-    selected = [(name, ENHANCED_JOBS.get(name) or JOBS[name]) for name in names]
+    selected = [(name, ENHANCED_JOBS.get(name) or JOBS[name]) for name in dict.fromkeys(names)]
     record = {"trade_date": trade_date.isoformat(), "started_at": _now(),
               "config": asdict(config), "sample": sample, "partial_jobs": jobs is not None,
               "jobs": [], "status": "running"}

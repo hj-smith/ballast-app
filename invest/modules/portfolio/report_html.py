@@ -5,8 +5,10 @@ from decimal import Decimal, ROUND_HALF_UP
 from pathlib import Path
 
 BOARD_LABELS = {"MAIN": "主板", "STAR": "科创板", "CHINEXT": "创业板",
-                "BSE": "北交所", "ETF": "ETF", "OTC_FUND": "场外基金", "GOLD_ACCUM": "黄金"}
-INSTRUMENT_LABELS = {"STOCK": "股票", "ETF": "ETF", "OTC_FUND": "场外基金", "GOLD_ACCUM": "积存金"}
+                "BSE": "北交所", "ETF": "ETF", "LOF": "场内基金", "REIT": "场内基金",
+                "OTC_FUND": "场外基金", "GOLD_ACCUM": "黄金"}
+INSTRUMENT_LABELS = {"STOCK": "股票", "ETF": "ETF", "LOF": "LOF", "REIT": "公募 REIT",
+                     "OTC_FUND": "场外基金", "GOLD_ACCUM": "积存金"}
 
 STYLE = """
     :root {
