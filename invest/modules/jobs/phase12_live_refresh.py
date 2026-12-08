@@ -24,6 +24,7 @@ import numpy as np
 import pandas as pd
 
 from invest.modules.backtest import multi_year as my
+from invest.modules.data import strategy_sources
 from invest.modules.research import (
     cb_strategy,
     chain_gnn,
@@ -354,8 +355,9 @@ def _refresh_a3(target_str: str) -> dict[str, Any]:
 
 
 def _refresh_b1(target_str: str) -> dict[str, Any]:
-    """B1 轻量刷新：调用 scan_live_cb_double_low 更新 phase2_b1_cb_strategy.json 的 live_scan。"""
+    """B1 轻量刷新：先增量更新可转债源表至 target_str，再更新 phase2_b1_cb_strategy.json 的 live_scan。"""
     t0 = time.perf_counter()
+    src_res = strategy_sources.update_cb_sources(target_str)
     path = cb_strategy.MODEL_JSON_PATH
     payload = _load_existing_json(path)
     live_scan = cb_strategy.scan_live_cb_double_low(as_of_day=target_str, top_n=30)
@@ -376,6 +378,7 @@ def _refresh_b1(target_str: str) -> dict[str, Any]:
         "seconds": round(time.perf_counter() - t0, 2),
         "json_path": str(path),
         "summary": {
+            "source_update": src_res,
             "double_low_top30": len(live_scan.get("double_low_top30") or []),
             "redeem_red_alerts": len(live_scan.get("redeem_red_alerts") or []),
             "downward_revision_watchlist": len(live_scan.get("downward_revision_watchlist") or []),
@@ -413,8 +416,9 @@ def _refresh_b2(target_str: str, live_veto: dict[str, Any] | None) -> dict[str, 
 
 
 def _refresh_b3(target_str: str) -> dict[str, Any]:
-    """B3 轻量刷新：更新 phase2_b3_derivatives.json 的 live_dashboard_snapshot，保留 11 年回测段。"""
+    """B3 轻量刷新：先增量更新全收益指数与 CFFEX 日线至 target_str，再更新 live_dashboard_snapshot。"""
     t0 = time.perf_counter()
+    src_res = strategy_sources.update_derivatives_sources(target_str)
     path = derivatives_hedging.MODEL_JSON_PATH
     payload = _load_existing_json(path)
     live_dash = derivatives_hedging.compute_live_derivatives_dashboard(as_of_day=target_str)
@@ -433,6 +437,7 @@ def _refresh_b3(target_str: str) -> dict[str, Any]:
         "seconds": round(time.perf_counter() - t0, 2),
         "json_path": str(path),
         "summary": {
+            "source_update": src_res,
             "varieties": list((live_dash.get("varieties") or {}).keys()),
         },
         "error": None,

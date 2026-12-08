@@ -108,7 +108,11 @@ STEP_MODULE_FILES = {
     "scan": ("invest/modules/screening/alpha_rules.py", "invest/modules/screening/scan.py"),
     "paper": ("invest/modules/simulation/portfolio_paper.py", "invest/modules/allocation/engine.py"),
     "candidate_review": ("invest/modules/research/candidate_review.py", "invest/modules/screening/alpha_rules.py"),
-    "phase12_live_refresh": ("invest/modules/jobs/phase12_live_refresh.py",),
+    "phase12_live_refresh": (
+        "invest/modules/jobs/phase12_live_refresh.py",
+        "invest/modules/data/strategy_sources.py",
+        "invest/modules/research/dca_kelly.py",
+    ),
     "multi_assets": ("invest/modules/data/multi_asset_nav.py", "invest/modules/data/otc_funds.py"),
 }
 
@@ -126,7 +130,7 @@ STEP_REVISIONS = {
     "scan": "4",       # 4：规则生命周期（停用亏 80%–99.7% 旧短线）+ 输入数据指纹
     "paper": "6",      # 6：ETF 双源分红去重 + 缩股合份与相反取整规则 + 浓缩补齐
     "valuation": "2", "daily_view": "2", "candidate_review": "4",
-    "phase12_live_refresh": "1", "multi_assets": "1",
+    "phase12_live_refresh": "2", "multi_assets": "1",
 }
 
 DEFAULT_MAX_MEMORY_GB = 12.0

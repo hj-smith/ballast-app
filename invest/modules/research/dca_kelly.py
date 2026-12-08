@@ -15,6 +15,7 @@ from __future__ import annotations
 import json
 import math
 import os
+import sqlite3
 from contextlib import closing
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
@@ -26,7 +27,7 @@ from scipy.optimize import brentq, minimize
 
 from invest.modules.backtest import multi_year
 from invest.modules.data import etf_actions
-from invest.platform.runtime.paths import DATA_ROOT, STD_ROOT
+from invest.platform.runtime.paths import BUSINESS_DB, DATA_ROOT, STD_ROOT
 
 BJ = timezone(timedelta(hours=8))
 RF_ANNUAL = 0.02
@@ -416,6 +417,77 @@ def _build_commodity_trend_nav(dates: pd.DatetimeIndex, y1_cgb: pd.Series, fee_s
     return nav / float(nav.iloc[0])
 
 
+def _extend_series_from_paper_nav(
+    base_dates: pd.DatetimeIndex,
+    p0: pd.Series,
+    nn4: pd.Series,
+    cutoff_d: date | None,
+) -> tuple[pd.DatetimeIndex, pd.Series, pd.Series]:
+    """当目标日期晚于 multi_year_curves.json 截止日时，用实盘模拟账本 port_paper_nav 续接。
+
+    - `five_core_combo` <- `PORT:five_core_equity`
+    - `nn4_all` <- `PORT:nn_shadow_12m`
+    仅使用 `trading_date > myc_end` 且 `<= cutoff_d`（且不超过本地日线最新交易日）的连续单位净值，
+    按截止日锚点无缝拼接，不改写任何历史回测值。
+    """
+    myc_end = base_dates[-1].date()
+    if cutoff_d is not None and cutoff_d <= myc_end:
+        return base_dates, p0, nn4
+    if not BUSINESS_DB.exists():
+        return base_dates, p0, nn4
+
+    latest_mkt = date.fromisoformat(multi_year._latest_market_date())
+    max_d = min(cutoff_d, latest_mkt) if cutoff_d is not None else latest_mkt
+    if max_d <= myc_end:
+        return base_dates, p0, nn4
+
+    with closing(sqlite3.connect(f"file:{BUSINESS_DB}?mode=ro", uri=True)) as conn:
+        rows = conn.execute(
+            """SELECT account_id, trading_date, unit_nav
+               FROM port_paper_nav
+               WHERE account_id IN ('PORT:five_core_equity', 'PORT:nn_shadow_12m')
+                 AND trading_date >= ? AND trading_date <= ?
+               ORDER BY trading_date""",
+            (myc_end.isoformat(), max_d.isoformat()),
+        ).fetchall()
+    if not rows:
+        return base_dates, p0, nn4
+
+    nav_by_acct: dict[str, dict[pd.Timestamp, float]] = {}
+    for acct, dt_s, u_nav in rows:
+        if u_nav is None:
+            continue
+        nav_by_acct.setdefault(str(acct), {})[pd.Timestamp(dt_s).normalize()] = float(u_nav)
+
+    p0_map = nav_by_acct.get("PORT:five_core_equity") or {}
+    ext_dates = sorted(ts for ts in p0_map.keys() if ts > base_dates[-1])
+    if not ext_dates:
+        return base_dates, p0, nn4
+
+    anchor_ts = base_dates[-1]
+    p0_anchor_u = p0_map.get(anchor_ts, 1.0)
+    p0_base_end = float(p0.dropna().iloc[-1])
+    p0_ext = pd.Series(
+        [p0_base_end * (p0_map[ts] / p0_anchor_u) for ts in ext_dates],
+        index=pd.DatetimeIndex(ext_dates),
+        dtype=np.float64,
+    )
+
+    nn_map = nav_by_acct.get("PORT:nn_shadow_12m") or {}
+    nn_anchor_u = nn_map.get(anchor_ts, 1.0)
+    nn_base_end = float(nn4.dropna().iloc[-1])
+    nn_vals: list[float] = []
+    last_nn = nn_base_end
+    for ts in ext_dates:
+        if ts in nn_map and nn_anchor_u > 0:
+            last_nn = nn_base_end * (nn_map[ts] / nn_anchor_u)
+        nn_vals.append(last_nn)
+    nn4_ext = pd.Series(nn_vals, index=pd.DatetimeIndex(ext_dates), dtype=np.float64)
+
+    new_dates = base_dates.append(pd.DatetimeIndex(ext_dates))
+    return new_dates, pd.concat([p0, p0_ext]), pd.concat([nn4, nn4_ext])
+
+
 def _load_core_dataset(as_of_day: date | str | pd.Timestamp | None = None) -> dict:
     """加载干净 PIT 多年度曲线、核心 ETF 复权总回报、中债收益率、HS300 ERP 温度与商品趋势。"""
     cutoff_d = _parse_as_of_day(as_of_day)
@@ -429,7 +501,6 @@ def _load_core_dataset(as_of_day: date | str | pd.Timestamp | None = None) -> di
     else:
         dates = all_dates
         n_keep = len(dates)
-    end_d = dates[-1].date()
 
     st_map = {s["id"]: s for s in myc["strategies"]}
 
@@ -439,6 +510,8 @@ def _load_core_dataset(as_of_day: date | str | pd.Timestamp | None = None) -> di
 
     p0 = _strat_series("five_core_combo")
     nn4 = _strat_series("nn4_all")
+    dates, p0, nn4 = _extend_series_from_paper_nav(dates, p0, nn4, cutoff_d)
+    end_d = dates[-1].date()
 
     # 1. 加载核心 ETF（518880 黄金、513100 纳指、513500 标普、511010 五年国债、511880 银华日利）复权总回报
     etf_codes = ("518880", "513100", "513500", "511010", "511880")
