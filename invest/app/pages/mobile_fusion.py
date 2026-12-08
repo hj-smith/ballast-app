@@ -423,6 +423,7 @@ def mobile_rebalance(
     extra_cash: float = 0.0,
     scheme: str = "core_band_rebal",
     incremental_only: bool = False,
+    rotate_stocks: bool = False,
     device: dict = Depends(device_from_request),
 ):
     from invest.modules.portfolio import rebalance_diff as rd
@@ -438,6 +439,7 @@ def mobile_rebalance(
             strategy_key=f"alloc:{scheme}",
             extra_cash=float(extra_cash or 0.0),
             incremental_only=bool(incremental_only),
+            rotate_stocks=bool(rotate_stocks),
         )
     except Exception as exc:
         raise HTTPException(500, f"生成调仓方案失败：{exc}") from exc
@@ -469,7 +471,7 @@ def mobile_rebalance(
 
     sells = [_norm_order("SELL", o) for o in (plan.get("sell_orders") or [])]
     buys = [_norm_order("BUY", o) for o in (plan.get("buy_orders") or [])]
-    orders = (sells + buys)[:50]
+    orders = (sells + buys)[:160]
 
     meta = plan.get("strategy_meta") or {}
     return _plain({
@@ -480,13 +482,14 @@ def mobile_rebalance(
         "scheme_name": meta.get("name") or meta.get("full_name") or scheme,
         "scheme_expect": meta.get("forward_expect"),
         "incremental_only": bool(plan.get("incremental_only")),
+        "rotate_stocks": bool(rotate_stocks),
         "as_of": plan.get("as_of"),
         "exec_day": plan.get("exec_day"),
         "totals": plan.get("summary") or plan.get("totals"),
         "band_status": plan.get("band_status"),
         "bucket_diffs": plan.get("class_compare") or [],
-        "sell_orders": sells[:25],
-        "buy_orders": buys[:25],
+        "sell_orders": sells[:80],
+        "buy_orders": buys[:80],
         "orders": orders,
         "notes": (plan.get("warnings") or [])[:10],
     })

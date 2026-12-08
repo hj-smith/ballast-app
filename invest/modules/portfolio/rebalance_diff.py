@@ -1080,8 +1080,9 @@ def allocate_sleeve_budgets(portfolios: list[list[dict]], capitals: list[float],
     return budgets
 
 
-def _targets_by_sleeve(targets, tradable, held_values, sellable, prices, classes, get_meta, capital, allocate, budgets):
-    """以大类净差额控制配置方案的买卖，同类现仓先抵扣目标金额。"""
+def _targets_by_sleeve(targets, tradable, held_values, sellable, prices, classes, get_meta, capital, allocate, budgets,
+                       rotate_stocks: bool = False):
+    """以大类净差额控制配置方案的买卖，同类现仓先抵扣目标金额；rotate_stocks=True 时将 A 股权益穿透换仓至策略目标个股。"""
     if budgets is None:
         budgets = {}
         for code, target in targets.items():
@@ -1103,6 +1104,18 @@ def _targets_by_sleeve(targets, tradable, held_values, sellable, prices, classes
         target_codes = candidates.get(sleeve, [])
         value = sum(held_values[c] for c in held)
         budget = budgets.get(sleeve, 0.0)
+        if rotate_stocks and sleeve == "STOCK" and target_codes:
+            # 穿透换股：非目标 A 股主动基金/非目标个股全部调至 0，A 股大类预算全额按权重配给策略目标个股
+            weight_sum = sum(tradable[c]["weight"] for c in target_codes)
+            for code in held:
+                if code not in target_codes:
+                    effective[code] = {**get_meta(code), "weight": 0.0, "sleeve_target": False}
+            if weight_sum > 0:
+                for code in target_codes:
+                    amt = budget * tradable[code]["weight"] / weight_sum
+                    effective[code] = {**get_meta(code), **tradable[code], "weight": max(0.0, amt / capital),
+                                       "sleeve_target": False}
+            continue
         if sleeve == "CASH":
             # 货币基金先抵扣现金目标；超过现金目标的部分才赎回。
             explicit = sum(targets[c]["weight"] * capital for c in targets if classes[c] == sleeve)
@@ -1338,6 +1351,7 @@ def compute_rebalance_plan(
     is_band_scheme: bool = False,
     band_pct: float | None = None,
     warnings: list[str] | None = None,
+    rotate_stocks: bool = False,
 ) -> dict:
     """单户纯数学差额调仓引擎：严格限制可卖量与停牌不可交易、支持残留现金策略、双费率口径与全套实盘警告。"""
     warn_list = list(warnings or [])
@@ -1654,7 +1668,8 @@ def compute_rebalance_plan(
     use_sleeves = allocate_by_sleeve or any(get_meta(c)["instrument_type"] in FRACTIONAL_TYPES for c in clean_holdings)
     if use_sleeves:
         eff_targets = _targets_by_sleeve(target_items, eff_targets, held_values, sellable_map, prices,
-                                         classes, get_meta, target_capital, allocate_by_sleeve, sleeve_budgets)
+                                         classes, get_meta, target_capital, allocate_by_sleeve, sleeve_budgets,
+                                         rotate_stocks=rotate_stocks)
 
     final_qty: dict[str, Qty] = dict(clean_holdings)
     handled_as_trade: set[str] = set()
@@ -2383,8 +2398,9 @@ def compute_multi_account_rebalance_plan(
     is_band_scheme: bool = False,
     band_pct: float | None = None,
     warnings: list[str] | None = None,
+    rotate_stocks: bool = False,
 ) -> dict:
-    """多真实账户分户闭合引擎：先逐户独立跑闭环（绝不跨户花钱/卖股），再在顶部汇总总账。"""
+    """多真实账户分户闭合引擎：先逐户独立跑闭环（绝不跨户花钱/卖股），再在顶部汇总总账；rotate_stocks=True 时跨户统筹生成单一不重复的五核换股单。"""
     if not accounts:
         return compute_rebalance_plan(
             holdings={},
@@ -2433,8 +2449,85 @@ def compute_multi_account_rebalance_plan(
             is_band_scheme=is_band_scheme,
             band_pct=band_pct,
             warnings=warnings,
+            rotate_stocks=rotate_stocks,
         )
         plan["account_plans"] = [{"account_id": a["account_id"], **plan["summary"]}]
+        return plan
+
+    if rotate_stocks:
+        # 穿透换股模式（跨户统筹）：合并多账户资金与持仓算出不重复的目标买卖单，卖单按实际持仓账户逐户拆分
+        merged_h: dict[str, Qty] = {}
+        merged_s: dict[str, Qty] = {}
+        merged_lots: dict[str, list[dict]] = {}
+        merged_unmatched: list[dict] = []
+        acct_held_by_code: dict[str, list[tuple[str, Qty]]] = {}
+        total_cash = 0.0
+        for a in accounts:
+            total_cash += float(a["cash"])
+            merged_unmatched.extend(a.get("unmatched_items") or [])
+            s_map = a.get("sellable_holdings")
+            for c, q in a["holdings"].items():
+                qv = qty_of(q)
+                if qv > 0:
+                    merged_h[c] = merged_h.get(c, 0) + qv
+                    sq = qv if s_map is None else min(qv, max(0, qty_of(s_map.get(c, 0))))
+                    merged_s[c] = merged_s.get(c, 0) + sq
+                    acct_held_by_code.setdefault(c, []).append((a["account_id"], sq))
+            for c, ls in (a.get("lots_by_code") or {}).items():
+                merged_lots.setdefault(c, []).extend(ls)
+        plan = compute_rebalance_plan(
+            holdings=merged_h,
+            current_cash=round(total_cash, 2),
+            target_items=target_items,
+            extra_cash=extra_cash,
+            incremental_only=incremental_only,
+            min_trade_pct=min_trade_pct,
+            cash_policy=cash_policy,
+            sellable_holdings=merged_s,
+            unmatched_items=merged_unmatched,
+            lots_by_code=merged_lots,
+            price_map=price_map,
+            market_snapshots=market_snapshots,
+            meta_map=meta_map,
+            strategy_meta=strategy_meta,
+            strategy_key=strategy_key,
+            strategy_note=f"{strategy_note} 已启用「穿透换五核个股」：换出非目标主动基金与非目标个股，按跨户统筹资金配入目标五核个股（黄金/美股/债券保留原同类底仓只补净缺口）。".strip(),
+            as_of=as_of,
+            source_label=source_label,
+            account_id="跨户统筹",
+            is_band_scheme=is_band_scheme,
+            band_pct=band_pct,
+            warnings=warnings,
+            rotate_stocks=True,
+        )
+        # 将卖单还原拆分至各实际持有账户，方便逐账户操作
+        split_sells: list[dict] = []
+        for o in plan["sell_orders"]:
+            key = o.get("position_key", o["code"])
+            holders = acct_held_by_code.get(key) or []
+            if len(holders) <= 1:
+                if holders:
+                    o["account_id"] = holders[0][0]
+                split_sells.append(o)
+                continue
+            rem = o["trade_qty"]
+            tot_q = float(o["trade_qty"]) or 1.0
+            orig_fee = float(o.get("fee") or 0.0)
+            px = float(o["price"])
+            for acct_name, avail_q in sorted(holders, key=lambda x: -float(x[1])):
+                if rem <= 0 or avail_q <= 0:
+                    continue
+                take = min(rem, avail_q)
+                rem = rem - take
+                part = dict(o)
+                part["account_id"] = acct_name
+                part["trade_qty"] = take
+                part["trade_amount"] = round(position_value(take, px), 2)
+                part["fee"] = round(orig_fee * (float(take) / tot_q), 2)
+                split_sells.append(part)
+        plan["sell_orders"] = sorted(split_sells, key=lambda x: (-x["trade_amount"], x["account_id"], x["code"]))
+        plan["summary"]["sell_count"] = len(plan["sell_orders"])
+        plan["account_plans"] = [{"account_id": "跨户统筹", **plan["summary"]}]
         return plan
 
     # 多账户合并视图：把本次新增资金归入指定户（默认净资产最低/首个有正现金需求户）且仅此一户使用
@@ -2645,6 +2738,7 @@ def generate_rebalance_plan(
     min_trade_pct: float = DEFAULT_MIN_TRADE_PCT,
     cash_policy: str = "auto",
     db_path: Path | str | None = None,
+    rotate_stocks: bool = False,
 ) -> dict:
     """端到端入口：解析分户持仓来源 → 拉取目标策略权重与逐券行情 → 生成完整《明日开盘调仓指令单》。"""
     sources = list_account_sources(db_path=db_path)
@@ -2744,6 +2838,7 @@ def generate_rebalance_plan(
         is_band_scheme=target_pack["is_band_scheme"],
         band_pct=target_pack["band_pct"],
         warnings=warnings,
+        rotate_stocks=rotate_stocks,
     )
     plan["resolved_source_mode"] = resolved_mode
     plan["resolved_source_id"] = resolved_id
