@@ -410,8 +410,10 @@ templates.env.globals["JOB_NAME_LABELS"] = JOB_NAME_LABELS
 @app.get("/favicon.ico", include_in_schema=False)
 def favicon():
     return Response('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">'
-                    '<rect width="32" height="32" rx="7" fill="#1f5f8b"/>'
-                    '<path d="m6 22 6-6 5 3 9-10" fill="none" stroke="#ffffff" stroke-width="2.5"/>'
+                    '<rect width="32" height="32" rx="7" fill="#084834"/>'
+                    '<g fill="none" stroke="#edd28e" stroke-width="2.4" stroke-linecap="round">'
+                    '<circle cx="16" cy="7.5" r="2.3"/><path d="M16 10v16M10.5 13.5h11"/>'
+                    '<path d="M7.5 18.5q1.5 7.5 8.5 7.5t8.5-7.5"/></g>'
                     '</svg>', media_type="image/svg+xml")
 
 
