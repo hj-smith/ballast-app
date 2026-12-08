@@ -1,0 +1,248 @@
+"""手机 App 高级模式（连接电脑）：设备配对与只读 JSON 接口。
+
+- 配对码只在台式机本机生成（`手机配对.py`），写进 `数据/手机配对.json`；手机扫码后用码换设备令牌。
+- 电脑只存令牌的 SHA-256；手机每个请求带 `Authorization: Bearer <令牌>`。
+- `/api/m/*` 全部要求设备令牌：公网入口 `ring.iepose.cn/invest/` 不做登录拦截，鉴权在这里。
+"""
+from __future__ import annotations
+
+import hashlib
+import hmac
+import json
+import math
+import secrets
+import socket
+import time
+import uuid
+from datetime import date, datetime
+from decimal import Decimal
+
+import numpy as np
+from fastapi import APIRouter, Depends, HTTPException, Request
+from pydantic import BaseModel
+
+from invest.app import kit
+from invest.platform.runtime.paths import DATA_ROOT
+
+router = APIRouter()
+PAIR_FILE = DATA_ROOT / "手机配对.json"
+CODE_TTL_SECONDS = 10 * 60
+FAILURE_WINDOW_SECONDS = 60
+MAX_FAILURES = 10
+_failures: list[float] = []
+
+
+# ---------- 配对状态（一个 JSON 文件：设备列表 + 未用的配对码） ----------
+
+def _read() -> dict:
+    if not PAIR_FILE.exists():
+        return {"devices": [], "codes": {}}
+    state = json.loads(PAIR_FILE.read_text(encoding="utf-8"))
+    state.setdefault("devices", [])
+    state.setdefault("codes", {})
+    return state
+
+
+def _write(state: dict) -> None:
+    PAIR_FILE.parent.mkdir(parents=True, exist_ok=True)
+    tmp = PAIR_FILE.with_suffix(".tmp")
+    tmp.write_text(json.dumps(state, ensure_ascii=False, indent=1), encoding="utf-8")
+    tmp.replace(PAIR_FILE)
+
+
+def _hash(token: str) -> str:
+    return hashlib.sha256(token.encode()).hexdigest()
+
+
+def create_code() -> dict:
+    """生成 6 位一次性配对码（10 分钟有效）；台式机本机脚本调用。"""
+    state = _read()
+    now = time.time()
+    state["codes"] = {c: exp for c, exp in state["codes"].items() if exp > now}
+    code = f"{secrets.randbelow(1_000_000):06d}"
+    state["codes"][code] = now + CODE_TTL_SECONDS
+    _write(state)
+    return {"code": code, "expires_at": datetime.fromtimestamp(now + CODE_TTL_SECONDS, kit.BJ).isoformat()}
+
+
+def server_name() -> str:
+    return socket.gethostname()
+
+
+class ExchangeBody(BaseModel):
+    code: str
+    deviceName: str = "手机"
+    platform: str = ""
+
+
+@router.post("/api/device-pair/exchange")
+def exchange(body: ExchangeBody):
+    now = time.time()
+    _failures[:] = [t for t in _failures if t > now - FAILURE_WINDOW_SECONDS]
+    if len(_failures) >= MAX_FAILURES:
+        raise HTTPException(429, "配对尝试过于频繁，请 1 分钟后再试")
+    state = _read()
+    expires = state["codes"].get(body.code.strip())
+    if not expires or expires <= now:
+        _failures.append(now)
+        raise HTTPException(401, "配对码无效或已过期，请在电脑上重新生成")
+    token = secrets.token_urlsafe(32)
+    device = {"id": str(uuid.uuid4()), "name": body.deviceName.strip() or "手机", "platform": body.platform,
+              "token_hash": _hash(token), "created_at": datetime.now(kit.BJ).isoformat(timespec="seconds")}
+    state["devices"].append(device)
+    del state["codes"][body.code.strip()]
+    _write(state)
+    return {"deviceId": device["id"], "token": token, "serverName": server_name(), "protocolVersion": "1"}
+
+
+_last_used: dict[str, str] = {}
+
+
+def device_from_request(request: Request) -> dict:
+    header = request.headers.get("authorization", "")
+    token = header[7:].strip() if header.lower().startswith("bearer ") else ""
+    if not token:
+        raise HTTPException(401, "这台手机还没有配对，请在 App 里扫码配对")
+    digest = _hash(token)
+    for device in _read()["devices"]:
+        if not device.get("revoked_at") and hmac.compare_digest(device["token_hash"], digest):
+            _last_used[device["id"]] = datetime.now(kit.BJ).isoformat(timespec="seconds")
+            return device
+    raise HTTPException(401, "配对已失效（可能已在电脑上撤销），请重新扫码配对")
+
+
+def _public(device: dict) -> dict:
+    out = {k: v for k, v in device.items() if k != "token_hash"}
+    out["last_used_at"] = _last_used.get(device["id"], device.get("last_used_at"))
+    return out
+
+
+@router.get("/api/device-pair/ping")
+def ping(device: dict = Depends(device_from_request)):
+    return {"ok": True, "serverName": server_name(), "device": _public(device),
+            "time": datetime.now(kit.BJ).isoformat(timespec="seconds")}
+
+
+@router.get("/api/m/devices")
+def devices(device: dict = Depends(device_from_request)):
+    return {"self": device["id"], "devices": [_public(d) for d in _read()["devices"]]}
+
+
+@router.post("/api/m/devices/{device_id}/revoke")
+def revoke(device_id: str, device: dict = Depends(device_from_request)):
+    state = _read()
+    for d in state["devices"]:
+        if d["id"] == device_id and not d.get("revoked_at"):
+            d["revoked_at"] = datetime.now(kit.BJ).isoformat(timespec="seconds")
+    _write(state)
+    return {"ok": True}
+
+
+@router.post("/api/m/pair-code")
+def pair_code(device: dict = Depends(device_from_request)):
+    """已配对的设备可以给另一台设备生成配对码（比如换手机）。"""
+    return create_code()
+
+
+# ---------- 只读数据 ----------
+
+def _plain(obj):
+    if isinstance(obj, dict):
+        return {str(k): _plain(v) for k, v in obj.items()}
+    if isinstance(obj, (list, tuple)):
+        return [_plain(v) for v in obj]
+    if isinstance(obj, Decimal):
+        return float(obj)
+    if isinstance(obj, np.generic):
+        obj = obj.item()
+    if isinstance(obj, float):
+        return obj if math.isfinite(obj) else None
+    if isinstance(obj, (date, datetime)):
+        return obj.isoformat()
+    return obj
+
+
+@router.get("/api/m/today")
+def today(device: dict = Depends(device_from_request)):
+    from invest.app import server
+    from invest.modules.simulation import portfolio_paper as pp
+
+    status = server._data_status()
+    research = status.get("research") or {}
+    ports = pp.list_portfolios()
+    anchor = next((p for p in ports if p.get("is_default")), ports[0] if ports else None)
+    return _plain({
+        "server_time": datetime.now(kit.BJ).isoformat(timespec="seconds"),
+        "market": server._market(),
+        "data": {
+            "expected_day": status.get("expected_day"),
+            "bars_last": status.get("bars_last"),
+            "scan_last": status.get("scan_last"),
+            "job_date": status.get("job_date"),
+            "job_status_label": status.get("job_status_label"),
+            "alerts": status.get("health_alerts") or [],
+            "lagging": [w for w in status.get("watermarks") or [] if w.get("alert")],
+        },
+        "research": {
+            "day": research.get("day"),
+            "finished_at": research.get("finished_at"),
+            "steps": status.get("research_steps") or [],
+        },
+        "paper": {
+            "summary": server._paper_summary(),
+            "anchor": anchor,
+            "portfolios": [{k: p.get(k) for k in ("account_id", "name", "category", "unit_nav", "total_return",
+                                                    "ending_nav", "current_day", "position_count", "is_default")}
+                           for p in ports],
+        },
+        "metrics": server._home_metrics(),
+        "accounts": server._accounts(),
+    })
+
+
+@router.get("/api/m/candidates")
+def candidates(device: dict = Depends(device_from_request)):
+    from invest.app import server
+
+    day, groups, _ = server._scan_candidates()
+    keep = ("code", "name", "close", "chg", "amount", "rank", "score", "industry", "rating")
+    return _plain({
+        "day": day,
+        "groups": [{"rule": g["rule"], "label": g["label"], "tier": g["group_tier"], "source": g.get("source"),
+                    "evidence": g.get("evidence"), "risk": g.get("risk"), "hit_count": g.get("hit_count"),
+                    "rows": [{k: r.get(k) for k in keep} | {"review": (r.get("review") or {}).get("summary")}
+                             for r in g.get("rows") or []]}
+                   for g in groups],
+    })
+
+
+@router.get("/api/m/paper/{account_id}")
+def paper_detail(account_id: str, device: dict = Depends(device_from_request)):
+    from invest.modules.simulation import portfolio_paper as pp
+
+    detail = pp.portfolio_detail(account_id)
+    if detail is None:
+        raise HTTPException(404, f"没有这套模拟盘：{account_id}")
+    return _plain({k: detail.get(k) for k in ("account", "ending_nav", "cash", "market_value", "total_return",
+                                              "position_ratio", "holdings", "pending_orders", "recent_fills",
+                                              "nav_series")})
+
+
+@router.get("/api/m/search")
+def search(q: str = "", device: dict = Depends(device_from_request)):
+    return _plain(kit.search_securities(q) if q.strip() else [])
+
+
+@router.get("/api/m/stock/{code}")
+def stock(code: str, days: int = 250, device: dict = Depends(device_from_request)):
+    sec = kit.find_security(code)
+    if sec is None:
+        raise HTTPException(404, f"未找到证券 {code}")
+    adjust = "none" if sec["instrument_type"] in kit.LISTED_FUND_DAILY else "qfq"
+    bars = kit.cached(("bars", sec["security_id"], adjust), 300,
+                      lambda: kit.daily_bars(sec["security_id"], adjust=adjust)).tail(days)
+    cols = [c for c in ("trading_date", "open", "high", "low", "close", "volume", "amount") if c in bars.columns]
+    return _plain({
+        "security": {k: sec.get(k) for k in ("security_id", "code", "name", "instrument_type", "exchange")},
+        "bars": bars[cols].to_dict("records"),
+    })

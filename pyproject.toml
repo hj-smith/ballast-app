@@ -17,6 +17,7 @@ dependencies = [
     "python-multipart>=0.0.34",
     "rapidocr-onnxruntime>=1.4.4",
     "requests>=2.34.2",
+    "segno>=1.6.6",
     "tzdata>=2026.6",
     "uvicorn>=0.54.0",
 ]
