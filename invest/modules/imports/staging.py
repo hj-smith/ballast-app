@@ -316,12 +316,12 @@ def _normalize(raw, spec, kind, received_at):
     name = values["name"]
     fund = snapshot and _is_fund_row(raw)
     security = None
-    if raw.get("asset_image") and raw["name_confidence"] < 0.7:
+    if raw.get("asset_image") and raw.get("name_confidence", 1.0) < 0.7:
         security_id, reason = None, "图片名称识别待核对"
     else:
         security_id, reason = match_security(values["code"], name, day, fund=fund,
                                              off_exchange=raw.get("asset_image") == "fund")
-    if raw.get("asset_image") and raw["ocr_confidence"] < 0.7:
+    if raw.get("asset_image") and raw.get("ocr_confidence", 1.0) < 0.7:
         for field in ("qty", "market_value", "unrealized_pnl"):
             if values[field] is not None:
                 pending(field, "图片数字识别待核对")

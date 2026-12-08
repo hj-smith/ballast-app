@@ -277,15 +277,21 @@ def _commit_rows_to_account(account_name: str, rows: list[CommitRow], mode: str 
                 cost_dec = (new_cost_total / new_q).quantize(Decimal("0.0001"))
             q_dec = new_q
 
-        row_dict: dict[str, str] = {
+        row_dict: dict[str, object] = {
             "code": sec["code"],
             "name": sec["name"],
             "statement_as_of": day_str,
         }
         if sec.get("instrument_type") == "OTC_FUND":
             row_dict["asset_image"] = "fund"
+            row_dict["name_confidence"] = 1.0
+            row_dict["ocr_confidence"] = 1.0
+            row_dict["quantity_unit"] = "份"
         elif sec.get("instrument_type") == "GOLD_ACCUM":
             row_dict["asset_image"] = "gold"
+            row_dict["name_confidence"] = 1.0
+            row_dict["ocr_confidence"] = 1.0
+            row_dict["quantity_unit"] = "克"
         if q_dec is not None:
             row_dict["qty"] = str(int(q_dec) if sec.get("exchange") in ("SSE", "SZSE", "BSE") else q_dec)
         if item.sellable_qty is not None:
