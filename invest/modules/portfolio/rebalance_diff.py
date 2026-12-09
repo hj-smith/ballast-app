@@ -1143,10 +1143,21 @@ def fetch_fund_realtime_limits(codes: list[str] | set[str]) -> dict[str, dict]:
     return cached(("rb-fund-limits-v1", tuple(clean)), 1800, _query)
 
 
+def _is_hybrid_or_cb_bond_fund(meta: dict) -> bool:
+    """识别含股票/可转债风险的二级债基或转债基，避免大额防守国债预算被误塞入含权债基。"""
+    if meta.get("instrument_type") != "OTC_FUND":
+        return False
+    nm = str(meta.get("name") or "")
+    if any(k in nm for k in ("国债", "国开", "利率", "政金", "纯债", "短债")):
+        return False
+    return any(k in nm for k in ("回报", "转债", "增强", "双债", "稳健", "二级", "恒乐", "收益"))
+
+
 def _targets_by_sleeve(targets, tradable, held_values, sellable, prices, classes, get_meta, capital, allocate, budgets,
                        rotate_stocks: bool = False, fund_limits: dict[str, dict] | None = None,
-                       snaps: dict[str, dict] | None = None, warn_list: list[str] | None = None):
-    """以大类净差额控制配置方案的买卖，同类现仓先抵扣目标金额；支持场外限购/暂停申购拦截与跨境 ETF 高溢价熔断。"""
+                       snaps: dict[str, dict] | None = None, warn_list: list[str] | None = None,
+                       keep_cap: float = 0.0, max_stocks: int = 0):
+    """以大类净差额控制配置方案的买卖，同类现仓先抵扣目标金额；支持场外限购/暂停申购拦截、跨境 ETF 高溢价熔断、核心基保留上限与非银行精选五核代表股。"""
     if budgets is None:
         budgets = {}
         for code, target in targets.items():
@@ -1183,16 +1194,49 @@ def _targets_by_sleeve(targets, tradable, held_values, sellable, prices, classes
         value = sum(held_values[c] for c in held)
         budget = budgets.get(sleeve, 0.0)
         if rotate_stocks and sleeve == "STOCK" and target_codes:
-            # 穿透换股：非目标 A 股主动基金/非目标个股全部调至 0，A 股大类预算全额按权重配给策略目标个股
-            weight_sum = sum(tradable[c]["weight"] for c in target_codes)
+            # 穿透换股（支持核心基保留上限 keep_cap 与精选非银行代表股 max_stocks）
+            kept_code: str | None = None
+            kept_amt = 0.0
+            if keep_cap > 0:
+                otc_held = [c for c in held if c not in target_codes and get_meta(c)["instrument_type"] == "OTC_FUND"]
+                if otc_held:
+                    kept_code = max(otc_held, key=lambda c: held_values.get(c, 0.0))
+                    # 保留上限不超过原持仓，也不超过大类总预算与用户指定比例
+                    kept_amt = min(held_values[kept_code], budget, round(capital * float(keep_cap), 2))
             for code in held:
-                if code not in target_codes:
+                if code == kept_code and kept_amt > 0:
+                    effective[code] = {**get_meta(code), "weight": max(0.0, kept_amt / capital), "sleeve_target": False}
+                elif code not in target_codes:
                     effective[code] = {**get_meta(code), "weight": 0.0, "sleeve_target": False}
-            if weight_sum > 0:
-                for code in target_codes:
-                    amt = budget * tradable[code]["weight"] / weight_sum
+
+            stock_rem_budget = max(0.0, budget - kept_amt)
+            chosen_targets = list(target_codes)
+            if kept_code and kept_amt > 0:
+                # 保留重仓金融/银行的核心基时，自动剔除银行股实现行业互补
+                non_bank = [c for c in chosen_targets if "银行" not in str(get_meta(c).get("name") or "")]
+                if non_bank:
+                    chosen_targets = non_bank
+            if max_stocks > 0 and stock_rem_budget > 0 and chosen_targets:
+                # 按目标权重降序精选代表股；同时保证单只至少约 1.2 万元避免碎股
+                ranked = sorted(
+                    chosen_targets,
+                    key=lambda c: (-float(tradable[c]["weight"]), -(1 if held_values.get(c, 0.0) > 0 else 0), c),
+                )
+                cap_by_budget = max(3, int(stock_rem_budget // 12_000.0))
+                pick_n = max(1, min(int(max_stocks), cap_by_budget, len(ranked)))
+                chosen_targets = ranked[:pick_n]
+
+            weight_sum = sum(tradable[c]["weight"] for c in chosen_targets)
+            if stock_rem_budget > 0 and weight_sum > 0:
+                for code in chosen_targets:
+                    amt = stock_rem_budget * tradable[code]["weight"] / weight_sum
                     effective[code] = {**get_meta(code), **tradable[code], "weight": max(0.0, amt / capital),
                                        "sleeve_target": False}
+            if kept_code and kept_amt > 0 and warn_list is not None:
+                warn_list.append(
+                    f"[核心基保留上限] 已按约定将 {kept_code}（{get_meta(kept_code).get('name', kept_code)}）目标保留上限设为 "
+                    f"{kept_amt / capital * 100:.1f}%（约 {kept_amt / 10000:.2f} 万），仅减仓超出部分；新增个股已自动避开银行股并精选 {len(chosen_targets) if stock_rem_budget > 0 else 0} 只代表股互补。"
+                )
             continue
         if sleeve == "CASH":
             # 货币基金先抵扣现金目标；超过现金目标的部分才赎回。
@@ -1213,12 +1257,18 @@ def _targets_by_sleeve(targets, tradable, held_values, sellable, prices, classes
             rem_delta = delta
             blocked_otc_notes: list[str] = []
 
-            # 门禁 1：场外基金申购状态与单日限购核验
+            # 门禁 1：场外基金申购状态与单日限购核验（债券大类不把大额防守资金塞入含股/转债二级债基）
             if allocate and reusable_all and sleeve != "CASH":
                 for code in sorted(reusable_all, key=lambda c: -held_values.get(c, 0.0)):
                     if rem_delta <= 1e-2:
                         break
-                    itype = get_meta(code)["instrument_type"]
+                    meta_c = get_meta(code)
+                    itype = meta_c["instrument_type"]
+                    if sleeve == "BOND" and _is_hybrid_or_cb_bond_fund(meta_c) and rem_delta >= 20_000.0 and target_codes:
+                        blocked_otc_notes.append(
+                            f"既有 {code}（{meta_c.get('name', code)}）为含股/转债混合债基，保留原仓不追买，大额防守资金改配纯国债 ETF"
+                        )
+                        continue
                     if itype == "GOLD_ACCUM":
                         values[code] += rem_delta
                         rem_delta = 0.0
@@ -1493,6 +1543,8 @@ def compute_rebalance_plan(
     band_pct: float | None = None,
     warnings: list[str] | None = None,
     rotate_stocks: bool = False,
+    keep_cap: float = 0.0,
+    max_stocks: int = 0,
 ) -> dict:
     """单户纯数学差额调仓引擎：严格限制可卖量与停牌不可交易、支持残留现金策略、双费率口径与全套实盘警告。"""
     warn_list = list(warnings or [])
@@ -1818,6 +1870,7 @@ def compute_rebalance_plan(
             target_items, eff_targets, held_values, sellable_map, prices,
             classes, get_meta, target_capital, allocate_by_sleeve, sleeve_budgets,
             rotate_stocks=rotate_stocks, fund_limits=fund_limits, snaps=snaps, warn_list=warn_list,
+            keep_cap=keep_cap, max_stocks=max_stocks,
         )
 
     final_qty: dict[str, Qty] = dict(clean_holdings)
@@ -2548,6 +2601,8 @@ def compute_multi_account_rebalance_plan(
     band_pct: float | None = None,
     warnings: list[str] | None = None,
     rotate_stocks: bool = False,
+    keep_cap: float = 0.0,
+    max_stocks: int = 0,
 ) -> dict:
     """多真实账户分户闭合引擎：先逐户独立跑闭环（绝不跨户花钱/卖股），再在顶部汇总总账；rotate_stocks=True 时跨户统筹生成单一不重复的五核换股单。"""
     if not accounts:
@@ -2599,6 +2654,8 @@ def compute_multi_account_rebalance_plan(
             band_pct=band_pct,
             warnings=warnings,
             rotate_stocks=rotate_stocks,
+            keep_cap=keep_cap,
+            max_stocks=max_stocks,
         )
         plan["account_plans"] = [{"account_id": a["account_id"], **plan["summary"]}]
         return plan
@@ -2648,6 +2705,8 @@ def compute_multi_account_rebalance_plan(
             band_pct=band_pct,
             warnings=warnings,
             rotate_stocks=True,
+            keep_cap=keep_cap,
+            max_stocks=max_stocks,
         )
         # 将卖单还原拆分至各实际持有账户，方便逐账户操作
         split_sells: list[dict] = []
@@ -3152,6 +3211,8 @@ def generate_rebalance_plan(
     db_path: Path | str | None = None,
     rotate_stocks: bool = False,
     tranches: int = 1,
+    keep_cap: float = 0.0,
+    max_stocks: int = 0,
 ) -> dict:
     """端到端入口：解析分户持仓来源 → 拉取目标策略权重与逐券行情 → 生成完整《明日开盘调仓指令单》。"""
     sources = list_account_sources(db_path=db_path)
@@ -3252,6 +3313,8 @@ def generate_rebalance_plan(
         band_pct=target_pack["band_pct"],
         warnings=warnings,
         rotate_stocks=rotate_stocks,
+        keep_cap=keep_cap,
+        max_stocks=max_stocks,
     )
     if int(tranches or 1) > 1:
         plan = apply_tranche_pacing(plan, int(tranches))

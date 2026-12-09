@@ -367,7 +367,7 @@ def classify_asset_sleeve(security: dict) -> str:
         return "STOCK"
     if rule in ("GOLD_ACCUM", "ETF_GOLD") or any(word in name for word in ("黄金", "上海金", "金ETF")):
         return "GOLD"
-    if any(word in name for word in ("纳指", "纳斯达克", "标普", "美股", "道琼斯", "美国股票")):
+    if any(word in name for word in ("纳指", "纳斯达克", "标普", "美股", "道琼斯", "美国股票", "全球")):
         return "US_EQ"
     if rule == "ETF_MONEY_TRADED" or any(word in description for word in ("货币", "日利", "现金")):
         return "CASH"

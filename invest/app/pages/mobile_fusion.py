@@ -567,6 +567,8 @@ def mobile_rebalance(
     incremental_only: bool = False,
     rotate_stocks: bool = False,
     tranches: int = 1,
+    keep_cap: float = 0.0,
+    max_stocks: int = 15,
     device: dict = Depends(device_from_request),
 ):
     from invest.modules.portfolio import rebalance_diff as rd
@@ -575,6 +577,8 @@ def mobile_rebalance(
     if not accts:
         return _plain({"has_real_account": False, "message": "电脑账本里还没有实盘持仓，先在「持仓」页导入后再生成调仓单。"})
     source_id = account if account and any(a["account_id"] == account for a in accts) else "ALL"
+    eff_keep = max(0.0, min(0.80, float(keep_cap or 0.0)))
+    eff_max_stocks = max(0, min(50, int(max_stocks or 0)))
     try:
         plan = rd.generate_rebalance_plan(
             source_mode="real",
@@ -584,6 +588,8 @@ def mobile_rebalance(
             incremental_only=bool(incremental_only),
             rotate_stocks=bool(rotate_stocks),
             tranches=max(1, min(12, int(tranches or 1))),
+            keep_cap=eff_keep,
+            max_stocks=eff_max_stocks,
         )
     except Exception as exc:
         raise HTTPException(500, f"生成调仓方案失败：{exc}") from exc
@@ -617,6 +623,30 @@ def mobile_rebalance(
     buys = [_norm_order("BUY", o) for o in (plan.get("buy_orders") or [])]
     orders = (sells + buys)[:160]
 
+    totals = plan.get("summary") or plan.get("totals") or {}
+    cur_cash = float(totals.get("current_cash") or 0.0)
+    otc_sells = [o for o in sells if o.get("instrument_type") == "OTC_FUND"]
+    otc_sell_amt = round(sum(float(o.get("amount") or 0.0) for o in otc_sells), 2)
+    buy_amt = round(sum(float(o.get("amount") or 0.0) for o in buys), 2)
+    settlement_guide = None
+    if otc_sells and buy_amt > cur_cash + float(extra_cash or 0.0) + 100.0:
+        has_002849 = any(o.get("code") == "002849" for o in otc_sells)
+        fee_tip = (
+            "赎回 002849 前，先在京东金融与雪球分别点「预览赎回」对比持有期费率，优先赎低费那户（全程最多省 0～1.37 万元）；"
+            if has_002849 else ""
+        )
+        settlement_guide = {
+            "current_cash": round(cur_cash, 2),
+            "in_transit_otc_sell": otc_sell_amt,
+            "step1": f"第 1 步（今日 15:00 前仅提交卖出）：{fee_tip}场外基金卖出约 {otc_sell_amt / 10000:.2f} 万为在途资金，今日不要同步挂买单。",
+            "step2": f"第 2 步（T+2～T+3 资金到账后再买）：当前可用现款仅 {cur_cash:,.2f} 元，等净款到账转入券商账户后，再按实际到账金额执行下方买入（预计约 {buy_amt / 10000:.2f} 万），完成后截图同步持仓。",
+            "watch_alert": (
+                "002849 跟踪哨兵：原经理刘榕俊已离任、新经理杨超独自掌舵 186 天，且 2026-12-01 主题投资风格新规已施行；请紧盯后续 1–2 份季报是否被迫调仓科技股或超额转负。"
+                if (eff_keep > 0 and any(o.get("code") == "002849" for o in sells)) or eff_keep > 0
+                else None
+            ),
+        }
+
     meta = plan.get("strategy_meta") or {}
     return _plain({
         "has_real_account": True,
@@ -628,10 +658,13 @@ def mobile_rebalance(
         "incremental_only": bool(plan.get("incremental_only")),
         "rotate_stocks": bool(rotate_stocks),
         "tranches": max(1, min(12, int(tranches or 1))),
+        "keep_cap": eff_keep,
+        "max_stocks": eff_max_stocks,
         "tranche_info": plan.get("tranche_info"),
+        "settlement_guide": settlement_guide,
         "as_of": plan.get("as_of"),
         "exec_day": plan.get("exec_day"),
-        "totals": plan.get("summary") or plan.get("totals"),
+        "totals": totals,
         "band_status": plan.get("band_status"),
         "bucket_diffs": plan.get("class_compare") or [],
         "sell_orders": sells[:80],
