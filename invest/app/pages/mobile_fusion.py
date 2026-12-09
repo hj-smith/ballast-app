@@ -320,10 +320,149 @@ def stock_financials(code: str, device: dict = Depends(device_from_request)):
 MOBILE_SCHEMES = (
     "core_band_rebal",
     "erp_gravity_balanced",
+    "core_aggressive",
     "quadrant_permanent",
     "hrp_graph_12y",
-    "core_aggressive",
+    "hmm_regime_adaptive",
 )
+
+
+def _downsample_indices(n: int, max_pts: int = 180) -> list[int]:
+    if n <= max_pts:
+        return list(range(n))
+    step = (n - 1) / float(max_pts - 1)
+    idxs = sorted({int(round(i * step)) for i in range(max_pts)} | {0, n - 1})
+    return idxs
+
+
+def _yearly_from_series(dates: list[str], nav: list[float]) -> dict[int, float]:
+    out: dict[int, float] = {}
+    if not dates or len(dates) != len(nav):
+        return out
+    prev_end_nav: float | None = None
+    cur_year: int | None = None
+    first_nav_in_year: float | None = None
+    last_nav_in_year: float | None = None
+    for d, v in zip(dates, nav):
+        if v is None or v <= 0:
+            continue
+        yr = int(d[:4])
+        if cur_year is None:
+            cur_year = yr
+            first_nav_in_year = v
+            last_nav_in_year = v
+        elif yr != cur_year:
+            base = prev_end_nav if (prev_end_nav and prev_end_nav > 0) else first_nav_in_year
+            if base and base > 0 and last_nav_in_year is not None:
+                out[cur_year] = round(last_nav_in_year / base - 1.0, 4)
+            prev_end_nav = last_nav_in_year
+            cur_year = yr
+            first_nav_in_year = v
+            last_nav_in_year = v
+        else:
+            last_nav_in_year = v
+    if cur_year is not None and last_nav_in_year is not None:
+        base = prev_end_nav if (prev_end_nav and prev_end_nav > 0) else first_nav_in_year
+        if base and base > 0:
+            out[cur_year] = round(last_nav_in_year / base - 1.0, 4)
+    return out
+
+
+def _allocation_backtest_pack(scheme_id: str) -> tuple[dict | None, list[dict]]:
+    """读取落盘的 11 年多方案回测曲线，返回当前方案曲线/年度收益及 6 套主流方案横向对比表。"""
+    from invest.modules.allocation import engine as alloc
+    from invest.modules.backtest import multi_year
+    from invest.modules.portfolio import holdings_backtest as hb
+
+    def _load():
+        if not multi_year.CURVES_JSON_PATH.is_file():
+            return None
+        data = multi_year.load_multi_year_data(rebuild_if_missing=False)
+        erp = hb._erp_reference()
+        return data, erp
+
+    packed = kit.cached("mobile-alloc-my-curves-v1", 300, _load)
+    if not packed:
+        return None, []
+    data, erp = packed
+    dates_all = list(data.get("dates") or [])
+    by_id = {s["id"]: s for s in (data.get("strategies") or [])}
+    bench_id = (data.get("meta") or {}).get("benchmark_id") or "benchmark_hs300"
+    bench = by_id.get(bench_id)
+    if not bench or not dates_all:
+        return None, []
+    bench_map = dict(zip(dates_all, bench.get("nav") or []))
+
+    def _get_series(sid: str) -> tuple[list[str], list[float], dict]:
+        if sid == "erp_gravity_balanced" and erp is not None:
+            e_dates, e_strat = erp
+            return list(e_dates), list(e_strat.get("nav") or []), e_strat
+        st = by_id.get(sid)
+        if not st:
+            return [], [], {}
+        return dates_all, list(st.get("nav") or []), st
+
+    compare_rows = []
+    for sid in MOBILE_SCHEMES:
+        s_dates, s_nav, st = _get_series(sid)
+        if len(s_dates) < 2 or len(s_nav) != len(s_dates):
+            continue
+        paired = [(d, float(v), float(bench_map[d])) for d, v in zip(s_dates, s_nav) if d in bench_map and v and bench_map[d]]
+        if len(paired) < 2:
+            continue
+        p_dates = [x[0] for x in paired]
+        p_nav = [x[1] / paired[0][1] for x in paired]
+        p_bench = [x[2] / paired[0][2] for x in paired]
+        m = multi_year.compute_interval_metrics(p_dates, p_nav, p_bench, rf=0.02)
+        yrs = sorted({int(d[:4]) for d in p_dates})
+        _, win_yrs = multi_year.compute_yearly_returns(p_dates, p_nav, yrs)
+        info = alloc.SCHEMES.get(sid) or {}
+        compare_rows.append({
+            "id": sid,
+            "short": info.get("short") or st.get("name") or sid,
+            "cagr": m.get("cagr"),
+            "total_return": m.get("total_return"),
+            "max_dd": m.get("max_dd"),
+            "sharpe": m.get("sharpe"),
+            "win_years": win_yrs,
+        })
+
+    s_dates, s_nav, st = _get_series(scheme_id)
+    bt_out = None
+    if len(s_dates) >= 2 and len(s_nav) == len(s_dates):
+        paired = [(d, float(v), float(bench_map[d])) for d, v in zip(s_dates, s_nav) if d in bench_map and v and bench_map[d]]
+        if len(paired) >= 2:
+            p_dates = [x[0] for x in paired]
+            p_nav = [x[1] / paired[0][1] for x in paired]
+            p_bench = [x[2] / paired[0][2] for x in paired]
+            idxs = _downsample_indices(len(p_dates), 180)
+            m_s = multi_year.compute_interval_metrics(p_dates, p_nav, p_bench, rf=0.02)
+            m_b = multi_year.compute_interval_metrics(p_dates, p_bench, p_bench, rf=0.02)
+            y_s = _yearly_from_series(p_dates, p_nav)
+            y_b = _yearly_from_series(p_dates, p_bench)
+            yrs = sorted(set(y_s.keys()) | set(y_b.keys()))
+            _, win_s = multi_year.compute_yearly_returns(p_dates, p_nav, yrs)
+            _, win_b = multi_year.compute_yearly_returns(p_dates, p_bench, yrs)
+            bt_out = {
+                "start_date": p_dates[0],
+                "end_date": p_dates[-1],
+                "dates": [p_dates[i] for i in idxs],
+                "scheme_nav": [round(p_nav[i], 4) for i in idxs],
+                "bench_nav": [round(p_bench[i], 4) for i in idxs],
+                "scheme_metrics": {
+                    "cagr": m_s.get("cagr"), "total_return": m_s.get("total_return"),
+                    "max_dd": m_s.get("max_dd"), "sharpe": m_s.get("sharpe"),
+                    "calmar": m_s.get("calmar"), "ann_vol": m_s.get("ann_vol"),
+                    "win_years": win_s,
+                },
+                "bench_metrics": {
+                    "cagr": m_b.get("cagr"), "total_return": m_b.get("total_return"),
+                    "max_dd": m_b.get("max_dd"), "sharpe": m_b.get("sharpe"),
+                    "win_years": win_b,
+                },
+                "yearly": [{"year": y, "scheme": y_s.get(y), "bench": y_b.get(y)} for y in yrs],
+            }
+    return bt_out, compare_rows
 
 
 @router.get("/api/m/allocation")
@@ -388,6 +527,7 @@ def mobile_allocation(
         })
 
     sc = data.get("scheme") or {}
+    bt_pack, scheme_compare = _allocation_backtest_pack(scheme_id)
     return _plain({
         "scheme_id": scheme_id,
         "scheme": {
@@ -412,6 +552,8 @@ def mobile_allocation(
         "stock_picks": stock_items,
         "erp_gravity": data.get("erp_gravity"),
         "risk_gauge": data.get("risk_gauge"),
+        "backtest": bt_pack,
+        "scheme_compare": scheme_compare,
     })
 
 
@@ -496,6 +638,117 @@ def mobile_rebalance(
         "buy_orders": buys[:80],
         "orders": orders,
         "notes": (plan.get("warnings") or [])[:10],
+    })
+
+
+# ---------- 当前真实持仓历史回测（同窗对比目标方案与沪深 300） ----------
+
+@router.get("/api/m/portfolio/backtest")
+def mobile_portfolio_backtest(
+    account: str = "",
+    scheme: str = "core_band_rebal",
+    years: int = 5,
+    rebal_freq: str = "Q",
+    device: dict = Depends(device_from_request),
+):
+    from invest.app import server
+    from invest.modules.allocation import engine as alloc
+    from invest.modules.portfolio import checkup, holdings_backtest as hb
+
+    accts = _real_accounts()
+    if not accts:
+        return _plain({"has_real_account": False, "message": "电脑账本里还没有实盘持仓，先在「持仓」页导入后再跑历史回测。"})
+
+    chosen = [a for a in accts if a["account_id"] == account] if (account and account != "全部") else accts
+    if not chosen:
+        chosen = accts
+    today = server._today()
+    holdings = []
+    cash_total = 0.0
+    for a in chosen:
+        res = checkup(a["account_id"], today)
+        cash_total += float(res.get("cash") or 0.0)
+        for h in res["holdings"]:
+            mv = float(h.market_value or 0.0)
+            if mv > 0:
+                holdings.append({
+                    "security_id": h.security_id,
+                    "code": h.code,
+                    "name": h.name,
+                    "instrument_type": h.instrument_type,
+                    "market_value": mv,
+                })
+    if not holdings and cash_total <= 0:
+        return _plain({"has_real_account": False, "message": "所选账户暂无有效估值持仓。"})
+
+    yrs = max(1, min(11, int(years or 5)))
+    freq = rebal_freq if rebal_freq in ("NONE", "Q", "BAND5") else "Q"
+    avail = hb.available_target_schemes()
+    scheme_id = scheme if scheme in avail else "core_band_rebal"
+    sig = tuple(sorted((h["code"], round(h["market_value"], 0)) for h in holdings))
+
+    def _compute():
+        return hb.run_holdings_backtest(
+            holdings,
+            target_scheme=scheme_id,
+            years=yrs,
+            rebal_freq=freq,
+            cash_amount=cash_total,
+            mc_years=10,
+            monthly_dca=0.0,
+        )
+
+    try:
+        bt = kit.cached(("mobile-hold-bt-v1", scheme_id, yrs, freq, round(cash_total, 0), sig), 90, _compute)
+    except Exception as exc:
+        raise HTTPException(500, f"持仓回测失败：{exc}") from exc
+
+    dates = bt["dates"]
+    idxs = _downsample_indices(len(dates), 180)
+    y_u = _yearly_from_series(dates, bt["user_nav"])
+    y_t = _yearly_from_series(dates, bt["target_nav"])
+    y_b = _yearly_from_series(dates, bt["bench_nav"])
+    cal_years = sorted(set(y_u.keys()) | set(y_t.keys()) | set(y_b.keys()))
+
+    mc = bt.get("monte_carlo") or {}
+    mc_end = {}
+    for k in ("user", "target", "bench"):
+        amt = (mc.get(k) or {}).get("amount") or {}
+        if amt.get("p50"):
+            mc_end[k] = {
+                "p10": round(float(amt["p10"][-1]), 0),
+                "p50": round(float(amt["p50"][-1]), 0),
+                "p90": round(float(amt["p90"][-1]), 0),
+            }
+
+    cov = bt.get("coverage") or []
+    sc_info = alloc.SCHEMES.get(scheme_id) or {}
+    return _plain({
+        "has_real_account": True,
+        "account_label": chosen[0]["account_id"] if len(chosen) == 1 else f"全部 {len(chosen)} 个实盘账户",
+        "capital": round(sum(h["market_value"] for h in holdings) + cash_total, 2),
+        "scheme": scheme_id,
+        "scheme_name": sc_info.get("short") or sc_info.get("name") or scheme_id,
+        "years": yrs,
+        "rebal_freq": freq,
+        "start_date": dates[0] if dates else "",
+        "end_date": dates[-1] if dates else "",
+        "dates": [dates[i] for i in idxs],
+        "user_nav": [round(float(bt["user_nav"][i]), 4) for i in idxs],
+        "target_nav": [round(float(bt["target_nav"][i]), 4) for i in idxs],
+        "bench_nav": [round(float(bt["bench_nav"][i]), 4) for i in idxs],
+        "metrics": bt.get("metrics"),
+        "yearly": [{"year": y, "user": y_u.get(y), "target": y_t.get(y), "bench": y_b.get(y)} for y in cal_years],
+        "monte_carlo": {
+            "years": mc.get("years", 10),
+            "initial_amount": mc.get("initial_amount"),
+            "end": mc_end,
+        },
+        "coverage": {
+            "total": len(cov),
+            "direct": sum(1 for x in cov if not x.get("proxy")),
+            "proxy": sum(1 for x in cov if x.get("proxy")),
+        },
     })
 
 
