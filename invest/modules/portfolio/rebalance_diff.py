@@ -1,14 +1,17 @@
 """实盘差额调仓指令单引擎：多真实账户分户闭合、可卖与停牌门禁、A 股整手与双费率口径、定投不卖与风控预警。"""
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal, ROUND_DOWN
+import json
 import math
 import re
 import sqlite3
 import threading
+import urllib.request
 from pathlib import Path
 
 import duckdb
@@ -34,8 +37,11 @@ ETF_FEE_RATE = 0.0002                # 场内 ETF 买卖双向：0.02%（免印�
 MIN_COMMISSION = 5.0                 # 传统券商单笔最低佣金 5 元
 LOW_LIQUIDITY_AMT20 = 50_000_000.0   # 20 日均成交额低于 5,000 万元提示低流动性
 CROSS_BORDER_PREMIUM_ALERT = 0.02    # 跨境 ETF 实时溢价率 > 2% 标红提醒
+CROSS_BORDER_PREMIUM_BLOCK = 0.05    # 跨境 ETF 实时溢价率 > 5% 熔断暂停追高买入
 
-CROSS_BORDER_ETFS = frozenset({"513100", "513500", "513030", "513520", "159920"})
+CROSS_BORDER_ETFS = frozenset({
+    "513100", "513500", "513650", "513300", "513110", "513030", "513520", "159920", "159941", "159655",
+})
 LOW_LOT_OTC_HINTS = {
     "BOND": "场外债券基金（如 001512 易方达中债3-5年国债联接）",
     "GOLD": "场外黄金联接（如 000216 华安黄金ETF联接A）",
@@ -1081,9 +1087,66 @@ def allocate_sleeve_budgets(portfolios: list[list[dict]], capitals: list[float],
     return budgets
 
 
+def fetch_fund_realtime_limits(codes: list[str] | set[str]) -> dict[str, dict]:
+    """实时查询场外基金申购/赎回状态、单日限购额度与最新净值（同时补全跨境 ETF 实时净值用于溢价熔断），30 分钟缓存。"""
+    clean = sorted({str(c).strip() for c in codes if str(c).strip().isdigit() and len(str(c).strip()) == 6})
+    if not clean:
+        return {}
+
+    def _fetch_one(code: str) -> tuple[str, dict | None]:
+        url = (
+            "https://fundmobapi.eastmoney.com/FundMNewApi/FundMNNBasicInformation"
+            f"?deviceid=1&plat=Android&product=EFund&version=6.5.5&FCODE={code}"
+        )
+        try:
+            req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+            with urllib.request.urlopen(req, timeout=4.0) as resp:
+                payload = json.loads(resp.read().decode("utf-8"))
+            info = payload.get("Datas") or {}
+            if not info:
+                return code, None
+            sgzt = str(info.get("SGZT") or "").strip()
+            shzt = str(info.get("SHZT") or "").strip()
+            raw_max = info.get("MAXSG")
+            try:
+                max_buy = float(raw_max) if raw_max not in (None, "", "--") else None
+            except (TypeError, ValueError):
+                max_buy = None
+            if any(k in sgzt for k in ("暂停", "封闭", "停止")):
+                max_buy = 0.0
+            raw_nav = info.get("DWJZ")
+            try:
+                unit_nav = float(raw_nav) if raw_nav not in (None, "", "--") else None
+            except (TypeError, ValueError):
+                unit_nav = None
+            return code, {
+                "code": code,
+                "name": str(info.get("SHORTNAME") or ""),
+                "sgzt": sgzt,
+                "shzt": shzt,
+                "max_buy": max_buy,
+                "unit_nav": unit_nav,
+                "nav_date": str(info.get("FSRQ") or ""),
+                "rate": str(info.get("RATE") or ""),
+            }
+        except Exception:
+            return code, None
+
+    def _query():
+        out: dict[str, dict] = {}
+        with ThreadPoolExecutor(max_workers=min(6, len(clean))) as pool:
+            for code, item in pool.map(_fetch_one, clean):
+                if item:
+                    out[code] = item
+        return out
+
+    return cached(("rb-fund-limits-v1", tuple(clean)), 1800, _query)
+
+
 def _targets_by_sleeve(targets, tradable, held_values, sellable, prices, classes, get_meta, capital, allocate, budgets,
-                       rotate_stocks: bool = False):
-    """以大类净差额控制配置方案的买卖，同类现仓先抵扣目标金额；rotate_stocks=True 时将 A 股权益穿透换仓至策略目标个股。"""
+                       rotate_stocks: bool = False, fund_limits: dict[str, dict] | None = None,
+                       snaps: dict[str, dict] | None = None, warn_list: list[str] | None = None):
+    """以大类净差额控制配置方案的买卖，同类现仓先抵扣目标金额；支持场外限购/暂停申购拦截与跨境 ETF 高溢价熔断。"""
     if budgets is None:
         budgets = {}
         for code, target in targets.items():
@@ -1098,6 +1161,20 @@ def _targets_by_sleeve(targets, tradable, held_values, sellable, prices, classes
     for code, target in tradable.items():
         if target["weight"] > 0:
             candidates.setdefault(classes[code], []).append(code)
+
+    limits = fund_limits or {}
+    snap_map = snaps or {}
+    blocked_cash_total = 0.0
+
+    def _etf_premium(code: str) -> float | None:
+        sp = snap_map.get(code) or {}
+        if sp.get("premium") is not None:
+            return float(sp["premium"])
+        px = prices.get(code)
+        nav = (limits.get(code) or {}).get("unit_nav")
+        if px and nav and nav > 0:
+            return px / nav - 1.0
+        return None
 
     effective = {} if allocate else dict(tradable)
     for sleeve in dict.fromkeys([*budgets, *positions]):
@@ -1132,23 +1209,86 @@ def _targets_by_sleeve(targets, tradable, held_values, sellable, prices, classes
                 values[code] -= sale
                 excess -= sale
         elif delta > 0:
-            reusable = [c for c in held if c in prices and get_meta(c)["instrument_type"] in FRACTIONAL_TYPES]
-            # 持有同类场外基金或积存金时，直接用原持仓补足缺口。
-            if allocate and reusable and sleeve != "CASH":
-                key = max(reusable, key=held_values.__getitem__)
-                values[key] += delta
-            else:
-                weight = sum(tradable[c]["weight"] for c in target_codes)
+            reusable_all = [c for c in held if c in prices and get_meta(c)["instrument_type"] in FRACTIONAL_TYPES]
+            rem_delta = delta
+            blocked_otc_notes: list[str] = []
+
+            # 门禁 1：场外基金申购状态与单日限购核验
+            if allocate and reusable_all and sleeve != "CASH":
+                for code in sorted(reusable_all, key=lambda c: -held_values.get(c, 0.0)):
+                    if rem_delta <= 1e-2:
+                        break
+                    itype = get_meta(code)["instrument_type"]
+                    if itype == "GOLD_ACCUM":
+                        values[code] += rem_delta
+                        rem_delta = 0.0
+                        break
+                    lim = limits.get(code)
+                    if lim is None:
+                        values[code] += rem_delta
+                        rem_delta = 0.0
+                        break
+                    sgzt = lim.get("sgzt") or ""
+                    max_buy = lim.get("max_buy")
+                    if max_buy is not None and max_buy <= 0:
+                        blocked_otc_notes.append(f"场外 {code}（{get_meta(code).get('name', code)}）当前「{sgzt or '暂停申购'}」")
+                        continue
+                    if max_buy is not None and max_buy < rem_delta:
+                        if max_buy >= 500.0:
+                            values[code] += max_buy
+                            rem_delta -= max_buy
+                            blocked_otc_notes.append(
+                                f"场外 {code} 单日限购 {max_buy:,.0f} 元（{sgzt or '限大额'}），超出部分需改道或分日买"
+                            )
+                        else:
+                            blocked_otc_notes.append(
+                                f"场外 {code} 单日限购仅 {max_buy:,.0f} 元（{sgzt or '限大额'}），已跳过大额买单"
+                            )
+                        continue
+                    values[code] += rem_delta
+                    rem_delta = 0.0
+                    break
+
+            # 剩余需补仓金额：走同类可买目标 ETF，并执行门禁 2（跨境 ETF 高溢价熔断）
+            if rem_delta > 1e-2:
+                usable_targets: list[str] = []
+                blocked_etf_notes: list[str] = []
                 for code in target_codes:
-                    base = values.get(code, 0) if allocate else 0
-                    values[code] = base + delta * tradable[code]["weight"] / weight
+                    is_cb = code in CROSS_BORDER_ETFS or sleeve == "US_EQ"
+                    prem = _etf_premium(code) if is_cb else None
+                    if is_cb and prem is not None and prem > CROSS_BORDER_PREMIUM_BLOCK:
+                        blocked_etf_notes.append(
+                            f"场内 {code}（{get_meta(code).get('name', code)}）实时溢价 {prem * 100:+.1f}%（超 {CROSS_BORDER_PREMIUM_BLOCK * 100:.0f}% 熔断线）"
+                        )
+                        continue
+                    usable_targets.append(code)
+
+                if usable_targets:
+                    weight = sum(tradable[c]["weight"] for c in usable_targets)
+                    for code in usable_targets:
+                        base = values.get(code, 0.0) if allocate else 0.0
+                        values[code] = base + rem_delta * tradable[code]["weight"] / weight
+                    if warn_list is not None and (blocked_otc_notes or blocked_etf_notes):
+                        cls_lbl = CLASS_LABELS.get(sleeve, sleeve)
+                        reasons = "；".join(blocked_otc_notes + blocked_etf_notes)
+                        warn_list.append(f"[{cls_lbl}] {reasons}，已自动改由同大类可买低溢价标的承接。")
+                else:
+                    # 场外限购且场内跨境全线高溢价：熔断暂缓买入，保留资金不追高送溢价
+                    blocked_cash_total += rem_delta
+                    if warn_list is not None:
+                        cls_lbl = CLASS_LABELS.get(sleeve, sleeve)
+                        reasons = "；".join(blocked_otc_notes + blocked_etf_notes) or "同大类暂无可买通道"
+                        warn_list.append(
+                            f"[{cls_lbl}] 暂缓补仓约 {rem_delta:,.0f} 元：{reasons}。"
+                            f"已预留该笔资金为待配余款避免追高送溢价，建议等场内溢价回落至 3% 以内再买，或用多只开放小额限购的 QDII 基金分日定投补齐。"
+                        )
         for code in target_codes:
             if not allocate and code not in values:
                 values[code] = 0.0
         for code, amount in values.items():
             effective[code] = {**get_meta(code), **tradable.get(code, {}), "weight": max(0.0, amount / capital),
                                "sleeve_target": allocate or code in held}
-    return effective
+    return effective, blocked_cash_total
 
 
 def _desired_buy_qty(code: str, kind: str, price: float, amount: float) -> Qty:
@@ -1667,10 +1807,18 @@ def compute_rebalance_plan(
 
     allocate_by_sleeve = strategy_key.startswith("alloc:") and (bool(clean_holdings) or sleeve_budgets is not None)
     use_sleeves = allocate_by_sleeve or any(get_meta(c)["instrument_type"] in FRACTIONAL_TYPES for c in clean_holdings)
+    blocked_cash_total = 0.0
     if use_sleeves:
-        eff_targets = _targets_by_sleeve(target_items, eff_targets, held_values, sellable_map, prices,
-                                         classes, get_meta, target_capital, allocate_by_sleeve, sleeve_budgets,
-                                         rotate_stocks=rotate_stocks)
+        limit_query_codes = {
+            c for c in set(clean_holdings) | set(eff_targets)
+            if get_meta(c)["instrument_type"] == "OTC_FUND" or c in CROSS_BORDER_ETFS or classes.get(c) == "US_EQ"
+        }
+        fund_limits = fetch_fund_realtime_limits(limit_query_codes)
+        eff_targets, blocked_cash_total = _targets_by_sleeve(
+            target_items, eff_targets, held_values, sellable_map, prices,
+            classes, get_meta, target_capital, allocate_by_sleeve, sleeve_budgets,
+            rotate_stocks=rotate_stocks, fund_limits=fund_limits, snaps=snaps, warn_list=warn_list,
+        )
 
     final_qty: dict[str, Qty] = dict(clean_holdings)
     handled_as_trade: set[str] = set()
@@ -1681,7 +1829,7 @@ def compute_rebalance_plan(
         if sleeve_budgets is not None:
             cash_target = sleeve_budgets.get("CASH", 0.0) / target_capital
         cash_target -= sum(t["weight"] for c, t in eff_targets.items() if classes[c] == "CASH")
-    cash_floor = round(max(0.0, cash_target * target_capital), 2)
+    cash_floor = round(max(0.0, cash_target * target_capital) + blocked_cash_total, 2)
     reserved_cash = cur_cash if (policy == "residual_keep" and current_market_value > 0 and cur_cash > 0) else 0.0
 
     # ------------------------------------------------------------
@@ -2829,8 +2977,10 @@ def apply_tranche_pacing(plan: dict, tranches: int) -> dict:
     avail_cash = round(cur_cash + extra_cash + sell_net, 2)
 
     # 2) 生成本批买单：非 A 股大类（债/金/美股）等比稳步补齐；A 股多股组合采用梯队整笔建仓（杜绝碎股）
+    # 若全量因场外限购或高溢价熔断预留了待配现金，本批按 1/n 同步预留，不把被熔断资金挤去买其他大类
     batch_buys: list[dict] = []
-    rem_cash = max(0.0, avail_cash)
+    full_buy_cap = round(full_buy_gross / n + float(summary.get("buy_fee") or 0.0) / n + 10.0, 2)
+    rem_cash = max(0.0, min(avail_cash, full_buy_cap))
     if full_buys and rem_cash > 10.0 and full_buy_gross > 0:
         non_stock_buys = [o for o in full_buys if _order_class(o) != "STOCK"]
         stock_buys = [o for o in full_buys if _order_class(o) == "STOCK"]
