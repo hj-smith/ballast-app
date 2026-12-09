@@ -5,6 +5,7 @@ from contextlib import closing
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal, ROUND_DOWN
+import math
 import re
 import sqlite3
 import threading
@@ -2726,6 +2727,267 @@ def compute_multi_account_rebalance_plan(
     }
 
 
+def _scale_order_qty(code: str, instrument_type: str, full_qty: Qty, scale: float, *, side: str) -> Qty:
+    """按比例缩放单笔委托数量：场内按整手向下取整，场外基金保留 2 位小数，积存金保留 4 位小数。"""
+    if scale >= 0.9999:
+        return full_qty
+    if scale <= 0:
+        return Decimal("0") if instrument_type in FRACTIONAL_TYPES else 0
+    if instrument_type in FRACTIONAL_TYPES:
+        raw = Decimal(str(full_qty)) * Decimal(str(scale))
+        return _fractional_qty(instrument_type, raw)
+    raw_int = int(math.floor(float(full_qty) * scale))
+    if side == "BUY" and is_star_stock(code, instrument_type):
+        return raw_int if raw_int >= 200 else 0
+    return (raw_int // 100) * 100
+
+
+def apply_tranche_pacing(plan: dict, tranches: int) -> dict:
+    """分批过渡调仓控制：将全量调仓拆为分 N 批执行的「本期指令」，资金严格闭环且避免碎单与一次性择时冲击。"""
+    n = max(1, min(12, int(tranches or 1)))
+    full_sells = list(plan.get("sell_orders") or [])
+    full_buys = list(plan.get("buy_orders") or [])
+    if n <= 1 or plan.get("incremental_only") or (not full_sells and not full_buys):
+        out = dict(plan)
+        out["tranche_info"] = None
+        return out
+
+    summary = dict(plan.get("summary") or {})
+    cur_cash = float(summary.get("current_cash") or 0.0)
+    extra_cash = float(summary.get("extra_cash") or 0.0)
+    cur_mv = float(summary.get("current_market_value") or 0.0)
+    post_assets = float(summary.get("post_deposit_assets") or (cur_mv + cur_cash + extra_cash))
+
+    full_sell_gross = round(sum(float(o.get("trade_amount") or 0.0) for o in full_sells), 2)
+    full_buy_gross = round(sum(float(o.get("trade_amount") or 0.0) for o in full_buys), 2)
+
+    def _rebuild_order(orig: dict, new_qty: Qty, side: str, note_prefix: str) -> dict:
+        px = float(orig.get("price") or 0.0)
+        itype = str(orig.get("instrument_type") or "STOCK")
+        amt = round(position_value(new_qty, px), 2)
+        fd = calc_fee_detail(itype, side, amt)
+        rec = dict(orig)
+        rec["trade_qty"] = new_qty
+        rec["trade_amount"] = amt
+        rec["commission"] = fd.commission
+        rec["stamp_duty"] = fd.stamp_duty
+        rec["fee"] = fd.total
+        rec["fee_min5"] = fd.min5_total
+        rec["fee_min5_diff"] = fd.min5_diff
+        rec["cash_impact"] = round(amt - fd.total, 2) if side == "SELL" else round(-(amt + fd.total), 2)
+        base_reason = str(orig.get("reason") or orig.get("source") or "").strip()
+        rec["reason"] = f"{note_prefix} · {base_reason}" if base_reason else note_prefix
+        return rec
+
+    def _order_class(o: dict) -> str:
+        return classify_asset_sleeve({
+            "code": str(o.get("code") or ""),
+            "name": str(o.get("name") or ""),
+            "instrument_type": str(o.get("instrument_type") or ""),
+        })
+
+    # 1) 生成本批卖单：小尾仓分批清理（每批最多清 4 笔且不超本批预算 30%），大仓按剩余预算等比减仓
+    batch_sells: list[dict] = []
+    if full_sells and full_sell_gross > 0:
+        sell_budget = full_sell_gross / n
+        small_thresh = max(15_000.0, sell_budget * 0.12)
+        small_sells = sorted(
+            [o for o in full_sells if float(o.get("trade_amount") or 0.0) <= small_thresh],
+            key=lambda x: float(x.get("trade_amount") or 0.0),
+        )
+        large_sells = [o for o in full_sells if float(o.get("trade_amount") or 0.0) > small_thresh]
+        small_cap = sell_budget * 0.30 if large_sells else sell_budget
+        max_small_cnt = max(2, math.ceil(len(small_sells) / n)) if large_sells else len(small_sells)
+        used_small = 0.0
+        for o in small_sells:
+            amt = float(o.get("trade_amount") or 0.0)
+            if amt <= 0:
+                continue
+            if (len(batch_sells) < max_small_cnt and used_small + amt <= small_cap) or (not batch_sells and amt <= sell_budget):
+                batch_sells.append(_rebuild_order(o, o["trade_qty"], "SELL", f"分{n}批·先清零散小仓"))
+                used_small += amt
+
+        rem_sell_budget = max(0.0, sell_budget - used_small)
+        large_total = sum(float(o.get("trade_amount") or 0.0) for o in large_sells)
+        if large_sells and rem_sell_budget > 0 and large_total > 0:
+            scale = min(1.0, rem_sell_budget / large_total)
+            pct_label = max(1, int(round(scale * 100)))
+            for o in large_sells:
+                itype = str(o.get("instrument_type") or "STOCK")
+                nq = _scale_order_qty(str(o["code"]), itype, o["trade_qty"], scale, side="SELL")
+                if qty_of(nq) > 0:
+                    batch_sells.append(_rebuild_order(o, nq, "SELL", f"分{n}批·本批减约{pct_label}%"))
+
+        batch_sells.sort(key=lambda x: (-float(x.get("trade_amount") or 0.0), str(x.get("account_id") or ""), str(x.get("code") or "")))
+
+    sell_gross = round(sum(float(o["trade_amount"]) for o in batch_sells), 2)
+    sell_comm = round(sum(float(o["commission"]) for o in batch_sells), 2)
+    sell_stamp = round(sum(float(o["stamp_duty"]) for o in batch_sells), 2)
+    sell_fee = round(sum(float(o["fee"]) for o in batch_sells), 2)
+    sell_fee_min5 = round(sum(float(o["fee_min5"]) for o in batch_sells), 2)
+    sell_net = round(sell_gross - sell_fee, 2)
+    avail_cash = round(cur_cash + extra_cash + sell_net, 2)
+
+    # 2) 生成本批买单：非 A 股大类（债/金/美股）等比稳步补齐；A 股多股组合采用梯队整笔建仓（杜绝碎股）
+    batch_buys: list[dict] = []
+    rem_cash = max(0.0, avail_cash)
+    if full_buys and rem_cash > 10.0 and full_buy_gross > 0:
+        non_stock_buys = [o for o in full_buys if _order_class(o) != "STOCK"]
+        stock_buys = [o for o in full_buys if _order_class(o) == "STOCK"]
+
+        non_stock_full = sum(float(o.get("trade_amount") or 0.0) for o in non_stock_buys)
+        stock_full = sum(float(o.get("trade_amount") or 0.0) for o in stock_buys)
+        non_stock_budget = rem_cash * (non_stock_full / full_buy_gross) if non_stock_full > 0 else 0.0
+
+        # 非 A 股大类按比例分批补仓
+        if non_stock_buys and non_stock_budget > 10.0:
+            scale_ns = min(1.0, (non_stock_budget * 0.999) / non_stock_full)
+            for o in non_stock_buys:
+                itype = str(o.get("instrument_type") or "STOCK")
+                px = float(o.get("price") or 0.0)
+                if px <= 0:
+                    continue
+                nq = _scale_order_qty(str(o["code"]), itype, o["trade_qty"], scale_ns, side="BUY")
+                if qty_of(nq) <= 0:
+                    continue
+                cand = _rebuild_order(o, nq, "BUY", f"分{n}批·稳步补仓")
+                cost = round(float(cand["trade_amount"]) + float(cand["fee"]), 2)
+                if cost <= rem_cash + 1e-6:
+                    batch_buys.append(cand)
+                    rem_cash = round(rem_cash - cost, 2)
+
+        # A 股权益买单：多只个股按梯队逐只买足，避免拆成碎股
+        if stock_buys and rem_cash > 100.0:
+            if len(stock_buys) > n:
+                for o in stock_buys:
+                    itype = str(o.get("instrument_type") or "STOCK")
+                    px = float(o.get("price") or 0.0)
+                    if px <= 0 or rem_cash < _min_lot_amount(str(o["code"]), itype, px):
+                        continue
+                    full_amt = float(o.get("trade_amount") or 0.0)
+                    cand_full = _rebuild_order(o, o["trade_qty"], "BUY", f"分{n}批·第1梯队买足")
+                    cost_full = round(float(cand_full["trade_amount"]) + float(cand_full["fee"]), 2)
+                    if cost_full <= rem_cash + 1e-6:
+                        batch_buys.append(cand_full)
+                        rem_cash = round(rem_cash - cost_full, 2)
+                    elif rem_cash >= full_amt * 0.50:
+                        scale_last = (rem_cash * 0.998) / full_amt
+                        nq = _scale_order_qty(str(o["code"]), itype, o["trade_qty"], scale_last, side="BUY")
+                        if qty_of(nq) > 0:
+                            cand_part = _rebuild_order(o, nq, "BUY", f"分{n}批·本批尾单")
+                            cost_part = round(float(cand_part["trade_amount"]) + float(cand_part["fee"]), 2)
+                            if cost_part <= rem_cash + 1e-6:
+                                batch_buys.append(cand_part)
+                                rem_cash = round(rem_cash - cost_part, 2)
+                        break
+            else:
+                scale_st = min(1.0, (rem_cash * 0.998) / stock_full) if stock_full > 0 else 0.0
+                for o in stock_buys:
+                    itype = str(o.get("instrument_type") or "STOCK")
+                    nq = _scale_order_qty(str(o["code"]), itype, o["trade_qty"], scale_st, side="BUY")
+                    if qty_of(nq) <= 0:
+                        continue
+                    cand = _rebuild_order(o, nq, "BUY", f"分{n}批·稳步补仓")
+                    cost = round(float(cand["trade_amount"]) + float(cand["fee"]), 2)
+                    if cost <= rem_cash + 1e-6:
+                        batch_buys.append(cand)
+                        rem_cash = round(rem_cash - cost, 2)
+
+        batch_buys.sort(key=lambda x: (-float(x.get("trade_amount") or 0.0), str(x.get("code") or "")))
+
+    buy_gross = round(sum(float(o["trade_amount"]) for o in batch_buys), 2)
+    buy_fee = round(sum(float(o["fee"]) for o in batch_buys), 2)
+    buy_fee_min5 = round(sum(float(o["fee_min5"]) for o in batch_buys), 2)
+    buy_total_cost = round(buy_gross + buy_fee, 2)
+
+    total_comm = round(sell_comm + buy_fee, 2)
+    total_fees = round(sell_fee + buy_fee, 2)
+    total_fees_min5 = round(sell_fee_min5 + buy_fee_min5, 2)
+    ending_cash = round(avail_cash - buy_total_cost, 2)
+    ending_mv = round(cur_mv - sell_gross + buy_gross, 2)
+    ending_total = round(ending_mv + ending_cash, 2)
+    accounting_diff = round((ending_total + total_fees) - post_assets, 2)
+    turnover_one_way = max(sell_gross, buy_gross) / post_assets if post_assets > 0 else 0.0
+
+    # 3) 按本批实际买卖净额重算大类预计占比
+    delta_by_cls: dict[str, float] = {}
+    for o in batch_sells:
+        cls = _order_class(o)
+        delta_by_cls[cls] = delta_by_cls.get(cls, 0.0) - float(o["trade_amount"])
+    for o in batch_buys:
+        cls = _order_class(o)
+        delta_by_cls[cls] = delta_by_cls.get(cls, 0.0) + float(o["trade_amount"])
+
+    new_cc = []
+    for cc in (plan.get("class_compare") or []):
+        row = dict(cc)
+        k = row["key"]
+        if k == "CASH":
+            after_amt = ending_cash
+        else:
+            after_amt = round(max(0.0, float(row.get("before_amount") or 0.0) + delta_by_cls.get(k, 0.0)), 2)
+        after_w = after_amt / ending_total if ending_total > 0 else 0.0
+        row["after_amount"] = after_amt
+        row["after_weight"] = after_w
+        row["after_drift"] = after_w - float(row.get("target_weight") or 0.0)
+        new_cc.append(row)
+
+    new_summary = dict(summary)
+    new_summary.update({
+        "sell_count": len(batch_sells),
+        "sell_gross": sell_gross,
+        "sell_commission": sell_comm,
+        "sell_stamp_duty": sell_stamp,
+        "sell_fee": sell_fee,
+        "sell_fee_min5": sell_fee_min5,
+        "sell_net_proceeds": sell_net,
+        "available_cash_for_buy": avail_cash,
+        "buy_count": len(batch_buys),
+        "buy_gross": buy_gross,
+        "buy_fee": buy_fee,
+        "buy_fee_min5": buy_fee_min5,
+        "buy_total_cost": buy_total_cost,
+        "total_commission": total_comm,
+        "total_stamp_duty": sell_stamp,
+        "total_fees": total_fees,
+        "total_fees_min5": total_fees_min5,
+        "total_fees_min5_diff": round(total_fees_min5 - total_fees, 2),
+        "ending_market_value": ending_mv,
+        "ending_cash": ending_cash,
+        "ending_total_assets": ending_total,
+        "accounting_diff": accounting_diff,
+        "turnover_one_way": turnover_one_way,
+        "cash_conserved": (ending_cash >= -1e-6) and abs(accounting_diff) <= 0.05,
+    })
+
+    pace_hint = (
+        f"当前按「分 {n} 批过渡」仅生成第 1 批指令（单次换手 {turnover_one_way * 100:.1f}%）："
+        f"本批卖 {len(batch_sells)} 笔（约 {sell_gross / 10000:.2f} 万，全量 {full_sell_gross / 10000:.2f} 万）、"
+        f"买 {len(batch_buys)} 笔（约 {buy_gross / 10000:.2f} 万）。"
+        f"建议每 1–2 周执行 1 批；场外基金赎回资金到账（T+2~T+3）后再集中买入，完成后截图同步持仓即自动算出下一批。"
+    )
+
+    out = dict(plan)
+    out["sell_orders"] = batch_sells
+    out["buy_orders"] = batch_buys
+    out["class_compare"] = new_cc
+    out["summary"] = new_summary
+    out["tranche_info"] = {
+        "tranches": n,
+        "full_sell_count": len(full_sells),
+        "full_buy_count": len(full_buys),
+        "full_sell_gross": full_sell_gross,
+        "full_buy_gross": full_buy_gross,
+        "batch_sell_count": len(batch_sells),
+        "batch_buy_count": len(batch_buys),
+        "batch_sell_gross": sell_gross,
+        "batch_buy_gross": buy_gross,
+        "turnover_pct": round(turnover_one_way * 100, 1),
+        "pace_hint": pace_hint,
+    }
+    return out
+
+
 def generate_rebalance_plan(
     *,
     source_mode: str = "auto",
@@ -2739,6 +3001,7 @@ def generate_rebalance_plan(
     cash_policy: str = "auto",
     db_path: Path | str | None = None,
     rotate_stocks: bool = False,
+    tranches: int = 1,
 ) -> dict:
     """端到端入口：解析分户持仓来源 → 拉取目标策略权重与逐券行情 → 生成完整《明日开盘调仓指令单》。"""
     sources = list_account_sources(db_path=db_path)
@@ -2840,6 +3103,10 @@ def generate_rebalance_plan(
         warnings=warnings,
         rotate_stocks=rotate_stocks,
     )
+    if int(tranches or 1) > 1:
+        plan = apply_tranche_pacing(plan, int(tranches))
+    else:
+        plan["tranche_info"] = None
     plan["resolved_source_mode"] = resolved_mode
     plan["resolved_source_id"] = resolved_id
     plan["manual_holdings_text"] = manual_holdings

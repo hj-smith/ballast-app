@@ -424,6 +424,7 @@ def mobile_rebalance(
     scheme: str = "core_band_rebal",
     incremental_only: bool = False,
     rotate_stocks: bool = False,
+    tranches: int = 1,
     device: dict = Depends(device_from_request),
 ):
     from invest.modules.portfolio import rebalance_diff as rd
@@ -440,6 +441,7 @@ def mobile_rebalance(
             extra_cash=float(extra_cash or 0.0),
             incremental_only=bool(incremental_only),
             rotate_stocks=bool(rotate_stocks),
+            tranches=max(1, min(12, int(tranches or 1))),
         )
     except Exception as exc:
         raise HTTPException(500, f"生成调仓方案失败：{exc}") from exc
@@ -483,6 +485,8 @@ def mobile_rebalance(
         "scheme_expect": meta.get("forward_expect"),
         "incremental_only": bool(plan.get("incremental_only")),
         "rotate_stocks": bool(rotate_stocks),
+        "tranches": max(1, min(12, int(tranches or 1))),
+        "tranche_info": plan.get("tranche_info"),
         "as_of": plan.get("as_of"),
         "exec_day": plan.get("exec_day"),
         "totals": plan.get("summary") or plan.get("totals"),
