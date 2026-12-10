@@ -244,6 +244,10 @@
         <label class="rb-mode-tab"><input type="radio" name="plan_mode" value="staged" {% if staged %}checked{% endif %} onchange="rbPlanMode(true)"> 分期调仓</label>
       </div>
       <label class="rb-check" data-rb-single {% if staged %}hidden{% endif %}>
+        <input type="checkbox" name="rotate_stocks" value="1" {% if plan.rotate_stocks %}checked{% endif %}>
+        同步把现有旧偏股基金/杂股置换成方案精选个股或目标 ETF（精确对齐方案）
+      </label>
+      <label class="rb-check" data-rb-single {% if staged %}hidden{% endif %}>
         <input type="checkbox" name="incremental_only" value="1" {% if plan.incremental_only %}checked{% endif %}>
         仅增量买入不卖出（定投无税再平衡模式 · 零印花税）
       </label>
@@ -291,6 +295,19 @@
       {% if sm.forward_expect %}<span>未来 5–10 年实盘预期：<strong>{{ sm.forward_expect }}</strong></span>{% endif %}
       {% if sm.raw_note %}<span>实测口径：{{ sm.raw_note }}</span>{% endif %}
     </div>
+    {% endif %}
+    {% if plan.target_assets %}
+    <details style="margin-top:8px;font-size:12.5px;">
+      <summary style="cursor:pointer;font-weight:600;color:var(--ink);">展开查看「{{ sm.name }}」原版目标配置清单（共 {{ plan.target_assets|length }} 只标的）· 为什么调仓单和原版权重有差？</summary>
+      <p class="muted" style="margin:6px 0;">
+        调仓指令单 = <strong>方案原版目标 − 你当前已有持仓</strong>（大类已超配的不会重复买，反而会先减持；未勾选「同步置换现有旧偏股基金/杂股」时，A 股超配期间不会触发新买入目标个股，勾选后即严格换入下方目标个股/ETF）。
+      </p>
+      <div style="display:flex;flex-wrap:wrap;gap:6px;margin-top:6px;">
+        {% for ta in plan.target_assets %}
+        <span class="rb-pill">{{ ta.code }} {{ ta.name }} <strong>{{ '%.2f%%'|format((ta.weight or 0) * 100) }}</strong></span>
+        {% endfor %}
+      </div>
+    </details>
     {% endif %}
   </div>
   {% endif %}

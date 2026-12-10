@@ -497,10 +497,13 @@ def build_staged_rebalance_plan(
         buy_gross = _ZERO
         for group, buy_budget in buy_budgets.items():
             wanted = buy_budget * buy_scale
+            # 仅黄金大类允许沿用已有积存金补仓（同锚现货金价）；债券/股票/美股等大类严格按方案真实目标标的买入，
+            # 杜绝把方案的 10Y/30Y 国债 ETF 或精选个股误替换成账户里原本持有的主动债基/偏股基金（如 110027）。
             existing = [
                 p for p in by_group[group]
                 if p["value"] > 0 and p["price"] and not p.get("is_suspended")
-                and p["instrument_type"] in FRACTIONAL_TYPES
+                and p["instrument_type"] == "GOLD_ACCUM"
+                and group == "GOLD"
             ]
             if keep_same_sleeve and existing:
                 candidates = [max(existing, key=lambda p: p["value"])]

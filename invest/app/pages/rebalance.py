@@ -60,9 +60,40 @@ def _as_float(value: str | float | int | None, default: float = 0.0) -> float:
     return float(value)
 
 
+STOCK_ROTATE_DEFAULT_SCHEMES = frozenset({
+    "alloc:p_vm30_allsec30",
+    "alloc:lvbap30_allsec30",
+    "alloc:online_adaptive_allweather",
+    "alloc:dividend_global_fortress",
+    "alloc:core_band_rebal",
+    "alloc:erp_gravity_balanced",
+    "alloc:core_balanced",
+    "alloc:core_defensive_rp",
+    "alloc:core_aggressive",
+    "alloc:dual_core_nn_balanced",
+    "alloc:ai_committee_neon",
+    "five_core_combo",
+})
+
+
+def _resolve_rotate_stocks(value: str | bool | None, strategy_key: str) -> bool:
+    if isinstance(value, bool):
+        return value
+    s = str(value or "").strip().lower()
+    if s in ("", "auto"):
+        # 默认严格对齐所选方案的真实目标标的（含精选个股与目标 ETF），避免 A 股超配时跳过方案精选个股；
+        # 若用户只想调大类比例、保留原偏股基金，可手动取消勾选「同步置换旧标的」。
+        return True
+    return s in ("1", "true", "on", "yes")
+
+
 def _generate_plan(*, extra_cash, **options):
+    rot = _resolve_rotate_stocks(options.get("rotate_stocks"), options["strategy_key"])
+    options["rotate_stocks"] = rot
     if extra_cash >= 0:
-        return rd.generate_rebalance_plan(extra_cash=extra_cash, **options)
+        plan = rd.generate_rebalance_plan(extra_cash=extra_cash, **options)
+        plan["rotate_stocks"] = rot
+        return plan
 
     # 提现视为调仓前从一个账户预留资金。调仓引擎继续按分户余额计算。
     withdrawal = round(-extra_cash, 2)
@@ -110,6 +141,7 @@ def _generate_plan(*, extra_cash, **options):
         accounts=accounts, target_items=target["targets"], market_snapshots=quotes,
         as_of=max(market_day, target["as_of"]), cash_policy=cash_policy, source_label=label,
         incremental_only=options["incremental_only"], min_trade_pct=options["min_trade_pct"],
+        rotate_stocks=bool(options.get("rotate_stocks", False)),
         warnings=warnings, **{k: target[k] for k in ("strategy_meta", "strategy_key", "strategy_note",
                                                       "is_band_scheme", "band_pct")},
     )
@@ -125,7 +157,7 @@ def _generate_plan(*, extra_cash, **options):
         sleeve["before_drift"] = sleeve["before_weight"] - sleeve["target_weight"]
     plan.update(resolved_source_mode=mode, resolved_source_id=source_id, manual_holdings_text=holdings_text,
                 manual_cash=manual_cash, used_demo_fallback=demo, account_sources=sources,
-                strategy_catalog=rd.list_strategy_catalog())
+                strategy_catalog=rd.list_strategy_catalog(), rotate_stocks=rot)
     return plan
 
 
@@ -269,6 +301,7 @@ def _export_query_url(plan: dict, **stage_options) -> str:
         "strategy": plan["strategy_key"],
         "extra_cash": f"{plan['summary']['extra_cash']:.2f}",
         "incremental_only": "1" if plan["incremental_only"] else "0",
+        "rotate_stocks": "1" if plan.get("rotate_stocks") else "0",
         "min_trade_pct": str(plan["min_trade_pct"]),
         "cash_policy": plan["cash_policy"],
     }
@@ -319,6 +352,7 @@ def rebalance_page(
     strategy: str = rd.DEFAULT_STRATEGY,
     extra_cash: float = 0.0,
     incremental_only: str = "0",
+    rotate_stocks: str = "auto",
     min_trade_pct: float = rd.DEFAULT_MIN_TRADE_PCT,
     cash_policy: str = "auto",
     manual_holdings: str = "",
@@ -338,6 +372,7 @@ def rebalance_page(
         strategy_key=strategy,
         extra_cash=extra_cash,
         incremental_only=_as_bool(incremental_only),
+        rotate_stocks=rotate_stocks,
         min_trade_pct=min_trade_pct,
         cash_policy=cash_policy,
     )
@@ -353,6 +388,7 @@ def rebalance_plan_post(
     strategy: str = Form(rd.DEFAULT_STRATEGY),
     extra_cash: str = Form("0"),
     incremental_only: str = Form("0"),
+    rotate_stocks: str = Form("0"),
     min_trade_pct: str = Form(str(rd.DEFAULT_MIN_TRADE_PCT)),
     cash_policy: str = Form("auto"),
     manual_holdings: str = Form(""),
@@ -373,6 +409,7 @@ def rebalance_plan_post(
         strategy_key=strategy,
         extra_cash=0.0 if staged else _as_float(extra_cash, 0.0),
         incremental_only=_as_bool(incremental_only),
+        rotate_stocks=rotate_stocks,
         min_trade_pct=_as_float(min_trade_pct, rd.DEFAULT_MIN_TRADE_PCT),
         cash_policy=cash_policy,
     )
@@ -388,6 +425,7 @@ def rebalance_export_csv_get(
     strategy: str = rd.DEFAULT_STRATEGY,
     extra_cash: float = 0.0,
     incremental_only: str = "0",
+    rotate_stocks: str = "auto",
     min_trade_pct: float = rd.DEFAULT_MIN_TRADE_PCT,
     cash_policy: str = "auto",
     manual_holdings: str = "",
@@ -406,6 +444,7 @@ def rebalance_export_csv_get(
         strategy_key=strategy,
         extra_cash=extra_cash,
         incremental_only=_as_bool(incremental_only),
+        rotate_stocks=rotate_stocks,
         min_trade_pct=min_trade_pct,
         cash_policy=cash_policy,
     )
@@ -456,6 +495,7 @@ def rebalance_plan_api(
     strategy: str = rd.DEFAULT_STRATEGY,
     extra_cash: float = 0.0,
     incremental_only: str = "0",
+    rotate_stocks: str = "auto",
     min_trade_pct: float = rd.DEFAULT_MIN_TRADE_PCT,
     cash_policy: str = "auto",
     manual_holdings: str = "",
@@ -469,6 +509,7 @@ def rebalance_plan_api(
         strategy_key=strategy,
         extra_cash=extra_cash,
         incremental_only=_as_bool(incremental_only),
+        rotate_stocks=rotate_stocks,
         min_trade_pct=min_trade_pct,
         cash_policy=cash_policy,
     )
