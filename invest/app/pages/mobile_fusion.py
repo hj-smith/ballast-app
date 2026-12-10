@@ -1239,3 +1239,67 @@ def mobile_asset_detail(
             "total_days": len(closes),
         },
     })
+
+
+@router.get("/api/m/backtest-20y")
+def mobile_backtest_20y(device: dict = Depends(device_from_request)):
+    """手机端 20.8 年全规则滚动回测接口（35 条策略，涵盖 2006–2026 全部新旧跨资产、选股、经典短线与沪深300基准）。"""
+    from invest.modules.backtest import multi_year
+
+    def _build():
+        data = multi_year.load_multi_year_data()
+        dates = data["dates"]
+        n = len(dates)
+        # 手机端 SVG 流畅渲染：每 ~10 个交易日取 1 点（约 500 点，保留首尾精确交易日），拖动滑块极速重算
+        if n > 520:
+            step = max(1, n // 500)
+            idxs = list(range(0, n, step))
+            if idxs[-1] != n - 1:
+                idxs.append(n - 1)
+        else:
+            idxs = list(range(n))
+        s_dates = [dates[i] for i in idxs]
+        items = []
+        for st in data["strategies"]:
+            nav = st["nav"]
+            s_nav = [round(float(nav[i]), 4) if nav[i] is not None else None for i in idxs]
+            mf = st.get("metrics_full") or {}
+            items.append({
+                "id": st["id"],
+                "name": st["name"],
+                "short": st["short"],
+                "group": st["group"],
+                "group_label": st["group_label"],
+                "color": st["color"],
+                "default_visible": bool(st.get("default_visible")),
+                "start_date": st.get("start_date"),
+                "end_date": st.get("end_date"),
+                "desc": st.get("desc") or "",
+                "win_years": st.get("win_years") or "—",
+                "cagr": mf.get("cagr"),
+                "sharpe": mf.get("sharpe"),
+                "max_dd": mf.get("max_dd"),
+                "total_return": mf.get("total_return"),
+                "nav": s_nav,
+            })
+        return _plain({
+            "meta": {
+                "start_date": data["meta"]["start_date"],
+                "end_date": data["meta"]["end_date"],
+                "trading_days": n,
+                "strategy_count": len(items),
+                "benchmark_id": data["meta"]["benchmark_id"],
+                "groups": data["meta"]["groups"],
+                "execution_note": data["meta"].get("execution_note") or "",
+            },
+            "dates": s_dates,
+            "strategies": items,
+        })
+
+    sig = (
+        kit.file_sig(multi_year.CURVES_JSON_PATH),
+        kit.file_sig(multi_year.LONG_HORIZON_20Y_PATH),
+        kit.file_sig(multi_year.LONG_HORIZON_20Y_RULES_PATH),
+        kit.file_sig(multi_year.ROUND11B_AI_NAVS_PATH),
+    )
+    return kit.cached_sig("mobile-backtest-20y-v1", sig, _build)
