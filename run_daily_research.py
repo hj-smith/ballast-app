@@ -115,6 +115,7 @@ STEP_MODULE_FILES = {
     ),
     "multi_year_refresh": ("invest/modules/backtest/multi_year.py",),
     "multi_assets": ("invest/modules/data/multi_asset_nav.py", "invest/modules/data/otc_funds.py"),
+    "semantic_gate": ("invest/modules/research/semantic_gate.py",),
 }
 
 # 强依赖上游：前一步失败时直接阻断下游，不在缺行情/缺扫描上盲跑
@@ -133,6 +134,7 @@ STEP_REVISIONS = {
     "paper": "6",      # 6：ETF 双源分红去重 + 缩股合份与相反取整规则 + 浓缩补齐
     "valuation": "2", "daily_view": "2", "candidate_review": "4",
     "phase12_live_refresh": "2", "multi_year_refresh": "1", "multi_assets": "1",
+    "semantic_gate": "1",
 }
 
 DEFAULT_MAX_MEMORY_GB = 12.0
@@ -597,6 +599,22 @@ def step_multi_year_refresh(day, options):
     }
 
 
+def step_semantic_gate(day: date, _options):
+    """每日收盘后用 `gemini-4-hydrogen-low` 对二代 AI 双核 Top-30 最新公告跑五层脱敏 8 条硬排雷闸。"""
+    from invest.modules.research import semantic_gate as sg
+
+    res = sg.run_live_gate_for_dual_v2(days_back=30, save=True)
+    status = STATUS_OK if res.get("status") in ("OK", "NO_ANNOUNCEMENTS") else STATUS_WAITING
+    return status, {
+        "状态": res.get("status"),
+        "模型": res.get("model"),
+        "已审标的": res.get("scored_count", 0),
+        "原文锚定率": res.get("grounding_rate"),
+        "硬排雷否决": res.get("veto_count", 0),
+        "耗时秒": res.get("elapsed_seconds"),
+    }
+
+
 STEPS = (
     ("wait_collect", "等采集完成", step_wait_collect),
     ("treasury", "国债增量", step_treasury),
@@ -608,6 +626,7 @@ STEPS = (
     ("valuation", "持仓估值", step_valuation),
     ("daily_view", "每日结论", step_daily_view),
     ("candidate_review", "候选评级", step_candidate_review),
+    ("semantic_gate", "Hydrogen脱敏公告排雷闸", step_semantic_gate),
     ("phase12_live_refresh", "策略快照刷新", step_phase12_live_refresh),
     ("multi_year_refresh", "11年回测曲线刷新", step_multi_year_refresh),
 )
