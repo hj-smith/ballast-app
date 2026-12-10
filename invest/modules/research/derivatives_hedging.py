@@ -1653,13 +1653,16 @@ def _pick_live_option_pair(
     sub = chain[chain["underlying_code"].astype(str) == str(underlying_code)].copy()
     if sub.empty:
         return None
-    # 严格剔除除权非标合约（名称末尾带 A/B 或合约单位 != 10000）
+    # 严格剔除除权非标合约（名称末尾带 A/B/C 或合约单位缺失/!= 10000），严禁退化到非标合约
+    unit_num = pd.to_numeric(sub["contract_unit"], errors="coerce") if "contract_unit" in sub.columns else pd.Series(np.nan, index=sub.index)
     sub["is_std"] = (
-        ~sub["contract_name"].astype(str).str.endswith(("A", "B", "C"))
-        & (pd.to_numeric(sub["contract_unit"], errors="coerce").fillna(10000.0).sub(10000.0).abs() < 1.0)
+        ~sub["contract_name"].astype(str).str.strip().str.endswith(("A", "B", "C"))
+        & unit_num.notna()
+        & (unit_num.sub(10000.0).abs() < 1.0)
     )
-    if sub["is_std"].any():
-        sub = sub[sub["is_std"]].copy()
+    sub = sub[sub["is_std"]].copy()
+    if sub.empty:
+        return None
     sub["exp_dt"] = pd.to_datetime(sub["expiry_date"], errors="coerce").dt.date
     sub = sub.dropna(subset=["exp_dt"])
     sub["dte"] = sub["exp_dt"].apply(lambda d: (d - as_of_date).days)
@@ -1686,17 +1689,19 @@ def _pick_live_option_pair(
     c_atm = calls[calls["strike"] == atm_k].iloc[0]
     p_atm = puts[puts["strike"] == atm_k].iloc[0]
 
-    def _quote(row: pd.Series) -> dict[str, Any]:
-        b = float(row["bid"]) if pd.notna(row["bid"]) and float(row["bid"]) > 0 else float(row["last"] or 0.0)
-        a = float(row["ask"]) if pd.notna(row["ask"]) and float(row["ask"]) > 0 else float(row["last"] or 0.0)
-        mid = 0.5 * (b + a) if (b > 0 and a > 0) else float(row["last"] or 0.0)
+    def _quote(row: pd.Series) -> dict[str, Any] | None:
+        b = float(row["bid"]) if pd.notna(row["bid"]) and float(row["bid"]) > 0 else 0.0
+        a = float(row["ask"]) if pd.notna(row["ask"]) and float(row["ask"]) > 0 else 0.0
+        if b <= 0.0 or a <= 0.0 or a < b:
+            return None
+        mid = 0.5 * (b + a)
         return {
             "contract_name": str(row["contract_name"]),
             "trading_code": str(row.get("trading_code") or ""),
             "strike": round(float(row["strike"]), 4),
             "expiry_date": str(target_exp),
             "dte": int(row["dte"]),
-            "contract_unit": int(round(float(row.get("contract_unit") or 10000))),
+            "contract_unit": int(round(float(row["contract_unit"]))),
             "bid": round(b, 4),
             "ask": round(a, 4),
             "mid": round(mid, 4),
@@ -1704,12 +1709,16 @@ def _pick_live_option_pair(
             "iv": round(float(row["iv"]), 4) if pd.notna(row.get("iv")) else None,
         }
 
+    q_call = _quote(c_atm)
+    q_put = _quote(p_atm)
+    if q_call is None or q_put is None:
+        return None
     return {
         "expiry_date": str(target_exp),
         "dte": int((target_exp - as_of_date).days),
         "atm_strike": round(float(atm_k), 4),
-        "call_atm": _quote(c_atm),
-        "put_atm": _quote(p_atm),
+        "call_atm": q_call,
+        "put_atm": q_put,
         "calls_month": calls,
     }
 
@@ -1801,42 +1810,57 @@ def compute_cxsjc_and_synlong_live(
         actual_notional = n_lots * unit_val
         calls_m = p300["calls_month"]
         target_cap_k = p300["atm_strike"] * (1.0 + cap_otm_pct)
-        cap_candidates = calls_m[calls_m["strike"] > p300["atm_strike"]]
-        cap_row = cap_candidates.iloc[(cap_candidates["strike"] - target_cap_k).abs().argsort()[:1]].iloc[0] if not cap_candidates.empty else calls_m.iloc[-1]
-        cap_k = float(cap_row["strike"])
-        cap_ask = float(cap_row["ask"]) if pd.notna(cap_row["ask"]) and float(cap_row["ask"]) > 0 else float(cap_row["last"] or 0.0)
-        cap_name = str(cap_row["contract_name"])
+        cap_candidates = calls_m[
+            (calls_m["strike"] > p300["atm_strike"])
+            & pd.to_numeric(calls_m["ask"], errors="coerce").gt(0)
+        ]
+        if cap_candidates.empty:
+            shield_block.update({
+                "executable": False,
+                "unexecutable_reason": "缺少更高行权价且含有效卖一价的标准保护性虚值 Call，无法申报 CXSJC 锁保证金（拒绝生成组合）",
+            })
+        else:
+            cap_row = cap_candidates.iloc[(cap_candidates["strike"] - target_cap_k).abs().argsort()[:1]].iloc[0]
+            cap_k = float(cap_row["strike"])
+            cap_ask = float(cap_row["ask"])
+            cap_name = str(cap_row["contract_name"])
 
-        c_atm = p300["call_atm"]
-        p_atm = p300["put_atm"]
-        # 卖平值 Call 收 bid, 买平值 Put 付 ask, 买虚值 Call 付 cap_ask
-        net_prem_per_share = c_atm["bid"] - p_atm["ask"] - cap_ask
-        net_prem_rmb = net_prem_per_share * 10000.0 * n_lots
-        # 上交所 CXSJC（认购熊市价差）组合保证金 = (K_cap - K_atm) * 10000 * n_lots（彻底锁死最大逼空风险！）
-        cxsjc_margin_rmb = max(0.0, cap_k - c_atm["strike"]) * 10000.0 * n_lots
-        max_upside_loss_rmb = max(0.0, (cap_k - spot_300) * 10000.0 * n_lots - net_prem_rmb)
-        dte = max(1, p300["dte"])
-        # 隐含合成空头年化基差成本
-        syn_impl_basis = ((c_atm["bid"] - p_atm["ask"] + c_atm["strike"] - spot_300) / spot_300) * (365.0 / dte)
+            c_atm = p300["call_atm"]
+            p_atm = p300["put_atm"]
+            # 卖平值 Call 收 bid, 买平值 Put 付 ask, 买虚值 Call 付 cap_ask
+            net_prem_per_share = c_atm["bid"] - p_atm["ask"] - cap_ask
+            net_prem_rmb = net_prem_per_share * 10000.0 * n_lots
+            # 上交所 CXSJC（认购熊市价差）组合保证金 = (K_cap - K_atm) * 10000 * n_lots（彻底锁死最大逼空风险！）
+            cxsjc_margin_rmb = (cap_k - c_atm["strike"]) * 10000.0 * n_lots
+            max_upside_loss_rmb = max(0.0, (cap_k - spot_300) * 10000.0 * n_lots - net_prem_rmb)
+            dte = max(1, p300["dte"])
+            # 隐含合成空头年化基差成本
+            syn_impl_basis = ((c_atm["bid"] - p_atm["ask"] + c_atm["strike"] - spot_300) / spot_300) * (365.0 / dte)
 
+            shield_block.update({
+                "executable": True,
+                "expiry_date": p300["expiry_date"],
+                "dte": dte,
+                "contracts": n_lots,
+                "one_lot_notional_rmb": round(unit_val, 2),
+                "actual_notional_rmb": round(actual_notional, 2),
+                "actual_hedge_pct": round(actual_notional / total_assets, 4),
+                "implied_ann_basis": round(syn_impl_basis, 4),
+                "legs": [
+                    {"role": "卖开平值 Call（构成合成空头）", "action": "卖出开仓", "contract_name": c_atm["contract_name"], "strike": c_atm["strike"], "price": c_atm["bid"], "lots": n_lots, "cashflow_rmb": round(c_atm["bid"] * 10000 * n_lots, 2)},
+                    {"role": "买开平值 Put（构成合成空头）", "action": "买入开仓", "contract_name": p_atm["contract_name"], "strike": p_atm["strike"], "price": p_atm["ask"], "lots": n_lots, "cashflow_rmb": round(-p_atm["ask"] * 10000 * n_lots, 2)},
+                    {"role": "买开虚值 Call（向券商申报 CXSJC 锁保证金）", "action": "买入开仓", "contract_name": cap_name, "strike": round(cap_k, 4), "price": round(cap_ask, 4), "lots": n_lots, "cashflow_rmb": round(-cap_ask * 10000 * n_lots, 2)},
+                ],
+                "net_premium_rmb": round(net_prem_rmb, 2),
+                "cxsjc_locked_margin_rmb": round(cxsjc_margin_rmb, 2),
+                "cxsjc_margin_pct_of_assets": round(cxsjc_margin_rmb / total_assets, 4),
+                "max_monthly_cap_loss_rmb": round(max_upside_loss_rmb, 2),
+                "est_commission_rmb": round(n_lots * 3 * 2.0, 2),  # 单张约 2 元佣金（卖开免经手/结算费）
+            })
+    else:
         shield_block.update({
-            "expiry_date": p300["expiry_date"],
-            "dte": dte,
-            "contracts": n_lots,
-            "one_lot_notional_rmb": round(unit_val, 2),
-            "actual_notional_rmb": round(actual_notional, 2),
-            "actual_hedge_pct": round(actual_notional / total_assets, 4),
-            "implied_ann_basis": round(syn_impl_basis, 4),
-            "legs": [
-                {"role": "卖开平值 Call（构成合成空头）", "action": "卖出开仓", "contract_name": c_atm["contract_name"], "strike": c_atm["strike"], "price": c_atm["bid"], "lots": n_lots, "cashflow_rmb": round(c_atm["bid"] * 10000 * n_lots, 2)},
-                {"role": "买开平值 Put（构成合成空头）", "action": "买入开仓", "contract_name": p_atm["contract_name"], "strike": p_atm["strike"], "price": p_atm["ask"], "lots": n_lots, "cashflow_rmb": round(-p_atm["ask"] * 10000 * n_lots, 2)},
-                {"role": "买开虚值 Call（向券商申报 CXSJC 锁保证金）", "action": "买入开仓", "contract_name": cap_name, "strike": round(cap_k, 4), "price": round(cap_ask, 4), "lots": n_lots, "cashflow_rmb": round(-cap_ask * 10000 * n_lots, 2)},
-            ],
-            "net_premium_rmb": round(net_prem_rmb, 2),
-            "cxsjc_locked_margin_rmb": round(cxsjc_margin_rmb, 2),
-            "cxsjc_margin_pct_of_assets": round(cxsjc_margin_rmb / total_assets, 4),
-            "max_monthly_cap_loss_rmb": round(max_upside_loss_rmb, 2),
-            "est_commission_rmb": round(n_lots * 3 * 2.0, 2),  # 单张约 2 元佣金（卖开免经手/结算费）
+            "executable": False,
+            "unexecutable_reason": "缺少满足标准合约单位(10,000)且具备有效买卖盘口报价的 510300 期权合约，暂不生成组合",
         })
 
     # 2B) 510500 全现金覆盖季月合成多头（精准选季月 65~150 天到期）
