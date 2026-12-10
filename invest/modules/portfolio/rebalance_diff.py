@@ -871,7 +871,7 @@ def build_target_weights(
                 "weight": float(r["weight"]),
                 "close": float(r["close"]),
                 "source": r["role"],
-                "sleeve": r["group"] if r["group"] in ("GOLD", "BOND", "CASH") else None,
+                "sleeve": r["group"] if r["group"] in ("GOLD", "BOND", "CB", "CASH") else None,
             }
         by_code, _, _ = _load_security_maps()
         for p in data["stock_picks"]:

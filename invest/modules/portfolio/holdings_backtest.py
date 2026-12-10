@@ -13,7 +13,7 @@ from invest.modules.data.bars import ADJ_FACTOR_ROOT, DAILY_ROOT, _partition_pat
 from invest.modules.data.securities import resolve
 from invest.platform.runtime.paths import STD_ROOT
 
-_SLEEVES = ("STOCK", "GOLD", "US_EQ", "BOND", "CASH", "OTHER")
+_SLEEVES = ("STOCK", "GOLD", "US_EQ", "BOND", "CB", "CASH", "OTHER")
 _OTC_ROOT = STD_ROOT / "otc_funds"
 _GOLD_PATH = STD_ROOT / "other_assets" / "gold_au9999.parquet"
 _RF = 0.02
@@ -70,7 +70,7 @@ def _sleeve(security: dict) -> str:
 def _allocation_row_sleeve(row: dict) -> str:
     if row["is_stock_sleeve"] or row["group"] == "CN_EQ":
         return "STOCK"
-    if row["group"] in ("GOLD", "BOND", "CASH"):
+    if row["group"] in ("GOLD", "BOND", "CB", "CASH"):
         return row["group"]
     sleeve = _sleeve({**row, "instrument_type": "ETF"})
     return "OTHER" if sleeve == "STOCK" else sleeve

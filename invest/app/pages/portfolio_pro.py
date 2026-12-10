@@ -141,8 +141,8 @@ def _industry_concentration(holdings: list[dict], equity: Decimal | None, value:
     buckets: dict[str, dict] = {}
     for h in holdings:
         sec = h.get("security") or {}
-        if h.get("fractional") or h.get("sleeve") in {"GOLD", "US_EQ", "BOND", "CASH", "OTHER"}:
-            ind = advanced.SLEEVE_LABELS[h["sleeve"]]
+        if h.get("fractional") or h.get("sleeve") in {"GOLD", "US_EQ", "BOND", "CB", "CASH", "OTHER"}:
+            ind = advanced.SLEEVE_LABELS.get(h["sleeve"], str(h.get("sleeve") or "其他"))
         elif sec.get("instrument_type") == "ETF":
             ind = "ETF / 指数工具"
         else:

@@ -169,7 +169,7 @@ def _pack(row: dict) -> dict:
 
 
 def _sleeve_amounts(positions: list[dict], cash: Decimal) -> dict:
-    amounts = dict.fromkeys(("STOCK", "GOLD", "US_EQ", "BOND", "CASH", "OTHER"), _ZERO)
+    amounts = dict.fromkeys(("STOCK", "GOLD", "US_EQ", "BOND", "CB", "CASH", "OTHER"), _ZERO)
     amounts["CASH"] = cash
     for asset in positions:
         amounts[asset["sleeve"]] += asset["value"]

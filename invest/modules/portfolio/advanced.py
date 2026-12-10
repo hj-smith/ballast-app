@@ -31,7 +31,7 @@ EXTERNAL = {"CASH_ADJUST", "DEPOSIT", "WITHDRAW", "WITHDRAWAL"}
 INTERNAL = {"BUY_PRINCIPAL", "SELL_PROCEEDS", "FEE", "DIVIDEND", "DIVIDEND_TAX"}
 CASH_ACTION = "CASH_DIVIDEND"
 FRACTIONAL_TYPES = {"OTC_FUND", "GOLD_ACCUM"}
-SLEEVE_LABELS = {"STOCK": "A 股权益", "GOLD": "黄金", "US_EQ": "美股", "BOND": "债券", "CASH": "现金", "OTHER": "其他"}
+SLEEVE_LABELS = {"STOCK": "A 股权益", "GOLD": "黄金", "US_EQ": "美股", "BOND": "债券", "CB": "可转债", "CASH": "现金", "OTHER": "其他"}
 TARGET_SCHEMA = """CREATE TABLE IF NOT EXISTS portfolio_target_weight (
     scope TEXT, security_id TEXT, weight TEXT NOT NULL, PRIMARY KEY(scope, security_id))"""
 
