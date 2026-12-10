@@ -20,10 +20,18 @@ router = APIRouter()
 NAV: list[dict] = []
 
 
+def _backtest_sig():
+    return (
+        kit.file_sig(multi_year.CURVES_JSON_PATH),
+        kit.file_sig(multi_year.LONG_HORIZON_20Y_PATH),
+        kit.file_sig(multi_year.ROUND11B_AI_NAVS_PATH),
+    )
+
+
 def build_backtest_context() -> dict:
     """构建 `/backtest` 服务端首屏渲染所需的轻量摘要上下文（日频曲线由前端异步拉取 `/api/backtest/multi-year`）。"""
-    sig = kit.file_sig(multi_year.CURVES_JSON_PATH)
-    return kit.cached_sig("backtest-context", sig, _build_context) if sig else _build_context()
+    sig = _backtest_sig()
+    return kit.cached_sig("backtest-context-20y", sig, _build_context) if sig[0] else _build_context()
 
 
 def _build_context() -> dict:
@@ -67,8 +75,8 @@ def default_curve_response() -> tuple[bytes, bytes, str]:
         body = JSONResponse(multi_year.query_multi_year()).body
         return body, compress(body, compresslevel=5, mtime=0), f'W/"{sha256(body).hexdigest()}"'
 
-    sig = kit.file_sig(multi_year.CURVES_JSON_PATH)
-    return kit.cached_sig("backtest-default-json", sig, build) if sig else build()
+    sig = _backtest_sig()
+    return kit.cached_sig("backtest-default-json-20y", sig, build) if sig[0] else build()
 
 
 @router.get("/api/backtest/multi-year")

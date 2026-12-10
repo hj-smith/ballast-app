@@ -79,6 +79,7 @@ const __btDataPromise = fetch(btApi('multi-year'), { cache: 'no-cache' })
   display: inline-block; font-size: 11px; padding: 1px 7px; border-radius: 10px;
   background: var(--head); color: var(--ink-2); white-space: nowrap;
 }
+.bt-tag.long_20y { background: #e6eefc; color: #1a4ea6; font-weight: 600; }
 .bt-tag.cross_asset { background: var(--clay-soft); color: var(--clay-deep); }
 .bt-tag.alpha_core { background: var(--ok-soft); color: var(--ok); }
 .bt-tag.alpha_pv { background: #e8eaed; color: var(--ink-2); }
@@ -127,7 +128,7 @@ const __btDataPromise = fetch(btApi('multi-year'), { cache: 'no-cache' })
   <div class="actions">
     <button type="button" class="btn" id="bt-recompute-btn">用最新干净数据重算</button>
     <span id="bt-recompute-status" class="sub" role="status" style="align-self:center"></span>
-    <a class="btn" href="{{ url('/alpha-rules', account=account) }}">实证选股（9 条）</a>
+    <a class="btn" href="{{ url('/alpha-rules', account=account) }}">实证选股（10 条）</a>
     <a class="btn" href="{{ url('/allocation', account=account) }}">跨资产配置</a>
     <a class="btn primary" href="{{ url('/rules', account=account) }}">规则中心 · 调参与扫描</a>
     <a class="btn" href="/api/backtest/multi-year" target="_blank">JSON API</a>
@@ -139,11 +140,13 @@ const __btDataPromise = fetch(btApi('multi-year'), { cache: 'no-cache' })
   <section class="bt-toolbar" aria-label="回测区间与策略选择">
     <div class="bt-row">
       <div class="bt-seg" id="bt-window-btns" role="group" aria-label="快捷时间窗口">
+        <button type="button" data-win="3m">近 3 月</button>
         <button type="button" data-win="1y">近 1 年</button>
         <button type="button" data-win="3y">近 3 年</button>
         <button type="button" data-win="5y">近 5 年</button>
         <button type="button" data-win="10y">近 10 年</button>
-        <button type="button" data-win="all" class="on">11 年全周期</button>
+        <button type="button" data-win="11y">11 年期</button>
+        <button type="button" data-win="all" class="on">20 年全周期</button>
       </div>
       <div class="bt-dates">
         <span>自定义区间</span>
@@ -161,9 +164,10 @@ const __btDataPromise = fetch(btApi('multi-year'), { cache: 'no-cache' })
     <div class="bt-row">
       <div class="bt-filter-bar" id="bt-presets" role="group" aria-label="策略对比预设">
         <span class="sub" style="margin-right:4px">快捷组合：</span>
-        <button type="button" data-preset="featured" class="on">精选对比</button>
-        <button type="button" data-preset="cross_asset">跨资产配置 (9)</button>
-        <button type="button" data-preset="alpha_all">实证选股 (10)</button>
+        <button type="button" data-preset="featured" class="on">20 年双审主力</button>
+        <button type="button" data-preset="long_20y">仅 20 年方案</button>
+        <button type="button" data-preset="cross_asset">全部跨资产</button>
+        <button type="button" data-preset="alpha_all">实证选股</button>
         <button type="button" data-preset="classic_vs_alpha">经典短线 vs 基本面</button>
         <button type="button" data-preset="all">全部 ({{ mm.strategy_count }})</button>
       </div>
@@ -213,7 +217,7 @@ const __btDataPromise = fetch(btApi('multi-year'), { cache: 'no-cache' })
       <h2>多策略归一化净值曲线 <span class="hint">以当前窗口左端点为 1.000 · 拖动底部滑块实时重算所有绩效</span></h2>
       <span class="sub" id="bt-chart-range-badge">{{ mm.start_date }} 至 {{ mm.end_date }}</span>
     </div>
-    <div id="bt-main-chart" class="bt-chart-main"><div class="bt-loading">正在加载 11 年日频净值曲线…</div></div>
+    <div id="bt-main-chart" class="bt-chart-main"><div class="bt-loading">正在加载 20.8 年全周期日频净值曲线…</div></div>
   </section>
 
   <!-- 4. 全策略动态绩效排行榜（随时间轴实时刷新） -->
@@ -892,11 +896,24 @@ document.addEventListener('DOMContentLoaded', async () => {
     });
   });
 
-  // 快捷时间窗口
-  function setWindowByYears(yrs) {
-    if (yrs === 'all') {
+  // 快捷时间窗口（支持 3m / 1y / 3y / 5y / 10y / 11y / 20年全周期）
+  function setWindowByKey(winKey) {
+    if (winKey === 'all') {
       loIdx = 0; hiIdx = N - 1;
+    } else if (winKey === '11y') {
+      loIdx = DATES.findIndex(d => d >= '2015-07-01');
+      if (loIdx < 0) loIdx = 0;
+      hiIdx = N - 1;
+    } else if (winKey === '3m') {
+      const endDt = new Date(DATES[N - 1] + 'T00:00:00Z');
+      const startDt = new Date(endDt);
+      startDt.setUTCMonth(startDt.getUTCMonth() - 3);
+      const targetStr = startDt.toISOString().slice(0, 10);
+      loIdx = DATES.findIndex(d => d >= targetStr);
+      if (loIdx < 0) loIdx = 0;
+      hiIdx = N - 1;
     } else {
+      const yrs = parseInt(winKey, 10);
       const endDt = new Date(DATES[N - 1] + 'T00:00:00Z');
       const startDt = new Date(endDt);
       startDt.setUTCFullYear(startDt.getUTCFullYear() - yrs);
@@ -912,8 +929,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     btn.addEventListener('click', () => {
       document.querySelectorAll('#bt-window-btns button').forEach(b => b.classList.remove('on'));
       btn.classList.add('on');
-      const w = btn.dataset.win;
-      setWindowByYears(w === 'all' ? 'all' : parseInt(w, 10));
+      setWindowByKey(btn.dataset.win);
     });
   });
 
@@ -951,8 +967,10 @@ document.addEventListener('DOMContentLoaded', async () => {
       visible.clear();
       if (p === 'featured') {
         STRATEGIES.forEach(s => { if (s.default_visible) visible.add(s.id); });
+      } else if (p === 'long_20y') {
+        STRATEGIES.forEach(s => { if (s.group === 'long_20y' || s.id === BENCH_ID) visible.add(s.id); });
       } else if (p === 'cross_asset') {
-        STRATEGIES.forEach(s => { if (s.group === 'cross_asset' || s.id === BENCH_ID) visible.add(s.id); });
+        STRATEGIES.forEach(s => { if (s.group === 'long_20y' || s.group === 'cross_asset' || s.id === BENCH_ID) visible.add(s.id); });
       } else if (p === 'alpha_all') {
         STRATEGIES.forEach(s => { if (s.group === 'alpha_core' || s.group === 'alpha_pv' || s.id === BENCH_ID) visible.add(s.id); });
       } else if (p === 'classic_vs_alpha') {
@@ -1082,7 +1100,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     <p class="sub">多年度滚动回测模块与 11 年全量数据已落盘，服务重载后自动切换至交互式多年度滚动工作台。</p>
   </div>
   <div class="actions">
-    <a class="btn" href="{{ url('/alpha-rules', account=account) }}">实证选股（9 条）</a>
+    <a class="btn" href="{{ url('/alpha-rules', account=account) }}">实证选股（10 条）</a>
     <a class="btn" href="{{ url('/allocation', account=account) }}">跨资产配置</a>
     <a class="btn primary" href="{{ url('/rules', account=account) }}">规则中心</a>
   </div>

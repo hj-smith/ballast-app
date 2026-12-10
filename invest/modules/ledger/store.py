@@ -114,9 +114,14 @@ def _insert_rows(conn, table, account_id, rows, qty_index=None):
         conn.execute(f"INSERT INTO {table} VALUES ({placeholders})", values)
 
 
+ALL_REAL_ACCOUNT_ID = "ALL_REAL"
+
+
 def save_state(conn, state):
     """在一个事务内替换指定账户的整份状态，其他账户及其他模块的表不变。"""
     account_id = state.account.account_id
+    if account_id == ALL_REAL_ACCOUNT_ID:
+        raise ValueError("ALL_REAL 为多渠道合并总账视图，请按具体渠道账户保存")
     with conn:
         qty_items = (state.lots, state.fills, state.lot_close_allocations)
         if (any(_is_fractional(lot.qty_remaining) for lot in state.lots)
@@ -165,7 +170,56 @@ def _rows(conn, table, account_id):
 
 
 def load_state(conn, account_id, rules) -> AccountState:
-    """恢复所有状态字段；规则由调用方明确提供，不重放成交或权益。"""
+    """恢复所有状态字段；规则由调用方明确提供，不重放成交或权益。支持 ALL_REAL 合并全部在用实盘渠道账户。"""
+    if account_id == ALL_REAL_ACCOUNT_ID:
+        has_profile = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='account_profile'"
+        ).fetchone() is not None
+        if has_profile:
+            real_ids = [
+                r[0]
+                for r in conn.execute(
+                    "SELECT a.account_id FROM ledger_account a "
+                    "LEFT JOIN account_profile p USING (account_id) "
+                    "WHERE a.account_type='REAL' AND p.deleted_at IS NULL "
+                    "ORDER BY a.account_id"
+                ).fetchall()
+            ]
+        else:
+            real_ids = [
+                r[0]
+                for r in conn.execute(
+                    "SELECT account_id FROM ledger_account WHERE account_type='REAL' ORDER BY account_id"
+                ).fetchall()
+            ]
+        if not real_ids:
+            today_d = date.today()
+            return AccountState(Account(ALL_REAL_ACCOUNT_ID, "REAL", "CNY", opening_cash=Decimal("0"), opening_as_of=today_d), rules=rules)
+        subs = [load_state(conn, rid, rules) for rid in real_ids]
+        merged = AccountState(
+            Account(
+                ALL_REAL_ACCOUNT_ID,
+                "REAL",
+                subs[0].account.currency,
+                opening_cash=sum((s.account.opening_cash for s in subs), Decimal("0")),
+                opening_as_of=min(s.account.opening_as_of for s in subs),
+            ),
+            rules=rules,
+        )
+        merged.cash = sum((s.cash for s in subs), Decimal("0"))
+        merged.as_of = max(s.as_of for s in subs)
+        for s in subs:
+            merged.lots.extend(s.lots)
+            merged.fills.extend(s.fills)
+            merged.fee_items.extend(s.fee_items)
+            merged.cash_movements.extend(s.cash_movements)
+            merged.lot_close_allocations.extend(s.lot_close_allocations)
+            merged.receivables.extend(s.receivables)
+            merged.face_values.update(s.face_values)
+            merged.order_gross_amounts.update(s.order_gross_amounts)
+            merged.order_commissions.update(s.order_commissions)
+        return merged
+
     identity, kind, currency, opening_cash, opening_as_of, cash, as_of = conn.execute(
         "SELECT * FROM ledger_account WHERE account_id = ?", (account_id,)).fetchone()
     state = AccountState(Account(identity, kind, currency,

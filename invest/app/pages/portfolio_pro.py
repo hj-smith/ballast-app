@@ -130,6 +130,8 @@ def _selection(account: str):
     valid_ids = [row[0] for row in real] + [p["account_id"] for p in port_rows] + [row[0] for row in simulated]
     if not real:
         valid_ids.append(advanced.DEMO)
+    if account == "ALL_REAL":
+        account = ""
     selected = account if account in valid_ids else ("" if real else advanced.DEMO)
     return real, simulated, port_rows, options, selected, (selected,) if selected else tuple(row[0] for row in real), labels
 

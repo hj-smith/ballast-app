@@ -26,11 +26,12 @@
   </div>
   <div class="scrim" id="scrim"></div>
   <div class="rail-body" id="rail-body">
-  {% if accounts %}
+  {% set _sb_accts = sidebar_accounts if sidebar_accounts is defined and sidebar_accounts else accounts %}
+  {% if _sb_accts %}
   <form class="switch" method="get" action="/">
     <label>当前账户</label>
     <select name="account" data-switch-account>
-      {% for a in accounts %}<option value="{{ a.account_id }}" {% if a.account_id == account %}selected{% endif %}>{{ a.name }}{{ '（模拟）' if a.account_type == 'PAPER' }}</option>{% endfor %}
+      {% for a in _sb_accts %}<option value="{{ a.account_id }}" {% if a.account_id == account %}selected{% endif %}>{{ a.name }}{{ '（模拟）' if a.account_type == 'PAPER' }}</option>{% endfor %}
     </select>
   </form>
   {% endif %}

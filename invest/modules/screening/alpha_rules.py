@@ -48,6 +48,13 @@ def _rule(name, short, source, evidence, risk, formula, status='ACTIVE', **param
 
 
 _BASE_ALPHA_SPECS = {
+    'allsec_int30@1': (
+        '全行业四维多因子 30 股（20.6年双审去微盘）', '全行业四维30股', '20.6年跨时代实证 · 双盲审',
+        '20.6年(2006–2026) 5,564股零幸存者实证：单腿年化 +17.27%、装入P-VM30年化 +11.85%(夏普1.05)、300万整百股实盘 +10.67%(+0.57pp超ETF)，已通过持衡+明镜双长老独立盲审与零TQ纯PIT检验。',
+        '剔除后30%微盘壳股与低流动性股，行业内中性化、单申万行业上限3只、季频财报对齐低换手；100万以下资金建议在配置页一键切精选 8–15 股或极简 ETF。',
+        '行业内中性化：30%股息现金流价值(股息/FCF/EP) + 30%现金质量(毛利/FCF/−应计) + 15%ROE改善 + 25%低波低换手(−vol120/−turn20/−异常换手)',
+        'ACTIVE', dict(top_k=30, buffer=2, hold=60, min_price=2., min_listed=240, min_amt20=5_000_000, sector_cap=3),
+    ),
     'lowvol_cash_large@1': (
         '中大盘低波现金流', '中大盘低波', 'ALPHA-4 B7', FIN,
         '历史财报可能追溯重述；已排除银行及非银金融等金融股（工业现金流口径不适用）。',
@@ -388,6 +395,8 @@ def _features(day):
     limit_ref[ac[session_events]] = np.floor(ref[session_events] * 100 + .500001) / 100
     adjusted = raw * jumps.cumprod(axis=0)
     adj = pd.DataFrame(adjusted[-66:])
+    adj126 = pd.DataFrame(adjusted[-126:])
+    returns120 = adj126.pct_change(fill_method=None)
     mark = pd.DataFrame(adjusted).ffill().iloc[-66:]
     returns = adj.pct_change(fill_method=None)
     mark_returns = mark.pct_change(fill_method=None).where(tradable[-66:])
@@ -447,7 +456,14 @@ def _features(day):
             ep=np.where(mkt_cap > 0, financial.ni_ttm / mkt_cap, np.nan),
             bp=np.where(mkt_cap > 0, financial.eq_parent / mkt_cap, np.nan),
             fcf_yield=np.where(mkt_cap > 0, financial.fcf_ttm / mkt_cap, np.nan),
-            turn20=np.where(shares > 0, np.nanmean(volume[-20:], axis=0) / shares, np.nan)))
+            mktcap=mkt_cap,
+            vol120=returns120.iloc[-120:].std(skipna=False).to_numpy(),
+            turn20=np.where(shares > 0, np.nanmean(volume[-20:], axis=0) / shares, np.nan),
+            abn_turn=np.where(
+                (shares > 0) & (np.nanmean(volume[-250:], axis=0) > 0),
+                np.nanmean(volume[-20:], axis=0) / np.maximum(np.nanmean(volume[-250:], axis=0), 1e-6),
+                np.nan,
+            )))
     industries = cached('alpha-industry', 3600, lambda: pd.read_csv(INDUSTRY, dtype=str).set_index('证券代码').industry)
     data['industry'] = data.code.map(industries).fillna('未知')
     is_financial = (data['industry'].isin(FINANCIAL_INDUSTRIES)
@@ -488,6 +504,18 @@ def _rank(values, factors, style):
         else:
             score += abs(weight) * feature.rank(pct=True)
     return score.sort_values(ascending=False, kind='stable')
+
+
+def _ind_neutral_rank(df: pd.DataFrame, col: str, ascending: bool = True) -> pd.Series:
+    """申万一级行业内横截面百分位排序（单行业样本不足 5 只时平滑退回全市场排序）。"""
+    s = df[col].astype(float)
+    mkt = s.rank(pct=True, ascending=ascending)
+    out = mkt.copy()
+    for _, grp in df.groupby('industry', sort=False):
+        sub = grp[col].astype(float)
+        if sub.notna().sum() >= 5:
+            out.loc[grp.index] = sub.rank(pct=True, ascending=ascending).fillna(0.5)
+    return out.fillna(0.5)
 
 
 def _select(rule_id, panel, p):
@@ -534,6 +562,45 @@ def _select(rule_id, panel, p):
         factors = dict(gpa=.30, accruals=-.25, fcf_a=.25, vol60=-.20)
         values = values[values.roe.gt(.08) & values.ocf_ni.gt(.60) & values.leverage.lt(.75)].dropna(subset=list(factors))
         order = _rank(values, factors, 'pv')
+    elif key == 'allsec_int30':
+        # 20.6 年双盲审去微盘全行业四维正交综合打分（严格复现 Round #10b/#11 AllSec-Int30）
+        base_v = values[values.close.ge(p.get('min_price', 2.0))].copy()
+        amt_pct = base_v['amt20'].rank(pct=True)
+        mcap_pct = base_v['mktcap'].rank(pct=True)
+        pool_mask = (
+            (amt_pct >= 0.30)
+            & (mcap_pct >= 0.30)
+            & (base_v['ep'] > 0.0)
+            & (base_v['is_financial'] | ((base_v['ocf_ni'] > 0.50) & (base_v['leverage'] < 0.78)))
+        )
+        values = base_v.loc[pool_mask].copy()
+        count = len(values)
+        if count >= 20:
+            r_yield = (
+                0.40 * _ind_neutral_rank(values, 'yield_blend', True)
+                + 0.35 * _ind_neutral_rank(values, 'fcf_yield', True)
+                + 0.25 * _ind_neutral_rank(values, 'ep', True)
+            )
+            r_qual = (
+                0.35 * _ind_neutral_rank(values, 'gpa', True)
+                + 0.35 * _ind_neutral_rank(values, 'fcf_a', True)
+                + 0.30 * _ind_neutral_rank(values, 'accruals', False)
+            )
+            r_accel = (
+                0.55 * _ind_neutral_rank(values, 'delta_roe', True)
+                + 0.45 * _ind_neutral_rank(values, 'roe', True)
+            )
+            r_pmo = (
+                0.50 * _ind_neutral_rank(values, 'vol120', False)
+                + 0.25 * _ind_neutral_rank(values, 'turn20', False)
+                + 0.25 * _ind_neutral_rank(values, 'abn_turn', False)
+            )
+            order = (0.30 * r_yield + 0.30 * r_qual + 0.15 * r_accel + 0.25 * r_pmo).sort_values(
+                ascending=False, kind='stable'
+            )
+        else:
+            order = pd.Series(dtype=float)
+        factors = dict(yield_blend=.30, fcf_yield=.20, ep=.15, gpa=.15, roe=.10, vol120=-.15, turn20=-.10)
     elif key == 'fscore_deep_value':
         factors = dict(ep=.20, bp=.15, fcf_yield=.15, delta_roe=.15, asset_growth=-.15, vol60=-.20)
         values = values[values.roa.gt(.02) & values.ocf_ni.gt(.80) & values.ep.gt(.04) & values.bp.gt(.40)].dropna(subset=list(factors))
@@ -597,6 +664,8 @@ FACTOR_SPECS = {
     'div_vol20': ('20日波动', 'pct'),
     'div_vol60': ('60日波动', 'pct'),
     'vol60': ('60日波动', 'pct'),
+    'vol120': ('120日波动', 'pct'),
+    'abn_turn': ('异常换手比', 'x'),
     'ocf_ni': ('经营现金流/净利', 'x'),
     'roe': ('ROE', 'pct'),
     'yield12': ('12M股息率', 'pct'),

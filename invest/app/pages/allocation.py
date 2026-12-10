@@ -40,6 +40,7 @@ CONCISE_MODES = {
     'top8': '精选 8 股',
     'top10': '精选 10 股',
     'top15': '精选 15 股',
+    'top30': '精选 30 股',
     'full': '原全量',
 }
 MIN_COMMISSION = 5

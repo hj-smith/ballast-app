@@ -58,6 +58,7 @@ FIVE_CORE_RULE_IDS = (
 )
 
 ALPHA_RULE_ORDER = (
+    "allsec_int30@1",
     "lowturn_fcf_dividend@1",
     "gross_quality_accrual@1",
     "fscore_deep_value@1",
@@ -69,7 +70,7 @@ ALPHA_RULE_ORDER = (
     "vcp_breadth_breakout@1",
 )
 
-DEFAULT_STRATEGY = "alloc:core_band_rebal"
+DEFAULT_STRATEGY = "alloc:p_vm30_allweather"
 DEFAULT_MANUAL_HOLDINGS = "518880 10000\n600036 2000"
 DEFAULT_MANUAL_CASH = 100_000.0
 DEFAULT_MIN_TRADE_PCT = 0.005  # 0.5% 权重偏差以内保留不动，避免折腾小零头

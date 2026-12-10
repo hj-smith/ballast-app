@@ -291,8 +291,41 @@ def _profile_names():
     return kit.cached_sig("account-names", kit.db_sig(ACCOUNTS_DB), load)
 
 
+ALL_REAL_ID = "ALL_REAL"
+
+
+def _real_sub_accounts(accounts=None):
+    rows = _accounts() if accounts is None else accounts
+    return [a for a in rows if a.get("account_type") == "REAL"]
+
+
+def _sidebar_accounts(accounts=None):
+    rows = _accounts() if accounts is None else accounts
+    reals = _real_sub_accounts(rows)
+    if len(reals) < 2:
+        return rows
+    merged_entry = {
+        "account_id": ALL_REAL_ID,
+        "account_type": "REAL_ALL",
+        "cash": sum((a["cash"] for a in reals), Decimal("0")),
+        "as_of": max((a["as_of"] for a in reals if a.get("as_of")), default=""),
+        "name": f"全部实盘 · 合并总账（{len(reals)}渠道）",
+        "deleted_at": None,
+    }
+    sub_entries = [
+        {**a, "name": f"↳ {a['name']}"} if a.get("account_type") == "REAL" else a
+        for a in rows
+    ]
+    return [merged_entry, *sub_entries]
+
+
 def _default_account(account):
-    return account or next((a["account_id"] for a in _accounts()), "")
+    if account:
+        return account
+    rows = _accounts()
+    if len(_real_sub_accounts(rows)) >= 2:
+        return ALL_REAL_ID
+    return next((a["account_id"] for a in rows), "")
 
 
 def _state(account_id):
@@ -318,6 +351,9 @@ def _account_name_map() -> dict[str, str]:
 def _account_label(account_id: str | None) -> str:
     if not account_id:
         return ""
+    if account_id == ALL_REAL_ID:
+        reals = _real_sub_accounts()
+        return f"全部实盘（合并 {len(reals)} 渠道）" if reals else "全部实盘（合并总账）"
     name = _profile_names().get(account_id) or _account_name_map().get(account_id)
     if name:
         return name
@@ -350,7 +386,8 @@ def _page(request, template, account, *, accounts=None, **context):
     if accounts is None:
         accounts = _accounts()
     return templates.TemplateResponse(request, template, {
-        "account": account, "accounts": accounts, "now": datetime.now(kit.BJ).strftime("%Y-%m-%d %H:%M"),
+        "account": account, "accounts": accounts, "sidebar_accounts": _sidebar_accounts(accounts),
+        "now": datetime.now(kit.BJ).strftime("%Y-%m-%d %H:%M"),
         "section": template.split(".")[0], **context})
 
 
@@ -359,6 +396,7 @@ def _back(path, **params):
 
 
 ALPHA_RULE_ORDER = (
+    "allsec_int30@1",
     "lowturn_fcf_dividend@1", "gross_quality_accrual@1", "fscore_deep_value@1",
     "lowvol_cash_large@1", "lowvol_cash_sectorcap@1", "dividend_lowvol_smooth@1",
     "dividend_lowvol_hold@1", "pv_lowvol_steady@1", "vcp_breadth_breakout@1",
@@ -375,6 +413,7 @@ RULE_LABELS = {
 
 
 ALPHA_SOURCE_LABELS = {
+    "allsec_int30@1": "20.6年双审去微盘",
     "lowturn_fcf_dividend@1": "核心基本面实证",
     "gross_quality_accrual@1": "核心基本面实证",
     "fscore_deep_value@1": "核心基本面实证",
@@ -649,7 +688,7 @@ def _home_metrics() -> dict | None:
 @app.get("/", response_class=HTMLResponse)
 def home(request: Request, account: str | None = None):
     real_accounts = _accounts()
-    account = account or (real_accounts[0]["account_id"] if real_accounts else None)
+    account = _default_account(account or "") or None
     day, groups, _ = _scan_candidates()
     views = load_daily_views(account, _today()) if account else []
     alpha_counts = [
@@ -1754,13 +1793,17 @@ def _refresh_job(account_id, end):
         result = ingest_daily(ids, end - timedelta(days=20), end)
         failed = {source: info["errors"] for source, info in result["sources"].items() if info["errors"]}
         # 同时把快照日 / 买入日之后已实施的分红、送转记进账本（同一行动只处理一次）。
-        state = _state(account_id)
-        records = apply_corporate_actions(state, load_corporate_actions().to_dict("records"), end)
+        actions_rec = load_corporate_actions().to_dict("records")
+        target_ids = [a["account_id"] for a in _real_sub_accounts()] if account_id == ALL_REAL_ID else [account_id]
+        applied_total = 0
         conn = _conn()
-        save_state(conn, state)
+        for tid in target_ids:
+            state = load_state(conn, tid, load_seed(SEED_ROOT / "A股交易规则种子.csv"))
+            records = apply_corporate_actions(state, actions_rec, end)
+            save_state(conn, state)
+            applied_total += sum(1 for r in records if r["status"] == "APPLIED")
         conn.close()
-        applied = [r for r in records if r["status"] == "APPLIED"]
-        status.update(state="done", rows=result["rows_written"], failed=failed, actions=len(applied))
+        status.update(state="done", rows=result["rows_written"], failed=failed, actions=applied_total)
     except Exception as error:   # 后台线程的错误要显示在页面上，不能只留在控制台
         status.update(state="error", message=f"{type(error).__name__}: {error}")
     status["finished"] = datetime.now(kit.BJ).strftime("%H:%M:%S")
@@ -1969,6 +2012,10 @@ def import_page(request: Request, account: str = "", error: str = ""):
     account = _default_account(account)
     if not account:
         return _back("/accounts", need="导入持仓")
+    if account == ALL_REAL_ID:
+        reals = _real_sub_accounts()
+        if reals:
+            account = reals[0]["account_id"]
     return _page(request, "import.html", account, batches=list_batches(account, 12), today=_today().isoformat(),
                  error=error, manual_rows=range(8))
 

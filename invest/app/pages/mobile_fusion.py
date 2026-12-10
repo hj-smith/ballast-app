@@ -360,6 +360,8 @@ def stock_financials(code: str, device: dict = Depends(device_from_request)):
 MOBILE_SCHEMES = (
     "p_vm30_allweather",
     "lvbap30_adaptive",
+    "p_vm30_allsec30",
+    "lvbap30_allsec30",
     "lowrate_cb_reserve",
     "online_adaptive_allweather",
     "core_band_rebal",

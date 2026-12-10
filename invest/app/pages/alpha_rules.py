@@ -26,7 +26,8 @@ TUNABLE = dict(top_k='入选数量', min_amt20='20 日均成交额下限（元�
                rs='RS20 下限', dry='缩量比上限', narrow='波动比上限', ignite='当日量比下限')
 FACTORS = dict(amt20='20 日均成交额（元）', cash_vol20='20 日波动', ocf_ni='经营现金流 / 净利润',
                roe='ROE', yield12='12M 股息率', yield_blend='混合股息率', dividend_years='连续派息年数',
-               div_vol20='20 日波动', div_vol60='60 日波动', vol60='60 日波动', amp20='20 日振幅',
+               div_vol20='20 日波动', div_vol60='60 日波动', vol60='60 日波动', vol120='120 日波动', amp20='20 日振幅',
+               abn_turn='异常换手比',
                pos60='60 日上涨天数占比', abs_gap20='距 MA20 偏离绝对值', dry='缩量比', narrow='波动比',
                ignite='当日量比', rs20='RS20', slope20='MA20 抬升', gap20='距 MA20 偏离', ret1='单日涨幅',
                gpa='毛利/总资产', accruals='会计应计项', fcf_a='自由现金流/总资产', fcf_yield='自由现金流收益率',

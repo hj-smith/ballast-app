@@ -35,6 +35,8 @@ RF_ANNUAL = 0.02
 BACKTEST_DATA_DIR = DATA_ROOT / "回测"
 CURVES_JSON_PATH = BACKTEST_DATA_DIR / "multi_year_curves.json"
 CLEAN_METRICS_PATH = BACKTEST_DATA_DIR / "clean_11y_metrics.json"
+LONG_HORIZON_20Y_PATH = BACKTEST_DATA_DIR / "long_horizon_20y_curves.json"
+ROUND11B_AI_NAVS_PATH = BACKTEST_DATA_DIR / "round11b_nn_v2_navs.parquet"
 
 RESEARCH_11Y_OUT = PROJECT_ROOT / "scratch" / "research_11y" / "out"
 RESEARCH_ADAPTIVE_OUT = PROJECT_ROOT / "scratch" / "research_adaptive" / "out"
@@ -3002,18 +3004,275 @@ def build_multi_year_dataset(save: bool = True) -> dict:
     return recompute_clean_11y(save=save)
 
 
+def _augment_with_long_horizon_20y(data: dict) -> dict:
+    """将 20.8 年双审主力 ETF 与 20.6 年全行业四维选股（及未来 16 年深度学习 v2）无缝融合进多年度滚动回测主面板（2006–2026）。"""
+    if not LONG_HORIZON_20Y_PATH.exists():
+        return data
+    try:
+        lh = json.loads(LONG_HORIZON_20Y_PATH.read_text(encoding="utf-8"))
+    except Exception:
+        return data
+    lh_dates: list[str] = lh.get("dates") or []
+    lh_strats: dict = lh.get("strategies") or {}
+    if not lh_dates or not lh_strats:
+        return data
+
+    base_dates: list[str] = list(data.get("dates") or [])
+    if not base_dates:
+        return data
+
+    merged_dates = sorted(set(lh_dates) | set(base_dates))
+    idx_map = {d: i for i, d in enumerate(merged_dates)}
+    n_all = len(merged_dates)
+    years = sorted({int(d[:4]) for d in merged_dates})
+
+    def align_series(src_dates: list[str], src_nav: list[float | None]) -> list[float | None]:
+        out: list[float | None] = [None] * n_all
+        for d, v in zip(src_dates, src_nav):
+            pos = idx_map.get(d)
+            if pos is not None and v is not None and math.isfinite(float(v)) and float(v) > 0:
+                out[pos] = float(v)
+        # 若长周期曲线止于 base_dates 前 1 个交易日，末日轻度前值延续保证轴尾对齐
+        first_ok = next((i for i, v in enumerate(out) if v is not None), None)
+        if first_ok is not None:
+            last_ok = first_ok
+            for i in range(first_ok, n_all):
+                if out[i] is not None:
+                    last_ok = i
+                elif i - last_ok <= 3:
+                    out[i] = out[last_ok]
+        return out
+
+    bench_id = data["meta"].get("benchmark_id", "hs300_bench")
+    old_strategies = list(data.get("strategies") or [])
+
+    # 将沪深300基准无缝前溯至 2006-03-01（2015-07-01 之后保持原曲线逐日不变）
+    bench_20y_raw = (lh_strats.get("benchmark_hs300") or {}).get("nav") or []
+    bench_20y_aligned = align_series(lh_dates, bench_20y_raw) if bench_20y_raw else [None] * n_all
+
+    old_bench = next((s for s in old_strategies if s["id"] == bench_id), None)
+    bench_nav_full: list[float | None] = [None] * n_all
+    if old_bench:
+        base_b_aligned = align_series(base_dates, old_bench["nav"])
+        first_base_i = next((i for i, v in enumerate(base_b_aligned) if v is not None), None)
+        if first_base_i is not None and bench_20y_aligned[first_base_i] is not None and bench_20y_aligned[first_base_i] > 0:
+            scale = base_b_aligned[first_base_i] / bench_20y_aligned[first_base_i]
+            for i in range(first_base_i):
+                if bench_20y_aligned[i] is not None:
+                    bench_nav_full[i] = round(bench_20y_aligned[i] * scale, 6)
+        for i in range(n_all):
+            if base_b_aligned[i] is not None:
+                bench_nav_full[i] = base_b_aligned[i]
+    else:
+        bench_nav_full = bench_20y_aligned
+
+    # 重新对齐既有 11 年策略到 20.8 年主时间轴
+    is_end_str = "2020-12-31"
+    oos_start_str = "2021-01-01"
+    lo_is = 0
+    hi_is = max(0, next((i for i in range(n_all - 1, -1, -1) if merged_dates[i] <= is_end_str), n_all - 1))
+    lo_oos = next((i for i, d in enumerate(merged_dates) if d >= oos_start_str), 0)
+
+    def make_strategy_record(
+        sid: str,
+        name: str,
+        short: str,
+        group: str,
+        group_label: str,
+        color: str,
+        default_visible: bool,
+        link: str,
+        desc: str,
+        nav_aligned: list[float | None],
+        *,
+        is_external: bool = False,
+        cost_breakdown: dict | None = None,
+    ) -> dict:
+        valid_idxs = [i for i, v in enumerate(nav_aligned) if v is not None and v > 0]
+        s_dt = merged_dates[valid_idxs[0]] if valid_idxs else None
+        e_dt = merged_dates[valid_idxs[-1]] if valid_idxs else None
+        m_full = compute_interval_metrics(merged_dates, nav_aligned, bench_nav_full, 0, n_all - 1, rf=RF_ANNUAL)
+        m_is = compute_interval_metrics(merged_dates, nav_aligned, bench_nav_full, lo_is, hi_is, rf=RF_ANNUAL)
+        m_oos = compute_interval_metrics(merged_dates, nav_aligned, bench_nav_full, lo_oos, n_all - 1, rf=RF_ANNUAL)
+        yearly, win_y = compute_yearly_returns(merged_dates, nav_aligned, years)
+        r1, r3 = compute_rolling_stats(nav_aligned)
+        return {
+            "id": sid,
+            "name": name,
+            "short": short,
+            "group": group,
+            "group_label": group_label,
+            "color": color,
+            "default_visible": default_visible,
+            "is_external_research": is_external,
+            "available": True,
+            "status_note": None,
+            "link": link,
+            "desc": desc,
+            "start_date": s_dt,
+            "end_date": e_dt,
+            "metrics_full": m_full,
+            "metrics_is": m_is,
+            "metrics_oos": m_oos,
+            "yearly": yearly,
+            "win_years": win_y,
+            "roll_1y_win": r1,
+            "roll_3y_win": r3,
+            "cost_breakdown": cost_breakdown,
+            "nav": nav_aligned,
+        }
+
+    new_20y_specs = [
+        (
+            "p_vm30_allweather",
+            "极简波动率管理全天候（P-VM30 · 全ETF · 20.8年双审主力）",
+            "极简波管全天候(20Y)",
+            "long_20y",
+            "20年双审主力",
+            "#c65336",
+            True,
+            "/allocation?scheme=p_vm30_allweather",
+            "20.8 年双盲审主力全 ETF 方案：四核心 + Moreira-Muir 42D 波动率管理 + 200D 熊市刹车 + 13% 波动封顶 + QDII≤28.5% / 黄金≤25%。",
+        ),
+        (
+            "lvbap30_adaptive",
+            "时代自适应全天候 2.0（LVBAP-30 · 低回撤旗舰 · 20.8年）",
+            "时代自适应2.0(20Y)",
+            "long_20y",
+            "20年双审主力",
+            "#1a56db",
+            True,
+            "/allocation?scheme=lvbap30_adaptive",
+            "20.8 年低回撤旗舰：P-VM30 底座叠加美中金丝雀 + Man AHL 多尺度饱和趋势与硬资产防御池，最大回撤由 −43.4% 压缩至 −14.7%。",
+        ),
+        (
+            "p_vm30_allsec30",
+            "波管全天候 × 全行业四维 30 股（P-VM30 × AllSec-Int30 · 20.6年双审）",
+            "波管×四维30股(20Y)",
+            "long_20y",
+            "20年双审主力",
+            "#0f766e",
+            True,
+            "/allocation?scheme=p_vm30_allsec30",
+            "20.6 年双盲审 ETF×个股融合主力：P-VM30 跨资产外壳 + 去微盘全行业四维多因子 30 股（行业内中性化、季频财报对齐、已过零 TQ 与整百股实盘验证）。",
+        ),
+        (
+            "lvbap30_allsec30",
+            "时代自适应 2.0 × 全行业四维 30 股（LVBAP-30 × AllSec-Int30 · 20.6年）",
+            "自适应×四维30股(20Y)",
+            "long_20y",
+            "20年双审主力",
+            "#7c3aed",
+            True,
+            "/allocation?scheme=lvbap30_allsec30",
+            "20.6 年低回撤 ETF×个股融合旗舰：LVBAP-30 非对称尾部危机保护叠加全行业四维多因子 30 股，20.6 年卡玛领先。",
+        ),
+        (
+            "lowrate_cb_reserve",
+            "低利率全天候 + 纯PIT转债温度计（80% P-VM30 + 20% 休眠正凸性 · 20.8年）",
+            "低利率转债温度计(20Y)",
+            "long_20y",
+            "20年双审主力",
+            "#b45309",
+            False,
+            "/allocation?scheme=lowrate_cb_reserve",
+            "应对 1.5% 低利率常态：80% P-VM30 底仓 + 20% 纯 PIT 全市场转债双低温度门控（>85% 过热自动归 0 转回原生国债）。",
+        ),
+    ]
+
+    merged_strategies: list[dict] = []
+    added_ids: set[str] = set()
+    for sid, name, short, grp, glbl, color, dvis, link, desc in new_20y_specs:
+        st_lh = lh_strats.get(sid)
+        if not st_lh or not st_lh.get("nav"):
+            continue
+        nav_al = align_series(lh_dates, st_lh["nav"])
+        merged_strategies.append(
+            make_strategy_record(sid, name, short, grp, glbl, color, dvis, link, desc, nav_al)
+        )
+        added_ids.add(sid)
+
+    # 若 RTX 3090 深度学习 v2（去微盘 16 年全样本外）曲线已落盘，自动挂载
+    if ROUND11B_AI_NAVS_PATH.exists():
+        try:
+            ai_df = pd.read_parquet(ROUND11B_AI_NAVS_PATH)
+            ai_dates = [pd.Timestamp(d).strftime("%Y-%m-%d") for d in ai_df.index]
+            ai_specs = [
+                ("p_vm30_ai_v2", "波管全天候 × 中大盘深度选股 v2（RTX 3090 · 16年OOS）", "波管×AI深度v2(16Y)", "long_20y", "20年双审主力", "#be123c", True, "/allocation", "16 年严格滚动样本外中大盘深度多架构集成（ResGateV2+CNN+GRU+MASTER+TabM+LightGBM，剔除微盘）装入 P-VM30 跨资产外壳。"),
+                ("ai_deep_v2_stock", "中大盘深度选股 v2（纯股票 · RTX 3090 · 16年OOS）", "AI深度v2纯股(16Y)", "ai_shadow", "AI 影子盘观察", "#9333ea", False, "/alpha-rules", "16 年严格滚动样本外中大盘深度多架构集成纯股票腿（中位市值 125 亿、市值行业双中性化，彻底告别旧版微盘）。"),
+            ]
+            for sid, name, short, grp, glbl, color, dvis, link, desc in ai_specs:
+                if sid in ai_df.columns and sid not in added_ids:
+                    nav_al = align_series(ai_dates, [None if pd.isna(v) else float(v) for v in ai_df[sid].to_numpy()])
+                    merged_strategies.append(make_strategy_record(sid, name, short, grp, glbl, color, dvis, link, desc, nav_al))
+                    added_ids.add(sid)
+        except Exception:
+            pass
+
+    for st in old_strategies:
+        sid = st["id"]
+        if sid in added_ids:
+            continue
+        if sid == bench_id:
+            nav_al = bench_nav_full
+            dvis = True
+        else:
+            nav_al = align_series(base_dates, st["nav"])
+            # 默认首屏聚焦 20 年双审主力 + 五项基本面 + 沪深300，避免 10+ 曲线堆叠杂乱
+            dvis = sid in ("five_core_combo", "online_adaptive_allweather", "core_band_rebal")
+        merged_strategies.append(
+            make_strategy_record(
+                sid,
+                st["name"],
+                st["short"],
+                st["group"],
+                st["group_label"],
+                st["color"],
+                dvis,
+                st["link"],
+                st["desc"],
+                nav_al,
+                is_external=bool(st.get("is_external_research", False)),
+                cost_breakdown=st.get("cost_breakdown"),
+            )
+        )
+
+    old_groups = list((data.get("meta") or {}).get("groups") or [])
+    new_groups = [{"id": "long_20y", "label": "20年双审主力"}] + [g for g in old_groups if g.get("id") != "long_20y"]
+    meta = {
+        **(data.get("meta") or {}),
+        "start_date": merged_dates[0],
+        "end_date": merged_dates[-1],
+        "trading_days": n_all,
+        "years": years,
+        "groups": new_groups,
+        "strategy_count": len(merged_strategies),
+        "execution_note": (
+            "已升级至 20.8 年全周期（2006–2026）：涵盖 20.8 年双盲审主力 ETF（P-VM30/LVBAP-30/低利率转债）、"
+            "20.6 年去微盘全行业四维选股融合（AllSec-Int30）与既有 11 年（2015–2026）全市场干净 PIT 策略；"
+            "统一 rf=2.0%，任意拖动时间轴实时重算绩效。"
+        ),
+    }
+    return {"meta": meta, "dates": merged_dates, "strategies": merged_strategies}
+
+
 def load_multi_year_data(rebuild_if_missing: bool = True) -> dict:
-    """读取沉淀的多年度净值数据（带文件 mtime 内存缓存）。"""
+    """读取沉淀的多年度净值数据，并自动融合 20.8 年双审主力与 20.6 年选股曲线（带双文件 mtime 内存缓存）。"""
     if CURVES_JSON_PATH.exists():
-        mtime = CURVES_JSON_PATH.stat().st_mtime
-        if _CACHE["mtime"] == mtime and _CACHE["payload"] is not None:
+        sig = (
+            CURVES_JSON_PATH.stat().st_mtime,
+            LONG_HORIZON_20Y_PATH.stat().st_mtime if LONG_HORIZON_20Y_PATH.exists() else 0,
+            ROUND11B_AI_NAVS_PATH.stat().st_mtime if ROUND11B_AI_NAVS_PATH.exists() else 0,
+        )
+        if _CACHE["mtime"] == sig and _CACHE["payload"] is not None:
             return _CACHE["payload"]  # type: ignore[return-value]
-        data = json.loads(CURVES_JSON_PATH.read_text(encoding="utf-8"))
-        _CACHE["mtime"] = mtime
+        raw = json.loads(CURVES_JSON_PATH.read_text(encoding="utf-8"))
+        data = _augment_with_long_horizon_20y(raw)
+        _CACHE["mtime"] = sig
         _CACHE["payload"] = data
         return data
     if rebuild_if_missing:
-        return recompute_clean_11y(save=True)
+        return _augment_with_long_horizon_20y(recompute_clean_11y(save=True))
     raise FileNotFoundError(f"多年度回测数据尚未生成：{CURVES_JSON_PATH}")
 
 

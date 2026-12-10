@@ -98,6 +98,26 @@ DEFAULT_PORTFOLIOS: tuple[dict, ...] = (
         "band_threshold": None,
     },
     {
+        "account_id": "PORT:p_vm30_allsec30",
+        "name": "波管全天候 × 全行业四维30股（P-VM30×AllSec-Int30）",
+        "category": "20.6年选股融合",
+        "strategy_kind": "allocation",
+        "strategy_ref": "p_vm30_allsec30",
+        "opening_cash": DEFAULT_OPENING_CASH,
+        "rebalance_days": 20,
+        "band_threshold": None,
+    },
+    {
+        "account_id": "PORT:lvbap30_allsec30",
+        "name": "时代自适应 2.0 × 全行业四维30股（低回撤选股融合）",
+        "category": "20.6年选股融合",
+        "strategy_kind": "allocation",
+        "strategy_ref": "lvbap30_allsec30",
+        "opening_cash": DEFAULT_OPENING_CASH,
+        "rebalance_days": 20,
+        "band_threshold": None,
+    },
+    {
         "account_id": "PORT:lowrate_cb_reserve",
         "name": "低利率全天候+纯PIT转债温度计（休眠正凸性）",
         "category": "低利率破局增强",
@@ -249,7 +269,17 @@ DEFAULT_PORTFOLIOS: tuple[dict, ...] = (
         "rebalance_days": 20,
         "band_threshold": None,
     },
-    # 第二组：实证选股单规则模拟盘（7 个）
+    # 第二组：实证选股单规则模拟盘（8 个，含最新 20.6 年全行业四维多因子 30 股）
+    {
+        "account_id": "PORT:rule:allsec_int30@1",
+        "name": "全行业四维多因子 30 股（20.6年双审去微盘）",
+        "category": "20.6年双审选股",
+        "strategy_kind": "alpha_rule",
+        "strategy_ref": "allsec_int30@1",
+        "opening_cash": DEFAULT_OPENING_CASH,
+        "rebalance_days": 60,
+        "band_threshold": None,
+    },
     {
         "account_id": "PORT:rule:lowvol_cash_large@1",
         "name": "中大盘低波现金流",

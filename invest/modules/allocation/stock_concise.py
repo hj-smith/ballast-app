@@ -32,7 +32,7 @@ def condense_stock_picks(
 ) -> dict:
     from invest.modules.allocation.engine import _calc_stock_lots
 
-    if mode not in ('full', 'top15', 'top10', 'top8', 'top5', 'etf'):
+    if mode not in ('full', 'top30', 'top15', 'top10', 'top8', 'top5', 'etf'):
         raise ValueError(f'未知精简模式: {mode}')
     if mode == 'full':
         return {'stock_picks': deepcopy(stock_picks), 'etf_weights': []}
@@ -148,7 +148,7 @@ def apply_concise_mode_to_allocation(alloc_data: dict, mode: str = 'top8') -> di
     data['recommended_concise_mode'] = 'etf' if scheme_id in ETF_TO_STOCK_TOGGLE_SCHEMES else recommended_mode_for_capital(capital)
 
     # 20.8 年波管全天候方案默认 A 股腿买 512890；当用户切换到 精选 5/8/10/15 股 或 原全量 时，一键穿透替换为五核基本面个股
-    if scheme_id in ETF_TO_STOCK_TOGGLE_SCHEMES and mode in ('top5', 'top8', 'top10', 'top15', 'full') and not data.get('stock_weight'):
+    if scheme_id in ETF_TO_STOCK_TOGGLE_SCHEMES and mode in ('top5', 'top8', 'top10', 'top15', 'top30', 'full') and not data.get('stock_weight'):
         cn_row = next((r for r in data.get('rows', []) if r.get('code') == '512890'), None)
         if cn_row and float(cn_row.get('weight') or 0.0) > 0:
             a_weight = float(cn_row['weight'])

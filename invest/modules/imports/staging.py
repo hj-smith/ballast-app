@@ -588,12 +588,26 @@ def batch_detail(batch_id):
 
 
 def list_batches(account_id, limit=30):
-    """最近的导入批次和各状态行数，新的在前。"""
+    """最近的导入批次和各状态行数，新的在前。支持 ALL_REAL 汇总全部在用实盘渠道导入记录。"""
     conn = _connect()
     result = []
-    for item in conn.execute("SELECT batch_id, raw_name, source_kind, statement_kind, received_at, status "
-                             "FROM imports_batch WHERE account_id=? ORDER BY received_at DESC LIMIT ?",
-                             (account_id, limit)):
+    if account_id == "ALL_REAL":
+        rows = conn.execute(
+            "SELECT b.batch_id, b.account_id, b.raw_name, b.source_kind, b.statement_kind, b.received_at, b.status "
+            "FROM imports_batch b "
+            "JOIN ledger_account a ON a.account_id = b.account_id "
+            "LEFT JOIN account_profile p ON p.account_id = b.account_id "
+            "WHERE a.account_type='REAL' AND p.deleted_at IS NULL "
+            "ORDER BY b.received_at DESC LIMIT ?",
+            (limit,),
+        )
+    else:
+        rows = conn.execute(
+            "SELECT batch_id, account_id, raw_name, source_kind, statement_kind, received_at, status "
+            "FROM imports_batch WHERE account_id=? ORDER BY received_at DESC LIMIT ?",
+            (account_id, limit),
+        )
+    for item in rows:
         batch = dict(item)
         batch["counts"] = dict(conn.execute("SELECT row_status, count(*) FROM imports_row WHERE batch_id=? "
                                             "GROUP BY row_status", (batch["batch_id"],)).fetchall())
