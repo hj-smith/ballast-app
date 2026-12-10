@@ -461,30 +461,75 @@ def _allocation_backtest_pack(scheme_id: str) -> tuple[dict | None, list[dict]]:
             return lh_dates, list(lst.get("nav") or []), lst
         return [], [], {}
 
-    compare_rows = []
-    for sid in MOBILE_SCHEMES:
-        s_dates, s_nav, st = _get_series(sid)
-        if len(s_dates) < 2 or len(s_nav) != len(s_dates):
-            continue
-        paired = [(d, float(v), float(bench_map[d])) for d, v in zip(s_dates, s_nav) if d in bench_map and v and bench_map[d]]
-        if len(paired) < 2:
-            continue
-        p_dates = [x[0] for x in paired]
-        p_nav = [x[1] / paired[0][1] for x in paired]
-        p_bench = [x[2] / paired[0][2] for x in paired]
-        m = multi_year.compute_interval_metrics(p_dates, p_nav, p_bench, rf=0.02)
-        yrs = sorted({int(d[:4]) for d in p_dates})
-        _, win_yrs = multi_year.compute_yearly_returns(p_dates, p_nav, yrs)
-        info = alloc.SCHEMES.get(sid) or {}
-        compare_rows.append({
-            "id": sid,
-            "short": info.get("short") or st.get("name") or sid,
-            "cagr": m.get("cagr"),
-            "total_return": m.get("total_return"),
-            "max_dd": m.get("max_dd"),
-            "sharpe": m.get("sharpe"),
-            "win_years": win_yrs,
-        })
+    def _build_compare(use_lh: bool) -> list[dict]:
+        rows: list[dict] = []
+        if use_lh:
+            if not lh or not lh_dates or "benchmark_hs300" not in lh_strats:
+                return rows
+            b_map = dict(zip(lh_dates, lh_strats["benchmark_hs300"].get("nav") or []))
+            for sid in MOBILE_SCHEMES:
+                lst = lh_strats.get(sid)
+                if not lst:
+                    continue
+                s_nav = list(lst.get("nav") or [])
+                if len(s_nav) != len(lh_dates):
+                    continue
+                paired = [(d, float(v), float(b_map[d])) for d, v in zip(lh_dates, s_nav) if d in b_map and v and b_map[d]]
+                if len(paired) < 2:
+                    continue
+                p_dates = [x[0] for x in paired]
+                p_nav = [x[1] / paired[0][1] for x in paired]
+                p_bench = [x[2] / paired[0][2] for x in paired]
+                m = multi_year.compute_interval_metrics(p_dates, p_nav, p_bench, rf=0.02)
+                yrs = sorted({int(d[:4]) for d in p_dates})
+                _, win_yrs = multi_year.compute_yearly_returns(p_dates, p_nav, yrs)
+                info = alloc.SCHEMES.get(sid) or {}
+                rows.append({
+                    "id": sid,
+                    "short": info.get("short") or lst.get("name") or sid,
+                    "category": info.get("category") or "",
+                    "style": info.get("style") or "",
+                    "cagr": m.get("cagr"),
+                    "total_return": m.get("total_return"),
+                    "max_dd": m.get("max_dd"),
+                    "sharpe": m.get("sharpe"),
+                    "win_years": win_yrs,
+                    "start_date": p_dates[0],
+                    "end_date": p_dates[-1],
+                })
+            return rows
+
+        for sid in MOBILE_SCHEMES:
+            s_dates, s_nav, st = _get_series(sid)
+            if len(s_dates) < 2 or len(s_nav) != len(s_dates):
+                continue
+            paired = [(d, float(v), float(bench_map[d])) for d, v in zip(s_dates, s_nav) if d in bench_map and v and bench_map[d]]
+            if len(paired) < 2:
+                continue
+            p_dates = [x[0] for x in paired]
+            p_nav = [x[1] / paired[0][1] for x in paired]
+            p_bench = [x[2] / paired[0][2] for x in paired]
+            m = multi_year.compute_interval_metrics(p_dates, p_nav, p_bench, rf=0.02)
+            yrs = sorted({int(d[:4]) for d in p_dates})
+            _, win_yrs = multi_year.compute_yearly_returns(p_dates, p_nav, yrs)
+            info = alloc.SCHEMES.get(sid) or {}
+            rows.append({
+                "id": sid,
+                "short": info.get("short") or st.get("name") or sid,
+                "category": info.get("category") or "",
+                "style": info.get("style") or "",
+                "cagr": m.get("cagr"),
+                "total_return": m.get("total_return"),
+                "max_dd": m.get("max_dd"),
+                "sharpe": m.get("sharpe"),
+                "win_years": win_yrs,
+                "start_date": p_dates[0],
+                "end_date": p_dates[-1],
+            })
+        return rows
+
+    compare_rows_11y = _build_compare(False)
+    compare_rows_20y = _build_compare(True)
 
     # 折线图优先使用 20.8 年全周期（2006-03 起，2015-07 后严格衔接实盘 ETF 口径），让手机端自由滑块可直达 2008 危机
     splice_date = None
@@ -533,7 +578,7 @@ def _allocation_backtest_pack(scheme_id: str) -> tuple[dict | None, list[dict]]:
                 },
                 "yearly": [{"year": y, "scheme": y_s.get(y), "bench": y_b.get(y)} for y in yrs],
             }
-    return bt_out, compare_rows
+    return bt_out, compare_rows_11y, compare_rows_20y
 
 
 @router.get("/api/m/allocation")
@@ -591,7 +636,7 @@ def mobile_allocation(
         })
 
     sc = data.get("scheme") or {}
-    bt_pack, scheme_compare = _allocation_backtest_pack(scheme_id)
+    bt_pack, scheme_compare_11y, scheme_compare_20y = _allocation_backtest_pack(scheme_id)
     return _plain({
         "scheme_id": scheme_id,
         "scheme": {
@@ -622,7 +667,8 @@ def mobile_allocation(
         "vm_diag": data.get("vm_diag"),
         "risk_gauge": data.get("risk_gauge"),
         "backtest": bt_pack,
-        "scheme_compare": scheme_compare,
+        "scheme_compare": scheme_compare_11y,
+        "scheme_compare_20y": scheme_compare_20y,
     })
 
 
