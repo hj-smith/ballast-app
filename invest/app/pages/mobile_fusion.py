@@ -635,6 +635,23 @@ def mobile_allocation(
 
 # ---------- 实盘差额调仓指令（与桌面 /rebalance 同源） ----------
 
+def _mobile_schemes_meta() -> list[dict]:
+    from invest.modules.allocation import engine as alloc
+
+    out = []
+    for sid in MOBILE_SCHEMES:
+        info = alloc.SCHEMES.get(sid)
+        if not info:
+            continue
+        out.append({
+            "id": sid,
+            "short": info.get("short") or info.get("name"),
+            "category": info.get("category"),
+            "forward_expect": info.get("forward_expect"),
+        })
+    return out
+
+
 @router.get("/api/m/portfolio/rebalance")
 def mobile_rebalance(
     account: str = "",
@@ -731,6 +748,7 @@ def mobile_rebalance(
         "scheme": scheme,
         "scheme_name": meta.get("name") or meta.get("full_name") or scheme,
         "scheme_expect": meta.get("forward_expect"),
+        "schemes": _mobile_schemes_meta(),
         "incremental_only": bool(plan.get("incremental_only")),
         "rotate_stocks": bool(rotate_stocks),
         "tranches": max(1, min(12, int(tranches or 1))),
@@ -798,6 +816,7 @@ def mobile_staged_rebalance(
         "source_id": source_id,
         "scheme": scheme,
         "scheme_name": meta.get("name") or scheme,
+        "schemes": _mobile_schemes_meta(),
         "as_of": staged["as_of"],
         "optimizer": staged.get("optimizer"),
         "sleeve_summary": staged.get("sleeve_summary"),
