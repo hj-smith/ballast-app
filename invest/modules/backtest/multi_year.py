@@ -39,6 +39,7 @@ LONG_HORIZON_20Y_PATH = BACKTEST_DATA_DIR / "long_horizon_20y_curves.json"
 LONG_HORIZON_20Y_RULES_PATH = BACKTEST_DATA_DIR / "long_horizon_20y_rules_navs.parquet"
 ROUND11B_AI_NAVS_PATH = BACKTEST_DATA_DIR / "round11b_nn_v2_navs.parquet"
 ROUND11B_AI_19Y_NAVS_PATH = BACKTEST_DATA_DIR / "round11b_nn_v2_19y_navs.parquet"
+ROUND16_V4_KM_19Y_NAVS_PATH = BACKTEST_DATA_DIR / "round16_v4_km_3seed_navs.parquet"
 
 RESEARCH_11Y_OUT = PROJECT_ROOT / "scratch" / "research_11y" / "out"
 RESEARCH_ADAPTIVE_OUT = PROJECT_ROOT / "scratch" / "research_adaptive" / "out"
@@ -3295,6 +3296,44 @@ def _augment_with_long_horizon_20y(data: dict) -> dict:
         except Exception:
             pass
 
+    if ROUND16_V4_KM_19Y_NAVS_PATH.exists():
+        try:
+            v4_df = pd.read_parquet(ROUND16_V4_KM_19Y_NAVS_PATH)
+            v4_dates = [pd.Timestamp(d).strftime("%Y-%m-%d") for d in v4_df.index]
+            v4_specs = [
+                (
+                    "PVM19_Dual_v4_KM_3SeedDet",
+                    "p_vm30_dual_ai_v4_km",
+                    "波管全天候 × 四代Kronos-MASTER双核（52F+3种子TabICLv2 · 19年OOS）",
+                    "波管×Kronos双核v4(19Y)",
+                    "long_20y",
+                    "20年双审主力",
+                    "#0f766e",
+                    True,
+                    "/allocation?scheme=p_vm30_dual_ai_v4_km",
+                    "统一T-1海外时钟与3种子确定性SHA-256绑定：52特征 Kronos-small K线嵌入 + 完整 MASTER 跨股注意力 + 3种子 TabICLv2 + 四支柱 50/50 融合（662亿大盘蓝筹），纯股腿 19Y +9.95% / 11.4Y +12.22% 超二代 +0.55pp，装壳 19Y +10.02% / 100万整手 +10.85%，平行前向赛马。",
+                ),
+                (
+                    "STK19_Dual_v4_KM_3SeedDet",
+                    "ai_v4_km_stock",
+                    "四代Kronos-MASTER双核纯股（662亿蓝筹 · 19年OOS · 影子观察）",
+                    "Kronos双核v4纯股(19Y)",
+                    "ai_shadow",
+                    "AI 影子盘观察",
+                    "#0d9488",
+                    False,
+                    "/allocation?scheme=p_vm30_dual_ai_v4_km",
+                    "52特征 Kronos-small + 完整 MASTER + 3种子 TabICLv2 + 四支柱纯股腿（662亿中位市值零微盘），19年 +9.95% / 11.4年 +12.22%，推荐装入 P-VM30 跨资产外壳控回撤。",
+                ),
+            ]
+            for col_name, sid, name, short, grp, glbl, color, dvis, link, desc in v4_specs:
+                if col_name in v4_df.columns and sid not in added_ids:
+                    nav_al = align_series(v4_dates, [None if pd.isna(v) else float(v) for v in v4_df[col_name].to_numpy()])
+                    merged_strategies.append(make_strategy_record(sid, name, short, grp, glbl, color, dvis, link, desc, nav_al))
+                    added_ids.add(sid)
+        except Exception:
+            pass
+
     # 若 20.6 年纯股票全行业四维 30 股（AllSec-Int30-Ind v1.1）已回补，置顶加入实证基本面选股组
     if "allsec_int30@1" in rules_20y_aligned and "allsec_int30@1" not in added_ids:
         merged_strategies.append(
@@ -3378,6 +3417,7 @@ def load_multi_year_data(rebuild_if_missing: bool = True) -> dict:
             LONG_HORIZON_20Y_RULES_PATH.stat().st_mtime if LONG_HORIZON_20Y_RULES_PATH.exists() else 0,
             ROUND11B_AI_NAVS_PATH.stat().st_mtime if ROUND11B_AI_NAVS_PATH.exists() else 0,
             ROUND11B_AI_19Y_NAVS_PATH.stat().st_mtime if ROUND11B_AI_19Y_NAVS_PATH.exists() else 0,
+            ROUND16_V4_KM_19Y_NAVS_PATH.stat().st_mtime if ROUND16_V4_KM_19Y_NAVS_PATH.exists() else 0,
         )
         if _CACHE["mtime"] == sig and _CACHE["payload"] is not None:
             return _CACHE["payload"]  # type: ignore[return-value]

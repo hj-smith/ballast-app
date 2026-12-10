@@ -19,6 +19,8 @@ from invest.platform.runtime import paths
 ADAPTIVE_SNAPSHOT_PATH = Path(__file__).resolve().parents[1] / "screening" / "adaptive_ml_snapshot.json"
 NN_V2_LIVE_SNAPSHOT_PATH = paths.DATA_ROOT / "回测" / "nn_v2_live_snapshot.json"
 ROUND11B_RESULTS_PATH = paths.DATA_ROOT / "回测" / "round11b_nn_v2_20y_results.json"
+NN_V4_KM_LIVE_SNAPSHOT_PATH = paths.DATA_ROOT / "回测" / "nn_v4_km_live_snapshot.json"
+ROUND16_V4_KM_RESULTS_PATH = paths.DATA_ROOT / "回测" / "round16_v4_km_3seed_results.json"
 
 FIVE_CORE_RULES = (
     ("lowvol_cash_large@1", "中大盘低波", 0.25),
@@ -95,6 +97,7 @@ _SCHEME_BASE_DESCS: dict[str, str] = {
     "lvbap30_adaptive": "20.8 年时代自适应全天候 2.0 旗舰（在 P-VM30 波动率底座上叠加美中双金丝雀预警、Man AHL 多尺度饱和趋势与黄金/商品防御池，严守黄金 ≤25%、QDII ≤28.5%、无杠杆与 4% 交易死区缓冲）：20.8 年将最大回撤由静态全天候 −43.4% 压缩 66% 至 −14.7%，卡玛比升至 0.815，7 因子跨越回归验证为「低成本非对称尾部危机保险」（下行 β 0.512 vs 上行 β 0.780）。未来 5–10 年个人实盘最可能预期：年化 6.5%–9.0%（范围 4.5%–11.0%）、最大回撤 −10% 至 −15%。",
     "p_vm30_allsec30": "20.6 年双盲审「ETF×个股双轨融合主力」：外壳完全沿用 P-VM30 极简波动率管理全天候（美股 QDII ≤28.5% + 黄金 ≤25% + 30Y/10Y/5Y 国债与短融动态防御 + 13% 组合波动封顶），将 A 股核心腿由红利低波 ETF 升级为经 5,564 股 20.6 年实证与持衡+明镜双盲审通过的「全行业四维多因子 30 股（AllSec-Int30，剔除后30%小市值壳股、申万行业内中性化、季频财报对齐低换手）」。20.6 年全周期年化 +11.85%、夏普 1.05；100 万整百股实盘模拟 +10.37%（+0.27pp 超 ETF），300 万整百股 +10.67%（+0.57pp 超 ETF）。支持在配置页一键切精选 8/10/15/30 股或退回极简 ETF；未来 5–10 年实盘最可能预期：年化 7.0%–9.5%（范围 5.0%–11.5%）、最大回撤 −11% 至 −16%。",
     "p_vm30_dual_ai_v2": "16 年全样本外 RTX 3090 深度学习 × 跨资产波管外壳（持衡 + 明镜双长老独立复算放行上线前向模拟盘）：外壳沿用 P-VM30 极简波动率管理全天候（QDII ≤28.5% / 黄金 ≤25% / 国债短融动态防御 / 13% 波动封顶），A 股核心腿由 50% 六架构 AI 集成（ResGate+1D-CNN+GRU+MASTER+TabM+LightGBM，剔除后 40% 微盘、行业+市值联合 OLS 正交、零缺失标签偏差）+ 50% 全行业四维基本面等权融合（Top-30、单行业 ≤4、中位市值 329–344 亿、零 30 亿以下微盘）。三相位 11.4 年纯 PIT 年化 +11.88% / 回撤 −10.0% / 夏普 1.13（三相位全胜纯 ETF；装壳相对 Ridge+四支柱配对差 +1.45pp, t=2.83）；100 万三相位整手 +11.31% / −9.5%，300 万 +11.98% / −9.8%。双长老诚实预期：未来相对纯 ETF 约 +0.5～+1.0pp/年（组合最可能年化 6.5%–9.0%、回撤 −10%～−15%），已建 100 万前向模拟盘逐日对照验证，建议先观察前向对照后再逐步转真金白银。",
+    "p_vm30_dual_ai_v4_km": "19 年真闭卷 RTX 3090 四代异构双核（52 特征 Kronos-small K 线嵌入 + 6 行业龙头图特征 + 完整 MASTER BF16+SDPA 跨股注意力 + 3 种子确定性 SHA-256 绑定 TabICLv2 + 四支柱 50/50 融合，双长老整改统一 T-1 海外时钟）：A 股核心腿中位市值达 662 亿大盘蓝筹（零 30 亿以下微盘），纯股票腿 19 年 +9.95%（超二代 +0.28pp）、11.4 年 +12.22%（超二代 +0.55pp）；装入统一时钟 P-VM30 外壳 19 年 +10.02% / 夏普 0.90、11.4 年 +11.53%（100 万三相位整百股 +10.85% 持平二代）；叠加每日 18:30 gemini-4-hydrogen 五层脱敏公告排雷闸。与线上二代双核平行建 100 万同日起跑前向模拟盘公开赛马，不替代二代主力。",
     "lvbap30_allsec30": "20.6 年低回撤自适应「ETF×个股融合旗舰」：将时代自适应 2.0（LVBAP-30，含双金丝雀预警 + Man AHL 饱和趋势 + 黄金/商品防御池）的 A 股核心腿升级为「全行业四维多因子 30 股（AllSec-Int30）」，兼顾个股四维基本面超额与 LVBAP-30 的非对称尾部危机保护。20.6 年最大回撤压控在 −14%～−15% 区间，支持按资金量一键浓缩为 8/10/15/30 股；未来 5–10 年实盘最可能预期：年化 7.0%–9.5%（范围 5.0%–11.5%）、最大回撤 −10% 至 −15%。",
     "lowrate_cb_reserve": "低利率破局增强版（80% P-VM30 主力底仓 + 20% 纯 PIT 可转债温度计休眠舱）：为应对国内 10Y 国债步入 1.5%–1.8% 低利率常态而设，严格采用零静态评级前视偏差的纯因果全市场转债双低扩张分位门控（≤75% 分位满额 20% 启动、75–85% 半额、>85% 自动休眠归零转回原生国债）。当市场像当前处于历史 >90% 极度拥挤区时，自动 0% 转债零高位接盘，静候熊市双击窗口；未来 5–10 年实盘最可能预期：年化 6.5%–8.5%（范围 4.5%–10.5%）、最大回撤 −9% 至 −14%。",
     "online_adaptive_allweather": "时代自适应旗舰（不写死单一风格、零事后挑冠、已剔除美股 QDII 溢价扩张虚增）：45% A 股「五引擎在线竞争核」（将全部 5 条冻结基本面规则平等入池，每月严格按 <=T-1 滚动 2 年风险调整表现与 60 日逆波风险预算动态竞争配权，单引擎上限 44%，并辅以 200D 温和趋势缩放和平滑阻尼，2017–2020 自动重仓质量成长、2022–2026 自动切向红利低波，未来风格切换可自动跟随）+ 18% 去溢价美股（11.7% 纳指 + 6.3% 标普，场内高溢价自动提醒切场外联接）+ 17% 黄金（518880）+ 20% 十年/五年国债，±5% 偏离带低换手。未来 5–10 年个人实盘最可能预期：年化 6.0%–8.0%（范围 4.5%–10.0%）、最大回撤 −10% 至 −14%。",
@@ -170,6 +173,20 @@ SCHEMES = {
         "metrics_11y": {
             "cagr": 0.1188, "sharpe": 1.13, "calmar": 1.19, "max_dd": -0.100,
             "win_years": "11/16胜ETF", "roll_3y": None, "is_cagr": None, "oos_cagr": 0.1096, "oos_dd": -0.133,
+        },
+    },
+    "p_vm30_dual_ai_v4_km": {
+        "name": "波管全天候 × 四代Kronos-MASTER双核（P-VM30 × Dual-AI v4-KM · 52特征+3种子TabICLv2）",
+        "short": "波管×Kronos双核v4",
+        "category": "19年AI平行前向",
+        "period_label": "19 年全样本外（2008–2026 · 3种子确定性）",
+        "style": "平行前向赛马 · Kronos+MASTER+TabICLv2 662亿蓝筹",
+        "desc": _SCHEME_BASE_DESCS["p_vm30_dual_ai_v4_km"],
+        "forward_expect": "年化 6.5%–9.0%（纯股票腿较二代 +0.55pp · 662亿蓝筹） / 回撤 −10%～−15%",
+        "raw_note": "统一T-1时钟：19年 +10.02% / 夏普 0.90；11.4年纯PIT +11.53%（纯股 +12.22% 超二代 +0.55pp，100万整手 +10.85%）",
+        "metrics_11y": {
+            "cagr": 0.1153, "sharpe": 1.074, "calmar": 1.14, "max_dd": -0.101,
+            "win_years": "3种子确定性", "roll_3y": None, "is_cagr": None, "oos_cagr": 0.1002, "oos_dd": -0.146,
         },
     },
     "lvbap30_allsec30": {
@@ -582,6 +599,25 @@ def _sync_schemes_from_clean_metrics() -> dict[str, str]:
                 )
         except Exception:
             pass
+    if ROUND16_V4_KM_RESULTS_PATH.is_file() and "p_vm30_dual_ai_v4_km" in SCHEMES:
+        try:
+            r16 = json.loads(ROUND16_V4_KM_RESULTS_PATH.read_text(encoding="utf-8"))
+            m = (r16.get("models") or {}).get("Dual_v4_KM_3SeedDet") or {}
+            if m.get("pvm_11y") is not None:
+                sc = SCHEMES["p_vm30_dual_ai_v4_km"]
+                c11, dd11, sh11 = float(m["pvm_11y"]) / 100.0, float(m["pvm_11y_mdd"]) / 100.0, float(m["pvm_11y_sh"])
+                c19, dd19, sh19 = float(m["pvm_19y"]) / 100.0, float(m["pvm_19y_mdd"]) / 100.0, float(m["pvm_19y_sh"])
+                sc["metrics_11y"] = {
+                    "cagr": c11, "sharpe": sh11, "calmar": (c11 / abs(dd11)) if dd11 < 0 else None,
+                    "max_dd": dd11, "win_years": "3种子确定性", "roll_3y": None,
+                    "is_cagr": None, "oos_cagr": c19, "oos_dd": dd19,
+                }
+                sc["raw_note"] = (
+                    f"统一T-1时钟：19年 {c19:+.2%} / 夏普 {sh19:.2f}；"
+                    f"11.4年纯PIT {c11:+.2%} / 夏普 {sh11:.2f} / 回撤 {_fmt_dd(dd11)}（纯股 +{m.get('stk_11y', 0):.2f}%，中位市值 {m.get('median_mcap_yi', 662):.0f} 亿）"
+                )
+        except Exception:
+            pass
     return dict(_SYNCED_META)
 
 
@@ -592,14 +628,22 @@ def _load_adaptive_snapshot() -> dict:
     return json.loads(ADAPTIVE_SNAPSHOT_PATH.read_text(encoding="utf-8"))
 
 
-def _load_nn_v2_live_picks(model_key: str = "Dual_v2_Neut_Q", as_of_day: date | None = None) -> tuple[list[dict], dict]:
-    """读取经 RTX 3090 19 年全样本外训练与双长老复算通过的二代 AI 静活双核实盘冻结篮子（单相位 Top-30，单行业 ≤4）。
+def _load_nn_v2_live_picks(
+    model_key: str = "Dual_v2_Neut_Q",
+    as_of_day: date | None = None,
+    *,
+    snap_path: Path | None = None,
+    source_label: str = "二代AI静活双核(AI6+四支柱)",
+    reason_prefix: str = "RTX 3090 六模AI+四支柱双核融合",
+) -> tuple[list[dict], dict]:
+    """读取经 RTX 3090 19 年全样本外训练与双长老复算通过的 AI 静活双核实盘冻结篮子（单相位 Top-30，单行业 ≤4）。
     实盘日（无历史回放泄漏）自动叠加 `gemini-4-hydrogen` 脱敏公告 8 条硬排雷闸与有界 ±10% 语义微调。
     """
-    if not NN_V2_LIVE_SNAPSHOT_PATH.is_file():
+    use_path = snap_path or NN_V2_LIVE_SNAPSHOT_PATH
+    if not use_path.is_file():
         return [], {}
     try:
-        doc = json.loads(NN_V2_LIVE_SNAPSHOT_PATH.read_text(encoding="utf-8"))
+        doc = json.loads(use_path.read_text(encoding="utf-8"))
         rebal_dt = str(doc.get("rebal_date") or "")
         if as_of_day is not None and rebal_dt and as_of_day.isoformat() < rebal_dt:
             return [], {"stale_or_early": True, "rebal_date": rebal_dt}
@@ -635,7 +679,7 @@ def _load_nn_v2_live_picks(model_key: str = "Dual_v2_Neut_Q", as_of_day: date | 
                 continue
             base_w = float(it.get("weight") or (1.0 / max(len(rows), 1)))
             sem_tag = ""
-            srcs = ["二代AI静活双核(AI6+四支柱)"]
+            srcs = [source_label]
             if g_it and g_it.get("grounded"):
                 sem = float(g_it.get("semantic_score") or 0.0)
                 # Bounded ±10% semantic tilt (strictly cannot override shell or sector caps)
@@ -652,7 +696,7 @@ def _load_nn_v2_live_picks(model_key: str = "Dual_v2_Neut_Q", as_of_day: date | 
                 "industry": str(it.get("industry") or "未知"),
                 "weight_in_a": base_w,
                 "sources": srcs,
-                "reason": f"RTX 3090 六模AI+四支柱双核融合 Top-{it.get('rank', '')}（市值 {it.get('mcap_yi', 0):.0f} 亿，行业市值双正交{sem_tag}）",
+                "reason": f"{reason_prefix} Top-{it.get('rank', '')}（市值 {it.get('mcap_yi', 0):.0f} 亿，行业市值双正交{sem_tag}）",
             })
         w_sum = sum(x["weight_in_a"] for x in out)
         if w_sum > 0:
@@ -1550,11 +1594,11 @@ def compute_live_allocation(scheme_id: str, capital: float = 1_000_000.0, as_of_
             "note": note, "is_stock_sleeve": True, "href": href,
         })
 
-    if scheme_id in ("p_vm30_allweather", "lvbap30_adaptive", "lowrate_cb_reserve", "p_vm30_allsec30", "lvbap30_allsec30", "p_vm30_dual_ai_v2"):
+    if scheme_id in ("p_vm30_allweather", "lvbap30_adaptive", "lowrate_cb_reserve", "p_vm30_allsec30", "lvbap30_allsec30", "p_vm30_dual_ai_v2", "p_vm30_dual_ai_v4_km"):
         from invest.modules.allocation import adaptive_20y
 
         vm_base_id = (
-            "p_vm30_allweather" if scheme_id in ("p_vm30_allsec30", "p_vm30_dual_ai_v2")
+            "p_vm30_allweather" if scheme_id in ("p_vm30_allsec30", "p_vm30_dual_ai_v2", "p_vm30_dual_ai_v4_km")
             else ("lvbap30_adaptive" if scheme_id == "lvbap30_allsec30" else scheme_id)
         )
         vm = cached(
@@ -1570,7 +1614,44 @@ def compute_live_allocation(scheme_id: str, capital: float = 1_000_000.0, as_of_
         }
         use_allsec_leg = scheme_id in ("p_vm30_allsec30", "lvbap30_allsec30")
         use_dual_ai_v2_leg = scheme_id == "p_vm30_dual_ai_v2"
+        use_dual_ai_v4_leg = scheme_id == "p_vm30_dual_ai_v4_km"
         for code, wt in sorted(vm["etf_weights"].items(), key=lambda kv: -kv[1]):
+            if use_dual_ai_v4_leg and code == "512890" and float(wt) > 0:
+                ai_picks, ai_meta = _load_nn_v2_live_picks(
+                    "Dual_v4_KM_3SeedDet",
+                    as_of_day=as_of_day,
+                    snap_path=NN_V4_KM_LIVE_SNAPSHOT_PATH,
+                    source_label="四代Kronos-MASTER双核(52F+3种子TabICLv2+四支柱)",
+                    reason_prefix="RTX 3090 52F Kronos-MASTER+3种子TabICLv2+四支柱融合",
+                )
+                if ai_picks:
+                    explicit_picks = ai_picks
+                    med_mc = ai_meta.get("top30_median_mcap_yi") or 662
+                    g_note = ""
+                    if ai_meta.get("semantic_gate_status") == "OK":
+                        v_cnt = len(ai_meta.get("semantic_gate_vetoed") or [])
+                        g_note = f"；Hydrogen公告排雷已审 {ai_meta.get('semantic_gate_scored', 0)} 只（否决 {v_cnt} 只）"
+                    add_stock_sleeve(
+                        float(wt),
+                        f"19年OOS四代异构双核 Top-30（52特征 Kronos-small K线嵌入 + 完整 MASTER + 3种子确定性 TabICLv2 + 四支柱 50/50 融合，单行业≤4、中位市值 {med_mc:.0f} 亿蓝筹零微盘{g_note}；按 P-VM30 外壳核定动态仓位）",
+                        code="四代Kronos双核30股",
+                        name="A股四代Kronos-MASTER双核",
+                        ann_vol=0.145,
+                        href="/backtest",
+                        trend=f"冻结篮子 {ai_meta.get('rebal_date', '')} · 中位市值 {med_mc:.0f} 亿" + (" · Hydrogen闸已审" if g_note else ""),
+                    )
+                else:
+                    custom_rules = ALLSEC30_RULES
+                    custom_basket_key = "allsec30"
+                    add_stock_sleeve(
+                        float(wt),
+                        "早于四代Kronos-MASTER双核实盘冻结日，已安全回退全行业四维多因子 30 股（零未来函数防泄漏）",
+                        code="全行业四维30股",
+                        name="A股四代Kronos双核（回退四支柱）",
+                        ann_vol=0.145,
+                        href="/alpha-rules#alpha-live",
+                    )
+                continue
             if use_dual_ai_v2_leg and code == "512890" and float(wt) > 0:
                 ai_picks, ai_meta = _load_nn_v2_live_picks("Dual_v2_Neut_Q", as_of_day=as_of_day)
                 if ai_picks:

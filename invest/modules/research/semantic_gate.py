@@ -269,19 +269,27 @@ def score_batch_hydrogen(
 
 
 def run_live_gate_for_dual_v2(*, days_back: int = 30, save: bool = True) -> dict[str, Any]:
-    """对当前 `nn_v2_live_snapshot.json` 的二代 AI 静活双核 Top-45 候选标的运行一次实盘排雷并缓存结果。"""
-    snap_path = DATA_ROOT / "回测" / "nn_v2_live_snapshot.json"
-    if not snap_path.exists():
-        return {"ok": False, "status": "LLM_GATE_DEGRADED", "error": "nn_v2_live_snapshot.json 不存在", "items": {}}
-    snap = json.loads(snap_path.read_text(encoding="utf-8"))
-    models = snap.get("models") or {}
-    cands = (
-        (models.get("Dual_v2_Neut") or {}).get("top30")
-        or (models.get("Dual_v2_Neut") or {}).get("candidates")
-        or next((v.get("top30") for v in models.values() if isinstance(v, dict) and v.get("top30")), [])
-    )
-    codes = [str(c.get("code") or "") for c in cands if c.get("code")]
-    names = {str(c.get("code") or ""): str(c.get("name") or "") for c in cands if c.get("code")}
+    """对当前 `nn_v2_live_snapshot.json` 与 `nn_v4_km_live_snapshot.json` 全部 AI 双核候选标的联合运行实盘排雷并缓存结果。"""
+    snap_paths = [
+        DATA_ROOT / "回测" / "nn_v2_live_snapshot.json",
+        DATA_ROOT / "回测" / "nn_v4_km_live_snapshot.json",
+    ]
+    codes: list[str] = []
+    names: dict[str, str] = {}
+    for sp in snap_paths:
+        if not sp.exists():
+            continue
+        snap = json.loads(sp.read_text(encoding="utf-8"))
+        models = snap.get("models") or {}
+        for mk in ("Dual_v2_Neut_Q", "Dual_v2_Neut", "Dual_v4_KM_3SeedDet"):
+            cands = (models.get(mk) or {}).get("top30") or (models.get(mk) or {}).get("candidates") or []
+            for c in cands:
+                cd = str(c.get("code") or "")
+                if cd and cd not in names:
+                    codes.append(cd)
+                    names[cd] = str(c.get("name") or "")
+    if not codes:
+        return {"ok": False, "status": "LLM_GATE_DEGRADED", "error": "未找到 AI 双核实盘冻结篮子", "items": {}}
     ann_map = fetch_recent_announcements(codes, days_back=days_back, max_per_stock=8)
     stocks = [
         {"code": c, "name": names.get(c, ""), "titles": [a["title"] for a in ann_map.get(c, [])]}

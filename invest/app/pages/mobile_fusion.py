@@ -362,6 +362,7 @@ MOBILE_SCHEMES = (
     "lvbap30_adaptive",
     "p_vm30_allsec30",
     "p_vm30_dual_ai_v2",
+    "p_vm30_dual_ai_v4_km",
     "lvbap30_allsec30",
     "lowrate_cb_reserve",
     "online_adaptive_allweather",
