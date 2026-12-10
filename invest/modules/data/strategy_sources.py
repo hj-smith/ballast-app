@@ -37,6 +37,7 @@ CFFEX_PATH = DERIV_STD_DIR / "cffex_futures_daily.parquet"
 TRI_PATH = DERIV_STD_DIR / "index_total_return.parquet"
 PIT_VOL_PATH = DERIV_STD_DIR / "pit_vol_vrp_curve.parquet"
 LIVE_OPTION_CHAIN_PATH = DERIV_STD_DIR / "etf_option_chain_snapshot.parquet"
+OPTION_BASIS_HISTORY_PATH = DERIV_STD_DIR / "option_basis_history.parquet"
 DERIV_MANIFEST_PATH = DERIV_STD_DIR / "manifest.json"
 DIVIDEND_TRI_PATH = STD_ROOT / "other_assets" / "dividend_tri_indices.parquet"
 
@@ -577,12 +578,69 @@ def _update_etf_option_chain_snapshot() -> dict[str, Any]:
         out = new_sse
 
     _atomic_write_parquet(out, LIVE_OPTION_CHAIN_PATH)
+    snap_max = str(new_sse["snapshot_time_bj"].max()) if not new_sse.empty else now_bj
+    hist_n = append_option_basis_history(new_sse, snap_max[:10])
     return {
         "updated": True,
         "sse_contracts": len(new_sse),
         "total_contracts": len(out),
-        "snapshot_time_bj": str(new_sse["snapshot_time_bj"].max()) if not new_sse.empty else now_bj,
+        "basis_history_rows": hist_n,
+        "snapshot_time_bj": snap_max,
     }
+
+
+def append_option_basis_history(chain_df: pd.DataFrame, trading_day: str | date) -> int:
+    """每日幂等归档上交所 510300 / 510500 标准合约（剔除 A/B/C 非标）全期限隐含贴水与半价差至 option_basis_history.parquet。"""
+    from invest.modules.research import derivatives_hedging as dh
+
+    td = _to_date(trading_day)
+    if chain_df is None or chain_df.empty:
+        return 0
+    spot_map: dict[str, float] = {}
+    if PIT_VOL_PATH.exists():
+        pvrp = pd.read_parquet(PIT_VOL_PATH, columns=["underlying_code", "trading_date", "close"])
+        for ucode in ("510300", "510500"):
+            sub = pvrp[pvrp["underlying_code"].astype(str) == ucode].sort_values("trading_date")
+            if not sub.empty:
+                spot_map[ucode] = float(sub["close"].iloc[-1])
+
+    snap_t = str(chain_df["snapshot_time_bj"].max()) if "snapshot_time_bj" in chain_df.columns else td.isoformat()
+    new_rows: list[dict[str, Any]] = []
+    for ucode in ("510300", "510500"):
+        sp = spot_map.get(ucode, 0.0)
+        if sp <= 0:
+            continue
+        terms = dh._build_option_term_structure(chain_df, ucode, sp, td)
+        for tr in terms:
+            new_rows.append({
+                "trading_date": td.isoformat(),
+                "underlying_code": ucode,
+                "expiry_date": tr["expiry_date"],
+                "dte": int(tr["dte"]),
+                "spot_close": round(sp, 4),
+                "atm_strike": tr["atm_strike"],
+                "mid_ann_discount": tr["mid_ann_discount"],
+                "exec_ann_discount": tr["exec_ann_discount"],
+                "half_spread_bps": tr["half_spread_bps"],
+                "call_name": tr["call_name"],
+                "put_name": tr["put_name"],
+                "snapshot_time_bj": snap_t,
+            })
+    if not new_rows:
+        return 0
+    add_df = pd.DataFrame(new_rows)
+    if OPTION_BASIS_HISTORY_PATH.exists():
+        old_df = pd.read_parquet(OPTION_BASIS_HISTORY_PATH)
+        merged = pd.concat([old_df, add_df], ignore_index=True)
+    else:
+        merged = add_df
+    merged = (
+        merged.drop_duplicates(subset=["trading_date", "underlying_code", "expiry_date"], keep="last")
+        .sort_values(["trading_date", "underlying_code", "expiry_date"])
+        .reset_index(drop=True)
+    )
+    _atomic_write_parquet(merged, OPTION_BASIS_HISTORY_PATH)
+    return len(merged)
 
 
 def update_derivatives_sources(target_day: date | str) -> dict[str, Any]:
