@@ -565,26 +565,60 @@ document.addEventListener('DOMContentLoaded', async () => {
     });
   }
 
+  // 严格按当前可见窗口 [lo, hi] 计算纵轴自适应范围（杜绝被窗口外极值撑扁曲线）
+  function calcWindowYBounds(activeList, lo, hi, seriesDataMap) {
+    let mn = Infinity, mx = -Infinity;
+    for (const st of activeList) {
+      const arr = seriesDataMap.get(st.id);
+      if (!arr) continue;
+      for (let i = lo; i <= hi; i++) {
+        const v = arr[i];
+        if (v != null && Number.isFinite(v)) {
+          if (v < mn) mn = v;
+          if (v > mx) mx = v;
+        }
+      }
+    }
+    if (!Number.isFinite(mn) || !Number.isFinite(mx)) return { min: null, max: null };
+    const isPct = displayMode === 'pct';
+    const span = Math.max(mx - mn, isPct ? 4 : 0.04);
+    const pad = span * 0.07;
+    const rawMin = mn - pad;
+    const rawMax = mx + pad;
+    const step = isPct
+      ? (span > 200 ? 20 : span > 80 ? 10 : span > 30 ? 5 : span > 10 ? 2 : 1)
+      : (span > 4 ? 0.5 : span > 1.5 ? 0.2 : span > 0.6 ? 0.1 : span > 0.25 ? 0.05 : 0.02);
+    const yMin = Math.floor(rawMin / step) * step;
+    const yMax = Math.ceil(rawMax / step) * step;
+    return { min: +yMin.toFixed(4), max: +yMax.toFixed(4) };
+  }
+
   let suppressZoomEvent = false;
   function renderMainChart(resetZoom = true) {
     const activeList = STRATEGIES.filter(s => visible.has(s.id));
-    const series = activeList.map(st => ({
-      id: st.id,
-      name: st.short,
-      type: 'line',
-      showSymbol: false,
-      smooth: false,
-      sampling: 'lttb',
-      connectNulls: false,
-      data: normSeriesForWindow(st, loIdx, hiIdx),
-      lineStyle: {
-        width: st.id === BENCH_ID ? 2 : (st.id === 'core_band_rebal' || st.id === 'five_core_combo' ? 2.5 : 1.9),
-        type: st.id === BENCH_ID ? 'dashed' : 'solid',
-        color: st.color,
-      },
-      itemStyle: { color: st.color },
-      emphasis: { focus: 'series' },
-    }));
+    const seriesDataMap = new Map();
+    const series = activeList.map(st => {
+      const d = normSeriesForWindow(st, loIdx, hiIdx);
+      seriesDataMap.set(st.id, d);
+      return {
+        id: st.id,
+        name: st.short,
+        type: 'line',
+        showSymbol: false,
+        smooth: false,
+        sampling: 'lttb',
+        connectNulls: false,
+        data: d,
+        lineStyle: {
+          width: st.id === BENCH_ID ? 2 : (st.id === 'core_band_rebal' || st.id === 'five_core_combo' || st.id === 'p_vm30_allweather' || st.id === 'p_vm30_allsec30' ? 2.5 : 1.9),
+          type: st.id === BENCH_ID ? 'dashed' : 'solid',
+          color: st.color,
+        },
+        itemStyle: { color: st.color },
+        emphasis: { focus: 'series' },
+      };
+    });
+    const yBounds = calcWindowYBounds(activeList, loIdx, hiIdx, seriesDataMap);
 
     const isPct = displayMode === 'pct';
     const opt = {
@@ -621,6 +655,8 @@ document.addEventListener('DOMContentLoaded', async () => {
       yAxis: {
         type: 'value',
         scale: true,
+        min: yBounds.min,
+        max: yBounds.max,
         axisLabel: {
           color: '#4d535c',
           fontSize: 11.5,
@@ -885,11 +921,19 @@ document.addEventListener('DOMContentLoaded', async () => {
       hiIdx = eIdx;
       // 取消快捷时间按钮选中态
       document.querySelectorAll('#bt-window-btns button').forEach(b => b.classList.remove('on'));
-      // 就地重归一化曲线起点并刷新表格与 KPI（保持滑块位置丝滑不跳动）
+      // 就地重归一化曲线起点、自适应缩紧纵轴并刷新表格与 KPI（保持滑块位置丝滑不跳动）
       const activeList = STRATEGIES.filter(s => visible.has(s.id));
+      const seriesDataMap = new Map();
+      const updSeries = activeList.map(st => {
+        const d = normSeriesForWindow(st, loIdx, hiIdx);
+        seriesDataMap.set(st.id, d);
+        return { id: st.id, data: d };
+      });
+      const yBounds = calcWindowYBounds(activeList, loIdx, hiIdx, seriesDataMap);
       suppressZoomEvent = true;
       mainChart.setOption({
-        series: activeList.map(st => ({ id: st.id, data: normSeriesForWindow(st, loIdx, hiIdx) })),
+        yAxis: { min: yBounds.min, max: yBounds.max },
+        series: updSeries,
       });
       suppressZoomEvent = false;
       renderMetricsAndKpis();
