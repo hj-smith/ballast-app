@@ -643,11 +643,11 @@
   {% set m = data.scheme.metrics_11y %}
   {% set pl = data.scheme.period_label %}
   <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(145px,1fr));gap:10px;margin:12px 0;">
-    <div class="kpi"><div class="k">{{ pl }}年化收益</div><div class="v">{{ "%+.2f%%"|format(m.cagr * 100) }}</div></div>
-    <div class="kpi"><div class="k">{{ pl }}夏普(rf=2%)</div><div class="v">{{ "%.2f"|format(m.sharpe) }}</div></div>
-    <div class="kpi"><div class="k">{{ pl }}最大回撤</div><div class="v">{{ "%.2f%%"|format(m.max_dd * 100) }}</div></div>
-    <div class="kpi"><div class="k">年度正收益</div><div class="v">{{ m.win_years }} 年</div></div>
-    <div class="kpi"><div class="k">近 6 年年化(21–26)</div><div class="v">{{ "%+.2f%%"|format(m.oos_cagr * 100) }}</div></div>
+    <div class="kpi"><div class="k">{{ pl }}年化收益</div><div class="v">{{ "%+.2f%%"|format(m.cagr * 100) if m.cagr is not none else "前向验证" }}</div></div>
+    <div class="kpi"><div class="k">{{ pl }}夏普(rf=2%)</div><div class="v">{{ "%.2f"|format(m.sharpe) if m.sharpe is not none else "—" }}</div></div>
+    <div class="kpi"><div class="k">{{ pl }}最大回撤</div><div class="v">{{ "%.2f%%"|format(m.max_dd * 100) if m.max_dd is not none else "—" }}</div></div>
+    <div class="kpi"><div class="k">年度正收益</div><div class="v">{{ m.win_years }}{% if m.cagr is not none %} 年{% endif %}</div></div>
+    <div class="kpi"><div class="k">近 6 年年化(21–26)</div><div class="v">{{ "%+.2f%%"|format(m.oos_cagr * 100) if m.oos_cagr is not none else "—" }}</div></div>
     <div class="kpi"><div class="k">未来 5–10 年实盘预期</div><div class="v" style="font-size:13.5px;line-height:1.35;">{{ data.scheme.forward_expect }}</div></div>
   </div>
   <p class="sub">原全量方案业绩 · {{ data.scheme.raw_note }}。{% if bench_metrics %}对照基准（{{ bench_metrics.start_date }} 至 {{ bench_metrics.end_date or data.as_of }}）：沪深 300 价格指数（不含分红）11 年年化 {{ "%+.2f%%"|format(bench_metrics.cagr * 100) }}（夏普(rf=2%) {{ "%.2f"|format(bench_metrics.sharpe) }}）、最大回撤 {{ "%.2f%%"|format(bench_metrics.max_dd * 100) }}。{% else %}沪深 300 对照基准 —{% endif %}</p>
@@ -905,15 +905,15 @@
       <tbody>
         {% for sid, s in schemes.items() %}{% set mm = s.metrics_11y %}
         <tr {% if sid == data.scheme_id %}class="alloc-active-row"{% endif %}>
-          <td class="l"><span class="alloc-tag {% if s.category == '实盘主锚' %}anchor{% elif s.category == '可选增强' %}enhance{% elif s.category == '活态辅助' %}live{% elif s.category == '影子盘观察' %}shadow{% endif %}">{{ s.category }}</span><strong>{{ s.short }}</strong></td>
+          <td class="l"><span class="alloc-tag {% if s.category in ('实盘主锚','新一代旗舰') %}anchor{% elif s.category in ('可选增强','AI 前向实盘') %}enhance{% elif s.category == '活态辅助' %}live{% elif s.category == '影子盘观察' %}shadow{% endif %}">{{ s.category }}</span><strong>{{ s.short }}</strong></td>
           <td class="l">{{ s.period_label }}</td>
           <td class="l">{{ s.style }}</td>
-          <td class="num">{{ "%+.2f%%"|format(mm.cagr * 100) }}</td>
-          <td class="num">{{ "%.2f"|format(mm.sharpe) }}</td>
-          <td class="num">{{ "%.2f"|format(mm.calmar) }}</td>
-          <td class="num">{{ "%.2f%%"|format(mm.max_dd * 100) }}</td>
-          <td class="num">{{ "%+.2f%%"|format(mm.oos_cagr * 100) }}</td>
-          <td class="num">{{ "%.1f%%"|format(mm.oos_dd * 100) }}</td>
+          <td class="num">{{ "%+.2f%%"|format(mm.cagr * 100) if mm.cagr is not none else "前向" }}</td>
+          <td class="num">{{ "%.2f"|format(mm.sharpe) if mm.sharpe is not none else "—" }}</td>
+          <td class="num">{{ "%.2f"|format(mm.calmar) if mm.calmar is not none else "—" }}</td>
+          <td class="num">{{ "%.2f%%"|format(mm.max_dd * 100) if mm.max_dd is not none else "—" }}</td>
+          <td class="num">{{ "%+.2f%%"|format(mm.oos_cagr * 100) if mm.oos_cagr is not none else "—" }}</td>
+          <td class="num">{{ "%.1f%%"|format(mm.oos_dd * 100) if mm.oos_dd is not none else "—" }}</td>
           <td class="num">{{ mm.win_years }}</td>
           <td class="l wrap sub">{{ s.forward_expect }}</td>
           <td><a href="{{ allocation_link(scheme=sid) }}">{% if sid == data.scheme_id %}当前方案{% else %}切换查看{% endif %}</a></td>
