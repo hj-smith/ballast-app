@@ -320,10 +320,14 @@ def stock_financials(code: str, device: dict = Depends(device_from_request)):
 MOBILE_SCHEMES = (
     "core_band_rebal",
     "erp_gravity_balanced",
-    "core_aggressive",
-    "quadrant_permanent",
-    "hrp_graph_12y",
     "hmm_regime_adaptive",
+    "hrp_graph_12y",
+    "dual_core_nn_balanced",
+    "core_balanced",
+    "quadrant_permanent",
+    "global_rp_trend",
+    "core_defensive_rp",
+    "core_aggressive",
 )
 
 
@@ -759,12 +763,19 @@ def mobile_portfolio_backtest(
 
     cov = bt.get("coverage") or []
     sc_info = alloc.SCHEMES.get(scheme_id) or {}
+    schemes_list = [
+        {"id": sid, "short": (alloc.SCHEMES.get(sid) or {}).get("short") or sid}
+        for sid in MOBILE_SCHEMES
+        if sid in avail and sid in alloc.SCHEMES
+    ]
     return _plain({
         "has_real_account": True,
         "account_label": chosen[0]["account_id"] if len(chosen) == 1 else f"全部 {len(chosen)} 个实盘账户",
         "capital": round(sum(h["market_value"] for h in holdings) + cash_total, 2),
         "scheme": scheme_id,
         "scheme_name": sc_info.get("short") or sc_info.get("name") or scheme_id,
+        "schemes": schemes_list,
+        "all_schemes_compare": bt.get("all_schemes_compare") or [],
         "years": yrs,
         "rebal_freq": freq,
         "start_date": dates[0] if dates else "",

@@ -1565,7 +1565,18 @@ def _data_status():
             if re.fullmatch(r"daily_\d{4}-\d{2}-\d{2}\.json", p.name)
         ]
         job_path = official_daily[-1] if official_daily else None
-        job = json.loads(job_path.read_text(encoding="utf-8")) if job_path else None
+        job = None
+        if job_path:
+            try:
+                raw_job = job_path.read_text(encoding="utf-8").strip()
+                job = json.loads(raw_job) if raw_job else None
+            except Exception:
+                job = None
+        if job is None and len(official_daily) >= 2:
+            try:
+                job = json.loads(official_daily[-2].read_text(encoding="utf-8"))
+            except Exception:
+                job = None
 
         night = sorted(runlog.glob("夜间回补_*.log"))
         night_tail = night[-1].read_text(encoding="utf-8").strip().splitlines()[-3:] if night else []

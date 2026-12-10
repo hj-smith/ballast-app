@@ -467,6 +467,7 @@ def portfolio_backtest(
     return kit.fragment(
         request, "portfolio_pro.html", fragment=True, comparison=result,
         comparison_series=COMPARISON_SERIES, scheme=SCHEMES[target_scheme]["short"],
+        scheme_id=target_scheme,
         rebal_label=REBALANCE_MODES[rebal_freq],
         rebalance_url=kit.page_url("/rebalance", account=selected, strategy=f"alloc:{target_scheme}")
         if real and (not selected or any(row[0] == selected for row in real)) else None,

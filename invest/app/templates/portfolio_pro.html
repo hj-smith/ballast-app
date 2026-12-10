@@ -106,6 +106,22 @@
   {% endfor %}
   </tbody></table></div>
   <p class="port-note">按当前市值分配回测本金，账本现金不计息。目标方案沿用原有策略。夏普按 2% 无风险利率计算，首尾不足一年的区间也计入样本年份。</p>
+  {% if comparison.all_schemes_compare %}
+  <h4>现有持仓 vs 全部 {{ comparison.all_schemes_compare|length - 2 }} 套 Ballast 方案（同窗横向排行，按夏普排序）</h4>
+  <div class="tablewrap"><table class="port-table" aria-label="全方案同窗横向排行"><thead><tr><th scope="col" class="l">组合 / 方案</th><th scope="col">年化收益</th><th scope="col">累计收益</th><th scope="col">最大回撤</th><th scope="col">夏普比率</th><th scope="col">正收益年</th><th scope="col">操作</th></tr></thead><tbody>
+  {% for row in comparison.all_schemes_compare %}
+  <tr {% if row.is_user %}style="background:var(--clay-soft);font-weight:700;"{% elif row.id == scheme_id %}style="background:var(--head);font-weight:600;"{% endif %}>
+    <td class="l">{{ '★ ' if row.is_user else ('● ' if row.id == scheme_id else '') }}{{ row.short }}</td>
+    <td>{{ pct(row.cagr) }}</td>
+    <td>{{ pct(row.total_return) }}</td>
+    <td>{{ pct(row.max_dd) }}</td>
+    <td>{{ num(row.sharpe, 3) }}</td>
+    <td>{{ row.win_years or '—' }}</td>
+    <td>{% if not row.is_user and not row.is_bench %}{% if row.id == scheme_id %}当前对比{% else %}<button type="button" class="rb-pill" data-pick-scheme="{{ row.id }}">切到此方案</button>{% endif %}{% else %}—{% endif %}</td>
+  </tr>
+  {% endfor %}
+  </tbody></table></div>
+  {% endif %}
   {% if comparison.coverage %}
   <h4>持仓行情覆盖</h4>
   <div class="tablewrap"><table class="port-table port-coverage" aria-label="持仓行情覆盖"><thead><tr><th scope="col">持仓</th><th scope="col">行情区间</th><th scope="col">覆盖交易日</th><th scope="col">缺口与替代行情</th></tr></thead><tbody>
@@ -332,6 +348,12 @@ window.addEventListener('DOMContentLoaded', async () => {
         charts.splice(0).forEach(chart => chart.dispose());
         result.innerHTML = await response.text();
         plotResults();
+        result.querySelectorAll('[data-pick-scheme]').forEach(btn => {
+          btn.addEventListener('click', () => {
+            const sel = form.querySelector('select[name="target_scheme"]');
+            if (sel) { sel.value = btn.dataset.pickScheme; form.requestSubmit(); }
+          });
+        });
         status.textContent = '';
       } catch (error) {
         status.textContent = error.message;
@@ -339,6 +361,8 @@ window.addEventListener('DOMContentLoaded', async () => {
         button.disabled = false;
       }
     });
+    const schemeSelect = form.querySelector('select[name="target_scheme"]');
+    if (schemeSelect) schemeSelect.addEventListener('change', () => { if (result.innerHTML.trim()) form.requestSubmit(); });
   }
   const detail = document.querySelector('#portfolio-detail');
   if (detail.dataset.source) {

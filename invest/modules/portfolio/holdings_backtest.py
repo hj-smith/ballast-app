@@ -84,6 +84,9 @@ def _allocation(scheme: str, capital: float) -> dict:
     return compute_live_allocation(scheme, capital=capital)
 
 
+_SLEEVE_CACHE: dict[str, tuple[float, dict]] = {}
+
+
 def _target_sleeves(scheme: str, strategy: dict, capital: float) -> dict:
     from invest.modules.simulation.portfolio_paper import _STATIC_CLASS_WEIGHTS
 
@@ -92,11 +95,102 @@ def _target_sleeves(scheme: str, strategy: dict, capital: float) -> dict:
         return {("STOCK" if key in ("CN_EQ", "CN_DIV") else key): value for key, value in static.items()}
     if strategy["group"] != "cross_asset":
         return {"STOCK": 1.0}
+    now = perf_counter()
+    hit = _SLEEVE_CACHE.get(scheme)
+    if hit and now - hit[0] < 600:
+        return dict(hit[1])
     weights = dict.fromkeys(_SLEEVES, 0.0)
     for row in _allocation(scheme, capital)["rows"]:
         weights[_allocation_row_sleeve(row)] += row["weight"]
     weights["CASH"] += max(0.0, 1.0 - sum(weights.values()))
+    _SLEEVE_CACHE[scheme] = (now, dict(weights))
     return weights
+
+
+def compute_all_schemes_compare(
+    dated: list[str],
+    user_nav: list[float],
+    bench_nav: list[float],
+    user_metrics: dict,
+    bench_metrics: dict,
+) -> list[dict]:
+    """按本次持仓回测完全相同的起止日，一次性横向对比当前持仓 vs 全部 10 套 Ballast 方案 vs 沪深300。"""
+    from invest.modules.allocation.engine import SCHEMES
+
+    if len(dated) < 2:
+        return []
+    data = multi_year.load_multi_year_data(rebuild_if_missing=False)
+    all_dates = data.get("dates") or []
+    strategies = {row["id"]: row for row in data.get("strategies") or [] if row.get("group") == "cross_asset"}
+    erp = _erp_reference()
+    bench_map = dict(zip(dated, bench_nav))
+    cal_years = sorted({int(d[:4]) for d in dated})
+
+    rows: list[dict] = [{
+        "id": "__user__",
+        "short": "我的当前持仓",
+        "is_user": True,
+        "cagr": user_metrics.get("cagr"),
+        "total_return": user_metrics.get("total_return"),
+        "max_dd": user_metrics.get("max_dd"),
+        "sharpe": user_metrics.get("sharpe"),
+        "volatility": user_metrics.get("volatility"),
+        "win_years": user_metrics.get("win_years"),
+    }]
+
+    for sid, meta in SCHEMES.items():
+        if sid == _ERP_SCHEME:
+            if not erp:
+                continue
+            s_dates, st = erp
+            s_nav = st.get("nav") or []
+        else:
+            st = strategies.get(sid)
+            if not st:
+                continue
+            s_dates = all_dates
+            s_nav = st.get("nav") or []
+        if len(s_dates) != len(s_nav):
+            continue
+        s_map = dict(zip(s_dates, s_nav))
+        paired = [
+            (d, float(s_map[d]), float(bench_map[d]))
+            for d in dated
+            if d in s_map and s_map[d] is not None and np.isfinite(s_map[d]) and float(s_map[d]) > 0
+        ]
+        if len(paired) < 20:
+            continue
+        p_dates = [x[0] for x in paired]
+        p_nav = [x[1] / paired[0][1] for x in paired]
+        p_bench = [x[2] / paired[0][2] for x in paired]
+        m = multi_year.compute_interval_metrics(p_dates, p_nav, p_bench, rf=_RF)
+        _, wy = multi_year.compute_yearly_returns(p_dates, p_nav, cal_years)
+        rows.append({
+            "id": sid,
+            "short": meta.get("short") or meta.get("name") or sid,
+            "is_user": False,
+            "cagr": m.get("cagr"),
+            "total_return": m.get("total_return"),
+            "max_dd": m.get("max_dd"),
+            "sharpe": m.get("sharpe"),
+            "volatility": m.get("ann_vol"),
+            "win_years": wy,
+        })
+
+    rows.append({
+        "id": "__bench__",
+        "short": "沪深300（基准）",
+        "is_user": False,
+        "is_bench": True,
+        "cagr": bench_metrics.get("cagr"),
+        "total_return": bench_metrics.get("total_return"),
+        "max_dd": bench_metrics.get("max_dd"),
+        "sharpe": bench_metrics.get("sharpe"),
+        "volatility": bench_metrics.get("volatility"),
+        "win_years": bench_metrics.get("win_years"),
+    })
+    rows.sort(key=lambda r: (r.get("sharpe") if r.get("sharpe") is not None else -99.0), reverse=True)
+    return rows
 
 
 def _series(values, dates) -> pd.Series:
@@ -393,8 +487,12 @@ def run_holdings_backtest(
     t0 = perf_counter()
     monte_carlo = _monte_carlo(curves, capital, mc_years, monthly_dca)
     monte_carlo["elapsed_ms"] = (perf_counter() - t0) * 1000
+    all_schemes_compare = compute_all_schemes_compare(
+        dated, nav_lists[0], nav_lists[2], metrics["user"], metrics["bench"],
+    )
     return {
         "dates": dated, "user_nav": nav_lists[0], "target_nav": nav_lists[1], "bench_nav": nav_lists[2],
-        "metrics": metrics, "coverage": coverage, "sleeve_compare": sleeve_compare, "monte_carlo": monte_carlo,
+        "metrics": metrics, "coverage": coverage, "sleeve_compare": sleeve_compare,
+        "monte_carlo": monte_carlo, "all_schemes_compare": all_schemes_compare,
     }
 
