@@ -29,8 +29,12 @@ from invest.platform import calendar
 from invest.platform.runtime.paths import BUSINESS_DB, RAW_ROOT, SYSTEM_ROOT
 
 router = APIRouter()
-NAV = [dict(group="线 1 · 持仓", title="组合分析", path="/portfolio", section="portfolio_pro", order=50,
-            icon='<path d="M8 8V2a6 6 0 1 1-6 6h6zM5 2.7A6 6 0 0 0 2.7 5H5z"/>')]
+NAV = [
+    dict(group="线 1 · 持仓", title="持仓回测", path="/holdings-backtest", section="holdings_backtest", order=45,
+         icon='<path d="M2 12.5 5.5 8.5 8.5 10.5 14 4"/><path d="M10.5 4H14v3.5"/>'),
+    dict(group="线 1 · 持仓", title="组合分析", path="/portfolio", section="portfolio_pro", order=50,
+         icon='<path d="M8 8V2a6 6 0 1 1-6 6h6zM5 2.7A6 6 0 0 0 2.7 5H5z"/>'),
+]
 ZERO = Decimal(0)
 DEMO_OPENING_CASH = Decimal("200000")
 REBALANCE_MODES = {"NONE": "不再平衡", "Q": "季度再平衡", "BAND5": "±5 个百分点偏离带"}
@@ -391,17 +395,40 @@ def _portfolio_model(identities, day):
     return kit.cached_sig("portfolio-pro-model", (db, kit.db_sig(db), identities, day), build)
 
 
-def _render(request, account, *, fragment=False, action=None, form=None):
+def _render(request, account, *, fragment=False, action=None, form=None, focus_backtest=False, target_scheme=""):
     real, simulated, port_rows, options, selected, identities, labels = _selection(account)
     context = dict(
         real=real, simulated=simulated, port_rows=port_rows, options=options,
-        selected=selected, selected_label=labels.get(selected, selected or "全部自建账户"),
+        selected=selected, selected_label=labels.get(selected, selected or "全部实盘 · 合并总账"),
         labels=labels, day=kit.today(), model=None, fragment=fragment, plan=None, saved=False,
+        focus_backtest=focus_backtest,
     )
     if not fragment:
         ready = holdings_backtest.available_target_schemes()
-        context.update(schemes={key: scheme for key, scheme in SCHEMES.items() if key in ready},
-                       rebalance_modes=REBALANCE_MODES)
+        avail = {key: scheme for key, scheme in SCHEMES.items() if key in ready}
+        default_scheme = (
+            target_scheme if target_scheme in avail
+            else ("p_vm30_allweather" if "p_vm30_allweather" in avail else next(iter(avail), ""))
+        )
+        scheme_metas = {
+            key: {
+                "name": str(s.get("name") or s.get("short") or key),
+                "short": str(s.get("short") or key),
+                "category": str(s.get("category") or ""),
+                "period_label": str(s.get("period_label") or ""),
+                "style": str(s.get("style") or ""),
+                "desc": str(s.get("desc") or ""),
+                "forward_expect": str(s.get("forward_expect") or ""),
+                "raw_note": str(s.get("raw_note") or ""),
+            }
+            for key, s in avail.items()
+        }
+        context.update(
+            schemes=avail,
+            default_scheme=default_scheme,
+            scheme_metas=scheme_metas,
+            rebalance_modes=REBALANCE_MODES,
+        )
     if fragment or action:
         model = _portfolio_model(identities, context["day"])
         demo = identities == (advanced.DEMO,)
@@ -427,7 +454,14 @@ def _render(request, account, *, fragment=False, action=None, form=None):
                        demo=demo, is_port=is_port, stresses=rows, stress_missing=missing)
     if fragment:
         return kit.fragment(request, "portfolio_pro.html", **context)
-    return kit.page(request, "portfolio_pro.html", selected if selected != advanced.DEMO else None, **context)
+    sidebar_acct = "ALL_REAL" if (not selected and real) else (selected if selected != advanced.DEMO else None)
+    sec = "holdings_backtest" if focus_backtest else "portfolio_pro"
+    return kit.page(request, "portfolio_pro.html", sidebar_acct, section=sec, **context)
+
+
+@router.get("/holdings-backtest", response_class=HTMLResponse)
+def holdings_backtest_page(request: Request, account: str = "", target_scheme: str = ""):
+    return _render(request, account, focus_backtest=True, target_scheme=target_scheme)
 
 
 @router.get("/portfolio", response_class=HTMLResponse)
@@ -439,7 +473,7 @@ def portfolio(request: Request, account: str = "", detail: bool = False):
 def portfolio_backtest(
     request: Request,
     account: str = "",
-    target_scheme: str = "online_adaptive_allweather",
+    target_scheme: str = "p_vm30_allweather",
     years: Literal["1", "3", "5", "10", "11", "21"] = "21",
     rebal_freq: Literal["NONE", "Q", "BAND5"] = "Q",
     mc_years: Literal["5", "10"] = "5",

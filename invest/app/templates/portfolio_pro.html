@@ -24,7 +24,7 @@
 {% macro holding_qty(h, quantity) -%}
   {{ quantity|qty }}{% if h.unit %} {{ h.unit }}{% endif %}
 {%- endmacro %}
-{% if not fragment %}{% block title %}组合分析 · Ballast{% endblock %}{% endif %}
+{% if not fragment %}{% block title %}{{ '持仓回测' if focus_backtest else '组合分析' }} · Ballast{% endblock %}{% endif %}
 {% block headextra %}{% if not fragment %}
 <script src="/static/vendor/echarts.min.js" defer></script>
 <style>
@@ -46,6 +46,13 @@
 .port-compare-controls label {display:grid;gap:.3rem;min-width:0}
 .port-compare-controls select,.port-compare-controls input {width:100%;min-width:0}
 .port-compare-actions {display:flex;flex-wrap:wrap;align-items:center;gap:.5rem 1rem;margin-top:.8rem}
+.scheme-intro-box {margin-top:.8rem;padding:.75rem 1rem;border:1px solid var(--line);border-radius:10px;background:var(--bg);font-size:.88rem;line-height:1.58}
+.scheme-intro-head {display:flex;flex-wrap:wrap;align-items:center;gap:.45rem .65rem;margin-bottom:.35rem}
+.scheme-badge {display:inline-block;padding:2px 8px;border-radius:999px;font-size:.76rem;font-weight:600;background:var(--head);color:var(--ink)}
+.scheme-expect {color:var(--sage);font-weight:600;font-size:.83rem}
+.scheme-intro-box p {margin:.25rem 0 0;color:var(--ink-2)}
+.port-scale-btns {display:inline-flex;gap:4px;margin-left:8px}
+.rb-pill.active {background:var(--ink);color:#fff;border-color:var(--ink)}
 .port-compare-result {border-top:1px solid var(--line);margin-top:1rem;padding-top:.6rem}
 .port-compare-result h3 {margin-top:1rem}
 .port-compare-result .port-plot {height:340px}
@@ -59,36 +66,50 @@
 {% block main %}
 {% if not fragment %}
 <header class="port-head">
-  <div><h1>组合分析</h1><div class="port-note">按 {{ day }} 最近收盘估值</div></div>
-  <form class="port-form" method="get" action="/portfolio">
+  <div>
+    <h1>{{ '持仓回测（20.8 年全周期）' if focus_backtest else '组合分析' }}</h1>
+    <div class="port-note">按 {{ day }} 最近收盘估值 · 当前范围：{{ selected_label }}（模式 B 大类骨架 20.8 年回溯）</div>
+  </div>
+  <form class="port-form" method="get" action="{{ '/holdings-backtest' if focus_backtest else '/portfolio' }}">
     <label>组合范围 <select name="account">{% for value, label in options %}<option value="{{ value }}" {% if value == selected %}selected{% endif %}>{{ label }}</option>{% endfor %}</select></label>
-    <button type="submit">查看</button>
+    <button type="submit">切换</button>
+    {% if focus_backtest %}
+      <a href="{{ url('/portfolio', account=selected if selected else ('ALL_REAL' if real else '')) }}">组合风险与明细</a>
+    {% else %}
+      <a href="{{ url('/holdings-backtest', account=selected if selected else ('ALL_REAL' if real else '')) }}">独立持仓回测页</a>
+    {% endif %}
     <a href="{{ url('/import', account=selected if real else '') }}">导入持仓</a>
   </form>
 </header>
-{% if not real %}<p class="port-note">暂无自建账户。可查看资金守恒内置演示，或直接切换至 18 套组合模拟盘与短线策略模拟盘。</p>{% endif %}
-<nav class="port-links" aria-label="组合分析目录"><a href="#portfolio-comparison">回测与推演</a><a href="#portfolio-summary">持仓</a><a href="#portfolio-industry">行业集中度</a><a href="#portfolio-performance">收益率</a><a href="#portfolio-dividend">红利税</a><a href="#portfolio-attribution">归因</a><a href="#portfolio-risk">风险</a><a href="#portfolio-rebalance">再平衡</a><a href="#portfolio-stress">压力测试</a></nav>
+{% if not real %}<p class="port-note">暂无自建账户。可查看资金守恒内置演示，或直接切换至组合模拟盘与短线策略模拟盘。</p>{% endif %}
+{% if not focus_backtest %}
+<nav class="port-links" aria-label="组合分析目录"><a href="#portfolio-comparison">持仓回测与推演</a><a href="#portfolio-summary">持仓</a><a href="#portfolio-industry">行业集中度</a><a href="#portfolio-performance">收益率</a><a href="#portfolio-dividend">红利税</a><a href="#portfolio-attribution">归因</a><a href="#portfolio-risk">风险</a><a href="#portfolio-rebalance">再平衡</a><a href="#portfolio-stress">压力测试</a></nav>
+{% endif %}
 <section class="port-section port-compare" id="portfolio-comparison">
-  <h2>现有持仓 vs Ballast 方案</h2>
+  <h2>现有持仓 vs Ballast 方案（自由区间回测 &amp; 同窗大排行）</h2>
   {% if schemes %}
   <form id="portfolio-comparison-form" method="get" action="/portfolio/backtest">
     <input type="hidden" name="account" value="{{ selected }}">
     <div class="port-compare-controls">
-      <label>对比方案 <select name="target_scheme">{% for key, item in schemes.items() %}<option value="{{ key }}" {% if key == 'online_adaptive_allweather' %}selected{% endif %}>{{ item.short }}</option>{% endfor %}</select></label>
+      <label>对比方案 <select name="target_scheme">{% for key, item in schemes.items() %}<option value="{{ key }}" {% if key == default_scheme %}selected{% endif %}>{{ item.short }}</option>{% endfor %}</select></label>
       <label>加载历史长度 <select name="years"><option value="21" selected>全部（20.8年·2006起含08危机）</option><option value="11">近11年（2015起实盘ETF口径）</option><option value="10">10 年</option><option value="5">5 年</option><option value="3">3 年</option><option value="1">1 年</option></select></label>
       <label>现有持仓再平衡 <select name="rebal_freq">{% for key, label in rebalance_modes.items() %}<option value="{{ key }}" {% if key == 'Q' %}selected{% endif %}>{{ label }}</option>{% endfor %}</select></label>
       <label>推演年数 <select name="mc_years"><option value="5" selected>5 年</option><option value="10">10 年</option></select></label>
       <label>每月定投（元） <input name="monthly_dca" type="number" min="0" step=".01" value="0" required></label>
     </div>
-    <div class="port-compare-actions"><button class="primary" type="submit">运行回测与推演</button><span id="portfolio-comparison-status" role="status"></span></div>
+    <div class="port-compare-actions"><button class="primary" type="submit">重新计算回测与推演</button><span id="portfolio-comparison-status" role="status"></span></div>
   </form>
+  <div id="scheme-intro-card" class="scheme-intro-box"></div>
+  <script type="application/json" id="scheme-metas-json">{{ scheme_metas|tojson }}</script>
   <div id="portfolio-comparison-result"></div>
   {% else %}<p class="port-note">跨资产方案的历史净值尚未生成。</p>{% endif %}
 </section>
+{% if not focus_backtest %}
 <div id="portfolio-detail" {% if not model %}data-source="{{ url('/portfolio', account=selected, detail=1) }}" aria-live="polite"{% endif %}>
 {% if not model %}
 {% if real %}<div class="kpis">{{ metric('自建账户数', real|length) }}{{ metric('账本现金（元）', num((real|selectattr('0', 'equalto', selected)|list if selected else real)|sum(attribute='2'))) }}</div>{% endif %}
 <p class="port-note">正在加载持仓估值和风险分析…</p><noscript><a href="{{ url('/portfolio', account=selected, detail=1) }}">查看组合分析明细</a></noscript>
+{% endif %}
 {% endif %}
 {% endif %}
 {% if comparison %}
@@ -100,14 +121,21 @@
   <div class="port-range-bar" style="display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin:8px 0 10px">
     <button type="button" class="rb-pill" data-bt-preset="all">全部({{ ((total / 243)|round(1)) }}年)</button>
     <button type="button" class="rb-pill" data-bt-preset="1m">近1月</button>
+    <button type="button" class="rb-pill" data-bt-preset="3m">近3月</button>
     <button type="button" class="rb-pill" data-bt-preset="1y">近1年</button>
+    <button type="button" class="rb-pill" data-bt-preset="3y">近3年</button>
     <button type="button" class="rb-pill" data-bt-preset="5y">近5年</button>
     <button type="button" class="rb-pill" data-bt-preset="10y">近10年</button>
     {% if first < '2008-01-01' %}<button type="button" class="rb-pill" data-bt-preset="crisis08">08危机</button>{% endif %}
     {% if first < '2012-01-01' %}<button type="button" class="rb-pill" data-bt-preset="bear11_14">11-14熊</button>{% endif %}
+    {% if first < '2015-07-01' %}<button type="button" class="rb-pill" data-bt-preset="crash15">15股灾</button>{% endif %}
     <button type="button" class="rb-pill" data-bt-preset="bear18">18熊市</button>
     <button type="button" class="rb-pill" data-bt-preset="bear21_24">21-24熊</button>
     <button type="button" class="rb-pill" data-bt-preset="bull924">924至今</button>
+    <span class="port-scale-btns">
+      <button type="button" class="rb-pill active" data-bt-yscale="value">线性纵轴</button>
+      <button type="button" class="rb-pill" data-bt-yscale="log">对数纵轴</button>
+    </span>
     <span style="display:inline-flex;align-items:center;gap:4px;margin-left:auto;font-size:12px;color:var(--muted)">
       <input type="date" id="bt-date-start" value="{{ first }}" min="{{ first }}" max="{{ last }}" style="padding:3px 6px;border:1px solid var(--line);border-radius:6px;background:var(--bg);color:var(--ink);font-size:12px">
       <span>至</span>
@@ -287,7 +315,7 @@
 </section>
 {% endif %}
 {% if not fragment %}
-</div>
+{% if not focus_backtest %}</div>{% endif %}
 <script>
 window.addEventListener('DOMContentLoaded', async () => {
   const palette = ['#a45d45', '#57746b', '#9a7948'];
@@ -354,11 +382,41 @@ window.addEventListener('DOMContentLoaded', async () => {
       }
       return { cagr, total_return, max_dd, volatility: vol, sharpe, calmar, win_years: `${win}/${yrsArr.length}` };
     };
+    const schemeMetasEl = document.querySelector('#scheme-metas-json');
+    const schemeMetas = schemeMetasEl ? JSON.parse(schemeMetasEl.textContent) : {};
+    const introCard = document.querySelector('#scheme-intro-card');
+    const renderSchemeIntro = (sid) => {
+      if (!introCard) return;
+      const m = schemeMetas[sid];
+      if (!m) { introCard.innerHTML = ''; return; }
+      const tags = [m.category, m.period_label, m.style].filter(Boolean).map(t => `<span class="scheme-badge">${t}</span>`).join('');
+      const exp = m.forward_expect ? `<span class="scheme-expect">前瞻预期：${m.forward_expect}</span>` : '';
+      introCard.innerHTML = `<div class="scheme-intro-head"><strong>${m.name}</strong>${tags}${exp}</div><p>${m.desc || m.raw_note || ''}</p>`;
+    };
     const plotResults = () => {
       const [dates, ...curves] = read('history');
       const schemePack = result.querySelector('[data-comparison-schemes]') ? read('schemes') : null;
       const histChart = createChart('history');
       let curLo = 0, curHi = dates.length - 1;
+      let yScale = 'value';
+      const calcVisibleYBounds = (normCurves, lo, hi, scaleType) => {
+        let minV = Infinity, maxV = -Infinity;
+        for (const arr of normCurves) {
+          for (let i = lo; i <= hi; i++) {
+            const v = arr[i];
+            if (v != null && isFinite(v) && (scaleType !== 'log' || v > 0)) {
+              if (v < minV) minV = v;
+              if (v > maxV) maxV = v;
+            }
+          }
+        }
+        if (!isFinite(minV) || !isFinite(maxV)) return { min: undefined, max: undefined };
+        if (scaleType === 'log') {
+          return { min: +(Math.max(0.05, minV * 0.92)).toFixed(3), max: +(maxV * 1.08).toFixed(3) };
+        }
+        const span = Math.max(maxV - minV, 0.04);
+        return { min: +(Math.max(0, minV - span * 0.08)).toFixed(3), max: +(maxV + span * 0.08).toFixed(3) };
+      };
       const renderSlice = (lo, hi, syncZoom = false) => {
         lo = Math.max(0, Math.min(dates.length - 2, lo));
         hi = Math.max(lo + 1, Math.min(dates.length - 1, hi));
@@ -367,7 +425,15 @@ window.addEventListener('DOMContentLoaded', async () => {
           const base = arr[lo] > 0 ? arr[lo] : 1;
           return arr.map(v => +(v / base).toFixed(4));
         });
+        const yb = calcVisibleYBounds(normCurves, lo, hi, yScale);
         const opt = {
+          yAxis: {
+            type: yScale,
+            name: yScale === 'log' ? '净值(对数)' : '净值',
+            scale: true,
+            min: yb.min,
+            max: yb.max,
+          },
           series: names.map((name, i) => ({ name, type: 'line', showSymbol: false, data: normCurves[i] })),
         };
         if (syncZoom) {
@@ -421,18 +487,27 @@ window.addEventListener('DOMContentLoaded', async () => {
             tbody.querySelectorAll('[data-pick-scheme]').forEach(btn => {
               btn.addEventListener('click', () => {
                 const sel = form.querySelector('select[name="target_scheme"]');
-                if (sel) { sel.value = btn.dataset.pickScheme; form.requestSubmit(); }
+                if (sel) { sel.value = btn.dataset.pickScheme; renderSchemeIntro(sel.value); form.requestSubmit(); }
               });
             });
           }
         }
       };
+      const initBounds = calcVisibleYBounds(curves, 0, dates.length - 1, yScale);
       histChart.setOption({
         animation: false, color: palette, legend: { data: names }, tooltip: { trigger: 'axis', valueFormatter: value => value.toFixed(3) },
-        grid: { top: 48, left: 58, right: 22, bottom: 72 },
-        xAxis: { type: 'category', data: dates, boundaryGap: false }, yAxis: { type: 'value', name: '净值', scale: true },
+        grid: { top: 48, left: 64, right: 22, bottom: 72 },
+        xAxis: { type: 'category', data: dates, boundaryGap: false },
+        yAxis: { type: 'value', name: '净值', scale: true, min: initBounds.min, max: initBounds.max },
         dataZoom: [{ type: 'inside', startValue: 0, endValue: dates.length - 1 }, { type: 'slider', height: 24, startValue: 0, endValue: dates.length - 1 }],
         series: names.map((name, i) => ({ name, type: 'line', showSymbol: false, data: curves[i] })),
+      });
+      result.querySelectorAll('[data-bt-yscale]').forEach(btn => {
+        btn.addEventListener('click', () => {
+          yScale = btn.dataset.btYscale;
+          result.querySelectorAll('[data-bt-yscale]').forEach(b => b.classList.toggle('active', b === btn));
+          renderSlice(curLo, curHi, false);
+        });
       });
       let zoomTimer = null;
       histChart.on('datazoom', () => {
@@ -459,12 +534,14 @@ window.addEventListener('DOMContentLoaded', async () => {
           const lastD = dates[dates.length - 1];
           let lo = 0, hi = dates.length - 1;
           if (p === '1m') lo = Math.max(0, dates.length - 22);
+          else if (p === '3m') lo = Math.max(0, dates.length - 64);
           else if (p === '1y') lo = findIdx(addYearsStr(lastD, -1));
           else if (p === '3y') lo = findIdx(addYearsStr(lastD, -3));
           else if (p === '5y') lo = findIdx(addYearsStr(lastD, -5));
           else if (p === '10y') lo = findIdx(addYearsStr(lastD, -10));
           else if (p === 'crisis08') { lo = findIdx('2007-10-16'); hi = findIdx('2009-01-05'); }
           else if (p === 'bear11_14') { lo = findIdx('2011-04-18'); hi = findIdx('2014-07-21'); }
+          else if (p === 'crash15') { lo = findIdx('2015-06-12'); hi = findIdx('2016-01-28'); }
           else if (p === 'bear18') { lo = findIdx('2018-01-01'); hi = findIdx('2019-01-15'); }
           else if (p === 'bear21_24') { lo = findIdx('2021-02-18'); hi = findIdx('2024-09-18'); }
           else if (p === 'bull924') { lo = findIdx('2024-09-20'); hi = dates.length - 1; }
@@ -544,10 +621,17 @@ window.addEventListener('DOMContentLoaded', async () => {
       }
     });
     const schemeSelect = form.querySelector('select[name="target_scheme"]');
-    if (schemeSelect) schemeSelect.addEventListener('change', () => { if (result.innerHTML.trim()) form.requestSubmit(); });
+    if (schemeSelect) {
+      renderSchemeIntro(schemeSelect.value);
+      schemeSelect.addEventListener('change', () => {
+        renderSchemeIntro(schemeSelect.value);
+        if (result.innerHTML.trim()) form.requestSubmit();
+      });
+    }
+    form.requestSubmit();
   }
   const detail = document.querySelector('#portfolio-detail');
-  if (detail.dataset.source) {
+  if (detail && detail.dataset.source) {
     const response = await fetch(detail.dataset.source);
     if (!response.ok) {
       detail.innerHTML = '<p class="port-alert">分析加载失败（HTTP ' + response.status + '）。</p>';
@@ -556,6 +640,7 @@ window.addEventListener('DOMContentLoaded', async () => {
     detail.innerHTML = await response.text();
     document.getElementById(location.hash.slice(1))?.scrollIntoView();
   }
+  if (!detail) return;
   const read = name => JSON.parse(detail.querySelector(`[data-port-${name}]`).textContent);
   const percent = value => (value * 100).toFixed(2) + '%';
   for (const element of detail.querySelectorAll('[data-chart]')) {

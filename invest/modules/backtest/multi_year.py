@@ -337,7 +337,9 @@ def _build_dividend_panels(
         cr = np.clip(ext_days.searchsorted(cash_events["ex_date"]), 0, n_ext - 1)
         cc = ids.get_indexer(cash_events["security_id"])
         ok = cc >= 0
-        np.add.at(cash_scaled, (cr[ok], cc[ok]), cash_events["cash"].to_numpy()[ok] * cum_shares[cr[ok], cc[ok]])
+        # 同日派现 + 送转时，每股派现按除权前股本（pre-split cum_shares）折算，杜绝高估股息率
+        cum_shares_before = cum_shares / np.maximum(share_mult, 1e-12)
+        np.add.at(cash_scaled, (cr[ok], cc[ok]), cash_events["cash"].to_numpy()[ok] * cum_shares_before[cr[ok], cc[ok]])
 
     csum = np.cumsum(cash_scaled, axis=0)
     idx_t = ext_days.searchsorted(days)
@@ -1115,7 +1117,8 @@ def _make_buffered_weights(
         exp_t = 1.0 if exposure is None else float(np.clip(exposure[t], 0.0, 1.0))
         row = np.zeros(n_sec)
         if selected and exp_t > 0:
-            w_each = exp_t / len(selected)
+            # 单股权重硬上限为 exp_t / top_k，候选池不足 top_k 时剩余仓位留作现金，杜绝单股 100% 满仓押注
+            w_each = exp_t / max(top_k, len(selected))
             for j in selected:
                 row[j] = w_each
         weights[t] = row
@@ -1250,27 +1253,37 @@ def _backtest_weights(
     return nav_s
 
 
-def _compute_clean_alpha_navs(p: dict, fin: dict) -> dict[str, pd.Series]:
-    """用干净 11 年面板精确重算全部 9 条实证选股规则与五项基本面纯股组合。"""
+def _compute_clean_alpha_navs(
+    p: dict,
+    fin: dict,
+    *,
+    combo_start: pd.Timestamp | None = None,
+    phase_offsets: tuple[int, ...] = (0,),
+) -> dict[str, pd.Series]:
+    """用干净面板精确重算全部 9 条实证选股规则与五项基本面纯股组合。
+
+    允许波动率/均线窗口容忍正常停牌缺日（min_periods=12/35），避免早年 1 日股东大会停牌令整段 60 日波动率失效；
+    支持多调仓相位（phase_offsets）等权错峰合成，消除单一起始相位运气。
+    """
     adj = pd.DataFrame(p["adj_close"])
     ret = adj.pct_change(fill_method=None)
     ret_np = ret.to_numpy()
     adj_np = p["adj_close"]
 
     amt_trad = np.where(p["tradable"], p["amt"], 0.0)
-    amt20 = pd.DataFrame(amt_trad).rolling(20).mean().to_numpy()
-    vol20 = ret.rolling(20).std().to_numpy()
-    vol60 = ret.rolling(60).std().to_numpy()
+    amt20 = pd.DataFrame(amt_trad).rolling(20, min_periods=12).mean().to_numpy()
+    vol20 = ret.rolling(20, min_periods=12).std().to_numpy()
+    vol60 = ret.rolling(60, min_periods=35).std().to_numpy()
 
-    ma20 = adj.rolling(20).mean().to_numpy()
-    ma60 = adj.rolling(60).mean().to_numpy()
+    ma20 = adj.rolling(20, min_periods=12).mean().to_numpy()
+    ma60 = adj.rolling(60, min_periods=35).mean().to_numpy()
     with np.errstate(divide="ignore", invalid="ignore"):
         amp = (p["adj_high"] - p["adj_low"]) / np.maximum(adj_np, 1e-6)
-        amp20 = pd.DataFrame(amp).rolling(20).mean().to_numpy()
+        amp20 = pd.DataFrame(amp).rolling(20, min_periods=12).mean().to_numpy()
         gap20 = np.abs(adj_np / ma20 - 1.0)
         turn_daily = np.where(fin["shares_raw"] > 0, p["vol"] / fin["shares_raw"], np.nan)
-    pos60 = pd.DataFrame((ret_np > 0).astype(float)).rolling(60).mean().to_numpy()
-    turn20 = pd.DataFrame(turn_daily).rolling(20).mean().to_numpy()
+    pos60 = pd.DataFrame((ret_np > 0).astype(float)).rolling(60, min_periods=35).mean().to_numpy()
+    turn20 = pd.DataFrame(turn_daily).rolling(20, min_periods=12).mean().to_numpy()
 
     vol_df = pd.DataFrame(np.where(p["tradable"], p["vol"], np.nan))
     v5 = vol_df.rolling(5).mean().to_numpy()
@@ -1299,33 +1312,26 @@ def _compute_clean_alpha_navs(p: dict, fin: dict) -> dict[str, pd.Series]:
     pool_trim20 = base & (amt_pct >= 0.20)
     div_blend = 0.5 * p["div_12m"] + 0.5 * p["div_3y"]
 
-    weights_map: dict[str, np.ndarray] = {}
-
     # 1. 中大盘低波现金流（排除金融股 + 缺项按 0.5 中性排名对齐实时口径）
     p1 = pool_trim40 & non_fin & np.isfinite(vol20)
     sc1 = 0.6 * _cs_rank_cash(-vol20, p1) + 0.2 * _cs_rank_cash(fin["ocf_ni"], p1) + 0.2 * _cs_rank_cash(fin["roe"], p1)
-    weights_map["lowvol_cash_large@1"] = _make_buffered_weights(sc1, p1, ind, hold_step=10, top_k=8, buffer_mult=3.0)
 
     # 2. 行业分散低波现金流（排除金融股 + 缺项按 0.5 中性排名对齐实时口径）
     p2 = base & (p["close"] >= 2.0) & non_fin & np.isfinite(vol20)
     sc2 = 0.6 * _cs_rank_cash(-vol20, p2) + 0.2 * _cs_rank_cash(fin["ocf_ni"], p2) + 0.2 * _cs_rank_cash(fin["roe"], p2)
-    weights_map["lowvol_cash_sectorcap@1"] = _make_buffered_weights(sc2, p2, ind, hold_step=10, top_k=8, buffer_mult=3.0, sector_cap=3)
 
     # 3. 纯现金红利低波·平滑风控
     p3 = base & (p["div_12m"] >= 0.03) & (p["div_streak"] >= 1)
     sc3 = 0.5 * _cs_rank(p["div_12m"], p3) + 0.5 * _cs_rank(-vol20, p3)
     exp3 = smooth_exp(b60, center=0.45, span=0.20, floor=0.50)
-    weights_map["dividend_lowvol_smooth@1"] = _make_buffered_weights(sc3, p3, ind, hold_step=10, top_k=10, buffer_mult=2.0, exposure=exp3)
 
     # 4. 持续红利低波·低换手
     p4 = base & (p["div_12m"] >= 0.03) & (p["div_streak"] >= 2)
     sc4 = 0.3 * _cs_rank(div_blend, p4) + 0.7 * _cs_rank(-vol60, p4)
-    weights_map["dividend_lowvol_hold@1"] = _make_buffered_weights(sc4, p4, ind, hold_step=15, top_k=10, buffer_mult=3.0)
 
     # 5. 纯量价60日低波稳健轮动
     sc5 = 2.0 * _cs_rank(-vol60, pool_trim20) + _cs_rank(-amp20, pool_trim20) + _cs_rank(pos60, pool_trim20) + _cs_rank(-gap20, pool_trim20)
     exp5 = smooth_exp(b20, center=0.35, span=0.40, floor=0.70)
-    weights_map["pv_lowvol_steady@1"] = _make_buffered_weights(sc5, pool_trim20, ind, hold_step=15, top_k=10, buffer_mult=3.0, exposure=exp5)
 
     # 6. 广度门控 VCP 缩量突破（统一要求 MA20 > MA60 对齐实时扫描）
     vcp_mask = (
@@ -1342,7 +1348,6 @@ def _compute_clean_alpha_navs(p: dict, fin: dict) -> dict[str, pd.Series]:
         & ((adj_np / ma20 - 1.0) <= 0.18)
     )
     vcp_exp = np.where(b20 >= 0.51, 1.0, 0.0)
-    weights_map["vcp_breadth_breakout@1"] = _make_buffered_weights(-dry_ratio, vcp_mask, ind, hold_step=10, top_k=10, buffer_mult=1.0, exposure=vcp_exp)
 
     # 7. 低换手现金流红利（排除金融股 + 真实股本 + CapEx 不填 0）
     p7 = base & non_fin & (p["div_12m"] >= 0.025) & (p["div_streak"] >= 2) & (fin["ocf_ni"] > 0.75) & (fin["ep"] > 0.04)
@@ -1353,7 +1358,6 @@ def _compute_clean_alpha_navs(p: dict, fin: dict) -> dict[str, pd.Series]:
         + 0.25 * _cs_rank(-vol60, p7)
         + 0.10 * _cs_rank(fin["roe"], p7)
     )
-    weights_map["lowturn_fcf_dividend@1"] = _make_buffered_weights(sc7, p7, ind, hold_step=15, top_k=12, buffer_mult=3.0, sector_cap=2)
 
     # 8. 毛利质量与低应计（排除金融股）
     p8 = pool_trim20 & non_fin & (fin["roe"] > 0.08) & (fin["ocf_ni"] > 0.60) & (fin["leverage"] < 0.75)
@@ -1363,7 +1367,6 @@ def _compute_clean_alpha_navs(p: dict, fin: dict) -> dict[str, pd.Series]:
         + 0.25 * _cs_rank(fin["fcf_a"], p8)
         + 0.20 * _cs_rank(-vol60, p8)
     )
-    weights_map["gross_quality_accrual@1"] = _make_buffered_weights(sc8, p8, ind, hold_step=20, top_k=12, buffer_mult=3.0, sector_cap=3)
 
     # 9. 财务健康 F 分深度价值（排除金融股 + 严格 TTM-TTM ΔROE + 真实股本）
     p9 = pool_trim20 & non_fin & (fin["roa"] > 0.02) & (fin["ocf_ni"] > 0.80) & (fin["ep"] > 0.04) & (fin["bp"] > 0.40)
@@ -1375,7 +1378,18 @@ def _compute_clean_alpha_navs(p: dict, fin: dict) -> dict[str, pd.Series]:
         + 0.15 * _cs_rank(-fin["asset_growth"], p9)
         + 0.20 * _cs_rank(-vol60, p9)
     )
-    weights_map["fscore_deep_value@1"] = _make_buffered_weights(sc9, p9, ind, hold_step=20, top_k=12, buffer_mult=3.0, sector_cap=2)
+
+    rule_specs: dict[str, tuple] = {
+        "lowvol_cash_large@1": (sc1, p1, 10, 8, 3.0, None, None),
+        "lowvol_cash_sectorcap@1": (sc2, p2, 10, 8, 3.0, 3, None),
+        "dividend_lowvol_smooth@1": (sc3, p3, 10, 10, 2.0, None, exp3),
+        "dividend_lowvol_hold@1": (sc4, p4, 15, 10, 3.0, None, None),
+        "pv_lowvol_steady@1": (sc5, pool_trim20, 15, 10, 3.0, None, exp5),
+        "vcp_breadth_breakout@1": (-dry_ratio, vcp_mask, 10, 10, 1.0, None, vcp_exp),
+        "lowturn_fcf_dividend@1": (sc7, p7, 15, 12, 3.0, 2, None),
+        "gross_quality_accrual@1": (sc8, p8, 20, 12, 3.0, 3, None),
+        "fscore_deep_value@1": (sc9, p9, 20, 12, 3.0, 2, None),
+    }
 
     core_w = {
         "lowvol_cash_large@1": 0.25,
@@ -1386,23 +1400,46 @@ def _compute_clean_alpha_navs(p: dict, fin: dict) -> dict[str, pd.Series]:
     }
     navs: dict[str, pd.Series] = {}
     open_navs: dict[str, pd.Series] = {}
-    for rid, w in weights_map.items():
-        if rid == "vcp_breadth_breakout@1":
-            navs[rid] = _backtest_weights(
-                p, w, buy_cost=0.0012, sell_cost=0.0023, delay=1, take_profit=0.14, stop_loss=0.08
+    offsets = phase_offsets if phase_offsets else (0,)
+    for rid, (sc, pl, step, topk, bmult, scap, exp) in rule_specs.items():
+        used_offsets = tuple(sorted({int(o) % step for o in offsets}))
+        ph_navs: list[pd.Series] = []
+        ph_opens: list[pd.Series] = []
+        for off in used_offsets:
+            w = _make_buffered_weights(
+                sc, pl, ind, hold_step=step, top_k=topk, buffer_mult=bmult,
+                sector_cap=scap, exposure=exp, start_idx=120 + off,
             )
-        elif rid in core_w:
-            nv, op_nv = _backtest_weights(p, w, buy_cost=0.0012, sell_cost=0.0023, delay=1, return_open_nav=True)
-            navs[rid] = nv
-            open_navs[rid] = op_nv
+            if rid == "vcp_breadth_breakout@1":
+                nv = _backtest_weights(
+                    p, w, buy_cost=0.0012, sell_cost=0.0023, delay=1, take_profit=0.14, stop_loss=0.08
+                )
+                ph_navs.append(nv)
+            elif rid in core_w:
+                nv, op_nv = _backtest_weights(p, w, buy_cost=0.0012, sell_cost=0.0023, delay=1, return_open_nav=True)
+                ph_navs.append(nv)
+                ph_opens.append(op_nv)
+            else:
+                nv = _backtest_weights(p, w, buy_cost=0.0012, sell_cost=0.0023, delay=1)
+                ph_navs.append(nv)
+        if len(ph_navs) == 1:
+            navs[rid] = ph_navs[0]
+            if ph_opens:
+                open_navs[rid] = ph_opens[0]
         else:
-            navs[rid] = _backtest_weights(p, w, buy_cost=0.0012, sell_cost=0.0023, delay=1)
+            # 多相位等权错峰合成：取各相位日收益均值的复利曲线，客观代表该策略中心表现
+            ret_mat = pd.concat([s.pct_change().fillna(0.0) for s in ph_navs], axis=1).mean(axis=1)
+            navs[rid] = (1.0 + ret_mat).cumprod()
+            if ph_opens:
+                oret_mat = pd.concat([s.pct_change().fillna(0.0) for s in ph_opens], axis=1).mean(axis=1)
+                open_navs[rid] = (1.0 + oret_mat).cumprod()
 
     # 五项基本面等权纯股核心组合（25% + 25% + 15% + 20% + 15%）
+    c_start = AXIS_START if combo_start is None else pd.Timestamp(combo_start)
     df_all = pd.DataFrame(navs)
-    df_eval = df_all[df_all.index >= AXIS_START]
+    df_eval = df_all[df_all.index >= c_start]
     df_open_eval = pd.DataFrame(open_navs)
-    df_open_eval = df_open_eval[df_open_eval.index >= AXIS_START]
+    df_open_eval = df_open_eval[df_open_eval.index >= c_start]
     navs["five_core_combo"], navs["five_core_combo_open"] = _combine_navs_fixed(
         df_eval,
         core_w,
@@ -3233,19 +3270,19 @@ def _augment_with_long_horizon_20y(data: dict) -> dict:
         except Exception:
             pass
 
-    # 若 20.6 年纯股票全行业四维 30 股（AllSec-Int30）已回补，置顶加入实证基本面选股组
+    # 若 20.6 年纯股票全行业四维 30 股（AllSec-Int30-Ind v1.1）已回补，置顶加入实证基本面选股组
     if "allsec_int30@1" in rules_20y_aligned and "allsec_int30@1" not in added_ids:
         merged_strategies.append(
             make_strategy_record(
                 "allsec_int30@1",
-                "全行业四维多因子 30 股（纯股票 · 20.6年双审去微盘）",
-                "全行业四维30股(20Y)",
+                "全行业四维多因子 30 股（AllSec-Int30-Ind v1.1 · 行业内中性化 · 20.6年）",
+                "全行业四维30股(Ind)",
                 "alpha_core",
                 "实证基本面选股",
                 "#0d9488",
                 False,
                 "/alpha-rules",
-                "20.6 年（2006–2026）5,564 股零幸存者纯股票实证：剔除后 30% 微盘壳股与低流动性股，申万行业内中性化四维正交打分（股息现金流价值 + 现金质量 + ROE改善 + 低波低换手），季频财报对齐低换手，已通过持衡+明镜双盲审。",
+                "20.6 年（2006–2026）单次连续运行（行业内中性化版 v1.1，单行业上限 3、含异常换手因子，与第 10b 轮全市场排名版分开编号）：剔除后 30% 小市值壳股与低流动性股，季频财报对齐低换手，单股硬上限 1/30。",
                 rules_20y_aligned["allsec_int30@1"],
             )
         )
@@ -3260,13 +3297,13 @@ def _augment_with_long_horizon_20y(data: dict) -> dict:
             dvis = True
         else:
             base_al = align_series(base_dates, st["nav"])
-            # 1) 优先用 long_horizon_20y_curves.json 将全部 13 套跨资产旧方案无缝前溯至 2006-03-01
-            # 2) 再用 long_horizon_20y_rules_navs.parquet 将全部 14 套选股与经典短线规则无缝前溯至 2006-05-08
+            # 1) 优先采用单一连续 20.6 年选股回测曲线（杜绝 2015-07 两套不同版本曲线拼接造成前后端口径不一致）
+            # 2) 跨资产旧方案使用统一 20.8 年回测曲线（long_horizon_20y_curves.json）
             lh_hit = lh_strats.get(sid)
-            if lh_hit and lh_hit.get("nav"):
-                nav_al = splice_back(align_series(lh_dates, lh_hit["nav"]), base_al)
-            elif sid in rules_20y_aligned:
-                nav_al = splice_back(rules_20y_aligned[sid], base_al)
+            if sid in rules_20y_aligned:
+                nav_al = rules_20y_aligned[sid]
+            elif lh_hit and lh_hit.get("nav"):
+                nav_al = align_series(lh_dates, lh_hit["nav"])
             else:
                 nav_al = base_al
             # 默认首屏聚焦 20 年双审主力 + 五项基本面 + 沪深300，避免 10+ 曲线堆叠杂乱
@@ -3299,9 +3336,9 @@ def _augment_with_long_horizon_20y(data: dict) -> dict:
         "groups": new_groups,
         "strategy_count": len(merged_strategies),
         "execution_note": (
-            "已升级至 20.8 年全周期（2006–2026）：涵盖 20.8 年双盲审主力 ETF（P-VM30/LVBAP-30/低利率转债）、"
-            "20.6 年去微盘全行业四维选股融合（AllSec-Int30）与既有 11 年（2015–2026）全市场干净 PIT 策略；"
-            "统一 rf=2.0%，任意拖动时间轴实时重算绩效。"
+            "20.8 年全周期统一单次连续运行口径（2006–2014 为历史回补段，含法定重述财报与部分已退市股缺分红边界；"
+            "2015-07 起为纯 PIT 现代实盘段）：已按双长老审计修复停牌波动率窗口、单股权重硬封顶（exp/top_k）、"
+            "同日派现送转分母与 5 相位等权错峰合成，杜绝两版本曲线拼接；统一 rf=2.0%，长周期默认对数纵轴。"
         ),
     }
     return {"meta": meta, "dates": merged_dates, "strategies": merged_strategies}

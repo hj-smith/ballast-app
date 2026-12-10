@@ -159,6 +159,10 @@ const __btDataPromise = fetch(btApi('multi-year'), { cache: 'no-cache' })
         <button type="button" data-mode="nav" class="on">归一化净值</button>
         <button type="button" data-mode="pct">累计收益 %</button>
       </div>
+      <div class="bt-seg" id="bt-scale-btns" role="group" aria-label="纵轴比例">
+        <button type="button" data-scale="log" class="on">对数纵轴</button>
+        <button type="button" data-scale="value">线性纵轴</button>
+      </div>
     </div>
 
     <div class="bt-row">
@@ -415,6 +419,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   let loIdx = 0;
   let hiIdx = N - 1;
   let displayMode = 'nav';   // 'nav' | 'pct'
+  let yScaleMode = 'log';    // 'log' | 'value'（长周期默认对数纵轴，防早期复利压扁后期走势）
   let rollWindow = 252;      // 252 | 756
   let sortKey = 'cagr';
   let sortDir = -1;          // -1 desc, 1 asc
@@ -581,6 +586,11 @@ document.addEventListener('DOMContentLoaded', async () => {
     }
     if (!Number.isFinite(mn) || !Number.isFinite(mx)) return { min: null, max: null };
     const isPct = displayMode === 'pct';
+    if (!isPct && yScaleMode === 'log') {
+      const safeMin = Math.max(0.05, mn * 0.90);
+      const safeMax = Math.max(safeMin * 1.15, mx * 1.08);
+      return { min: +safeMin.toFixed(3), max: +safeMax.toFixed(3) };
+    }
     const span = Math.max(mx - mn, isPct ? 4 : 0.04);
     const pad = span * 0.07;
     const rawMin = mn - pad;
@@ -653,14 +663,14 @@ document.addEventListener('DOMContentLoaded', async () => {
         axisLabel: { color: '#4d535c', fontSize: 11.5 },
       },
       yAxis: {
-        type: 'value',
+        type: (!isPct && yScaleMode === 'log') ? 'log' : 'value',
         scale: true,
         min: yBounds.min,
         max: yBounds.max,
         axisLabel: {
           color: '#4d535c',
           fontSize: 11.5,
-          formatter: v => isPct ? `${v >= 0 ? '+' : ''}${v.toFixed(0)}%` : v.toFixed(2),
+          formatter: v => isPct ? `${v >= 0 ? '+' : ''}${v.toFixed(0)}%` : (v >= 10 ? v.toFixed(1) : v.toFixed(2)),
         },
         splitLine: { lineStyle: { color: '#e6e9ee' } },
       },
@@ -998,6 +1008,20 @@ document.addEventListener('DOMContentLoaded', async () => {
       document.querySelectorAll('#bt-mode-btns button').forEach(b => b.classList.remove('on'));
       btn.classList.add('on');
       displayMode = btn.dataset.mode;
+      renderMainChart(true);
+    });
+  });
+
+  // 对数 / 线性纵轴切换（切换到对数时若当前为百分比，自动切回归一化净值）
+  document.querySelectorAll('#bt-scale-btns button').forEach(btn => {
+    btn.addEventListener('click', () => {
+      document.querySelectorAll('#bt-scale-btns button').forEach(b => b.classList.remove('on'));
+      btn.classList.add('on');
+      yScaleMode = btn.dataset.scale;
+      if (yScaleMode === 'log' && displayMode === 'pct') {
+        displayMode = 'nav';
+        document.querySelectorAll('#bt-mode-btns button').forEach(b => b.classList.toggle('on', b.dataset.mode === 'nav'));
+      }
       renderMainChart(true);
     });
   });
