@@ -635,20 +635,23 @@ def _load_nn_v2_live_picks(model_key: str = "Dual_v2_Neut_Q", as_of_day: date | 
                 continue
             base_w = float(it.get("weight") or (1.0 / max(len(rows), 1)))
             sem_tag = ""
+            srcs = ["二代AI静活双核(AI6+四支柱)"]
             if g_it and g_it.get("grounded"):
                 sem = float(g_it.get("semantic_score") or 0.0)
                 # Bounded ±10% semantic tilt (strictly cannot override shell or sector caps)
                 base_w = base_w * (1.0 + 0.10 * max(-1.0, min(1.0, sem)))
                 if abs(sem) >= 0.15:
                     sem_tag = f" · Hydrogen公告闸通过（语义 {sem:+.2f}）"
+                    srcs.append(f"Hydrogen闸({sem:+.2f})")
                 else:
                     sem_tag = " · Hydrogen公告闸通过"
+                    srcs.append("Hydrogen闸通过")
             out.append({
                 "code": code,
                 "name": str(it["name"]).strip(),
                 "industry": str(it.get("industry") or "未知"),
                 "weight_in_a": base_w,
-                "sources": ["二代AI静活双核(AI6+四支柱)"],
+                "sources": srcs,
                 "reason": f"RTX 3090 六模AI+四支柱双核融合 Top-{it.get('rank', '')}（市值 {it.get('mcap_yi', 0):.0f} 亿，行业市值双正交{sem_tag}）",
             })
         w_sum = sum(x["weight_in_a"] for x in out)
