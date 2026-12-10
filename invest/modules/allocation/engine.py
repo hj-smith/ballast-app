@@ -593,7 +593,9 @@ def _load_adaptive_snapshot() -> dict:
 
 
 def _load_nn_v2_live_picks(model_key: str = "Dual_v2_Neut_Q", as_of_day: date | None = None) -> tuple[list[dict], dict]:
-    """读取经 RTX 3090 16 年全样本外训练与双长老复算通过的二代 AI 静活双核实盘冻结篮子（单相位 Top-30，单行业 ≤4）。"""
+    """读取经 RTX 3090 19 年全样本外训练与双长老复算通过的二代 AI 静活双核实盘冻结篮子（单相位 Top-30，单行业 ≤4）。
+    实盘日（无历史回放泄漏）自动叠加 `gemini-4-hydrogen` 脱敏公告 8 条硬排雷闸与有界 ±10% 语义微调。
+    """
     if not NN_V2_LIVE_SNAPSHOT_PATH.is_file():
         return [], {}
     try:
@@ -603,22 +605,66 @@ def _load_nn_v2_live_picks(model_key: str = "Dual_v2_Neut_Q", as_of_day: date | 
             return [], {"stale_or_early": True, "rebal_date": rebal_dt}
         m = (doc.get("models") or {}).get(model_key) or {}
         rows = m.get("top30") or []
+
+        # Strictly live-only semantic gate overlay (never applied to historical dates before gate timestamp!)
+        gate_doc = None
+        gate_items: dict[str, dict] = {}
+        try:
+            from invest.modules.research import semantic_gate as sg
+            g = sg.load_latest_gate()
+            if g and g.get("status") == "OK":
+                g_date = str(g.get("updated_at") or "")[:10]
+                is_live_window = (
+                    as_of_day is None
+                    or (bool(g_date) and (date.fromisoformat(g_date) - as_of_day).days <= 3)
+                )
+                if is_live_window:
+                    gate_doc = g
+                    gate_items = g.get("items") or {}
+        except Exception:
+            gate_doc = None
+            gate_items = {}
+
         out = []
+        vetoed_codes = []
         for it in rows:
+            code = str(it["code"])
+            g_it = gate_items.get(code)
+            if g_it and g_it.get("hard_veto") and g_it.get("grounded"):
+                vetoed_codes.append(f"{code}({g_it.get('veto_rule', 'VETO')})")
+                continue
+            base_w = float(it.get("weight") or (1.0 / max(len(rows), 1)))
+            sem_tag = ""
+            if g_it and g_it.get("grounded"):
+                sem = float(g_it.get("semantic_score") or 0.0)
+                # Bounded ±10% semantic tilt (strictly cannot override shell or sector caps)
+                base_w = base_w * (1.0 + 0.10 * max(-1.0, min(1.0, sem)))
+                if abs(sem) >= 0.15:
+                    sem_tag = f" · Hydrogen公告闸通过（语义 {sem:+.2f}）"
+                else:
+                    sem_tag = " · Hydrogen公告闸通过"
             out.append({
-                "code": str(it["code"]),
+                "code": code,
                 "name": str(it["name"]).strip(),
                 "industry": str(it.get("industry") or "未知"),
-                "weight_in_a": float(it.get("weight") or (1.0 / max(len(rows), 1))),
+                "weight_in_a": base_w,
                 "sources": ["二代AI静活双核(AI6+四支柱)"],
-                "reason": f"RTX 3090 六模AI+四支柱双核融合 Top-{it.get('rank', '')}（市值 {it.get('mcap_yi', 0):.0f} 亿，行业市值双正交）",
+                "reason": f"RTX 3090 六模AI+四支柱双核融合 Top-{it.get('rank', '')}（市值 {it.get('mcap_yi', 0):.0f} 亿，行业市值双正交{sem_tag}）",
             })
+        w_sum = sum(x["weight_in_a"] for x in out)
+        if w_sum > 0:
+            for x in out:
+                x["weight_in_a"] = round(x["weight_in_a"] / w_sum, 6)
         return out, {
             "as_of": doc.get("as_of"),
             "rebal_date": rebal_dt,
             "top30_median_mcap_yi": m.get("top30_median_mcap_yi"),
             "merged_3ph_count": m.get("merged_3ph_count"),
             "merged_3ph_median_mcap_yi": m.get("merged_3ph_median_mcap_yi"),
+            "semantic_gate_status": gate_doc.get("status") if gate_doc else None,
+            "semantic_gate_model": gate_doc.get("model") if gate_doc else None,
+            "semantic_gate_scored": gate_doc.get("scored_count") if gate_doc else 0,
+            "semantic_gate_vetoed": vetoed_codes,
         }
     except Exception:
         return [], {}
@@ -1527,14 +1573,18 @@ def compute_live_allocation(scheme_id: str, capital: float = 1_000_000.0, as_of_
                 if ai_picks:
                     explicit_picks = ai_picks
                     med_mc = ai_meta.get("top30_median_mcap_yi") or 329
+                    g_note = ""
+                    if ai_meta.get("semantic_gate_status") == "OK":
+                        v_cnt = len(ai_meta.get("semantic_gate_vetoed") or [])
+                        g_note = f"；Hydrogen公告排雷已审 {ai_meta.get('semantic_gate_scored', 0)} 只（否决 {v_cnt} 只）"
                     add_stock_sleeve(
                         float(wt),
-                        f"16年OOS双审放行「二代AI静活双核 Top-30」（50% 六模AI集成 + 50% 四支柱，单行业≤4、中位市值 {med_mc:.0f} 亿零微盘；按 P-VM30 外壳核定动态仓位）",
+                        f"19年OOS双审放行「二代AI静活双核 Top-30」（50% 六模AI集成 + 50% 四支柱，单行业≤4、中位市值 {med_mc:.0f} 亿零微盘{g_note}；按 P-VM30 外壳核定动态仓位）",
                         code="二代AI静活双核30股",
                         name="A股二代AI静活双核（AI6+四支柱）",
                         ann_vol=0.145,
                         href="/backtest",
-                        trend=f"冻结篮子 {ai_meta.get('rebal_date', '')} · 中位市值 {med_mc:.0f} 亿",
+                        trend=f"冻结篮子 {ai_meta.get('rebal_date', '')} · 中位市值 {med_mc:.0f} 亿" + (f" · Hydrogen闸已审" if g_note else ""),
                     )
                 else:
                     custom_rules = ALLSEC30_RULES

@@ -62,6 +62,7 @@ TASKS = {
     "report_reading": "长篇财报与公告精读对比",
     "nl_screening": "自然语言转选股条件",
     "vision_import": "持仓截图与图表多模态识别",
+    "semantic_gate": "公告排雷与脱敏语义打标（轻量批量）",
 }
 
 TASK_LABELS_EXTRA = {
@@ -91,7 +92,7 @@ def _default():
         api_key="",
         enabled=True,
         default_timeout=240,
-        models=["gemini-4-neon", "gemini-4-carbon", "claude-opus-5-5", "claude-sonnet-5-5"],
+        models=["gemini-4-neon", "gemini-4-hydrogen", "gemini-4-carbon", "claude-opus-5-5", "claude-sonnet-5-5"],
         model_opts={
             "gemini-4-neon": {
                 "reasoning": "high",
@@ -100,6 +101,14 @@ def _default():
                 "levels": ["low", "medium", "high", "xhigh"],
                 "timeout": 300,
                 "tools_enabled": True,
+            },
+            "gemini-4-hydrogen": {
+                "reasoning": "low",
+                "context": 1000000,
+                "limit_output": 65536,
+                "levels": ["low", "medium", "high", "xhigh"],
+                "timeout": 180,
+                "tools_enabled": False,
             },
             "gemini-4-carbon": {
                 "reasoning": "medium",
@@ -175,8 +184,11 @@ def _default():
         },
     )
     tasks = {
-        task: ({"provider": "magpie", "model": "codex/gpt-6.2-sol"} if task == "vision_import"
-               else {"provider": "antigravity", "model": "gemini-4-neon"})
+        task: (
+            {"provider": "magpie", "model": "codex/gpt-6.2-sol"} if task == "vision_import"
+            else {"provider": "antigravity", "model": "gemini-4-hydrogen"} if task == "semantic_gate"
+            else {"provider": "antigravity", "model": "gemini-4-neon"}
+        )
         for task in TASKS
     }
     return {
