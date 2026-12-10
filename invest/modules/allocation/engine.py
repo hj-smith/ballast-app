@@ -62,6 +62,14 @@ GLOBAL_ETFS = [
     ("511880", "银华日利ETF", "现金锚", "CASH"),
 ]
 
+# 20.8 年双审新方案扩展实盘 ETF（不改原 16 资产全球风平池，避免历史方案漂移）
+EXTRA_ALLOC_ETFS = [
+    ("512890", "红利低波ETF", "A股红利低波", "CN_EQ"),
+    ("511090", "30年国债ETF", "超长久期债", "BOND"),
+    ("511360", "短融ETF", "短久期现金锚", "CASH"),
+]
+GLOBAL_ETF_CODES = frozenset(c for c, _, _, _ in GLOBAL_ETFS)
+
 HRP_ASSET_CODES = (
     "510300", "510880", "159920", "513100", "513500", "513030", "518880", "511010", "511220",
 )
@@ -77,6 +85,9 @@ HMM_STATE_WEIGHTS = {
 }
 
 _SCHEME_BASE_DESCS: dict[str, str] = {
+    "p_vm30_allweather": "20.8 年双长老盲审核心主力（极简零挑冠、全 ETF 免挑个股、零未来函数 T-1 海外对齐）：以红利低波（512890）、标普/纳指（513500/513100，QDII 硬上限 ≤28.5% 严守 30% 限购红线）、黄金（518880，硬封顶 ≤25%）为四核心，月度执行 Moreira–Muir 42 日方差倒数缩放 + 60 日波动上限 + 200 日大熊市刹车，闲置防御权重由 1 年趋势过滤在 30Y/10Y/5Y 国债与短融现金间动态路由，再叠加 Ledoit–Wolf 组合波动率封顶（13%）。2008/2015/2018/2022 四次危机全面控回撤；未来 5–10 年个人实盘最可能预期：年化 6.5%–8.5%（范围 4.5%–10.5%）、最大回撤 −11% 至 −16%。",
+    "lvbap30_adaptive": "20.8 年时代自适应全天候 2.0 旗舰（在 P-VM30 波动率底座上叠加美中双金丝雀预警、Man AHL 多尺度饱和趋势与黄金/商品防御池，严守黄金 ≤25%、QDII ≤28.5%、无杠杆与 4% 交易死区缓冲）：20.8 年将最大回撤由静态全天候 −43.4% 压缩 66% 至 −14.7%，卡玛比升至 0.815，7 因子跨越回归验证为「低成本非对称尾部危机保险」（下行 β 0.512 vs 上行 β 0.780）。未来 5–10 年个人实盘最可能预期：年化 6.5%–9.0%（范围 4.5%–11.0%）、最大回撤 −10% 至 −15%。",
+    "lowrate_cb_reserve": "低利率破局增强版（80% P-VM30 主力底仓 + 20% 纯 PIT 可转债温度计休眠舱）：为应对国内 10Y 国债步入 1.5%–1.8% 低利率常态而设，严格采用零静态评级前视偏差的纯因果全市场转债双低扩张分位门控（≤75% 分位满额 20% 启动、75–85% 半额、>85% 自动休眠归零转回原生国债）。当市场像当前处于历史 >90% 极度拥挤区时，自动 0% 转债零高位接盘，静候熊市双击窗口；未来 5–10 年实盘最可能预期：年化 6.5%–8.5%（范围 4.5%–10.5%）、最大回撤 −9% 至 −14%。",
     "online_adaptive_allweather": "时代自适应旗舰（不写死单一风格、零事后挑冠、已剔除美股 QDII 溢价扩张虚增）：45% A 股「五引擎在线竞争核」（将全部 5 条冻结基本面规则平等入池，每月严格按 <=T-1 滚动 2 年风险调整表现与 60 日逆波风险预算动态竞争配权，单引擎上限 44%，并辅以 200D 温和趋势缩放和平滑阻尼，2017–2020 自动重仓质量成长、2022–2026 自动切向红利低波，未来风格切换可自动跟随）+ 18% 去溢价美股（11.7% 纳指 + 6.3% 标普，场内高溢价自动提醒切场外联接）+ 17% 黄金（518880）+ 20% 十年/五年国债，±5% 偏离带低换手。未来 5–10 年个人实盘最可能预期：年化 6.0%–8.0%（范围 4.5%–10.0%）、最大回撤 −10% 至 −14%。",
     "dividend_global_fortress": "前向对照方案（已剔除 2022-12 起美股 ETF 溢价扩张水分；须知红利双核包含历史红利周期暴露，非严格冻结样本外）：50% 红利现金流精锐双核（低换手现金红利 25% + 持续红利低波 25%，约 20 只跨行业高息股）+ 20% 黄金（518880）+ 20% 去溢价美股（纳指 13% + 标普 7%）+ 10% 十年国债（511260），±5% 偏离带。未来 5–10 年个人实盘最可能预期：年化 6.0%–8.0%（范围 4.5%–9.5%）、最大回撤 −11% 至 −15%。",
     "convex_four_engine": "盲审整改版对照：已按持衡与明镜长老要求将转债回测严格对齐实盘可买 511380（消除与 B1 单券 6.1%/年 的执行错配）并剔除美股溢价水分；同时实盘增加 B1 双低温度门控——当转债全市场双低历史分位 ≥ 80%（当前 94.9% 极度拥挤）时自动将转债仓降为 0% 转入十年国债，避免在高位接盘。未来 5–10 年实盘最可能预期：年化 5.5%–7.5%（范围 4.0%–9.0%）、最大回撤 −11% 至 −15%。",
@@ -96,6 +107,48 @@ _SCHEME_BASE_DESCS: dict[str, str] = {
 
 
 SCHEMES = {
+    "p_vm30_allweather": {
+        "name": "极简波动率管理全天候（P-VM30 · 20.8年双审主力 · 全ETF）",
+        "short": "极简波管全天候(P-VM30)",
+        "category": "20.8年双审主力",
+        "period_label": "20.8 年全周期（2006–2026）",
+        "style": "20.8年双审主力 · 波动率管理+200D刹车",
+        "desc": _SCHEME_BASE_DESCS["p_vm30_allweather"],
+        "forward_expect": "年化 6.5%–8.5%（4.5%–10.5%） / 回撤 −11%～−16%",
+        "raw_note": "待读取 20.8 年干净回测文件",
+        "metrics_11y": {
+            "cagr": None, "sharpe": None, "calmar": None, "max_dd": None,
+            "win_years": "—", "roll_3y": None, "is_cagr": None, "oos_cagr": None, "oos_dd": None,
+        },
+    },
+    "lvbap30_adaptive": {
+        "name": "时代自适应全天候 2.0（LVBAP-30 · 20.8年低回撤旗舰 · 全ETF）",
+        "short": "时代自适应2.0(LVBAP-30)",
+        "category": "20.8年双审旗舰",
+        "period_label": "20.8 年全周期（2006–2026）",
+        "style": "20.8年低回撤旗舰 · 尾部保险+金丝雀",
+        "desc": _SCHEME_BASE_DESCS["lvbap30_adaptive"],
+        "forward_expect": "年化 6.5%–9.0%（4.5%–11.0%） / 回撤 −10%～−15%",
+        "raw_note": "待读取 20.8 年干净回测文件",
+        "metrics_11y": {
+            "cagr": None, "sharpe": None, "calmar": None, "max_dd": None,
+            "win_years": "—", "roll_3y": None, "is_cagr": None, "oos_cagr": None, "oos_dd": None,
+        },
+    },
+    "lowrate_cb_reserve": {
+        "name": "低利率全天候 + 纯PIT转债温度计（80% P-VM30 + 20% 休眠正凸性）",
+        "short": "低利率转债温度计",
+        "category": "低利率破局增强",
+        "period_label": "20.8 年全周期（2006–2026）",
+        "style": "低利率破局 · 过热自动休眠归国债",
+        "desc": _SCHEME_BASE_DESCS["lowrate_cb_reserve"],
+        "forward_expect": "年化 6.5%–8.5%（4.5%–10.5%） / 回撤 −9%～−14%",
+        "raw_note": "待读取 20.8 年干净回测文件",
+        "metrics_11y": {
+            "cagr": None, "sharpe": None, "calmar": None, "max_dd": None,
+            "win_years": "—", "roll_3y": None, "is_cagr": None, "oos_cagr": None, "oos_dd": None,
+        },
+    },
     "online_adaptive_allweather": {
         "name": "全天候在线策略竞争（五引擎自适应 · 零写死 · 去溢价）",
         "short": "在线策略竞争全天候",
@@ -412,6 +465,50 @@ def _sync_schemes_from_clean_metrics() -> dict[str, str]:
                 f"{_SCHEME_BASE_DESCS['erp_gravity_balanced']} "
                 f"11 年干净重算（截至 {erp_cutoff}）年化 {cagr_s}、夏普(rf=2%) {sh_s3}、最大回撤 {dd_s}、"
                 f"样本外年化 {oos_s}（OOS 最大回撤 {oos_dd_s}）。"
+            )
+
+    # 同步 20.8 年双审新方案（P-VM30 / LVBAP-30 / 低利率转债温度计）全周期指标
+    from invest.modules.backtest import long_horizon
+
+    lh_doc = long_horizon.load_long_horizon_20y(rebuild_if_missing=False)
+    if lh_doc:
+        lh_meta = lh_doc.get("meta") or {}
+        lh_cutoff = str(lh_meta.get("end_date") or data_cutoff)
+        lh_gen = str(lh_meta.get("generated_at_bj") or computed_at)
+        lh_span = lh_meta.get("years_span") or 20.8
+        lh_strats = lh_doc.get("strategies") or {}
+        for sid in ("p_vm30_allweather", "lvbap30_adaptive", "lowrate_cb_reserve"):
+            st = lh_strats.get(sid)
+            if not st or sid not in SCHEMES:
+                continue
+            m20 = st.get("metrics_20y") or {}
+            sc = SCHEMES[sid]
+            sc["period_label"] = f"{lh_span} 年全周期（2006–{lh_cutoff[:4]}）"
+            sc["computed_at"] = lh_gen
+            sc["data_cutoff"] = lh_cutoff
+            cagr_v = m20.get("cagr")
+            dd_v = m20.get("max_dd")
+            sh_v = m20.get("sharpe")
+            cal_v = (cagr_v / abs(dd_v)) if (cagr_v is not None and dd_v and dd_v < 0) else None
+            sc["metrics_11y"] = {
+                "cagr": cagr_v,
+                "sharpe": sh_v,
+                "calmar": cal_v,
+                "max_dd": dd_v,
+                "win_years": m20.get("win_years") or "—",
+                "roll_3y": None,
+                "is_cagr": None,
+                "oos_cagr": None,
+                "oos_dd": None,
+            }
+            cagr_s = f"{cagr_v:+.2%}" if cagr_v is not None else "—"
+            sh_s = f"{sh_v:.2f}" if sh_v is not None else "—"
+            dd_s = _fmt_dd(dd_v)
+            sc["raw_note"] = f"{lh_span}年零未来函数 {cagr_s} / 夏普(rf=2%) {sh_s} / 回撤 {dd_s}（截至 {lh_cutoff}）"
+            sc["style"] = f"{sc['category']} · {lh_span}年夏普 {sh_s}"
+            sc["desc"] = (
+                f"{_SCHEME_BASE_DESCS[sid]} "
+                f"{lh_span} 年全周期（2006-03 至 {lh_cutoff}）年化 {cagr_s}、夏普(rf=2%) {sh_s}、最大回撤 {dd_s}、正收益年份 {m20.get('win_years') or '—'}。"
             )
     return dict(_SYNCED_META)
 
@@ -824,10 +921,11 @@ def _live_five_core_vol60(as_of_day: date | None = None) -> float:
 
 
 def _load_recent_etfs(as_of_day: date | None = None) -> dict:
-    """从本地标准库读取 16 只跨资产 ETF 截至 as_of_day 近 3 年日线（含拆股/分红复权处理）。"""
+    """从本地标准库读取跨资产 ETF 截至 as_of_day 近 3 年日线（含拆股/分红复权处理）。"""
+    all_etfs = list(GLOBAL_ETFS) + list(EXTRA_ALLOC_ETFS)
     sec = pd.read_parquet(paths.STD_ROOT / "securities" / "securities.parquet")
     sec = sec.sort_values("valid_from").drop_duplicates("security_id", keep="last")
-    codes = [c for c, _, _, _ in GLOBAL_ETFS]
+    codes = [c for c, _, _, _ in all_etfs]
     sub = sec[sec["code"].isin(codes) & sec["instrument_type"].eq("ETF")].set_index("code").reindex(codes)
     sid_to_code = dict(zip(sub["security_id"], sub.index))
 
@@ -871,7 +969,7 @@ def _load_recent_etfs(as_of_day: date | None = None) -> dict:
     latest_day = str(piv_raw.index[-1].date()) if len(piv_raw) else ""
 
     snap = {}
-    for code, name, role, grp in GLOBAL_ETFS:
+    for code, name, role, grp in all_etfs:
         if code not in piv.columns:
             continue
         s = piv[code].dropna()
@@ -1298,7 +1396,18 @@ def compute_live_allocation(scheme_id: str, capital: float = 1_000_000.0, as_of_
             "note": note, "is_stock_sleeve": True, "href": href,
         })
 
-    if scheme_id == "online_adaptive_allweather":
+    if scheme_id in ("p_vm30_allweather", "lvbap30_adaptive", "lowrate_cb_reserve"):
+        from invest.modules.allocation import adaptive_20y
+
+        vm = cached(
+            ("alloc-20y-vm", scheme_id, day_key),
+            300,
+            lambda: adaptive_20y.compute_live_vm_weights(scheme_id, as_of_day=as_of_day),
+        )
+        for code, wt in sorted(vm["etf_weights"].items(), key=lambda kv: -kv[1]):
+            use_code = code if code in etfs else ("511880" if code == "511360" else ("510880" if code == "512890" else ("511260" if code == "511090" else code)))
+            add_etf(use_code, float(wt), vm["etf_notes"].get(code, ""))
+    elif scheme_id == "online_adaptive_allweather":
         o_rules, o_meta = cached(("alloc-online-5eng", day_key), 300, lambda: _live_online_five_weights(as_of_day))
         custom_rules = o_rules
         custom_basket_key = "online5"
@@ -1556,7 +1665,7 @@ def compute_live_allocation(scheme_id: str, capital: float = 1_000_000.0, as_of_
         grp_order = ("CN_EQ", "GL_EQ", "GOLD", "COMM", "BOND", "CB")
         grp_vols, grp_members = {}, {}
         for grp in grp_order:
-            members = [c for c, info in etfs.items() if info["group"] == grp]
+            members = [c for c, info in etfs.items() if c in GLOBAL_ETF_CODES and info["group"] == grp]
             if not members:
                 continue
             inv = np.array([1.0 / max(etfs[c]["vol60"], 0.0018) for c in members])

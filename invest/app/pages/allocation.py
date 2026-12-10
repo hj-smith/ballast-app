@@ -360,7 +360,7 @@ def _risk_notes(data: dict, etf_premiums: dict[str, dict], stock_codes: list[str
 @router.get('/allocation')
 def allocation_page(
     request: Request,
-    scheme: str = 'core_band_rebal',
+    scheme: str = 'p_vm30_allweather',
     capital: float | str = 1000000.0,
     mode: str = 'etf',
     channel: str = '',

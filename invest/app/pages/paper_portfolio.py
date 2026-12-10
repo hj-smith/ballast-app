@@ -24,10 +24,17 @@ STRATEGY_COLOR = "#1f5f8b"
 BENCH_COLOR = "#2b6cb0"
 
 GROUP_ORDER = (
+    ("20.8年双审新方案", "20.8 年双审新方案与低利率增强模拟盘", "经 20.8 年（2006–2026）零未来函数与双长老盲审的 P-VM30、LVBAP-30 与低利率纯 PIT 转债温度计 100 万前向实盘跟踪"),
+    ("时代自适应与AI", "时代自适应旗舰、对照与 AI 投委会模拟盘", "在线策略竞争五引擎旗舰、红利堡垒对照、AI 投委会（Neon 前向）与转债/利率实验对照"),
     ("跨资产配置", "跨资产与自适应配置模拟盘", "复用跨资产配置引擎穿透到 ETF 与个股整手权重，覆盖实盘主锚、活态辅助与静态经典"),
     ("实证选股", "实证选股单规则模拟盘", "覆盖全部 7 条 11 年全周期正收益基本面规则，按各自实证持仓周期与缓冲保留区调仓"),
     ("合成与影子盘", "核心合成与小神经网络影子盘", "五项基本面等权纯股组合与三小神经网络 Top 25 12 个月真实前向影子盘"),
 )
+
+_GROUP_CATEGORY_MAP: dict[str, set[str]] = {
+    "20.8年双审新方案": {"20.8年双审主力", "20.8年双审旗舰", "低利率破局增强"},
+    "时代自适应与AI": {"时代自适应旗舰", "前向对照", "AI 前向实盘", "实验对照"},
+}
 
 
 def _nav_svg(series: list[dict]) -> str | None:
@@ -96,11 +103,21 @@ def build_portfolio_context(port: str = "", msg: str = "", account: str = "") ->
     default_items = [p for p in portfolios if p["is_default"]]
     custom_items = [p for p in portfolios if not p["is_default"]]
 
+    seen_default_ids: set[str] = set()
     for key, title, desc in GROUP_ORDER:
-        items = [p for p in default_items if p["category"] == key]
+        cats = _GROUP_CATEGORY_MAP.get(key) or {key}
+        items = [p for p in default_items if p["category"] in cats and p["account_id"] not in seen_default_ids]
         for item in items:
+            seen_default_ids.add(item["account_id"])
             item["rebal_label"] = _rebal_label(item)
-        groups.append({"key": key, "title": title, "desc": desc, "cards": items})
+        if items:
+            groups.append({"key": key, "title": title, "desc": desc, "cards": items})
+
+    leftover = [p for p in default_items if p["account_id"] not in seen_default_ids]
+    if leftover:
+        for item in leftover:
+            item["rebal_label"] = _rebal_label(item)
+        groups.append({"key": "其他策略", "title": "其他默认前向模拟盘", "desc": "其余策略前向模拟盘", "cards": leftover})
 
     if custom_items:
         for item in custom_items:

@@ -358,6 +358,9 @@ def stock_financials(code: str, device: dict = Depends(device_from_request)):
 # ---------- 跨资产配置中心（与桌面 /allocation 同源） ----------
 
 MOBILE_SCHEMES = (
+    "p_vm30_allweather",
+    "lvbap30_adaptive",
+    "lowrate_cb_reserve",
     "online_adaptive_allweather",
     "core_band_rebal",
     "dividend_global_fortress",
@@ -432,12 +435,14 @@ def _allocation_backtest_pack(scheme_id: str) -> tuple[dict | None, list[dict]]:
         lh = long_horizon.load_long_horizon_20y(rebuild_if_missing=False)
         return data, erp, lh
 
-    packed = kit.cached("mobile-alloc-my-curves-v2", 300, _load)
+    packed = kit.cached("mobile-alloc-my-curves-v3", 300, _load)
     if not packed:
         return None, []
     data, erp, lh = packed
     dates_all = list(data.get("dates") or [])
     by_id = {s["id"]: s for s in (data.get("strategies") or [])}
+    lh_dates = list(lh.get("dates") or []) if lh else []
+    lh_strats = (lh.get("strategies") or {}) if lh else {}
     bench_id = (data.get("meta") or {}).get("benchmark_id") or "benchmark_hs300"
     bench = by_id.get(bench_id)
     if not bench or not dates_all:
@@ -449,9 +454,12 @@ def _allocation_backtest_pack(scheme_id: str) -> tuple[dict | None, list[dict]]:
             e_dates, e_strat = erp
             return list(e_dates), list(e_strat.get("nav") or []), e_strat
         st = by_id.get(sid)
-        if not st:
-            return [], [], {}
-        return dates_all, list(st.get("nav") or []), st
+        if st:
+            return dates_all, list(st.get("nav") or []), st
+        lst = lh_strats.get(sid)
+        if lst and lh_dates:
+            return lh_dates, list(lst.get("nav") or []), lst
+        return [], [], {}
 
     compare_rows = []
     for sid in MOBILE_SCHEMES:
@@ -530,7 +538,7 @@ def _allocation_backtest_pack(scheme_id: str) -> tuple[dict | None, list[dict]]:
 
 @router.get("/api/m/allocation")
 def mobile_allocation(
-    scheme: str = "core_band_rebal",
+    scheme: str = "p_vm30_allweather",
     capital: float = 500000.0,
     mode: str = "etf",
     concise: str = "top5",
@@ -539,7 +547,7 @@ def mobile_allocation(
     from invest.app.pages import allocation as alloc_page
     from invest.modules.allocation import engine as alloc
 
-    scheme_id = scheme if scheme in alloc.SCHEMES else "core_band_rebal"
+    scheme_id = scheme if scheme in alloc.SCHEMES else "p_vm30_allweather"
     cap = max(1000.0, float(capital or 500000.0))
     data = alloc_page._allocation(scheme_id, cap)
     concise_key = concise if concise in alloc_page.CONCISE_MODES else "top5"
@@ -629,7 +637,7 @@ def mobile_allocation(
 def mobile_rebalance(
     account: str = "",
     extra_cash: float = 0.0,
-    scheme: str = "core_band_rebal",
+    scheme: str = "p_vm30_allweather",
     incremental_only: bool = False,
     rotate_stocks: bool = False,
     tranches: int = 1,
@@ -743,7 +751,7 @@ def mobile_rebalance(
 @router.get("/api/m/portfolio/staged-rebalance")
 def mobile_staged_rebalance(
     account: str = "",
-    scheme: str = "online_adaptive_allweather",
+    scheme: str = "p_vm30_allweather",
     stages: int = 6,
     monthly_cash: float = 0.0,
     max_turnover_per_stage: float = 0.125,
@@ -800,7 +808,7 @@ def mobile_staged_rebalance(
 @router.get("/api/m/portfolio/backtest")
 def mobile_portfolio_backtest(
     account: str = "",
-    scheme: str = "online_adaptive_allweather",
+    scheme: str = "p_vm30_allweather",
     years: int = 21,
     rebal_freq: str = "Q",
     device: dict = Depends(device_from_request),
@@ -838,7 +846,7 @@ def mobile_portfolio_backtest(
     yrs = max(1, min(25, int(years or 21)))
     freq = rebal_freq if rebal_freq in ("NONE", "Q", "BAND5") else "Q"
     avail = hb.available_target_schemes()
-    scheme_id = scheme if scheme in avail else "online_adaptive_allweather"
+    scheme_id = scheme if scheme in avail else "p_vm30_allweather"
     sig = tuple(sorted((h["code"], round(h["market_value"], 0)) for h in holdings))
 
     def _compute():
@@ -853,7 +861,7 @@ def mobile_portfolio_backtest(
         )
 
     try:
-        bt = kit.cached(("mobile-hold-bt-v5", scheme_id, yrs, freq, round(cash_total, 0), sig), 90, _compute)
+        bt = kit.cached(("mobile-hold-bt-v6", scheme_id, yrs, freq, round(cash_total, 0), sig), 90, _compute)
     except Exception as exc:
         raise HTTPException(500, f"持仓回测失败：{exc}") from exc
 

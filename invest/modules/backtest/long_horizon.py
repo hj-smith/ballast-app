@@ -311,6 +311,7 @@ def build_long_horizon_20y(save: bool = True) -> dict[str, Any]:
         strategies_out[sid] = {
             "id": sid,
             "name": name,
+            "group": "benchmark" if sid == "benchmark_hs300" else "cross_asset",
             "nav": chained,
             "metrics_20y": {
                 "cagr": m_20y.get("cagr"),
@@ -321,6 +322,36 @@ def build_long_horizon_20y(save: bool = True) -> dict[str, Any]:
                 "win_years": win_20y,
             },
         }
+
+    # 追加三套经双长老审定的 20.8 年零未来函数新方案（与实盘配置引擎 100% 同源）
+    from invest.modules.allocation import adaptive_20y
+
+    if adaptive_20y.EXTENDED_PATH.is_file():
+        vm_curves = adaptive_20y.build_20y_adaptive_curves(full_dates)
+        vm_names = {
+            "p_vm30_allweather": "极简波动率管理全天候（P-VM30）",
+            "lvbap30_adaptive": "时代自适应全天候 2.0（LVBAP-30）",
+            "lowrate_cb_reserve": "低利率全天候 + 纯PIT转债温度计",
+        }
+        for sid, s_nav in vm_curves.items():
+            s_norm = s_nav / float(s_nav.iloc[0])
+            chained = [round(float(v), 5) if np.isfinite(v) else None for v in s_norm.to_numpy()]
+            m_20y = multi_year.compute_interval_metrics(dates_iso, chained, rf=RF_ANNUAL)
+            _, win_20y = multi_year.compute_yearly_returns(dates_iso, chained, cal_years)
+            strategies_out[sid] = {
+                "id": sid,
+                "name": vm_names[sid],
+                "group": "cross_asset",
+                "nav": chained,
+                "metrics_20y": {
+                    "cagr": m_20y.get("cagr"),
+                    "total_return": m_20y.get("total_return"),
+                    "max_dd": m_20y.get("max_dd"),
+                    "sharpe": m_20y.get("sharpe"),
+                    "ann_vol": m_20y.get("ann_vol"),
+                    "win_years": win_20y,
+                },
+            }
 
     payload = {
         "meta": {

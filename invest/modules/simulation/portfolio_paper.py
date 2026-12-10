@@ -74,8 +74,39 @@ FIVE_CORE_RULE_IDS = (
     "fscore_deep_value@1",
 )
 
-# 全部 22 套未淘汰策略的默认 100 万前向模拟盘定义
+# 全部 25 套未淘汰策略的默认 100 万前向模拟盘定义
 DEFAULT_PORTFOLIOS: tuple[dict, ...] = (
+    # 最优先：20.8 年双长老盲审新方案实盘前瞻模拟盘（3 个）
+    {
+        "account_id": "PORT:p_vm30_allweather",
+        "name": "极简波动率管理全天候·P-VM30（20.8年双审主力）",
+        "category": "20.8年双审主力",
+        "strategy_kind": "allocation",
+        "strategy_ref": "p_vm30_allweather",
+        "opening_cash": DEFAULT_OPENING_CASH,
+        "rebalance_days": 20,
+        "band_threshold": None,
+    },
+    {
+        "account_id": "PORT:lvbap30_adaptive",
+        "name": "时代自适应全天候 2.0·LVBAP-30（低回撤旗舰）",
+        "category": "20.8年双审旗舰",
+        "strategy_kind": "allocation",
+        "strategy_ref": "lvbap30_adaptive",
+        "opening_cash": DEFAULT_OPENING_CASH,
+        "rebalance_days": 20,
+        "band_threshold": None,
+    },
+    {
+        "account_id": "PORT:lowrate_cb_reserve",
+        "name": "低利率全天候+纯PIT转债温度计（休眠正凸性）",
+        "category": "低利率破局增强",
+        "strategy_kind": "allocation",
+        "strategy_ref": "lowrate_cb_reserve",
+        "opening_cash": DEFAULT_OPENING_CASH,
+        "rebalance_days": 20,
+        "band_threshold": None,
+    },
     # 第零组：时代自适应旗舰、前向对照与 AI 投委会模拟盘（5 个）
     {
         "account_id": "PORT:online_adaptive_allweather",
@@ -511,9 +542,13 @@ def _asset_bucket(code: str, instrument_type: str) -> str:
         return "GOLD"
     if code in ("513100", "513500"):
         return "US_EQ"
-    if code in ("511010", "511260", "511220"):
+    if code in ("511010", "511260", "511220", "511090"):
         return "BOND"
-    if code == "510880":
+    if code in ("511380",):
+        return "CB"
+    if code in ("511360", "511880"):
+        return "CASH"
+    if code in ("510880", "512890"):
         return "CN_DIV"
     return code
 

@@ -40,6 +40,12 @@ def available_target_schemes() -> set[str]:
     schemes = {row["id"] for row in data["strategies"] if row["group"] == "cross_asset"}
     if _erp_reference() is not None:
         schemes.add(_ERP_SCHEME)
+    from invest.modules.backtest import long_horizon
+    lh = long_horizon.load_long_horizon_20y(rebuild_if_missing=False)
+    if lh:
+        for sid in (lh.get("strategies") or {}):
+            if sid != "benchmark_hs300":
+                schemes.add(sid)
     return schemes
 
 
@@ -93,7 +99,7 @@ def _target_sleeves(scheme: str, strategy: dict, capital: float) -> dict:
     if scheme in _STATIC_CLASS_WEIGHTS:
         static = _STATIC_CLASS_WEIGHTS[scheme]
         return {("STOCK" if key in ("CN_EQ", "CN_DIV") else key): value for key, value in static.items()}
-    if strategy["group"] != "cross_asset":
+    if strategy.get("group", "cross_asset") != "cross_asset":
         return {"STOCK": 1.0}
     now = perf_counter()
     hit = _SLEEVE_CACHE.get(scheme)
@@ -120,14 +126,14 @@ def compute_all_schemes_compare(
     if len(dated) < 2:
         return [], {}
     use_long = dated[0] < "2015-07-01"
-    lh = None
-    if use_long:
-        from invest.modules.backtest import long_horizon
-        lh = long_horizon.load_long_horizon_20y(rebuild_if_missing=False)
+    from invest.modules.backtest import long_horizon
+    lh = long_horizon.load_long_horizon_20y(rebuild_if_missing=False)
     data = multi_year.load_multi_year_data(rebuild_if_missing=False)
-    all_dates = (lh.get("dates") or []) if lh else (data.get("dates") or [])
-    strategies = (lh.get("strategies") or {}) if lh else {row["id"]: row for row in data.get("strategies") or [] if row.get("group") == "cross_asset"}
-    erp = None if lh else _erp_reference()
+    all_dates = (lh.get("dates") or []) if (use_long and lh) else (data.get("dates") or [])
+    strategies = (lh.get("strategies") or {}) if (use_long and lh) else {row["id"]: row for row in data.get("strategies") or [] if row.get("group") == "cross_asset"}
+    lh_dates = (lh.get("dates") or []) if lh else []
+    lh_strats = (lh.get("strategies") or {}) if lh else {}
+    erp = None if (use_long and lh) else _erp_reference()
     bench_map = dict(zip(dated, bench_nav))
     cal_years = sorted({int(d[:4]) for d in dated})
 
@@ -145,17 +151,21 @@ def compute_all_schemes_compare(
     aligned_navs: dict[str, list[float | None]] = {}
 
     for sid, meta in SCHEMES.items():
-        if sid == _ERP_SCHEME and not lh:
+        if sid == _ERP_SCHEME and not (use_long and lh):
             if not erp:
                 continue
             s_dates, st = erp
             s_nav = st.get("nav") or []
         else:
             st = strategies.get(sid)
-            if not st:
+            if st:
+                s_dates = all_dates
+                s_nav = st.get("nav") or []
+            elif sid in lh_strats and lh_dates:
+                s_dates = lh_dates
+                s_nav = lh_strats[sid].get("nav") or []
+            else:
                 continue
-            s_dates = all_dates
-            s_nav = st.get("nav") or []
         if len(s_dates) != len(s_nav):
             continue
         s_map = dict(zip(s_dates, s_nav))
@@ -509,7 +519,7 @@ def run_holdings_backtest(
     disclosure = None
 
     lh = None
-    if years >= 12:
+    if years >= 12 or (scheme not in strategies and scheme != _ERP_SCHEME):
         from invest.modules.backtest import long_horizon
         lh = long_horizon.load_long_horizon_20y(rebuild_if_missing=False)
 
