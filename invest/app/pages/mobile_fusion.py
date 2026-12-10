@@ -484,7 +484,6 @@ def _allocation_backtest_pack(scheme_id: str) -> tuple[dict | None, list[dict]]:
             p_dates = [x[0] for x in paired]
             p_nav = [x[1] / paired[0][1] for x in paired]
             p_bench = [x[2] / paired[0][2] for x in paired]
-            idxs = _downsample_indices(len(p_dates), 360)
             m_s = multi_year.compute_interval_metrics(p_dates, p_nav, p_bench, rf=0.02)
             m_b = multi_year.compute_interval_metrics(p_dates, p_bench, p_bench, rf=0.02)
             y_s = _yearly_from_series(p_dates, p_nav)
@@ -495,9 +494,9 @@ def _allocation_backtest_pack(scheme_id: str) -> tuple[dict | None, list[dict]]:
             bt_out = {
                 "start_date": p_dates[0],
                 "end_date": p_dates[-1],
-                "dates": [p_dates[i] for i in idxs],
-                "scheme_nav": [round(p_nav[i], 4) for i in idxs],
-                "bench_nav": [round(p_bench[i], 4) for i in idxs],
+                "dates": p_dates,
+                "scheme_nav": [round(v, 4) for v in p_nav],
+                "bench_nav": [round(v, 4) for v in p_bench],
                 "scheme_metrics": {
                     "cagr": m_s.get("cagr"), "total_return": m_s.get("total_return"),
                     "max_dd": m_s.get("max_dd"), "sharpe": m_s.get("sharpe"),
@@ -784,15 +783,14 @@ def mobile_portfolio_backtest(
         )
 
     try:
-        bt = kit.cached(("mobile-hold-bt-v2", scheme_id, yrs, freq, round(cash_total, 0), sig), 90, _compute)
+        bt = kit.cached(("mobile-hold-bt-v3", scheme_id, yrs, freq, round(cash_total, 0), sig), 90, _compute)
     except Exception as exc:
         raise HTTPException(500, f"持仓回测失败：{exc}") from exc
 
     dates = bt["dates"]
-    idxs = _downsample_indices(len(dates), 360)
     raw_scheme_navs = bt.get("scheme_navs") or {}
     scheme_curves = {
-        sid: [round(float(arr[i]), 4) if arr[i] is not None else None for i in idxs]
+        sid: [round(float(v), 4) if v is not None else None for v in arr]
         for sid, arr in raw_scheme_navs.items()
         if len(arr) == len(dates)
     }
@@ -831,10 +829,10 @@ def mobile_portfolio_backtest(
         "rebal_freq": freq,
         "start_date": dates[0] if dates else "",
         "end_date": dates[-1] if dates else "",
-        "dates": [dates[i] for i in idxs],
-        "user_nav": [round(float(bt["user_nav"][i]), 4) for i in idxs],
-        "target_nav": [round(float(bt["target_nav"][i]), 4) for i in idxs],
-        "bench_nav": [round(float(bt["bench_nav"][i]), 4) for i in idxs],
+        "dates": dates,
+        "user_nav": [round(float(v), 4) for v in bt["user_nav"]],
+        "target_nav": [round(float(v), 4) for v in bt["target_nav"]],
+        "bench_nav": [round(float(v), 4) for v in bt["bench_nav"]],
         "scheme_curves": scheme_curves,
         "metrics": bt.get("metrics"),
         "yearly": [{"year": y, "user": y_u.get(y), "target": y_t.get(y), "bench": y_b.get(y)} for y in cal_years],
