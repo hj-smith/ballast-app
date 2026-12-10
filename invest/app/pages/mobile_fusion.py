@@ -554,17 +554,7 @@ def mobile_allocation(
     data = alloc_page._apply_concise(data, concise_key)
     feeders = alloc_page._etf_feeders(data.get("etf_rows") or [], "A") if mode == "otc" else {}
 
-    schemes_list = []
-    for sid in MOBILE_SCHEMES:
-        info = alloc.SCHEMES.get(sid)
-        if not info:
-            continue
-        schemes_list.append({
-            "id": sid,
-            "short": info.get("short") or info.get("name"),
-            "category": info.get("category"),
-            "forward_expect": info.get("forward_expect"),
-        })
+    schemes_list = _mobile_schemes_meta()
 
     etf_items = []
     for row in data.get("etf_rows") or []:
@@ -607,9 +597,12 @@ def mobile_allocation(
         "scheme": {
             "name": sc.get("name"),
             "short": sc.get("short"),
+            "category": sc.get("category"),
+            "style": sc.get("style"),
             "desc": sc.get("desc"),
             "period_label": sc.get("period_label"),
             "forward_expect": sc.get("forward_expect"),
+            "raw_note": sc.get("raw_note"),
             "metrics_11y": sc.get("metrics_11y"),
         },
         "as_of": data.get("as_of"),
@@ -635,19 +628,26 @@ def mobile_allocation(
 
 # ---------- 实盘差额调仓指令（与桌面 /rebalance 同源） ----------
 
-def _mobile_schemes_meta() -> list[dict]:
+def _mobile_schemes_meta(only_ids: set[str] | None = None) -> list[dict]:
     from invest.modules.allocation import engine as alloc
 
     out = []
     for sid in MOBILE_SCHEMES:
+        if only_ids is not None and sid not in only_ids:
+            continue
         info = alloc.SCHEMES.get(sid)
         if not info:
             continue
         out.append({
             "id": sid,
             "short": info.get("short") or info.get("name"),
+            "name": info.get("name") or info.get("short") or sid,
             "category": info.get("category"),
+            "style": info.get("style"),
+            "desc": info.get("desc"),
+            "period_label": info.get("period_label"),
             "forward_expect": info.get("forward_expect"),
+            "raw_note": info.get("raw_note"),
         })
     return out
 
@@ -911,11 +911,7 @@ def mobile_portfolio_backtest(
 
     cov = bt.get("coverage") or []
     sc_info = alloc.SCHEMES.get(scheme_id) or {}
-    schemes_list = [
-        {"id": sid, "short": (alloc.SCHEMES.get(sid) or {}).get("short") or sid}
-        for sid in MOBILE_SCHEMES
-        if sid in avail and sid in alloc.SCHEMES
-    ]
+    schemes_list = _mobile_schemes_meta(only_ids=avail)
     return _plain({
         "has_real_account": True,
         "account_label": chosen[0]["account_id"] if len(chosen) == 1 else f"全部 {len(chosen)} 个实盘账户",

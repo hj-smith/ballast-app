@@ -273,14 +273,60 @@ def candidates(device: dict = Depends(device_from_request)):
 
 @router.get("/api/m/paper/{account_id}")
 def paper_detail(account_id: str, device: dict = Depends(device_from_request)):
+    from invest.modules.allocation import engine as alloc
+    from invest.modules.screening import alpha_rules
     from invest.modules.simulation import portfolio_paper as pp
 
     detail = pp.portfolio_detail(account_id)
     if detail is None:
         raise HTTPException(404, f"没有这套模拟盘：{account_id}")
-    return _plain({k: detail.get(k) for k in ("account", "ending_nav", "cash", "market_value", "total_return",
-                                              "position_ratio", "holdings", "pending_orders", "recent_fills",
-                                              "nav_series")})
+    acct = detail.get("account") or {}
+    kind = acct.get("strategy_kind")
+    ref = acct.get("strategy_ref")
+    strategy_info = None
+    if kind == "allocation" and ref in alloc.SCHEMES:
+        sc = alloc.SCHEMES[ref]
+        strategy_info = {
+            "name": sc.get("name"),
+            "category": sc.get("category"),
+            "style": sc.get("style"),
+            "desc": sc.get("desc"),
+            "forward_expect": sc.get("forward_expect"),
+            "raw_note": sc.get("raw_note"),
+        }
+    elif kind == "alpha_rule" and ref in alpha_rules.ALPHA_RULES:
+        rl = alpha_rules.ALPHA_RULES[ref]
+        strategy_info = {
+            "name": rl.get("name"),
+            "category": "实证选股单规则",
+            "style": rl.get("style") or "基本面选股",
+            "desc": rl.get("desc") or rl.get("logic") or rl.get("evidence"),
+            "forward_expect": rl.get("evidence"),
+            "raw_note": rl.get("risk"),
+        }
+    elif kind == "five_core":
+        strategy_info = {
+            "name": "五项基本面等权纯股组合",
+            "category": "核心合成",
+            "style": "五条冻结基本面规则等权合成",
+            "desc": "将中大盘低波、低换手现金红利、持续红利低波、毛利质量低应计与 F 分深度价值五条 11 年全周期正收益规则按规则权重穿透合并，作为跨资产配置中的 A 股进攻核心纯股对照。",
+            "forward_expect": None,
+            "raw_note": None,
+        }
+    elif kind == "nn_shadow":
+        strategy_info = {
+            "name": "三小神经网络 12 个月前向影子盘",
+            "category": "影子盘观察",
+            "style": "机器学习前向影子观察",
+            "desc": "由 3 组轻量级神经网络集成打分选出 Top 25 股票进行 12 个月真实前向观察，验证样本外稳定性与容量边界，暂不建议直接实盘重仓。",
+            "forward_expect": None,
+            "raw_note": None,
+        }
+    payload = {k: detail.get(k) for k in ("account", "ending_nav", "cash", "market_value", "total_return",
+                                          "position_ratio", "holdings", "pending_orders", "recent_fills",
+                                          "nav_series")}
+    payload["strategy_info"] = strategy_info
+    return _plain(payload)
 
 
 @router.get("/api/m/search")

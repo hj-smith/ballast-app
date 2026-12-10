@@ -509,6 +509,8 @@ def list_strategy_catalog() -> dict:
             "full_name": meta["name"],
             "category": meta["category"],
             "style": meta["style"],
+            "desc": meta.get("desc") or "",
+            "raw_note": meta.get("raw_note") or "",
             "forward_expect": meta["forward_expect"],
         })
 
@@ -520,6 +522,8 @@ def list_strategy_catalog() -> dict:
         "full_name": "五项基本面等权纯股组合（100% 股票 · 五条实证规则各 20% 合并去重）",
         "category": "纯股合成",
         "style": "五规则等权 · 全股进攻底座",
+        "desc": "将中大盘低波、低换手现金红利、持续红利低波、毛利质量低应计与 F 分深度价值五条 11 年全周期正收益规则按等权穿透合并，作为跨资产配置中的 A 股纯股进攻底座。",
+        "raw_note": "",
         "forward_expect": "高弹性纯股组合，适合搭配外部现金/债金或定投建仓",
     }
 
@@ -534,6 +538,8 @@ def list_strategy_catalog() -> dict:
             "full_name": f"{r['name']}（{r['source']} · {r['evidence']}）",
             "category": "实证选股",
             "style": f"Top {r['defaults']['top_k']} · 持有 {r['defaults']['hold']} 日",
+            "desc": r.get("desc") or r.get("logic") or r.get("evidence") or "",
+            "raw_note": r.get("evidence") or "",
             "forward_expect": r["risk"],
         })
 

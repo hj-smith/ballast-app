@@ -171,9 +171,9 @@
       </label>
 
       <label class="f">
-        目标对齐策略（共 19 套）
+        目标对齐策略（共 {{ catalog.alloc_items|length + catalog.rule_items|length + 1 }} 套）
         <select name="strategy">
-          <optgroup label="跨资产配置方案（9 套 · 默认实盘主锚）">
+          <optgroup label="跨资产配置方案（{{ catalog.alloc_items|length }} 套 · 20.8年双审置顶）">
             {% for item in catalog.alloc_items %}
             <option value="{{ item.key }}" {% if item.key == plan.strategy_key %}selected{% endif %}>
               [{{ item.category }}] {{ item.name }}
@@ -279,6 +279,21 @@
       <button type="submit" class="primary" id="rb-submit">{{ '生成分期调仓计划' if staged else '生成《明日开盘调仓指令单》' }}</button>
     </div>
   </form>
+  {% if sm and (sm.desc or sm.style or sm.forward_expect) %}
+  <div style="margin-top:12px;padding:10px 14px;border-radius:8px;background:var(--page);border:1px solid var(--line-soft);border-left:4px solid var(--clay);">
+    <div style="display:flex;flex-wrap:wrap;align-items:baseline;justify-content:space-between;gap:6px;">
+      <strong style="font-size:13.5px;">当前目标方案：{{ sm.name }}</strong>
+      {% if sm.style %}<span class="muted" style="font-size:12px;">{{ sm.style }}</span>{% endif %}
+    </div>
+    {% if sm.desc %}<p style="margin:6px 0 4px;font-size:12.8px;line-height:1.65;color:var(--ink-2);">{{ sm.desc }}</p>{% endif %}
+    {% if sm.forward_expect or sm.raw_note %}
+    <div class="muted" style="font-size:12px;display:flex;flex-wrap:wrap;gap:12px;">
+      {% if sm.forward_expect %}<span>未来 5–10 年实盘预期：<strong>{{ sm.forward_expect }}</strong></span>{% endif %}
+      {% if sm.raw_note %}<span>实测口径：{{ sm.raw_note }}</span>{% endif %}
+    </div>
+    {% endif %}
+  </div>
+  {% endif %}
 </section>
 
 {% if plan.current_holdings %}
