@@ -259,7 +259,7 @@ const __btDataPromise = fetch(btApi('multi-year'), { cache: 'no-cache' })
               <a href="{{ url(st.link, account=account) if st.link.startswith('/') and '?' not in st.link else st.link }}"><b>{{ st.name }}</b></a>
             </td>
             <td class="l"><span class="bt-tag {{ st.group }}">{{ st.group_label }}</span></td>
-            <td class="l num">{{ st.start_date }}{% if st.start_date and st.start_date > '2016-01-01' %}<span class="bt-partial-tag">非全周期</span>{% endif %}</td>
+            <td class="l num">{{ st.start_date }}{% if st.start_date and st.start_date > '2007-01-01' %}<span class="bt-partial-tag">非全周期</span>{% endif %}</td>
             <td class="num {{ m.total_return|signed }}">{{ m.total_return|pct }}</td>
             <td class="num {{ m.cagr|signed }}">{{ m.cagr|pct }}</td>
             <td class="num">{{ '%.2f'|format(m.sharpe) if m.sharpe is not none else '—' }}</td>
@@ -1018,7 +1018,7 @@ document.addEventListener('DOMContentLoaded', async () => {
       } else if (p === 'alpha_all') {
         STRATEGIES.forEach(s => { if (s.group === 'alpha_core' || s.group === 'alpha_pv' || s.id === BENCH_ID) visible.add(s.id); });
       } else if (p === 'classic_vs_alpha') {
-        ['five_core_combo', 'lowturn_fcf_dividend@1', 'trend_breakout@1', 'support_pullback@1', 'turtle_breakout@1', 'main_wave@1', BENCH_ID].forEach(id => {
+        ['allsec_int30@1', 'five_core_combo', 'lowturn_fcf_dividend@1', 'trend_breakout@1', 'support_pullback@1', 'turtle_breakout@1', 'main_wave@1', BENCH_ID].forEach(id => {
           if (BY_ID[id]) visible.add(id);
         });
       } else {

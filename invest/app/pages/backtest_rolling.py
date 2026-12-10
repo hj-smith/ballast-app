@@ -24,6 +24,7 @@ def _backtest_sig():
     return (
         kit.file_sig(multi_year.CURVES_JSON_PATH),
         kit.file_sig(multi_year.LONG_HORIZON_20Y_PATH),
+        kit.file_sig(multi_year.LONG_HORIZON_20Y_RULES_PATH),
         kit.file_sig(multi_year.ROUND11B_AI_NAVS_PATH),
     )
 

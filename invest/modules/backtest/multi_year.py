@@ -36,6 +36,7 @@ BACKTEST_DATA_DIR = DATA_ROOT / "回测"
 CURVES_JSON_PATH = BACKTEST_DATA_DIR / "multi_year_curves.json"
 CLEAN_METRICS_PATH = BACKTEST_DATA_DIR / "clean_11y_metrics.json"
 LONG_HORIZON_20Y_PATH = BACKTEST_DATA_DIR / "long_horizon_20y_curves.json"
+LONG_HORIZON_20Y_RULES_PATH = BACKTEST_DATA_DIR / "long_horizon_20y_rules_navs.parquet"
 ROUND11B_AI_NAVS_PATH = BACKTEST_DATA_DIR / "round11b_nn_v2_navs.parquet"
 
 RESEARCH_11Y_OUT = PROJECT_ROOT / "scratch" / "research_11y" / "out"
@@ -3043,6 +3044,39 @@ def _augment_with_long_horizon_20y(data: dict) -> dict:
                     out[i] = out[last_ok]
         return out
 
+    def splice_back(pre_aligned: list[float | None], base_aligned: list[float | None]) -> list[float | None]:
+        """保持 2015-07-01 起既有实盘净值逐日不变，在其首个有效点处按精确比例无缝衔接 2006–2015 前溯段。"""
+        out = list(base_aligned)
+        first_base_i = next((i for i, v in enumerate(base_aligned) if v is not None and v > 0), None)
+        if first_base_i is None:
+            return list(pre_aligned)
+        anchor_pre = pre_aligned[first_base_i]
+        if anchor_pre is None or anchor_pre <= 0:
+            # 若接点当天恰好缺失，往前找最近 5 个交易日内有效点对齐
+            for back in range(1, 6):
+                if first_base_i - back >= 0 and pre_aligned[first_base_i - back] is not None and pre_aligned[first_base_i - back] > 0:
+                    anchor_pre = pre_aligned[first_base_i - back]
+                    break
+        if anchor_pre is not None and anchor_pre > 0:
+            scale = base_aligned[first_base_i] / anchor_pre
+            for i in range(first_base_i):
+                if pre_aligned[i] is not None and pre_aligned[i] > 0:
+                    out[i] = round(pre_aligned[i] * scale, 6)
+        return out
+
+    # 读取 20.6 年全市场实证规则与经典短线回补净值（2006-05-08 起）
+    rules_20y_aligned: dict[str, list[float | None]] = {}
+    if LONG_HORIZON_20Y_RULES_PATH.exists():
+        try:
+            r20_df = pd.read_parquet(LONG_HORIZON_20Y_RULES_PATH)
+            r20_dates = [pd.Timestamp(d).strftime("%Y-%m-%d") for d in r20_df.index]
+            for col in r20_df.columns:
+                rules_20y_aligned[str(col)] = align_series(
+                    r20_dates, [None if pd.isna(v) else float(v) for v in r20_df[col].to_numpy()]
+                )
+        except Exception:
+            pass
+
     bench_id = data["meta"].get("benchmark_id", "hs300_bench")
     old_strategies = list(data.get("strategies") or [])
 
@@ -3051,18 +3085,8 @@ def _augment_with_long_horizon_20y(data: dict) -> dict:
     bench_20y_aligned = align_series(lh_dates, bench_20y_raw) if bench_20y_raw else [None] * n_all
 
     old_bench = next((s for s in old_strategies if s["id"] == bench_id), None)
-    bench_nav_full: list[float | None] = [None] * n_all
     if old_bench:
-        base_b_aligned = align_series(base_dates, old_bench["nav"])
-        first_base_i = next((i for i, v in enumerate(base_b_aligned) if v is not None), None)
-        if first_base_i is not None and bench_20y_aligned[first_base_i] is not None and bench_20y_aligned[first_base_i] > 0:
-            scale = base_b_aligned[first_base_i] / bench_20y_aligned[first_base_i]
-            for i in range(first_base_i):
-                if bench_20y_aligned[i] is not None:
-                    bench_nav_full[i] = round(bench_20y_aligned[i] * scale, 6)
-        for i in range(n_all):
-            if base_b_aligned[i] is not None:
-                bench_nav_full[i] = base_b_aligned[i]
+        bench_nav_full = splice_back(bench_20y_aligned, align_series(base_dates, old_bench["nav"]))
     else:
         bench_nav_full = bench_20y_aligned
 
@@ -3209,6 +3233,24 @@ def _augment_with_long_horizon_20y(data: dict) -> dict:
         except Exception:
             pass
 
+    # 若 20.6 年纯股票全行业四维 30 股（AllSec-Int30）已回补，置顶加入实证基本面选股组
+    if "allsec_int30@1" in rules_20y_aligned and "allsec_int30@1" not in added_ids:
+        merged_strategies.append(
+            make_strategy_record(
+                "allsec_int30@1",
+                "全行业四维多因子 30 股（纯股票 · 20.6年双审去微盘）",
+                "全行业四维30股(20Y)",
+                "alpha_core",
+                "实证基本面选股",
+                "#0d9488",
+                False,
+                "/alpha-rules",
+                "20.6 年（2006–2026）5,564 股零幸存者纯股票实证：剔除后 30% 微盘壳股与低流动性股，申万行业内中性化四维正交打分（股息现金流价值 + 现金质量 + ROE改善 + 低波低换手），季频财报对齐低换手，已通过持衡+明镜双盲审。",
+                rules_20y_aligned["allsec_int30@1"],
+            )
+        )
+        added_ids.add("allsec_int30@1")
+
     for st in old_strategies:
         sid = st["id"]
         if sid in added_ids:
@@ -3217,7 +3259,16 @@ def _augment_with_long_horizon_20y(data: dict) -> dict:
             nav_al = bench_nav_full
             dvis = True
         else:
-            nav_al = align_series(base_dates, st["nav"])
+            base_al = align_series(base_dates, st["nav"])
+            # 1) 优先用 long_horizon_20y_curves.json 将全部 13 套跨资产旧方案无缝前溯至 2006-03-01
+            # 2) 再用 long_horizon_20y_rules_navs.parquet 将全部 14 套选股与经典短线规则无缝前溯至 2006-05-08
+            lh_hit = lh_strats.get(sid)
+            if lh_hit and lh_hit.get("nav"):
+                nav_al = splice_back(align_series(lh_dates, lh_hit["nav"]), base_al)
+            elif sid in rules_20y_aligned:
+                nav_al = splice_back(rules_20y_aligned[sid], base_al)
+            else:
+                nav_al = base_al
             # 默认首屏聚焦 20 年双审主力 + 五项基本面 + 沪深300，避免 10+ 曲线堆叠杂乱
             dvis = sid in ("five_core_combo", "online_adaptive_allweather", "core_band_rebal")
         merged_strategies.append(
@@ -3262,6 +3313,7 @@ def load_multi_year_data(rebuild_if_missing: bool = True) -> dict:
         sig = (
             CURVES_JSON_PATH.stat().st_mtime,
             LONG_HORIZON_20Y_PATH.stat().st_mtime if LONG_HORIZON_20Y_PATH.exists() else 0,
+            LONG_HORIZON_20Y_RULES_PATH.stat().st_mtime if LONG_HORIZON_20Y_RULES_PATH.exists() else 0,
             ROUND11B_AI_NAVS_PATH.stat().st_mtime if ROUND11B_AI_NAVS_PATH.exists() else 0,
         )
         if _CACHE["mtime"] == sig and _CACHE["payload"] is not None:
