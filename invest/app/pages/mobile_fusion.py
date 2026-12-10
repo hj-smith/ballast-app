@@ -740,6 +740,61 @@ def mobile_rebalance(
     })
 
 
+@router.get("/api/m/portfolio/staged-rebalance")
+def mobile_staged_rebalance(
+    account: str = "",
+    scheme: str = "online_adaptive_allweather",
+    stages: int = 6,
+    monthly_cash: float = 0.0,
+    max_turnover_per_stage: float = 0.125,
+    incremental_only: bool = False,
+    optimizer: str = "convex",
+    device: dict = Depends(device_from_request),
+):
+    from invest.modules.portfolio import rebalance_diff as rd
+    from invest.modules.portfolio.staged_rebalance import build_staged_rebalance_plan
+
+    accts = _real_accounts()
+    if not accts:
+        return _plain({"has_real_account": False, "message": "电脑账本里还没有实盘持仓，先在「持仓」页导入后再生成分期调仓计划。"})
+    source_id = account if account and any(a["account_id"] == account for a in accts) else "ALL"
+    try:
+        plan = rd.generate_rebalance_plan(
+            source_mode="real",
+            source_id=source_id,
+            strategy_key=f"alloc:{scheme}",
+            extra_cash=0.0,
+            incremental_only=bool(incremental_only),
+        )
+        holdings = [h for h in plan["current_holdings"] if h.get("market_value") is not None]
+        cash = float(plan["summary"]["current_cash"] or 0.0)
+        staged = build_staged_rebalance_plan(
+            holdings,
+            cash,
+            target_scheme=plan["strategy_key"],
+            stages=max(1, min(12, int(stages or 6))),
+            monthly_cash=max(0.0, float(monthly_cash or 0.0)),
+            max_turnover_per_stage=max(0.05, min(1.0, float(max_turnover_per_stage or 0.125))),
+            incremental_only=bool(incremental_only),
+            target_assets=plan["target_assets"],
+            optimizer="linear" if str(optimizer or "convex").lower() == "linear" else "convex",
+        )
+    except Exception as exc:
+        raise HTTPException(500, f"生成分期凸优化调仓方案失败：{exc}") from exc
+
+    meta = plan.get("strategy_meta") or {}
+    return _plain({
+        "has_real_account": True,
+        "source_id": source_id,
+        "scheme": scheme,
+        "scheme_name": meta.get("name") or scheme,
+        "as_of": staged["as_of"],
+        "optimizer": staged.get("optimizer"),
+        "sleeve_summary": staged.get("sleeve_summary"),
+        "stages": staged.get("stages"),
+    })
+
+
 # ---------- 当前真实持仓历史回测（同窗对比目标方案与沪深 300） ----------
 
 @router.get("/api/m/portfolio/backtest")

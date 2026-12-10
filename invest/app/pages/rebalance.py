@@ -129,7 +129,15 @@ def _generate_plan(*, extra_cash, **options):
     return plan
 
 
-def _staged_results(plan: dict, stages: int, monthly_cash: float, incremental: bool) -> list[dict]:
+def _staged_results(
+    plan: dict,
+    stages: int,
+    monthly_cash: float,
+    incremental: bool,
+    *,
+    max_turnover_per_stage: float = 0.125,
+    optimizer: str = "convex",
+) -> list[dict]:
     accounts = plan.get("account_plans", [])
     if not accounts:
         return []
@@ -149,13 +157,18 @@ def _staged_results(plan: dict, stages: int, monthly_cash: float, incremental: b
                     for idx, a in enumerate(accounts)]
         valued = [[row for row in rows if row["market_value"] is not None] for rows in portfolios]
         budgets = rd.allocate_sleeve_budgets(valued, capitals, targets)
+    eff_to = max(0.05, min(1.0, float(max_turnover_per_stage or 0.125)))
+    eff_opt = "linear" if str(optimizer or "convex").lower() == "linear" else "convex"
     results = []
     for index, account in enumerate(accounts):
         result = build_staged_rebalance_plan(
             portfolios[index], account["current_cash"], target_scheme=plan["strategy_key"], stages=stages,
-            monthly_cash=monthly_cash if index == funded else 0.0, incremental_only=incremental,
+            monthly_cash=monthly_cash if index == funded else 0.0,
+            max_turnover_per_stage=eff_to,
+            incremental_only=incremental,
             # 只买不卖：账户里原有的闲置现金和每期新增资金都可以分期投进去，只是不卖出现有持仓
             target_assets=plan["target_assets"], sleeve_budgets=budgets[index], new_cash_only=False,
+            optimizer=eff_opt,
         )
         results.append({"account": account["account_id"], **result})
     return results
@@ -266,8 +279,15 @@ def _export_query_url(plan: dict, **stage_options) -> str:
 
 
 def _render_plan_page(request: Request, account: str, plan: dict, *,
-                      staged=False, stages=3, monthly_cash=0.0, staged_incremental=False) -> HTMLResponse:
-    stage_options = {"stages": stages, "monthly_cash": monthly_cash, "staged_incremental": int(staged_incremental)}
+                      staged=False, stages=6, monthly_cash=0.0, staged_incremental=False,
+                      max_turnover_per_stage=0.125, optimizer="convex") -> HTMLResponse:
+    stage_options = {
+        "stages": stages,
+        "monthly_cash": monthly_cash,
+        "staged_incremental": int(staged_incremental),
+        "max_turnover_per_stage": max_turnover_per_stage,
+        "optimizer": optimizer,
+    }
     return page(
         request,
         "rebalance.html",
@@ -282,7 +302,10 @@ def _render_plan_page(request: Request, account: str, plan: dict, *,
         class_labels=rd.CLASS_LABELS,
         staged=staged,
         stage_options=stage_options,
-        staged_results=_staged_results(plan, stages, monthly_cash, staged_incremental) if staged else [],
+        staged_results=_staged_results(
+            plan, stages, monthly_cash, staged_incremental,
+            max_turnover_per_stage=max_turnover_per_stage, optimizer=optimizer,
+        ) if staged else [],
         export_csv_url=_export_query_url(plan, **stage_options) if staged else _export_query_url(plan),
     )
 
@@ -335,9 +358,11 @@ def rebalance_plan_post(
     manual_holdings: str = Form(""),
     manual_cash: str = Form(str(rd.DEFAULT_MANUAL_CASH)),
     plan_mode: str = Form("single"),
-    stages: int = Form(3, ge=1, le=12),
+    stages: int = Form(6, ge=1, le=12),
     monthly_cash: float = Form(0.0, ge=0),
     staged_incremental: str = Form("0"),
+    max_turnover_per_stage: float = Form(0.125, ge=0.05, le=1.0),
+    optimizer: str = Form("convex"),
 ):
     staged = plan_mode == "staged"
     plan = _generate_plan(
@@ -352,7 +377,8 @@ def rebalance_plan_post(
         cash_policy=cash_policy,
     )
     return _render_plan_page(request, account, plan, staged=staged, stages=stages,
-                             monthly_cash=monthly_cash, staged_incremental=_as_bool(staged_incremental))
+                             monthly_cash=monthly_cash, staged_incremental=_as_bool(staged_incremental),
+                             max_turnover_per_stage=max_turnover_per_stage, optimizer=optimizer)
 
 
 @router.get("/rebalance/export.csv")
@@ -369,6 +395,8 @@ def rebalance_export_csv_get(
     stages: int = 0,
     monthly_cash: float = 0.0,
     staged_incremental: str = "0",
+    max_turnover_per_stage: float = 0.125,
+    optimizer: str = "convex",
 ):
     plan = _generate_plan(
         source_mode=source_mode,
@@ -382,7 +410,10 @@ def rebalance_export_csv_get(
         cash_policy=cash_policy,
     )
     if stages:
-        results = _staged_results(plan, stages, monthly_cash, _as_bool(staged_incremental))
+        results = _staged_results(
+            plan, stages, monthly_cash, _as_bool(staged_incremental),
+            max_turnover_per_stage=max_turnover_per_stage, optimizer=optimizer,
+        )
         stage_rows = [{**stage, "account": result["account"]} for result in results for stage in result["stages"]]
         stage_rows.sort(key=lambda row: row["stage"])
         return Response(
@@ -444,4 +475,45 @@ def rebalance_plan_api(
     return {
         k: v for k, v in plan.items()
         if k not in ("account_sources", "strategy_catalog")
+    }
+
+
+@router.get("/api/rebalance/staged")
+def rebalance_staged_api(
+    source_mode: str = "auto",
+    source_id: str = "",
+    strategy: str = rd.DEFAULT_STRATEGY,
+    stages: int = 6,
+    monthly_cash: float = 0.0,
+    incremental_only: str = "0",
+    max_turnover_per_stage: float = 0.125,
+    optimizer: str = "convex",
+):
+    plan = _generate_plan(
+        source_mode=source_mode,
+        source_id=source_id,
+        manual_holdings="",
+        manual_cash=rd.DEFAULT_MANUAL_CASH,
+        strategy_key=strategy,
+        extra_cash=0.0,
+        incremental_only=_as_bool(incremental_only),
+        min_trade_pct=rd.DEFAULT_MIN_TRADE_PCT,
+        cash_policy="auto",
+    )
+    results = _staged_results(
+        plan,
+        max(1, min(12, int(stages))),
+        max(0.0, float(monthly_cash)),
+        _as_bool(incremental_only),
+        max_turnover_per_stage=max_turnover_per_stage,
+        optimizer=optimizer,
+    )
+    return {
+        "strategy_key": plan["strategy_key"],
+        "strategy_name": (plan.get("strategy_meta") or {}).get("name") or plan["strategy_key"],
+        "as_of": plan["as_of"],
+        "stages": stages,
+        "max_turnover_per_stage": max_turnover_per_stage,
+        "optimizer": optimizer,
+        "results": results,
     }

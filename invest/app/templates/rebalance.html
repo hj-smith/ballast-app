@@ -251,7 +251,20 @@
     <div class="rb-form-grid rb-stage-controls" id="rb-staged-controls" {% if not staged %}hidden{% endif %}>
       <label class="f">调仓期数
         <select name="stages">
-          {% for n in (1, 3, 6, 12) %}<option value="{{ n }}" {% if stage_options.stages == n %}selected{% endif %}>{{ n }} 期</option>{% endfor %}
+          {% for n in (1, 3, 6, 12) %}<option value="{{ n }}" {% if stage_options.stages == n %}selected{% endif %}>{{ n }} 期{% if n == 6 %}（推荐平滑）{% endif %}</option>{% endfor %}
+        </select>
+      </label>
+      <label class="f">单期换手上限
+        <select name="max_turnover_per_stage">
+          {% for val, lbl in ((0.125, '12.5%（持衡推荐平滑）'), (0.20, '20%（均衡过渡）'), (0.25, '25%（标准上限）'), (0.50, '50%（快速收敛）')) %}
+          <option value="{{ val }}" {% if stage_options.max_turnover_per_stage == val %}selected{% endif %}>{{ lbl }}</option>
+          {% endfor %}
+        </select>
+      </label>
+      <label class="f">多期调度引擎
+        <select name="optimizer">
+          <option value="convex" {% if stage_options.optimizer != 'linear' %}selected{% endif %}>cvxpy + Clarabel 凸优化（风险优先·推荐）</option>
+          <option value="linear" {% if stage_options.optimizer == 'linear' %}selected{% endif %}>等比例线性拆分（逐期均分）</option>
         </select>
       </label>
       <label class="f">每期新增资金（元）
@@ -300,6 +313,15 @@
   <p class="muted">每月一期，后续各期沿用当前估值。卖出回款到账后再买入。场外基金申购按金额，赎回按份额，持有不足 7 天通常收取至少 1.5% 的赎回费。积存金按克下单。</p>
   {% for result in staged_results %}
   {% if show_acct_col %}<h3>{{ result.account }}</h3>{% endif %}
+  {% if result.optimizer %}
+  <p class="muted" style="margin-bottom:6px;">
+    {% if result.optimizer.mode == 'cvxpy_clarabel' %}
+    <span class="rb-pill" style="background:#e8f3ea;border-color:#a9cca9;color:#1f4b23;font-weight:600;">调度引擎：cvxpy + Clarabel 多期凸优化（{{ result.optimizer.status }} · {{ result.optimizer.elapsed_ms }} ms · 单期换手 ≤ {{ '%.1f%%'|format(result.optimizer.max_turnover_per_stage * 100) }} · 硬约束海外 QDII ≤ 30%）</span>
+    {% else %}
+    <span class="rb-pill">调度引擎：{{ result.optimizer.mode }}（单期换手 ≤ {{ '%.1f%%'|format((result.optimizer.max_turnover_per_stage or 0.25) * 100) }}）</span>
+    {% endif %}
+  </p>
+  {% endif %}
   <p class="muted">当前 / 目标权重
     {% for key, weight in result.sleeve_summary.items() %}
     {% if weight.current_weight or weight.target_weight %}

@@ -6,7 +6,9 @@ import io
 from collections import defaultdict
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal, ROUND_DOWN, ROUND_HALF_UP
+from time import perf_counter
 
+import numpy as np
 import pandas as pd
 
 from invest.modules.portfolio.holdings_backtest import _allocation, _allocation_row_sleeve, _asset_prices, _sleeve
@@ -17,6 +19,143 @@ from invest.modules.portfolio.rebalance_diff import (
 _ZERO = Decimal(0)
 _CENT = Decimal("0.01")
 _BJ = timezone(timedelta(hours=8))
+
+# 各大类风险权重（O(1) 归一先验，用于 cvxpy 凸轨迹优化：优先压降高波动集中风险，同时保证期末收敛）
+_SLEEVE_RISK_WEIGHT = {
+    "STOCK": 2.2,
+    "US_EQ": 1.8,
+    "GOLD": 1.4,
+    "OTHER": 1.4,
+    "CB": 1.2,
+    "BOND": 1.0,
+    "CASH": 0.8,
+}
+
+
+def _solve_convex_sleeve_trajectory(
+    groups: list[str],
+    init_values: dict[str, Decimal],
+    target_weights: dict[str, Decimal],
+    stages: int,
+    contribution: Decimal,
+    max_turnover_per_stage: float,
+    incremental_only: bool,
+    sleeve_sell_fee: dict[str, float],
+    sleeve_buy_fee: dict[str, float],
+    max_qdii_weight: float | None = 0.30,
+) -> tuple[list[dict[str, float]] | None, dict]:
+    """用开源 cvxpy + Clarabel（Apache-2.0）求解多期凸平滑过渡轨迹。
+
+    最小化全周期「风险加权跟踪误差 + 真实费率成本 + 二次择时平滑冲击」，
+    同时在每一期硬约束：非负权重、资金守恒、单期单边换手 <= max_turnover_per_stage、
+    以及可选的每期海外 QDII（US_EQ）<= max_qdii_weight。
+    """
+    t0 = perf_counter()
+    if stages < 2 or "CASH" not in groups:
+        return None, {"mode": "linear", "reason": "single_stage_or_no_cash"}
+    try:
+        import cvxpy as cp
+    except Exception as exc:
+        return None, {"mode": "linear_fallback", "reason": f"cvxpy_unavailable: {exc}"}
+
+    c0 = float(sum(init_values.values(), _ZERO))
+    dc = float(contribution)
+    if c0 + dc * stages <= 0:
+        return None, {"mode": "linear", "reason": "non_positive_capital"}
+
+    k = len(groups)
+    g_idx = {g: i for i, g in enumerate(groups)}
+    cash_i = g_idx["CASH"]
+    non_cash = [i for i in range(k) if i != cash_i]
+
+    w_init = np.array([float(init_values.get(g, _ZERO)) / c0 if c0 > 0 else (1.0 if g == "CASH" else 0.0) for g in groups], dtype=float)
+    w_tgt = np.array([float(target_weights.get(g, _ZERO)) for g in groups], dtype=float)
+    if w_tgt.sum() > 0:
+        w_tgt = w_tgt / w_tgt.sum()
+
+    risk_diag = np.array([_SLEEVE_RISK_WEIGHT.get(g, 1.2) for g in groups], dtype=float)
+    c_sell = np.array([float(sleeve_sell_fee.get(g, 0.001)) for g in groups], dtype=float)
+    c_buy = np.array([float(sleeve_buy_fee.get(g, 0.0005)) for g in groups], dtype=float)
+
+    w = cp.Variable((stages, k), nonneg=True)
+    u_buy = cp.Variable((stages, k), nonneg=True)
+    u_sell = cp.Variable((stages, k), nonneg=True)
+
+    constraints = []
+    obj_terms = []
+    e_cash = np.zeros(k)
+    e_cash[cash_i] = 1.0
+
+    # 二次择时平滑权重与期末高收敛权重平衡：既压降择时冲击，又确保终期贴近目标不留闲置现金
+    stage_track_w = 1.0
+    terminal_bonus = 20.0
+    smooth_lambda = 0.25
+    fee_lambda = 0.12
+
+    for t in range(stages):
+        c_prev = c0 + t * dc
+        c_now = c0 + (t + 1) * dc
+        rho = c_prev / c_now if c_now > 0 else 1.0
+        gamma = dc / c_now if c_now > 0 else 0.0
+        w_prev = w_init if t == 0 else w[t - 1]
+        w_pre = rho * w_prev + gamma * e_cash
+
+        # 非现金大类权重演化 + 现金精确自融资守恒
+        for i in non_cash:
+            constraints.append(w[t, i] == w_pre[i] + u_buy[t, i] - u_sell[t, i])
+        constraints.append(
+            w[t, cash_i] == w_pre[cash_i] - cp.sum(u_buy[t, non_cash]) + cp.sum(u_sell[t, non_cash])
+        )
+        constraints.append(u_buy[t, cash_i] == 0)
+        constraints.append(u_sell[t, cash_i] == 0)
+
+        # 单期换手率硬上限（买卖单边均 <= max_turnover_per_stage）
+        constraints.append(cp.sum(u_buy[t, non_cash]) <= max_turnover_per_stage)
+        constraints.append(cp.sum(u_sell[t, non_cash]) <= max_turnover_per_stage)
+        if incremental_only:
+            constraints.append(u_sell[t, non_cash] == 0)
+
+        # 海外 QDII 硬上限（每一期不突破 30%；若初始超标则严格单调压降）
+        if max_qdii_weight is not None and "US_EQ" in g_idx:
+            ui = g_idx["US_EQ"]
+            if w_init[ui] <= max_qdii_weight + 1e-6 and w_tgt[ui] <= max_qdii_weight + 1e-6:
+                constraints.append(w[t, ui] <= max_qdii_weight)
+            elif w_tgt[ui] <= max_qdii_weight + 1e-6:
+                prev_u = w_init[ui] if t == 0 else w[t - 1, ui]
+                constraints.append(w[t, ui] <= cp.maximum(prev_u, max_qdii_weight))
+
+        # 目标：风险加权偏离 + 真实交易费用 + 二次平滑冲击
+        weight_mult = terminal_bonus if t == stages - 1 else stage_track_w
+        diff = w[t] - w_tgt
+        obj_terms.append(weight_mult * cp.sum(cp.multiply(risk_diag, cp.square(diff))))
+        obj_terms.append(fee_lambda * (c_buy @ u_buy[t] + c_sell @ u_sell[t]))
+        obj_terms.append(smooth_lambda * cp.sum_squares(u_buy[t, non_cash] - u_sell[t, non_cash]))
+
+    prob = cp.Problem(cp.Minimize(cp.sum(obj_terms)), constraints)
+    solver_used = "CLARABEL"
+    try:
+        prob.solve(solver=cp.CLARABEL, verbose=False)
+    except Exception:
+        solver_used = "OSQP"
+        prob.solve(solver=cp.OSQP, verbose=False)
+
+    elapsed_ms = round((perf_counter() - t0) * 1000.0, 2)
+    if prob.status not in (cp.OPTIMAL, cp.OPTIMAL_INACCURATE) or w.value is None:
+        return None, {"mode": "linear_fallback", "solver": solver_used, "status": str(prob.status), "elapsed_ms": elapsed_ms}
+
+    w_sol = np.clip(np.asarray(w.value, dtype=float), 0.0, 1.0)
+    w_sol = w_sol / np.maximum(w_sol.sum(axis=1, keepdims=True), 1e-12)
+    traj = [{groups[i]: float(w_sol[t, i]) for i in range(k)} for t in range(stages)]
+    meta = {
+        "mode": "cvxpy_clarabel" if solver_used == "CLARABEL" else f"cvxpy_{solver_used.lower()}",
+        "solver": solver_used,
+        "status": str(prob.status),
+        "elapsed_ms": elapsed_ms,
+        "max_turnover_per_stage": float(max_turnover_per_stage),
+        "max_qdii_weight": float(max_qdii_weight) if max_qdii_weight is not None else None,
+        "stage_target_weights": [{g: round(v, 5) for g, v in row.items()} for row in traj],
+    }
+    return traj, meta
 
 
 def _dec(value) -> Decimal:
@@ -205,6 +344,8 @@ def build_staged_rebalance_plan(
     target_assets: list[dict] | None = None,
     sleeve_budgets: dict[str, float] | None = None,
     new_cash_only: bool = False,
+    optimizer: str = "convex",
+    max_qdii_weight: float | None = 0.30,
 ) -> dict:
     """第一期从今天开始，每月一期，买单在卖出净回款到账后执行。
 
@@ -258,6 +399,42 @@ def build_staged_rebalance_plan(
     for asset in assets:
         buy_candidates[asset[key]].append(asset)
     groups = list(dict.fromkeys([*target_weights, *by_group]))
+    convex_traj: list[dict[str, float]] | None = None
+    optimizer_meta: dict = {"mode": "linear", "max_turnover_per_stage": float(max_turnover_per_stage)}
+    if optimizer == "convex" and keep_same_sleeve and stages >= 2 and not new_cash_only:
+        all_groups = list(dict.fromkeys([*groups, "CASH"]))
+        sleeve_sell_fee, sleeve_buy_fee = {}, {}
+        for g in all_groups:
+            held = by_group.get(g, [])
+            if held:
+                rates = [float(_fee_rate(p, "SELL", today)[0]) for p in held]
+                sleeve_sell_fee[g] = sum(rates) / len(rates)
+            else:
+                sleeve_sell_fee[g] = 0.001
+            cands = buy_candidates.get(g, [])
+            if cands:
+                rates = [float(_fee_rate(a, "BUY", today)[0]) for a in cands]
+                sleeve_buy_fee[g] = sum(rates) / len(rates)
+            else:
+                sleeve_buy_fee[g] = 0.0005
+        init_g_vals = {
+            g: opening_cash + sum((p["value"] for p in by_group[g]), _ZERO) if g == "CASH"
+            else sum((p["value"] for p in by_group[g]), _ZERO)
+            for g in all_groups
+        }
+        convex_traj, optimizer_meta = _solve_convex_sleeve_trajectory(
+            groups=all_groups,
+            init_values=init_g_vals,
+            target_weights={g: target_weights.get(g, _ZERO) for g in all_groups},
+            stages=stages,
+            contribution=contribution,
+            max_turnover_per_stage=max_turnover_per_stage,
+            incremental_only=incremental_only,
+            sleeve_sell_fee=sleeve_sell_fee,
+            sleeve_buy_fee=sleeve_buy_fee,
+            max_qdii_weight=max_qdii_weight,
+        )
+
     cash_now, stage_rows = opening_cash, []
     for index in range(stages):
         remaining = stages - index
@@ -267,10 +444,17 @@ def build_staged_rebalance_plan(
         capital = cash_now + sum((p["value"] for p in positions), _ZERO)
         trade_cap = max(_ZERO, capital) * _dec(max_turnover_per_stage)
         target_capital = planned_capital if sleeve_budgets is not None else capital
-        deltas = {
-            g: (target_weights[g] * target_capital - sum((p["value"] for p in by_group[g]), _ZERO)) / remaining
-            for g in groups
-        }
+        if convex_traj is not None:
+            stage_tgt_w = convex_traj[index]
+            deltas = {
+                g: (_dec(f"{stage_tgt_w.get(g, 0.0):.8f}") * capital - sum((p["value"] for p in by_group[g]), _ZERO))
+                for g in groups
+            }
+        else:
+            deltas = {
+                g: (target_weights[g] * target_capital - sum((p["value"] for p in by_group[g]), _ZERO)) / remaining
+                for g in groups
+            }
         if keep_same_sleeve and "CASH" in deltas:
             # 现金直接用于其他大类调仓。只有现金类基金本身超配，才赎回。
             deltas["CASH"] = min(_ZERO, deltas["CASH"])
@@ -383,6 +567,7 @@ def build_staged_rebalance_plan(
     }
     return {"target_scheme": target_scheme if ":" in target_scheme else f"alloc:{scheme}", "as_of": today.isoformat(),
             "keep_same_sleeve": keep_same_sleeve, "incremental_only": incremental_only,
+            "optimizer": optimizer_meta,
             "unpriced": unpriced, "sleeve_summary": summary, "stages": stage_rows}
 
 
