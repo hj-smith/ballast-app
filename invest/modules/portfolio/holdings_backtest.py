@@ -37,7 +37,7 @@ def available_target_schemes() -> set[str]:
     if not multi_year.CURVES_JSON_PATH.is_file():
         return set()
     data = multi_year.load_multi_year_data(rebuild_if_missing=False)
-    schemes = {row["id"] for row in data["strategies"] if row["group"] == "cross_asset"}
+    schemes = {row["id"] for row in data["strategies"] if row["group"] in ("cross_asset", "long_20y")}
     if _erp_reference() is not None:
         schemes.add(_ERP_SCHEME)
     from invest.modules.backtest import long_horizon
@@ -99,7 +99,7 @@ def _target_sleeves(scheme: str, strategy: dict, capital: float) -> dict:
     if scheme in _STATIC_CLASS_WEIGHTS:
         static = _STATIC_CLASS_WEIGHTS[scheme]
         return {("STOCK" if key in ("CN_EQ", "CN_DIV") else key): value for key, value in static.items()}
-    if strategy.get("group", "cross_asset") != "cross_asset":
+    if strategy.get("group", "cross_asset") not in ("cross_asset", "long_20y"):
         return {"STOCK": 1.0}
     now = perf_counter()
     hit = _SLEEVE_CACHE.get(scheme)
@@ -129,8 +129,12 @@ def compute_all_schemes_compare(
     from invest.modules.backtest import long_horizon
     lh = long_horizon.load_long_horizon_20y(rebuild_if_missing=False)
     data = multi_year.load_multi_year_data(rebuild_if_missing=False)
-    all_dates = (lh.get("dates") or []) if (use_long and lh) else (data.get("dates") or [])
-    strategies = (lh.get("strategies") or {}) if (use_long and lh) else {row["id"]: row for row in data.get("strategies") or [] if row.get("group") == "cross_asset"}
+    my_dates = data.get("dates") or []
+    my_strats = {
+        row["id"]: row
+        for row in data.get("strategies") or []
+        if row.get("group") in ("cross_asset", "long_20y")
+    }
     lh_dates = (lh.get("dates") or []) if lh else []
     lh_strats = (lh.get("strategies") or {}) if lh else {}
     erp = None if (use_long and lh) else _erp_reference()
@@ -156,16 +160,17 @@ def compute_all_schemes_compare(
                 continue
             s_dates, st = erp
             s_nav = st.get("nav") or []
+        elif use_long and lh and sid in lh_strats and lh_dates:
+            s_dates = lh_dates
+            s_nav = lh_strats[sid].get("nav") or []
+        elif sid in my_strats and my_dates:
+            s_dates = my_dates
+            s_nav = my_strats[sid].get("nav") or []
+        elif sid in lh_strats and lh_dates:
+            s_dates = lh_dates
+            s_nav = lh_strats[sid].get("nav") or []
         else:
-            st = strategies.get(sid)
-            if st:
-                s_dates = all_dates
-                s_nav = st.get("nav") or []
-            elif sid in lh_strats and lh_dates:
-                s_dates = lh_dates
-                s_nav = lh_strats[sid].get("nav") or []
-            else:
-                continue
+            continue
         if len(s_dates) != len(s_nav):
             continue
         s_map = dict(zip(s_dates, s_nav))
@@ -191,9 +196,12 @@ def compute_all_schemes_compare(
         aligned_navs[sid] = curve_aligned
         m = multi_year.compute_interval_metrics(p_dates, p_nav, p_bench, rf=_RF)
         _, wy = multi_year.compute_yearly_returns(p_dates, p_nav, cal_years)
+        base_short = meta.get("short") or meta.get("name") or sid
+        short_lbl = f"{base_short}（{p_dates[0][:4]}年起）" if p_dates[0][:4] > dated[0][:4] else base_short
         rows.append({
             "id": sid,
-            "short": meta.get("short") or meta.get("name") or sid,
+            "short": short_lbl,
+            "start_date": p_dates[0],
             "is_user": False,
             "cagr": m.get("cagr"),
             "total_return": m.get("total_return"),

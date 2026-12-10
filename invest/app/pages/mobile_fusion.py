@@ -935,7 +935,7 @@ def mobile_portfolio_backtest(
         )
 
     try:
-        bt = kit.cached(("mobile-hold-bt-v6", scheme_id, yrs, freq, round(cash_total, 0), sig), 90, _compute)
+        bt = kit.cached(("mobile-hold-bt-v7", scheme_id, yrs, freq, round(cash_total, 0), sig), 90, _compute)
     except Exception as exc:
         raise HTTPException(500, f"持仓回测失败：{exc}") from exc
 
