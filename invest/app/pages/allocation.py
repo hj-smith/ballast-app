@@ -35,10 +35,11 @@ QUICK_CAPITALS = (
 )
 
 CONCISE_MODES = {
-    'etf': '极简',
-    'top5': '精选 5',
-    'top8': '精选 8',
-    'top10': '精选 10',
+    'etf': '极简 ETF',
+    'top5': '精选 5 股',
+    'top8': '精选 8 股',
+    'top10': '精选 10 股',
+    'top15': '精选 15 股',
     'full': '原全量',
 }
 MIN_COMMISSION = 5
@@ -366,17 +367,19 @@ def allocation_page(
     channel: str = '',
     share_class: str = 'A',
     account: str = '',
-    concise: str = 'top8',
+    concise: str = '',
 ):
     m = _norm_mode(channel or mode)
     sc = _norm_share_class(share_class)
+    if not concise:
+        concise = 'etf' if scheme in stock_concise.ETF_TO_STOCK_TOGGLE_SCHEMES else 'top8'
     sources = _allocation_sources()
     full_data = _allocation(scheme, capital, sources)
     data = _apply_concise(full_data, concise)
     otc_plan = otc_funds.build_otc_allocation_plan(data, share_class=sc) if m == 'otc' else None
     etf_feeders = _etf_feeders(data['etf_rows'], sc) if m == 'etf' else {}
     etf_premiums = _etf_premiums(data['etf_rows'], data['as_of']) if m == 'etf' else {}
-    stock_codes = [p['code'] for p in full_data['stock_picks']] if data['stock_picks'] else []
+    stock_codes = [p['code'] for p in data['stock_picks']] if data['stock_picks'] else []
     etf_notes, stock_notes = _risk_notes(data, etf_premiums, stock_codes) if m == 'etf' else ({}, {})
     bench_metrics = _load_clean_bench()
     insights = kit.cached_sig('alloc-phase1-insights', sources, _build_phase1_insights)

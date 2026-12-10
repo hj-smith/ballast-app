@@ -32,7 +32,7 @@ def condense_stock_picks(
 ) -> dict:
     from invest.modules.allocation.engine import _calc_stock_lots
 
-    if mode not in ('full', 'top10', 'top8', 'top5', 'etf'):
+    if mode not in ('full', 'top15', 'top10', 'top8', 'top5', 'etf'):
         raise ValueError(f'未知精简模式: {mode}')
     if mode == 'full':
         return {'stock_picks': deepcopy(stock_picks), 'etf_weights': []}
@@ -47,7 +47,7 @@ def condense_stock_picks(
     if equity_weight > 0 and not stock_picks:
         raise ValueError('股票仓位非零，但没有可供精简的候选个股')
     n = int(mode[3:])
-    limit = max_per_industry if max_per_industry is not None else (1 if n == 5 else 2)
+    limit = max_per_industry if max_per_industry is not None else (1 if n == 5 else (2 if n <= 10 else 3))
     if limit < 1:
         raise ValueError('行业上限必须大于零')
     ranked = sorted(stock_picks, key=lambda p: (-len(set(p['sources'])), -p['total_weight'], p['code']))
@@ -131,14 +131,65 @@ def resize_live_allocation(alloc_data: dict, capital: float) -> dict:
     return data
 
 
+ETF_TO_STOCK_TOGGLE_SCHEMES = {'p_vm30_allweather', 'lvbap30_adaptive', 'lowrate_cb_reserve'}
+
+
 def apply_concise_mode_to_allocation(alloc_data: dict, mode: str = 'top8') -> dict:
     from datetime import date
+    from invest.modules.allocation import engine as alloc_engine
 
     data = deepcopy(alloc_data)
     capital = data['capital']
+    scheme_id = str(data.get('scheme_id') or '')
+    supports_toggle = scheme_id in ETF_TO_STOCK_TOGGLE_SCHEMES or float(data.get('stock_weight') or 0.0) > 0
+    data['supports_stock_toggle'] = supports_toggle
     data['full_stock_count'] = len(alloc_data.get('stock_picks', []))
     data['concise_mode'] = mode
-    data['recommended_concise_mode'] = recommended_mode_for_capital(capital)
+    data['recommended_concise_mode'] = 'etf' if scheme_id in ETF_TO_STOCK_TOGGLE_SCHEMES else recommended_mode_for_capital(capital)
+
+    # 20.8 年波管全天候方案默认 A 股腿买 512890；当用户切换到 精选 5/8/10/15 股 或 原全量 时，一键穿透替换为五核基本面个股
+    if scheme_id in ETF_TO_STOCK_TOGGLE_SCHEMES and mode in ('top5', 'top8', 'top10', 'top15', 'full') and not data.get('stock_weight'):
+        cn_row = next((r for r in data.get('rows', []) if r.get('code') == '512890'), None)
+        if cn_row and float(cn_row.get('weight') or 0.0) > 0:
+            a_weight = float(cn_row['weight'])
+            as_of_dt = date.fromisoformat(data['as_of']) if data.get('as_of') else None
+            picks, stock_as_of, _, _ = alloc_engine._penetrate_stock_picks(
+                a_weight,
+                0.0,
+                capital,
+                as_of_day=as_of_dt,
+            )
+            if picks:
+                new_rows = [r for r in data.get('rows', []) if r.get('code') != '512890']
+                new_rows.append(
+                    dict(
+                        code='五项基本面组合',
+                        name='A股五核精选个股（替换 512890）',
+                        role='A股核心 · 个股',
+                        group='STOCK_ALPHA',
+                        weight=a_weight,
+                        amount=capital * a_weight,
+                        target_amount=capital * a_weight,
+                        close=0.0,
+                        shares=0,
+                        actual_amount=0.0,
+                        ann_vol=cn_row.get('ann_vol'),
+                        ret60=cn_row.get('ret60'),
+                        trend=f'已穿透 {len(picks)} 只五核候选',
+                        note='由 20.8 年波管外壳动态核定 A 股仓位，并将 512890 一键替换为五核基本面精选个股（5–15 股集中持仓相对全篮子约有 3.5–4.4pp 年化跟踪误差）',
+                        is_stock_sleeve=True,
+                        href='/alpha-rules#alpha-live',
+                        otc_feeder=None,
+                    )
+                )
+                data['rows'] = sorted(new_rows, key=lambda r: -float(r.get('weight') or 0.0))
+                data['etf_rows'] = [r for r in data['rows'] if not r.get('is_stock_sleeve')]
+                data['stock_weight'] = a_weight
+                data['stock_picks'] = picks
+                data['full_stock_count'] = len(picks)
+                if 'execution_summary' in data and isinstance(data['execution_summary'], dict):
+                    data['execution_summary']['stock_as_of'] = stock_as_of
+
     result = condense_stock_picks(data['stock_picks'], data['stock_weight'], mode, capital)
     for row in data.get('rows', []):
         if row.get('code') in ETF_TO_OTC_FEEDER:
@@ -147,6 +198,8 @@ def apply_concise_mode_to_allocation(alloc_data: dict, mode: str = 'top8') -> di
         if row.get('code') in ETF_TO_OTC_FEEDER:
             row['otc_feeder'] = ETF_TO_OTC_FEEDER[row['code']]
     if mode == 'full':
+        data['a_share_leg_mode'] = 'stocks' if data.get('stock_picks') else 'etf'
+        _summarize_execution(data)
         return data
     data['stock_picks'] = result['stock_picks']
     if mode == 'etf' and data['stock_weight']:
@@ -188,6 +241,7 @@ def apply_concise_mode_to_allocation(alloc_data: dict, mode: str = 'top8') -> di
         data['rows'] = sorted(rows, key=lambda r: -r['weight'])
         data['etf_rows'] = list(data['rows'])
         data['stock_weight'] = 0.0
+    data['a_share_leg_mode'] = 'stocks' if data.get('stock_picks') else 'etf'
     _summarize_execution(data)
     return data
 

@@ -622,17 +622,18 @@ def mobile_allocation(
 
     stock_items = []
     for row in (data.get("stock_picks") or [])[:15]:
+        w_val = row.get("weight") if row.get("weight") is not None else row.get("total_weight")
         stock_items.append({
             "code": row.get("code"),
             "name": row.get("name"),
             "industry": row.get("industry"),
-            "weight": row.get("weight"),
+            "weight": w_val,
             "amount": row.get("target_amount") if row.get("target_amount") is not None else (
-                cap * float(row.get("weight") or 0)
+                cap * float(w_val or 0)
             ),
             "price": row.get("close") or row.get("price"),
             "shares": row.get("shares"),
-            "rule": row.get("rule_label") or row.get("rule"),
+            "rule": row.get("rule_label") or row.get("rule") or row.get("reason"),
         })
 
     sc = data.get("scheme") or {}
@@ -654,6 +655,9 @@ def mobile_allocation(
         "capital": cap,
         "mode": "otc" if mode == "otc" else "etf",
         "concise": concise_key,
+        "a_share_leg_mode": data.get("a_share_leg_mode") or ("stocks" if stock_items else "etf"),
+        "supports_stock_toggle": bool(data.get("supports_stock_toggle")),
+        "full_stock_count": int(data.get("full_stock_count") or 0),
         "stock_weight": data.get("stock_weight"),
         "schemes": schemes_list,
         "buckets": [
