@@ -1,0 +1,168 @@
+{% extends "base.html" %}
+{% block title %}AI 投委会（Neon）· Ballast{% endblock %}
+{% block headextra %}
+<style>
+.aic-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 12px; margin: 12px 0; }
+.aic-role { background: var(--card); border: 1px solid var(--line); border-radius: 8px; padding: 14px; }
+.aic-role h3 { margin: 0 0 8px 0; font-size: 14px; color: var(--clay-deep); }
+.aic-role p { margin: 0; font-size: 13.5px; line-height: 1.65; color: var(--ink-2); }
+.aic-bar { display: flex; height: 14px; border-radius: 7px; overflow: hidden; margin: 10px 0 12px; background: var(--head); }
+.aic-legend { display: flex; flex-wrap: wrap; gap: 8px; }
+.aic-pill { display: inline-flex; align-items: center; gap: 6px; padding: 5px 10px; border-radius: 999px; background: var(--page); border: 1px solid var(--line-soft); font-size: 12.5px; }
+.aic-dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; }
+.aic-badges { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 10px; }
+</style>
+{% endblock %}
+{% block main %}
+<div class="head">
+  <div>
+    <h1>AI 投委会动态决策台</h1>
+    <div class="sub">四席投委会（宏观择时 / 行业景气 / 排雷选股 / 组合风控）· 默认引擎：{{ model_label }} · 代码层硬风控护栏校验</div>
+  </div>
+  <div class="actions">
+    <form method="post" action="/ai-committee/run" onsubmit="this.querySelector('button').disabled=true;this.querySelector('button').textContent='Neon 推演中（约 30–60 秒）…';">
+      <input type="hidden" name="account" value="{{ account or '' }}">
+      <button class="primary">立即召开新一轮投委会</button>
+    </form>
+    <a class="btn small" href="{{ url('/allocation', account=account) }}&scheme=ai_committee_neon">在配置中心查看</a>
+    <a class="btn small" href="{{ url('/paper', account=account) }}">100 万前向模拟盘</a>
+  </div>
+</div>
+
+{% if done %}<div class="note ok">{{ done }}</div>{% endif %}
+{% if error %}<div class="note err">{{ error }}</div>{% endif %}
+
+<div class="note">
+  <strong>诚实边界声明</strong>：绝不伪造含未来函数的“历史 LLM 回测净值”。本页全部决议基于本地当日闭市实时事实包（PIT ERP、10Y/2Y 国债收益率、8 大跨资产均线趋势、B1 转债温度、B2 产业链雷达、A1 排雷黑名单、24 只实证候选股）生成，经硬风控护栏（A 股 20–65%、美股 QDII ≤ 30%、黄金 5–30%、国债 10–50%、可转债 ≤ 20%、单股 ≤ 8%、零排雷股）校验，并已接入 <strong>100 万前向模拟盘（PORT:ai_committee_neon）</strong>逐日实盘验证。
+  {% if paper %}当前模拟盘净值：<strong>{{ "{:,.2f}".format(paper.ending_nav or 1000000) }} 元</strong>（起始日 {{ paper.start_day }}，状态 {{ paper.status }}）。{% endif %}
+</div>
+
+{% if doc and doc.ok %}
+{% set alloc = doc.target_allocation or {} %}
+<div class="panel">
+  <div class="aic-badges">
+    {% if doc.regime_label %}<span class="chip CONFIRMED">{{ doc.regime_label }}</span>{% endif %}
+    {% if doc.conviction %}<span class="chip">把握度 {{ doc.conviction }}</span>{% endif %}
+    {% if doc.model %}<span class="chip">{{ doc.model }}</span>{% endif %}
+    {% if doc.fallback_used %}<span class="chip warn">已降级备用通道</span>{% endif %}
+    <span class="chip">行情日 {{ doc.as_of }} · 生成于 {{ (doc.generated_at or '')[:16]|replace('T', ' ') }}{% if doc.elapsed_seconds %} · {{ doc.elapsed_seconds }}s{% endif %}</span>
+  </div>
+  <h2 style="margin-top:4px;">{{ doc.headline }}</h2>
+  <p style="font-size:14.5px;line-height:1.75;color:var(--ink);margin:8px 0 0;">{{ doc.executive_summary }}</p>
+</div>
+
+<div class="panel">
+  <h2>核定大类目标仓位（经硬风控护栏校验）</h2>
+  {% set bar_defs = [
+    ('a_share', 'A股精锐个股', '#c45b39', None),
+    ('us_ndx', '纳指ETF', '#2b6cb0', '513100'),
+    ('us_spx', '标普500ETF', '#4299e1', '513500'),
+    ('gold', '黄金ETF', '#d69e2e', '518880'),
+    ('cb', '可转债ETF', '#805ad5', '511380'),
+    ('bond_10y', '十年国债ETF', '#2f855a', '511260'),
+    ('bond_5y', '五年国债ETF', '#48bb78', '511010'),
+  ] %}
+  <div class="aic-bar">
+    {% for k, lbl, col, code in bar_defs %}
+      {% set w = alloc.get(k, 0) or 0 %}
+      {% if w > 0.001 %}<div style="width:{{ '%.2f'|format(w * 100) }}%;background:{{ col }};" title="{{ lbl }} {{ '%.1f%%'|format(w * 100) }}"></div>{% endif %}
+    {% endfor %}
+  </div>
+  <div class="aic-legend">
+    {% for k, lbl, col, code in bar_defs %}
+      {% set w = alloc.get(k, 0) or 0 %}
+      {% if w > 0.001 %}
+      <span class="aic-pill">
+        <span class="aic-dot" style="background:{{ col }}"></span>
+        {% if code %}{{ code|stock(lbl, 'ETF') }}{% else %}<strong>{{ lbl }}</strong>{% endif %}
+        <strong>{{ "%.1f%%"|format(w * 100) }}</strong>
+      </span>
+      {% endif %}
+    {% endfor %}
+  </div>
+  {% if doc.guardrail_adjustments %}
+  <div class="note" style="margin-top:12px;">
+    <strong>代码护栏自动纠偏记录：</strong>
+    <ul style="margin:6px 0 0 18px;">
+      {% for g in doc.guardrail_adjustments %}<li>{{ g }}</li>{% endfor %}
+    </ul>
+  </div>
+  {% else %}
+  <p class="sub" style="margin-top:10px;color:var(--ok);">✓ 全部大类仓位与个股均一次性通过代码硬风控护栏校验（零违背、零幻觉代码、零 A1 排雷股）。</p>
+  {% endif %}
+</div>
+
+<div class="panel">
+  <h2>投委会直选精锐个股（{{ (doc.selected_stocks or [])|length }} 只 · 点击看实时行情与 K 线）</h2>
+  <table>
+    <thead>
+      <tr><th>股票</th><th>申万行业</th><th class="num">组合目标占比</th><th class="num">A股内部占比</th><th>来源实证规则</th><th>入选核心逻辑</th></tr>
+    </thead>
+    <tbody>
+      {% for st in doc.selected_stocks or [] %}
+      <tr>
+        <td>{{ st.code|stock(st.name, 'STOCK') }}</td>
+        <td>{{ st.industry }}</td>
+        <td class="num"><strong>{{ "%.2f%%"|format((st.target_weight or 0) * 100) }}</strong></td>
+        <td class="num">{{ "%.1f%%"|format((st.weight_in_a or 0) * 100) }}</td>
+        <td class="sub">{{ (st.rules or [])|join(' / ') }}</td>
+        <td>{{ st.reason }}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+
+<h2>四席投委会分席研判</h2>
+{% set roles = doc.roles or {} %}
+<div class="aic-grid">
+  <div class="aic-role"><h3>宏观择时官</h3><p>{{ roles.get('macro_timer', '—') }}</p></div>
+  <div class="aic-role"><h3>行业景气官</h3><p>{{ roles.get('sector_analyst', '—') }}</p></div>
+  <div class="aic-role"><h3>排雷选股官</h3><p>{{ roles.get('stock_selector', '—') }}</p></div>
+  <div class="aic-role"><h3>组合风控官</h3><p>{{ roles.get('risk_officer', '—') }}</p></div>
+</div>
+
+<div class="panel">
+  <h2>关注方向、回避项与下次复议触发条件</h2>
+  {% if doc.focus_sectors %}<p><strong>重点关注行业：</strong>{{ doc.focus_sectors|join('、') }}</p>{% endif %}
+  {% if doc.avoid_sectors %}<p><strong>建议回避行业：</strong>{{ doc.avoid_sectors|join('、') }}</p>{% endif %}
+  {% if doc.risk_warnings %}
+  <p><strong>核心风险警示：</strong></p>
+  <ul style="margin:4px 0 8px 18px;">{% for w in doc.risk_warnings %}<li>{{ w }}</li>{% endfor %}</ul>
+  {% endif %}
+  {% if doc.next_review_trigger %}<p class="sub"><strong>下次紧急复议触发条件：</strong>{{ doc.next_review_trigger }}</p>{% endif %}
+</div>
+{% else %}
+<div class="panel">
+  <p>尚未召开首期 AI 投委会。点击右上角「立即召开新一轮投委会」，即可由官方 Antigravity Neon 输出本期决策与代表股。</p>
+</div>
+{% endif %}
+
+{% if history %}
+<div class="panel">
+  <h2>历史投委会审计日志（最近 {{ history|length }} 期）</h2>
+  <table>
+    <thead><tr><th>行情日</th><th>生成时间</th><th>模型</th><th>格局定调</th><th>核心摘要</th><th>大类（股/美/金/债/转）</th></tr></thead>
+    <tbody>
+      {% for h in history %}
+      {% set ta = h.target_allocation or {} %}
+      <tr>
+        <td>{{ h.as_of }}</td>
+        <td class="sub">{{ (h.generated_at or '')[:16]|replace('T', ' ') }}</td>
+        <td class="sub">{{ h.model }}</td>
+        <td>{{ h.regime_label }}</td>
+        <td>{{ h.headline }}</td>
+        <td class="sub">
+          {{ "%.0f"|format((ta.get('a_share',0))*100) }}% /
+          {{ "%.0f"|format(((ta.get('us_ndx',0))+(ta.get('us_spx',0)))*100) }}% /
+          {{ "%.0f"|format((ta.get('gold',0))*100) }}% /
+          {{ "%.0f"|format(((ta.get('bond_10y',0))+(ta.get('bond_5y',0)))*100) }}% /
+          {{ "%.0f"|format((ta.get('cb',0))*100) }}%
+        </td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+</div>
+{% endif %}
+{% endblock %}

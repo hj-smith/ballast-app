@@ -1269,6 +1269,14 @@ def _targets_by_sleeve(targets, tradable, held_values, sellable, prices, classes
                             f"既有 {code}（{meta_c.get('name', code)}）为含股/转债混合债基，保留原仓不追买，大额防守资金改配纯国债 ETF"
                         )
                         continue
+                    if sleeve == "US_EQ" and itype == "OTC_FUND" and target_codes:
+                        nm = str(meta_c.get("name") or "")
+                        is_pure_us_index = any(k in nm for k in ("纳斯达克", "纳指", "标普500", "标普 500"))
+                        if not is_pure_us_index:
+                            blocked_otc_notes.append(
+                                f"既有 {code}（{nm or code}）为主动型全球/新兴市场 QDII，保留原仓不追买，新增海外仓位改配低费率美股指数标的"
+                            )
+                            continue
                     if itype == "GOLD_ACCUM":
                         values[code] += rem_delta
                         rem_delta = 0.0
@@ -2660,8 +2668,10 @@ def compute_multi_account_rebalance_plan(
         plan["account_plans"] = [{"account_id": a["account_id"], **plan["summary"]}]
         return plan
 
-    if rotate_stocks:
-        # 穿透换股模式（跨户统筹）：合并多账户资金与持仓算出不重复的目标买卖单，卖单按实际持仓账户逐户拆分
+    explicit_adds = [a.get("extra_cash") for a in accounts]
+    has_explicit_adds = any(v is not None for v in explicit_adds)
+    if rotate_stocks or not has_explicit_adds:
+        # 多账户跨户统筹（用户拍板：账户间资金可划转）：合并持仓与现金算出零重复的目标买单，卖单按实际持仓账户逐户拆分
         merged_h: dict[str, Qty] = {}
         merged_s: dict[str, Qty] = {}
         merged_lots: dict[str, list[dict]] = {}
@@ -2681,6 +2691,11 @@ def compute_multi_account_rebalance_plan(
                     acct_held_by_code.setdefault(c, []).append((a["account_id"], sq))
             for c, ls in (a.get("lots_by_code") or {}).items():
                 merged_lots.setdefault(c, []).extend(ls)
+        mode_tip = (
+            " 已启用「穿透换股 · 跨户统筹」：换出非目标主动基金与非目标个股，按跨户统筹资金配入目标精锐个股与 ETF（卖单自动拆回实际持仓账户）。"
+            if rotate_stocks
+            else " 已启用「大类对齐 · 跨户统筹」：合并多账户计算净缺口与无重复买单，卖单自动拆回实际持仓账户（账户间资金可划转）。"
+        )
         plan = compute_rebalance_plan(
             holdings=merged_h,
             current_cash=round(total_cash, 2),
@@ -2697,14 +2712,14 @@ def compute_multi_account_rebalance_plan(
             meta_map=meta_map,
             strategy_meta=strategy_meta,
             strategy_key=strategy_key,
-            strategy_note=f"{strategy_note} 已启用「穿透换五核个股」：换出非目标主动基金与非目标个股，按跨户统筹资金配入目标五核个股（黄金/美股/债券保留原同类底仓只补净缺口）。".strip(),
+            strategy_note=f"{strategy_note}{mode_tip}".strip(),
             as_of=as_of,
             source_label=source_label,
             account_id="跨户统筹",
             is_band_scheme=is_band_scheme,
             band_pct=band_pct,
             warnings=warnings,
-            rotate_stocks=True,
+            rotate_stocks=rotate_stocks,
             keep_cap=keep_cap,
             max_stocks=max_stocks,
         )
