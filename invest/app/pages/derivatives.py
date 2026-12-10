@@ -437,7 +437,7 @@ def derivatives_option_shield_api(
     total_assets: float = 0.0,
     shield_pct: float = 0.12,
     cap_otm_pct: float = 0.10,
-    synlong_pct: float = 0.25,
+    synlong_pct: float = 0.10,
 ):
     assets = float(total_assets) if total_assets and total_assets >= 50_000.0 else _resolve_user_total_assets()
     return kit.clean_json(

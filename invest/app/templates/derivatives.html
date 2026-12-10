@@ -261,12 +261,12 @@ details.deriv-fold summary {
         <option value="0.12">+12%</option>
       </select>
     </label>
-    <label style="font-size:12.5px;color:var(--ink-2);">510500 合成多头比例<br>
+    <label style="font-size:12.5px;color:var(--ink-2);">510500 合成多头卫星比例<br>
       <select id="sl-pct" style="padding:5px 8px;border:1px solid var(--line);border-radius:5px;background:var(--paper);color:var(--ink);">
+        <option value="0.10" selected>10%（推荐卫星）</option>
         <option value="0.15">15%</option>
         <option value="0.20">20%</option>
-        <option value="0.25" selected>25%</option>
-        <option value="0.30">30%</option>
+        <option value="0.25">25%</option>
       </select>
     </label>
     <button type="submit" style="padding:6px 14px;border-radius:5px;border:1px solid var(--clay);background:var(--clay);color:#fff;font-size:13px;font-weight:600;cursor:pointer;">重算实盘张数</button>
@@ -346,19 +346,19 @@ details.deriv-fold summary {
 
       <div class="deriv-mini-grid" id="sl-kpis">
         <div class="deriv-mini">
-          <div class="k">期权盘口真实隐含年化贴水</div>
+          <div class="k">510500 盘口可成交年化贴水（F_exec）</div>
           <div class="v deriv-pos">{{ "%+.2f"|format((sl.option_implied_ann_discount or 0)*100) }}%</div>
-          <div class="n">对照 IC 远季年化基差 {{ "%+.2f"|format((sl.ic_far_ann_basis or 0)*100) }}%</div>
+          <div class="n">中间价 {{ "%+.2f"|format((sl.option_mid_ann_discount or 0)*100) }}% · 半价差 {{ "%.1f"|format(sl.half_spread_bps or 0) }} bps · IC 10日均 {{ "%+.2f"|format((sl.ic_far_10d_ma_basis or 0)*100) }}%</div>
         </div>
         <div class="deriv-mini">
-          <div class="k">扣费 + 70% 短债息净增厚</div>
+          <div class="k">扣审慎换仓 + 70% 短债息净增厚</div>
           <div class="v deriv-pos">{{ "%+.2f"|format((sl.est_net_excess_vs_510500 or 0)*100) }}% / 年</div>
           <div class="n">短债息 +{{ "%.2f"|format((sl.cash_parking_ann_yield or 0)*100) }}% · 季月换仓 -{{ "%.2f"|format((sl.roll_friction_ann or 0)*100) }}%</div>
         </div>
         <div class="deriv-mini">
           <div class="k">期权户现金（30% 保证金+缓冲）</div>
           <div class="v">¥{{ "{:,.0f}".format(sl.margin_acct_cash_30pct_rmb or 0) }}</div>
-          <div class="n">对应 {{ sl.contracts or 0 }} 张 · 名义 ¥{{ "{:,.0f}".format(sl.actual_notional_rmb or 0) }}</div>
+          <div class="n">对应 {{ sl.contracts or 0 }} 张 · 名义 ¥{{ "{:,.0f}".format(sl.actual_notional_rmb or 0) }}（占总资产 {{ "%.1f"|format((sl.actual_synlong_pct or 0)*100) }}%）</div>
         </div>
         <div class="deriv-mini">
           <div class="k">普通户短债/货币 ETF（70% 吃息）</div>
@@ -366,6 +366,26 @@ details.deriv-fold summary {
           <div class="n">100% 现金全覆盖 · 零净杠杆（当前1Y国债 {{ "%.2f"|format((sl.short_bond_yield or 0)*100) }}%）</div>
         </div>
       </div>
+
+      {% if sl.term_structure %}
+      <div class="tablewrap" style="margin-bottom:8px;">
+        <table style="width:100%;font-size:11.5px;border-collapse:collapse;">
+          <thead><tr style="border-bottom:1px solid var(--line);color:var(--ink-2);text-align:left;"><th style="padding:3px 6px;">上交所 510500 全期限</th><th style="padding:3px 6px;">DTE</th><th style="padding:3px 6px;">平值 K</th><th style="padding:3px 6px;">中间价贴水</th><th style="padding:3px 6px;">可成交贴水</th><th style="padding:3px 6px;">半价差</th></tr></thead>
+          <tbody>
+            {% for row in sl.term_structure %}
+            <tr style="border-bottom:1px solid var(--line-soft);{% if row.is_selected %}background:rgba(15,118,110,0.08);font-weight:600;{% endif %}">
+              <td style="padding:3px 6px;">{{ row.expiry_date }}{% if row.is_selected %} ★季月主力{% endif %}</td>
+              <td style="padding:3px 6px;">{{ row.dte }}天</td>
+              <td style="padding:3px 6px;">{{ "%.3f"|format(row.atm_strike) }}</td>
+              <td style="padding:3px 6px;">{{ "%+.2f"|format(row.mid_ann_discount*100) }}%</td>
+              <td style="padding:3px 6px;color:var(--ok);">{{ "%+.2f"|format(row.exec_ann_discount*100) }}%</td>
+              <td style="padding:3px 6px;">{{ "%.1f"|format(row.half_spread_bps) }} bps</td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+      {% endif %}
 
       <div class="tablewrap">
         <table style="width:100%;font-size:12px;border-collapse:collapse;" id="sl-legs-table">
@@ -383,7 +403,7 @@ details.deriv-fold summary {
           </tbody>
         </table>
       </div>
-      <div class="deriv-verdict">{{ sl.exchange_rule_note }} 实证提醒：仅用于替代中证500敞口吃贴水，切勿用其替代 512890 红利低波底仓。</div>
+      <div class="deriv-verdict">{{ sl.exchange_rule_note }} {{ sl.three_ledger_note or '' }}</div>
     </article>
   </div>
 </section>
@@ -1102,7 +1122,7 @@ details.deriv-fold summary {
     var a = document.getElementById('sh-assets').value || 1366000;
     var sp = document.getElementById('sh-pct').value || 0.12;
     var cp = document.getElementById('sh-cap').value || 0.10;
-    var slp = document.getElementById('sl-pct').value || 0.25;
+    var slp = document.getElementById('sl-pct').value || 0.10;
     if (st) st.textContent = '重算中...';
     try {
       var res = await fetch('/api/derivatives/option-shield?total_assets=' + encodeURIComponent(a) + '&shield_pct=' + encodeURIComponent(sp) + '&cap_otm_pct=' + encodeURIComponent(cp) + '&synlong_pct=' + encodeURIComponent(slp));
@@ -1126,9 +1146,9 @@ details.deriv-fold summary {
       var k2 = document.getElementById('sl-kpis');
       if (k2) {
         k2.innerHTML =
-          '<div class="deriv-mini"><div class="k">期权盘口真实隐含年化贴水</div><div class="v deriv-pos">' + fmtPct(sl.option_implied_ann_discount, true) + '</div><div class="n">对照 IC 远季年化基差 ' + fmtPct(sl.ic_far_ann_basis, true) + '</div></div>' +
-          '<div class="deriv-mini"><div class="k">扣费 + 70% 短债息净增厚</div><div class="v deriv-pos">' + fmtPct(sl.est_net_excess_vs_510500, true) + ' / 年</div><div class="n">短债息 +' + fmtPct(sl.cash_parking_ann_yield, false) + ' · 季月换仓 -' + fmtPct(sl.roll_friction_ann, false) + '</div></div>' +
-          '<div class="deriv-mini"><div class="k">期权户现金（30% 保证金+缓冲）</div><div class="v">¥' + fmtInt(sl.margin_acct_cash_30pct_rmb) + '</div><div class="n">对应 ' + (sl.contracts||0) + ' 张 · 名义 ¥' + fmtInt(sl.actual_notional_rmb) + '</div></div>' +
+          '<div class="deriv-mini"><div class="k">510500 盘口可成交年化贴水（F_exec）</div><div class="v deriv-pos">' + fmtPct(sl.option_implied_ann_discount, true) + '</div><div class="n">中间价 ' + fmtPct(sl.option_mid_ann_discount, true) + ' · 半价差 ' + Number(sl.half_spread_bps||0).toFixed(1) + ' bps · IC 10日均 ' + fmtPct(sl.ic_far_10d_ma_basis, true) + '</div></div>' +
+          '<div class="deriv-mini"><div class="k">扣审慎换仓 + 70% 短债息净增厚</div><div class="v deriv-pos">' + fmtPct(sl.est_net_excess_vs_510500, true) + ' / 年</div><div class="n">短债息 +' + fmtPct(sl.cash_parking_ann_yield, false) + ' · 季月换仓 -' + fmtPct(sl.roll_friction_ann, false) + '</div></div>' +
+          '<div class="deriv-mini"><div class="k">期权户现金（30% 保证金+缓冲）</div><div class="v">¥' + fmtInt(sl.margin_acct_cash_30pct_rmb) + '</div><div class="n">对应 ' + (sl.contracts||0) + ' 张 · 名义 ¥' + fmtInt(sl.actual_notional_rmb) + '（占 ' + fmtPct(sl.actual_synlong_pct, false) + '）</div></div>' +
           '<div class="deriv-mini"><div class="k">普通户短债/货币 ETF（70% 吃息）</div><div class="v">¥' + fmtInt(sl.short_bond_cash_70pct_rmb) + '</div><div class="n">100% 现金全覆盖 · 零净杠杆</div></div>';
       }
       var t2 = document.querySelector('#sl-legs-table tbody');

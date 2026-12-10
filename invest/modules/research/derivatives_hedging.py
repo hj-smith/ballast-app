@@ -1723,11 +1723,93 @@ def _pick_live_option_pair(
     }
 
 
+def _build_option_term_structure(
+    chain: pd.DataFrame,
+    underlying_code: str,
+    spot: float,
+    as_of_date: date,
+    selected_expiry: str | None = None,
+) -> list[dict[str, Any]]:
+    """逐到期月计算标准合约（剔除 A/B/C 除权非标）的平值合成多头隐含年化贴水（中间价 vs 可成交盘口价）及单程半价差。"""
+    if chain.empty or spot <= 0:
+        return []
+    sub = chain[chain["underlying_code"].astype(str) == str(underlying_code)].copy()
+    if sub.empty:
+        return []
+    unit_num = pd.to_numeric(sub["contract_unit"], errors="coerce") if "contract_unit" in sub.columns else pd.Series(np.nan, index=sub.index)
+    sub = sub[
+        ~sub["contract_name"].astype(str).str.strip().str.endswith(("A", "B", "C"))
+        & unit_num.notna()
+        & (unit_num.sub(10000.0).abs() < 1.0)
+    ].copy()
+    if sub.empty:
+        return []
+    sub["exp_dt"] = pd.to_datetime(sub["expiry_date"], errors="coerce").dt.date
+    sub = sub.dropna(subset=["exp_dt"])
+    sub["dte"] = sub["exp_dt"].apply(lambda d: (d - as_of_date).days)
+    sub = sub[sub["dte"] >= 3].copy()
+    rows: list[dict[str, Any]] = []
+    for exp_dt in sorted(sub["exp_dt"].unique()):
+        m = sub[sub["exp_dt"] == exp_dt].copy()
+        for col in ("strike", "bid", "ask"):
+            m[col] = pd.to_numeric(m[col], errors="coerce")
+        m = m.dropna(subset=["strike", "bid", "ask"])
+        m = m[(m["bid"] > 0) & (m["ask"] >= m["bid"])]
+        calls = m[m["option_type"].astype(str).str.lower() == "call"]
+        puts = m[m["option_type"].astype(str).str.lower() == "put"]
+        common = sorted(set(calls["strike"]).intersection(set(puts["strike"])))
+        if not common:
+            continue
+        k = min(common, key=lambda x: abs(x - spot))
+        c_row = calls[calls["strike"] == k].iloc[0]
+        p_row = puts[puts["strike"] == k].iloc[0]
+        c_bid, c_ask = float(c_row["bid"]), float(c_row["ask"])
+        p_bid, p_ask = float(p_row["bid"]), float(p_row["ask"])
+        c_mid, p_mid = 0.5 * (c_bid + c_ask), 0.5 * (p_bid + p_ask)
+        dte = int((exp_dt - as_of_date).days)
+        f_mid = c_mid - p_mid + float(k)
+        f_exec = c_ask - p_bid + float(k)
+        mid_disc = ((spot - f_mid) / spot) * (365.0 / max(1, dte))
+        exec_disc = ((spot - f_exec) / spot) * (365.0 / max(1, dte))
+        half_spread_bps = (0.5 * ((c_ask - c_bid) + (p_ask - p_bid)) / spot) * 10000.0
+        exp_str = str(exp_dt)
+        rows.append({
+            "expiry_date": exp_str,
+            "dte": dte,
+            "atm_strike": round(float(k), 4),
+            "mid_ann_discount": round(mid_disc, 4),
+            "exec_ann_discount": round(exec_disc, 4),
+            "half_spread_bps": round(half_spread_bps, 1),
+            "call_name": str(c_row["contract_name"]),
+            "put_name": str(p_row["contract_name"]),
+            "is_selected": bool(selected_expiry and exp_str == selected_expiry),
+        })
+    return rows
+
+
+def _compute_ic_far_10d_ma_basis() -> tuple[float | None, int]:
+    """从 CFFEX 官方日线计算 IC 次季/远季合约近 10 个交易日年化基差均值（迟滞门控数据源）。"""
+    if not CFFEX_PATH.exists():
+        return None, 0
+    try:
+        fut = pd.read_parquet(CFFEX_PATH, columns=["trading_date", "variety", "contract_rank", "ann_basis_pct"])
+        ic = fut[(fut["variety"] == "IC") & (fut["contract_rank"] == 3)].copy()
+        if ic.empty:
+            return None, 0
+        ic["ann_basis_pct"] = pd.to_numeric(ic["ann_basis_pct"], errors="coerce")
+        ic = ic.dropna(subset=["ann_basis_pct"]).sort_values("trading_date").tail(10)
+        if ic.empty:
+            return None, 0
+        return float(ic["ann_basis_pct"].mean()), int(len(ic))
+    except Exception:
+        return None, 0
+
+
 def compute_cxsjc_and_synlong_live(
     total_assets: float = 1_366_000.0,
     shield_pct: float = 0.12,
     cap_otm_pct: float = 0.10,
-    synlong_pct: float = 0.25,
+    synlong_pct: float = 0.10,
 ) -> dict[str, Any]:
     """基于今日最新上交所期权链与中金所贴水，实时计算：
     1) 510300 CXSJC 熊市盾（卖平值 Call + 买平值 Put + 买虚值 Call 申报认购熊市价差锁保证金）今日信号与精确整数张数；
@@ -1863,15 +1945,24 @@ def compute_cxsjc_and_synlong_live(
             "unexecutable_reason": "缺少满足标准合约单位(10,000)且具备有效买卖盘口报价的 510300 期权合约，暂不生成组合",
         })
 
-    # 2B) 510500 全现金覆盖季月合成多头（精准选季月 65~150 天到期）
+    # 2B) 510500 全现金覆盖季月合成多头（精准选季月 65~150 天到期 + 四期限基差结构 + 10日迟滞门控）
     p500 = _pick_live_option_pair(chain, "510500", spot_500, min_dte=65, max_dte=150, as_of_date=as_of_dt) if not chain.empty else None
+    term_500 = _build_option_term_structure(
+        chain, "510500", spot_500, as_of_dt, selected_expiry=(p500["expiry_date"] if p500 else None)
+    )
+    ic_10d_ma, ic_10d_n = _compute_ic_far_10d_ma_basis()
+    ic_10d_val = ic_10d_ma if ic_10d_ma is not None else ic_far_basis
     synlong_block: dict[str, Any] = {
         "spot_price": round(spot_500, 4),
         "ic_far_ann_basis": round(ic_far_basis, 4),
+        "ic_far_10d_ma_basis": round(ic_10d_val, 4),
+        "ic_far_10d_obs": ic_10d_n,
         "short_bond_yield": round(y1_rate, 4),
         "target_notional_rmb": round(total_assets * synlong_pct, 2),
         "synlong_pct": round(synlong_pct, 4),
+        "term_structure": term_500,
         "exchange_rule_note": "上交所期权证券冲抵保证金暂未实施，须采用「30%现金留期权户(约17%卖Put保证金+13%缓冲) + 70%现金留普通户买短债/货币ETF吃息」实现100%零杠杆全现金覆盖。",
+        "three_ledger_note": "三本账前向验证口径：同期独立跟踪「510500 现货基准 / IC 结算价理论贴水 / 510500 期权可成交盘口（F_exec）」，默认 10% 卫星仓位，仅替代中证500敞口、严禁替换 512890 红利低波底仓。",
     }
     if p500:
         unit_val500 = spot_500 * 10000.0
@@ -1880,26 +1971,55 @@ def compute_cxsjc_and_synlong_live(
         c5 = p500["call_atm"]
         p5 = p500["put_atm"]
         dte5 = max(1, p500["dte"])
-        # 买平值 Call 付 ask, 卖平值 Put 收 bid -> 合成多头隐含价格 = C_ask - P_bid + K
+        # 理论中间价 F_mid vs 实际吃盘口价 F_exec（买Call付ask、卖Put收bid）
+        syn_mid_px = c5["mid"] - p5["mid"] + c5["strike"]
         syn_entry_px = c5["ask"] - p5["bid"] + c5["strike"]
-        # 年化贴水红利（正数代表相对现货折价买入，期权到期收敛赚贴水！）
+        opt_mid_discount = ((spot_500 - syn_mid_px) / spot_500) * (365.0 / dte5)
         opt_ann_discount = ((spot_500 - syn_entry_px) / spot_500) * (365.0 / dte5)
+        half_spread_bps = (0.5 * ((c5["ask"] - c5["bid"]) + (p5["ask"] - p5["bid"])) / spot_500) * 10000.0
         cash_yield_70 = 0.70 * max(0.0, y1_rate - 0.0025) + 0.30 * 0.0020
-        roll_cost_ann = 0.0045  # 季月全年换仓 4 次约 45 bps
+        # 审慎年化换仓摩擦：取 85 bps（双长老/调研中位）与当日 4 次换仓实测盘口双边冲击之较大者
+        roll_cost_ann = max(0.0085, (half_spread_bps * 4.0) / 10000.0)
         net_excess_est = opt_ann_discount + cash_yield_70 - roll_cost_ann
-        is_deep = opt_ann_discount >= 0.04
+
+        # 10 日均线双阈值迟滞门控：IC 10日均基差 ≤ -3.5% 且 510500 期权可成交贴水 ≥ +3.5% → 开仓；> -2.5% → 退回现货
+        if ic_10d_val <= -0.035 and opt_ann_discount >= 0.035:
+            gate_state = "OPEN_SYNTHETIC"
+            gate_label = "迟滞门控已开启（IC 10日均 ≤ -3.5% 且 510500 盘口贴水 ≥ +3.5% · 适合 10% 卫星仓）"
+            gate_tone = "ok"
+        elif ic_10d_val > -0.025 or opt_ann_discount < 0.025:
+            gate_state = "HOLD_SPOT"
+            gate_label = "迟滞门控关闭（贴水收窄至 <2.5% · 退回 510500 现货或红利低波，免做无效换仓）"
+            gate_tone = "warn"
+        else:
+            gate_state = "NEUTRAL_BAND"
+            gate_label = "迟滞缓冲区（2.5%–3.5% · 已持仓续持、未持仓观望，防止边界反复打脸）"
+            gate_tone = "live"
+
         synlong_block.update({
             "expiry_date": p500["expiry_date"],
             "dte": dte5,
             "contracts": n_lots500,
             "one_lot_notional_rmb": round(unit_val500, 2),
             "actual_notional_rmb": round(act_notional500, 2),
+            "actual_synlong_pct": round(act_notional500 / total_assets, 4),
+            "option_mid_ann_discount": round(opt_mid_discount, 4),
             "option_implied_ann_discount": round(opt_ann_discount, 4),
+            "half_spread_bps": round(half_spread_bps, 1),
             "cash_parking_ann_yield": round(cash_yield_70, 4),
             "roll_friction_ann": round(roll_cost_ann, 4),
             "est_net_excess_vs_510500": round(net_excess_est, 4),
-            "signal_label": "期权贴水丰厚（≥4% · 可替代中证500现货，切勿替代红利低波底仓）" if is_deep else "期权盘口贴水偏窄（<4% · 持有现货或红利低波更佳；IC期货深贴水可对照）",
-            "signal_tone": "ok" if is_deep else "live",
+            "hysteresis_gate": {
+                "state": gate_state,
+                "label": gate_label,
+                "tone": gate_tone,
+                "open_threshold": -0.035,
+                "close_threshold": -0.025,
+                "ic_10d_ma_basis": round(ic_10d_val, 4),
+                "opt_exec_ann_discount": round(opt_ann_discount, 4),
+            },
+            "signal_label": gate_label,
+            "signal_tone": gate_tone,
             "margin_acct_cash_30pct_rmb": round(act_notional500 * 0.30, 2),
             "short_bond_cash_70pct_rmb": round(act_notional500 * 0.70, 2),
             "legs": [
