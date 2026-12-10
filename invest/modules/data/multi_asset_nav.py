@@ -315,12 +315,17 @@ def load_asset_price_series(
     elif kind == "STOCK":
         factors = _read_partitions(ADJ_FACTOR_ROOT, date.min, end,
                                    filters=[("security_id", "==", security["security_id"])])
-        adjusted = raw
         if not factors.empty:
             ratio = (factors.drop_duplicates("trading_date", keep="last")
                      .set_index("trading_date")["hfq_factor"].sort_index())
             ratio = ratio.reindex(raw.index, method="ffill").fillna(1.0)
-            adjusted = raw * ratio.iloc[-1] / ratio
+            # hfq_factor 在除权日递增，前复权应为 raw * (ratio / ratio.iloc[-1])（修正原代码倒置乘除导致除权跌两倍的缺陷）
+            adjusted = raw * (ratio / ratio.iloc[-1])
+        else:
+            from .corporate_actions import build_stock_total_return_series
+
+            hfq, _ = build_stock_total_return_series(security["security_id"], raw)
+            adjusted = hfq * (float(raw.iloc[-1]) / float(hfq.iloc[-1])) if not hfq.empty and float(hfq.iloc[-1]) > 0 else raw
     else:
         adjusted = raw
     return raw, adjusted.rename("adj_nav")

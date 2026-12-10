@@ -44,11 +44,26 @@
     {% if doc.regime_label %}<span class="chip CONFIRMED">{{ doc.regime_label }}</span>{% endif %}
     {% if doc.conviction %}<span class="chip">把握度 {{ doc.conviction }}</span>{% endif %}
     {% if doc.model %}<span class="chip">{{ doc.model }}</span>{% endif %}
+    {% if doc.effective_from_day %}<span class="chip CONFIRMED">盘前生效日 {{ doc.effective_from_day }}</span>{% endif %}
     {% if doc.fallback_used %}<span class="chip warn">已降级备用通道</span>{% endif %}
     <span class="chip">行情日 {{ doc.as_of }} · 生成于 {{ (doc.generated_at or '')[:16]|replace('T', ' ') }}{% if doc.elapsed_seconds %} · {{ doc.elapsed_seconds }}s{% endif %}</span>
   </div>
   <h2 style="margin-top:4px;">{{ doc.headline }}</h2>
   <p style="font-size:14.5px;line-height:1.75;color:var(--ink);margin:8px 0 0;">{{ doc.executive_summary }}</p>
+  {% set fs = doc.fact_snapshot or {} %}
+  {% set erp = fs.macro_erp or {} %}
+  {% set cb = fs.cb_summary or {} %}
+  {% set ir = fs.industry_radar or {} %}
+  {% set db = fs.derivatives_basis or {} %}
+  {% if fs %}
+  <div class="aic-legend" style="margin-top:12px;padding-top:10px;border-top:1px solid var(--line-soft);">
+    <span class="aic-pill"><strong>A1 排雷</strong> {{ fs.a1_veto_count or 0 }} 只已拦截</span>
+    {% if erp.erp_pct is not none %}<span class="aic-pill"><strong>A2 ERP</strong> {{ "%.2f%%"|format(erp.erp_pct) }}（{{ erp.temperature_band or '—' }}）</span>{% endif %}
+    {% if cb.median_double_low is not none %}<span class="aic-pill"><strong>B1 转债双低</strong> {{ cb.median_double_low }}{% if cb.double_low_hist_pctile is not none %}（{{ "%.1f%%"|format(cb.double_low_hist_pctile * 100) }} 分位）{% endif %}</span>{% endif %}
+    {% if ir.top_sw_industries %}<span class="aic-pill"><strong>B2 领涨行业</strong> {{ ir.top_sw_industries[:3]|map(attribute='industry')|join(' / ') }}</span>{% endif %}
+    {% if db.varieties %}<span class="aic-pill"><strong>B3 期指基差</strong> {{ db.varieties.keys()|list|join('/') }} 已接入</span>{% endif %}
+  </div>
+  {% endif %}
 </div>
 
 <div class="panel">
@@ -76,6 +91,11 @@
         <span class="aic-dot" style="background:{{ col }}"></span>
         {% if code %}{{ code|stock(lbl, 'ETF') }}{% else %}<strong>{{ lbl }}</strong>{% endif %}
         <strong>{{ "%.1f%%"|format(w * 100) }}</strong>
+      </span>
+      {% elif k == 'cb' %}
+      <span class="aic-pill" style="opacity:0.72;">
+        <span class="aic-dot" style="background:{{ col }}"></span>
+        {{ lbl }} <strong>0.0%（已清零）</strong>
       </span>
       {% endif %}
     {% endfor %}

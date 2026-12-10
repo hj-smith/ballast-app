@@ -258,7 +258,12 @@ def _adjust_stock(raw: pd.Series, sid: str, start: date, end: date) -> tuple[pd.
                 break
     factor = _series(factors["hfq_factor"], factors["trading_date"])
     if factor.empty:
-        return raw, raw, "daily_bars（无复权因子）"
+        from invest.modules.data.corporate_actions import build_stock_total_return_series
+
+        adjusted, n_act = build_stock_total_return_series(sid, raw)
+        if n_act > 0:
+            return raw, adjusted, f"daily_bars + 公司行动全收益复权({n_act}次)"
+        return raw, raw, "daily_bars（窗口内无除权事件）"
     aligned = factor.reindex(raw.index, method="ffill")
     adjusted = (raw * aligned).dropna()
     return raw, adjusted, "daily_bars + hfq_factor"

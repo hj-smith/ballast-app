@@ -558,6 +558,92 @@ def reference_price(pre_close: float, cash_per_share: float | None = None,
     return reference, pre_close / reference
 
 
+_CA_TABLE_CACHE: dict[str, object] = {"mtime": None, "df": None}
+
+
+def _load_clean_actions_cached() -> pd.DataFrame:
+    """缓存全市场去重后的有效分红送转配股表（与 multi_year 保持 100% 同口径优先级：sina > cninfo > eastmoney）。"""
+    if not STD_CORPORATE_ACTIONS_PATH.exists():
+        return pd.DataFrame(columns=["security_id", "ex_date", "cash", "shares", "paid"])
+    mtime = STD_CORPORATE_ACTIONS_PATH.stat().st_mtime
+    if _CA_TABLE_CACHE["mtime"] == mtime and _CA_TABLE_CACHE["df"] is not None:
+        return _CA_TABLE_CACHE["df"]  # type: ignore[return-value]
+    rows = pd.read_parquet(
+        STD_CORPORATE_ACTIONS_PATH,
+        columns=["security_id", "ex_date", "action_type", "cash_per_share",
+                 "ratio_per_share", "rights_price", "plan_status", "source", "available_at"],
+    )
+    priority = rows["source"].map({"sina": 0, "cninfo": 1, "eastmoney": 2})
+    valid = (
+        rows["ex_date"].notna()
+        & (rows["plan_status"].str.startswith("实施", na=False) | rows["action_type"].eq("RIGHTS"))
+        & priority.notna()
+    )
+    df = (
+        rows.loc[valid]
+        .assign(priority=priority[valid])
+        .sort_values(["priority", "available_at"], kind="stable")
+        .drop_duplicates(["security_id", "ex_date", "action_type"])
+    )
+    kind = df["action_type"]
+    ratio = df["ratio_per_share"].fillna(0.0).astype(float)
+    df["cash"] = df["cash_per_share"].where(kind.eq("CASH_DIVIDEND"), 0.0).fillna(0.0).astype(float)
+    df["shares"] = ratio.where(kind.isin(["BONUS_SHARE", "TRANSFER_SHARE", "RIGHTS"]), 0.0)
+    df["paid"] = (ratio * df["rights_price"].fillna(0.0).astype(float)).where(kind.eq("RIGHTS"), 0.0).fillna(0.0)
+    df["ex_date"] = pd.to_datetime(df["ex_date"]).dt.normalize()
+    clean = df[["security_id", "ex_date", "cash", "shares", "paid"]].reset_index(drop=True)
+    _CA_TABLE_CACHE["mtime"] = mtime
+    _CA_TABLE_CACHE["df"] = clean
+    return clean
+
+
+def build_stock_total_return_series(security_id: str, raw: pd.Series) -> tuple[pd.Series, int]:
+    """按交易所除权（息）参考价公式由 std/corporate_actions 计算 A 股全收益后复权序列。
+
+    覆盖全部 5,600+ 只已落库分红送转的 A 股，彻底消除 std/adj_factor 仅覆 6 只股票导致的分红/送股漏复权缺口。
+    返回 `(adjusted_series, action_count)`。
+    """
+    if raw.empty:
+        return raw.copy(), 0
+    s = raw.astype(float).dropna().sort_index()
+    if len(s) < 2:
+        return s.copy(), 0
+    idx_ts = pd.to_datetime(s.index).normalize()
+    actions = _load_clean_actions_cached()
+    mine = actions[
+        (actions["security_id"] == security_id)
+        & (actions["ex_date"] > idx_ts[0])
+        & (actions["ex_date"] <= idx_ts[-1])
+    ]
+    if mine.empty:
+        return s.copy(), 0
+
+    import numpy as np
+
+    grouped = mine.groupby("ex_date", sort=True)[["cash", "shares", "paid"]].sum()
+    arr = s.to_numpy(dtype=float, copy=True)
+    mult = np.ones(len(arr), dtype=float)
+    applied = 0
+    for ex_dt, row in grouped.iterrows():
+        pos = int(idx_ts.searchsorted(ex_dt))
+        if pos <= 0 or pos >= len(arr):
+            continue
+        pre_close = float(arr[pos - 1])
+        cash = float(row["cash"])
+        shares = float(row["shares"])
+        paid = float(row["paid"])
+        if pre_close <= 0:
+            continue
+        ref_px = ((pre_close - cash) + paid) / (1.0 + shares)
+        if ref_px > 0:
+            step_k = pre_close / ref_px
+            if 0.2 <= step_k <= 10.0:
+                mult[pos:] *= step_k
+                applied += 1
+    adj = pd.Series(arr * mult, index=s.index, name=s.name)
+    return adj, applied
+
+
 def reconcile_sources(security_ids: list[str], start: date, end: date,
                       sources: tuple[str, ...] = (SOURCE_SINA, SOURCE_CNINFO)) -> pd.DataFrame:
     """多源同一行动逐项比对：每股金额、比例、配股价、各日期；不足两个值的记在 missing。"""
