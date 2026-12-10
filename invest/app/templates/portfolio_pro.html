@@ -148,7 +148,7 @@
       {% if row.start_date > first %}从回测起点至 {{ row.start_date }} 之前缺行情。{% endif %}
       {% if row.end_date < last %}{{ row.end_date }} 之后至回测结束缺行情。{% endif %}
       {% if row.valid_days == total %}覆盖整个回测窗口。{% endif %}
-      {% if row.proxy == '518880' %}部分日期用黄金 ETF（518880）走势估算。{% endif %}
+      {% if row.proxy == '518880' %}部分日期用黄金 ETF（518880）走势估算。{% elif row.proxy %}{{ row.proxy }}。{% endif %}
       {% if '无复权因子' in row.source %}缺复权因子，使用原始收盘价。{% endif %}
     {% endif %}</td></tr>
   {% endfor %}

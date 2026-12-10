@@ -285,6 +285,91 @@ def _adjust_stock(raw: pd.Series, sid: str, start: date, end: date) -> tuple[pd.
     return raw, adjusted, "daily_bars + hfq_factor"
 
 
+_LONG_ASSETS_CACHE: dict[str, object] = {"mtime": None, "df": None}
+
+
+def _load_long_proxy_df() -> pd.DataFrame | None:
+    """加载 2005-2026 官方底层全收益代理曲线（用于模式 B：基金/ETF 上市前按同大类官方指数无缝回溯，避免把早期 1% 小仓放大 60 倍）。"""
+    path = STD_ROOT / "other_assets" / "long_horizon_assets.parquet"
+    if not path.is_file():
+        return None
+    mt = path.stat().st_mtime_ns
+    if _LONG_ASSETS_CACHE["mtime"] != mt or _LONG_ASSETS_CACHE["df"] is None:
+        df = pd.read_parquet(path)
+        df["trading_date"] = pd.to_datetime(df["trading_date"])
+        df = df.sort_values("trading_date").drop_duplicates("trading_date", keep="last").set_index("trading_date")
+        # 海外美股与黄金按 A 股收盘前 T-1 隔夜收盘对齐（零时区偷看）
+        for col in ("sp500_cny_tr", "ndx100_cny_tr", "gold_cny_tr"):
+            if col in df.columns:
+                df[col] = df[col].shift(1).bfill()
+        n = len(df)
+        idx_arr = np.arange(n, dtype=float)
+        df["cn_hs300_net"] = df["hs300_tri"] * ((1.0 - 0.005 / 252.0) ** idx_arr)
+        df["cn_div_lv_net"] = df["csi_div_lowvol_tri"] * ((1.0 - 0.006 / 252.0) ** idx_arr)
+        df["us_global_blend"] = (
+            0.6 * (df["sp500_cny_tr"] / float(df["sp500_cny_tr"].dropna().iloc[0]))
+            + 0.4 * (df["ndx100_cny_tr"] / float(df["ndx100_cny_tr"].dropna().iloc[0]))
+        )
+        _LONG_ASSETS_CACHE["df"] = df.ffill().bfill()
+        _LONG_ASSETS_CACHE["mtime"] = mt
+    return _LONG_ASSETS_CACHE["df"]
+
+
+def _choose_pre_inception_proxy(holding: dict, sleeve: str) -> tuple[str, str] | None:
+    """按资产真实大类选择上市前的官方人民币全收益底层代理（零后视镜挑冠）。"""
+    code = str(holding.get("code") or "")
+    name = str(holding.get("name") or "").upper()
+    if sleeve == "GOLD":
+        return "gold_cny_tr", "黄金人民币全收益(GLD×汇率)"
+    if sleeve == "US_EQ":
+        if any(k in name for k in ("纳指", "纳斯达克", "科技", "NDX")) or code in ("513100", "017091", "270042"):
+            return "ndx100_cny_tr", "纳指100人民币全收益(QQQ×汇率)"
+        if any(k in name for k in ("标普", "SP500", "S&P")) or code in ("513500", "513650", "050025"):
+            return "sp500_cny_tr", "标普500人民币全收益(SPY×汇率)"
+        return "us_global_blend", "全球美股人民币全收益(60%标普+40%纳指)"
+    if sleeve in ("BOND", "CB"):
+        return "bond5y_tr", "中债5年国债全收益"
+    if sleeve == "CASH":
+        return "cash_1y_tr", "中债1年短债现金收益"
+    if sleeve == "STOCK":
+        if any(k in name for k in ("红利低波",)) or code in ("512890", "007466", "007467"):
+            return "cn_div_lv_net", "中证红利低波全收益(H20269)"
+        return "cn_hs300_net", "沪深300全收益(H00300)"
+    return None
+
+
+def _splice_pre_inception(
+    adjusted: pd.Series,
+    holding: dict,
+    sleeve: str,
+    start: date,
+) -> tuple[pd.Series, str | None, str | None]:
+    """模式 B：若持仓真实净值晚于回测起点，上市前按同大类官方全收益底层无缝拼接至首日真实净值。"""
+    if adjusted.empty:
+        return adjusted, None, None
+    real_first = adjusted.index[0]
+    start_ts = pd.Timestamp(start)
+    # 超过 20 个自然日缺口才启动大类底层前溯拼接
+    if (real_first - start_ts).days <= 20:
+        return adjusted, None, real_first.date().isoformat()
+    proxy_df = _load_long_proxy_df()
+    if proxy_df is None:
+        return adjusted, None, real_first.date().isoformat()
+    picked = _choose_pre_inception_proxy(holding, sleeve)
+    if not picked or picked[0] not in proxy_df.columns:
+        return adjusted, None, real_first.date().isoformat()
+    col, label = picked
+    p_ser = proxy_df[col].dropna()
+    pre = p_ser.loc[start_ts:real_first]
+    if len(pre) < 2 or float(pre.iloc[-1]) <= 0 or float(adjusted.iloc[0]) <= 0:
+        return adjusted, None, real_first.date().isoformat()
+    scale = float(adjusted.iloc[0]) / float(pre.iloc[-1])
+    pre_part = pre.iloc[:-1] * scale
+    combined = pd.concat([pre_part, adjusted]).sort_index()
+    combined = combined[~combined.index.duplicated(keep="last")]
+    return combined, f"{real_first.date().isoformat()} 前按{label}大类回溯", real_first.date().isoformat()
+
+
 def _asset_prices(security: dict, start: date, end: date, *, allow_gold_proxy=True):
     """统一价格入口。代理曲线仅用于收益，交易须另取真实元/克。"""
     proxy = security["instrument_type"] == "GOLD_ACCUM" and not _GOLD_PATH.is_file()
@@ -474,6 +559,9 @@ def run_holdings_backtest(
             })
             continue
         _, prices, source, proxy = next(observations)
+        prices, pre_proxy_note, real_start = _splice_pre_inception(prices, holding, sleeve, start)
+        if pre_proxy_note:
+            proxy = pre_proxy_note if not proxy else f"{proxy}；{pre_proxy_note}"
         aligned = prices.reindex(dates, method="ffill")
         actual_start = actual_end = None
         if not prices.empty:
@@ -482,6 +570,7 @@ def run_holdings_backtest(
         coverage.append({
             "security_id": holding["security_id"], "code": holding["code"],
             "start_date": actual_start.date().isoformat() if actual_start is not None else None,
+            "real_start_date": real_start,
             "end_date": actual_end.date().isoformat() if actual_end is not None else None,
             "source": source, "proxy": proxy, "valid_days": int(aligned.notna().sum()),
         })
