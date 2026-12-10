@@ -1348,6 +1348,7 @@ def compute_live_allocation(scheme_id: str, capital: float = 1_000_000.0, as_of_
     five_weight = 0.0
     nn_weight = 0.0
     erp_gravity = None
+    vm_diag = None
     custom_rules = None
     custom_basket_key = "five"
     explicit_picks = None
@@ -1400,10 +1401,16 @@ def compute_live_allocation(scheme_id: str, capital: float = 1_000_000.0, as_of_
         from invest.modules.allocation import adaptive_20y
 
         vm = cached(
-            ("alloc-20y-vm", scheme_id, day_key),
+            ("alloc-20y-vm-v2", scheme_id, day_key),
             300,
             lambda: adaptive_20y.compute_live_vm_weights(scheme_id, as_of_day=as_of_day),
         )
+        vm_diag = {
+            "as_of": vm.get("as_of"),
+            "bridged_days": vm.get("bridged_days", 0),
+            **(vm.get("diag") or {}),
+            "cb_state": vm.get("cb_state"),
+        }
         for code, wt in sorted(vm["etf_weights"].items(), key=lambda kv: -kv[1]):
             use_code = code if code in etfs else ("511880" if code == "511360" else ("510880" if code == "512890" else ("511260" if code == "511090" else code)))
             add_etf(use_code, float(wt), vm["etf_notes"].get(code, ""))
@@ -1765,6 +1772,7 @@ def compute_live_allocation(scheme_id: str, capital: float = 1_000_000.0, as_of_
         "risk_gauge": risk_gauge,
         "hmm_regime": hmm_regime,
         "erp_gravity": erp_gravity,
+        "vm_diag": vm_diag,
         "ai_decision_meta": ai_decision_meta,
         "hrp_summary": {
             "as_of": hrp_live["as_of"],

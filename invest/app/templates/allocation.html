@@ -239,6 +239,57 @@
 </section>
 {% endif %}
 
+{% if data.vm_diag %}
+{% set vd = data.vm_diag %}
+<section class="erp-card" style="margin-bottom:14px;border-left:4px solid var(--clay);">
+  <div class="erp-head">
+    <div class="erp-title">
+      <span>20.8 年双审引擎 · 实时风控与动态仓位解释</span>
+      <span class="alloc-badge {{ 'warn' if vd.vol_capped else 'ok' }}">{{ '已触发组合波动率封顶' if vd.vol_capped else '波动处于安全区间' }}</span>
+      <span class="sub" style="font-weight:400;">信号日 {{ vd.as_of }}{% if vd.bridged_days %}（已自动衔接 {{ vd.bridged_days }} 个最新场内交易日）{% endif %} · 严守 T-1 零未来函数</span>
+    </div>
+  </div>
+  <div class="erp-kpis">
+    <div class="erp-kpi">
+      <div class="k">组合事前波动 / 封顶上限</div>
+      <div class="v">{{ "%.2f%%"|format((vd.ex_ante_vol or 0) * 100) }} / {{ "%.1f%%"|format((vd.vol_cap or 0.13) * 100) }}</div>
+      <div class="n">Ledoit-Wolf 63 日收缩协方差实时校验</div>
+    </div>
+    <div class="erp-kpi">
+      <div class="k">海外 QDII / 黄金硬护栏</div>
+      <div class="v">{{ "%.1f%%"|format((vd.qdii_total or 0) * 100) }} / {{ "%.1f%%"|format((vd.gold_total or 0) * 100) }}</div>
+      <div class="n">硬上限：海外 ≤28.5% · 黄金 ≤25.0%</div>
+    </div>
+    {% if vd.core_diag %}
+    <div class="erp-kpi">
+      <div class="k">红利低波 60D 波 / 方差缩放</div>
+      <div class="v">{{ "%.1f%%"|format((vd.core_diag.csi_div_lowvol_tri.vol60 or 0) * 100) }} · {{ "%.2fx"|format(vd.core_diag.csi_div_lowvol_tri.vm_mult or 1) }}</div>
+      <div class="n">200日大熊市刹车：{{ '触发' if vd.core_diag.csi_div_lowvol_tri.braked_200d else '未触发' }}</div>
+    </div>
+    <div class="erp-kpi">
+      <div class="k">标普 / 纳指方差缩放倍数</div>
+      <div class="v">{{ "%.2fx"|format(vd.core_diag.sp500_cny_tr.vm_mult or 1) }} / {{ "%.2fx"|format(vd.core_diag.ndx100_cny_tr.vm_mult or 1) }}</div>
+      <div class="n">短期美股波动放大时自动控仓避险</div>
+    </div>
+    {% endif %}
+    {% if data.scheme_id == 'lvbap30_adaptive' %}
+    <div class="erp-kpi">
+      <div class="k">美中双金丝雀预警 / 缩放</div>
+      <div class="v">{{ "%.0f%%"|format((vd.canary_bad or 0) * 100) }} / {{ "%.2fx"|format(vd.canary_mult or 1) }}</div>
+      <div class="n">坏信号比例 ≥50% 时渐变降风险敞口</div>
+    </div>
+    {% endif %}
+    {% if vd.cb_state %}
+    <div class="erp-kpi">
+      <div class="k">纯 PIT 转债双低温度计</div>
+      <div class="v">{{ vd.cb_state.median_double_low if vd.cb_state.median_double_low is not none else "—" }}（{{ "%.1f%%"|format(vd.cb_state.expanding_pctile * 100) if vd.cb_state.expanding_pctile is not none else "—" }} 分位）</div>
+      <div class="n">{{ vd.cb_state.status }}</div>
+    </div>
+    {% endif %}
+  </div>
+</section>
+{% endif %}
+
 <div class="alloc-card" style="padding:14px 18px;">
   <form method="get" action="/allocation" class="alloc-controls">
     <label class="f" style="flex:1;min-width:260px;">选择配置方案（共 {{ schemes|length }} 套）

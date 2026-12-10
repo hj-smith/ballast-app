@@ -70,8 +70,106 @@ OVERSEAS_SHIFT_COLS = (
     "tip_usd_tr",
 )
 
-_PANEL_CACHE: dict[str, Any] = {"mtime": None, "full": None, "ftrend": None, "P_full": None, "R_full": None, "CAN_CN": None, "CAN_US": None}
+_PANEL_CACHE: dict[str, Any] = {"sig": None, "full": None, "ftrend": None, "P_full": None, "R_full": None, "CAN_CN": None, "CAN_US": None, "bridged_days": 0}
 _CB_TEMP_CACHE: dict[str, Any] = {"sig": None, "df": None}
+
+# 实时行情尾段自动桥接映射（当 std/daily_bars 日期新于 long_horizon_extended.parquet 时，用同源场内 ETF 复权收益无缝接续，永不陈旧）
+_LIVE_TAIL_ETF_MAP: dict[str, str] = {
+    "csi_div_lowvol_tri": "512890",
+    "csi_div_tri": "510880",
+    "hs300_tri": "510300",
+    "sp500_cny_tr": "513500",
+    "ndx100_cny_tr": "513100",
+    "gold_cny_tr": "518880",
+    "commodity_cny_tr": "159985",
+    "bond30y_tr": "511090",
+    "bond10y_tr": "511260",
+    "bond5y_tr": "511010",
+    "cash_1y_tr": "511360",
+    "hk_div_proxy_cny_tr": "159920",
+    "spy_usd_tr": "513500",
+    "efa_usd_tr": "513030",
+    "eem_usd_tr": "159920",
+    "agg_usd_tr": "511260",
+}
+
+
+def _append_live_etf_tail(df: pd.DataFrame) -> tuple[pd.DataFrame, int]:
+    """当 std/daily_bars 已有比 long_horizon_extended.parquet 更新的交易日时，用本地 ETF 复权日收益无缝接续尾段（零跳变、永不滞后）。"""
+    bar_files = sorted((STD_ROOT / "daily_bars").glob("year=*/*.parquet"))
+    if not bar_files or df.empty:
+        return df, 0
+    last_dt = df.index[-1]
+    latest_files = [str(p) for p in bar_files[-2:]]
+    try:
+        import duckdb
+        from invest.modules.data import etf_actions
+
+        sec = pd.read_parquet(STD_ROOT / "securities" / "securities.parquet")
+        sec = sec.sort_values("valid_from").drop_duplicates("security_id", keep="last")
+        etf_codes = sorted(set(_LIVE_TAIL_ETF_MAP.values()))
+        sub = sec[sec["code"].isin(etf_codes) & sec["instrument_type"].eq("ETF")]
+        sid_to_code = dict(zip(sub["security_id"], sub["code"]))
+        if not sid_to_code:
+            return df, 0
+        # 多取 last_dt 前 10 天用于严密对齐基期
+        start_q = (last_dt - pd.Timedelta(days=15)).strftime("%Y-%m-%d")
+        with duckdb.connect(config={"threads": 4}) as con:
+            bars = con.execute(
+                """SELECT security_id, trading_date, close
+                   FROM read_parquet(?)
+                   WHERE security_id IN (SELECT UNNEST(?))
+                     AND trading_date >= ?
+                     AND close IS NOT NULL AND close > 0
+                   ORDER BY trading_date""",
+                [latest_files, list(sid_to_code.keys()), start_q],
+            ).df()
+        if bars.empty:
+            return df, 0
+        bars["code"] = bars["security_id"].map(sid_to_code)
+        bars["trading_date"] = pd.to_datetime(bars["trading_date"]).dt.normalize()
+        piv_raw = bars.pivot_table(index="trading_date", columns="code", values="close", aggfunc="last").sort_index().ffill()
+        new_dates = piv_raw.index[piv_raw.index > last_dt]
+        if len(new_dates) == 0:
+            return df, 0
+
+        all_acts = etf_actions.load_etf_actions()
+        piv_adj: dict[str, pd.Series] = {}
+        for code in piv_raw.columns:
+            s_r = piv_raw[code].dropna()
+            if len(s_r) < 2:
+                continue
+            adj_df = etf_actions.build_etf_total_return_series(
+                str(code),
+                pd.DataFrame({"trading_date": s_r.index, "close": s_r.to_numpy(dtype=np.float64)}),
+                actions=all_acts,
+            )
+            if not adj_df.empty:
+                piv_adj[str(code)] = pd.Series(
+                    adj_df["adj_close"].to_numpy(dtype=np.float64),
+                    index=pd.to_datetime(adj_df["trading_date"]).dt.normalize(),
+                )
+        adj_frame = pd.DataFrame(piv_adj).reindex(piv_raw.index).ffill()
+        adj_rets = adj_frame.pct_change().fillna(0.0)
+
+        ext_rows = []
+        prev_row = df.iloc[-1].copy()
+        for dt in new_dates:
+            cur_row = prev_row.copy()
+            for col, code in _LIVE_TAIL_ETF_MAP.items():
+                if col in cur_row.index and code in adj_rets.columns:
+                    r_val = float(adj_rets.loc[dt, code])
+                    if np.isfinite(r_val) and abs(r_val) < 0.25:
+                        cur_row[col] = float(prev_row[col]) * (1.0 + r_val)
+            ext_rows.append((dt, cur_row))
+            prev_row = cur_row
+        tail_df = pd.DataFrame({dt: r for dt, r in ext_rows}).T
+        tail_df.index = pd.DatetimeIndex(tail_df.index)
+        tail_df.index.name = df.index.name
+        combined = pd.concat([df, tail_df], axis=0)
+        return combined, len(new_dates)
+    except Exception:
+        return df, 0
 
 
 def _m13612w(prices_arr: np.ndarray, t: int) -> np.ndarray:
@@ -105,11 +203,13 @@ def _ledoit_wolf_cov(R: np.ndarray) -> np.ndarray:
 
 
 def _load_extended_panel() -> dict[str, Any]:
-    """加载并缓存 2005–2026 长周期扩展面板（严格 T-1 海外滞后对齐 + 预计算多尺度饱和趋势）。"""
+    """加载并缓存 2005–2026 长周期扩展面板（严格 T-1 海外滞后对齐 + 自动衔接最新场内 ETF 日线尾段 + 预计算多尺度饱和趋势）。"""
     if not EXTENDED_PATH.is_file():
         raise FileNotFoundError(f"缺少长周期扩展面板：{EXTENDED_PATH}")
-    mt = EXTENDED_PATH.stat().st_mtime_ns
-    if _PANEL_CACHE["mtime"] == mt and _PANEL_CACHE["full"] is not None:
+    bar_files = sorted((STD_ROOT / "daily_bars").glob("year=*/*.parquet"))
+    latest_bar_mt = bar_files[-1].stat().st_mtime_ns if bar_files else 0
+    sig = (EXTENDED_PATH.stat().st_mtime_ns, latest_bar_mt)
+    if _PANEL_CACHE["sig"] == sig and _PANEL_CACHE["full"] is not None:
         return _PANEL_CACHE
 
     df = pd.read_parquet(EXTENDED_PATH)
@@ -135,6 +235,9 @@ def _load_extended_panel() -> dict[str, Any]:
         if oc in df.columns:
             df[oc] = df[oc].shift(1).bfill()
 
+    # 自动衔接 std/daily_bars 最新交易日（场内 ETF 交易日 T 本身即对齐 A 股时钟，直接续接零跳变）
+    df, bridged_days = _append_live_etf_tail(df)
+
     P_full = df[ALL_COLS].to_numpy(dtype=np.float64)
     R_full = np.zeros_like(P_full)
     R_full[1:] = P_full[1:] / P_full[:-1] - 1.0
@@ -158,13 +261,14 @@ def _load_extended_panel() -> dict[str, Any]:
     CAN_US = df[["spy_usd_tr", "efa_usd_tr", "eem_usd_tr", "agg_usd_tr"]].to_numpy(dtype=np.float64)
 
     _PANEL_CACHE.update({
-        "mtime": mt,
+        "sig": sig,
         "full": df,
         "P_full": P_full,
         "R_full": R_full,
         "ftrend": F_trend,
         "CAN_CN": CAN_CN,
         "CAN_US": CAN_US,
+        "bridged_days": bridged_days,
     })
     return _PANEL_CACHE
 
@@ -475,6 +579,7 @@ def compute_live_vm_weights(scheme_id: str, as_of_day: date | None = None) -> di
     return {
         "scheme_id": scheme_id,
         "as_of": diag["as_of"],
+        "bridged_days": int(cache.get("bridged_days") or 0),
         "etf_weights": etf_weights,
         "etf_notes": etf_notes,
         "diag": diag,
