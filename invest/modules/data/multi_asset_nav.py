@@ -412,7 +412,8 @@ def refresh_held_multi_assets() -> dict:
     today = now.astimezone(BJ).date()
     target = _last_market_day("SSE", now)
     records = universe(today, ("OTC_FUND", "GOLD_ACCUM"))
-    records = records[records["security_id"].isin(held)]
+    core_feeders = {"000216", "001512", "000834", "017641"}
+    records = records[records["security_id"].isin(held) | records["code"].isin(core_feeders)]
     gold_result = None
     for security in records.to_dict("records"):
         code = security["code"]

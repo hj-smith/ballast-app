@@ -83,6 +83,7 @@
 <script>
 (function() {
   const CODE = {{ sec.code|tojson }};
+  const KIND = {{ sec.instrument_type|tojson }};
   const state = { period: 'D', adjust: {{ ('none' if listed_fund else 'qfq')|tojson }}, data: null, cmpCode: '', cmpData: null, replayIdx: null, timer: null };
   let barsRequest = 0;
   const mainEl = document.getElementById('chart-main');
@@ -180,12 +181,13 @@
     const requestId = ++barsRequest;
     const { period, adjust, cmpCode } = state;
     const query = `period=${period}&adjust=${adjust}`;
-    const getBars = async code => {
-      const r = await fetch(`/api/bars/${encodeURIComponent(code)}?${query}`);
+    const getBars = async (code, kind = '') => {
+      const kq = kind ? `&kind=${encodeURIComponent(kind)}` : '';
+      const r = await fetch(`/api/bars/${encodeURIComponent(code)}?${query}${kq}`);
       return r.ok ? r.json() : null;
     };
     statusEl.textContent = '加载 K 线中…';
-    const [data, cmpData] = await Promise.all([getBars(CODE), cmpCode ? getBars(cmpCode) : null]);
+    const [data, cmpData] = await Promise.all([getBars(CODE, KIND), cmpCode ? getBars(cmpCode) : null]);
     if (requestId !== barsRequest) return;
     state.data = data;
     state.cmpData = cmpData;

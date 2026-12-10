@@ -60,7 +60,7 @@ _STATIC_CLASS_WEIGHTS: dict[str, dict[str, float]] = {
     "core_band_rebal": {"STOCK": 0.45, "GOLD": 0.20, "US_EQ": 0.15, "BOND": 0.20},
     "core_balanced": {"STOCK": 0.45, "GOLD": 0.20, "US_EQ": 0.15, "BOND": 0.20},
     "core_aggressive": {"STOCK": 0.55, "GOLD": 0.20, "US_EQ": 0.15, "BOND": 0.10},
-    "quadrant_permanent": {"CN_EQ": 0.25, "GOLD": 0.25, "US_EQ": 0.25, "BOND": 0.25},
+    "quadrant_permanent": {"CN_DIV": 0.25, "GOLD": 0.25, "US_EQ": 0.25, "BOND": 0.25},
     "dual_core_nn_balanced": {"STOCK": 0.45, "GOLD": 0.20, "US_EQ": 0.15, "BOND": 0.20},
 }
 

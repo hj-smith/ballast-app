@@ -95,7 +95,7 @@
   <tbody>
   {% for h in holdings %}{% set v = views.get(h.security_id) %}
   <tr>
-    <td class="l">{{ h.code|stock(h.name) }}</td>
+    <td class="l">{{ h.code|stock(h.name, h.instrument_type) }}</td>
     {% if v %}{% set o = v.output %}
     <td class="l"><span class="verdict {{ VERDICT_KIND.get(o.verdict, 'none') }}">{{ o.verdict }}</span><span class="s">信心 {{ o.confidence }}</span></td>
     <td class="l wrap">{% set fired = (v.trigger_checks or [])|selectattr('triggered')|list %}{% if fired %}<div class="note err" style="margin: 0 0 6px">已触发上次写下的条件：{% for c in fired %}{{ c.trigger.text }}（{{ c.old_value|auto }} → {{ c.new_value|auto }}）{% if not loop.last %}；{% endif %}{% endfor %}{% if o.trigger_response %}<br>处理：{{ o.trigger_response }}{% endif %}</div>{% endif %}{% for r in o.reasons %}<div>{{ r }}</div>{% endfor %}</td>
@@ -131,7 +131,7 @@
   <tbody>
   {% for h in holdings %}
   <tr>
-    <td class="l">{{ h.code|stock(h.name) }}</td>
+    <td class="l">{{ h.code|stock(h.name, h.instrument_type) }}</td>
     <td class="l">{{ BOARD_LABELS.get(h.board, h.board) }}<span class="s">{{ INSTRUMENT_LABELS.get(h.instrument_type, h.instrument_type) }}</span></td>
     <td class="num">{{ h.qty|qty }}</td>
     <td class="num">{% if h.sellable_qty is not none %}{{ h.sellable_qty|qty }}{% else %}<span class="pend">待确认</span><span class="s">快照没给可用数</span>{% endif %}</td>
@@ -165,7 +165,7 @@
   <tbody>
   {% for v in valuations %}{% set h = v.holding %}
   <tr>
-    <td class="l">{{ h.code|stock(h.name) }}</td>
+    <td class="l">{{ h.code|stock(h.name, h.instrument_type) }}</td>
     {% if h.instrument_type in ('OTC_FUND', 'GOLD_ACCUM') %}
     <td class="l" colspan="5"><span class="muted">{{ '按每日单位净值估值，不做公司估值' if h.instrument_type == 'OTC_FUND' else '按上海金交所 Au99.99 克价估值' }}</span></td><td></td>
     {% elif not v.run %}

@@ -19,7 +19,7 @@
   <div class="kpi"><div class="k">{{ label }}</div><div class="v">{{ value }}</div>{% if note %}<div class="n">{{ note }}</div>{% endif %}</div>
 {%- endmacro %}
 {% macro holding_name(h) -%}
-  {% if h.fractional %}{{ h.name }}（{{ h.code }}）{% else %}{{ h.code|stock(h.name) }}{% endif %}
+  {% if h.code %}{{ h.code|stock(h.name, h.instrument_type if h.instrument_type is defined else ('OTC_FUND' if h.fractional and not h.code.upper().startswith('AU') else ('GOLD_ACCUM' if h.fractional else none))) }}{% else %}{{ h.name }}{% endif %}
 {%- endmacro %}
 {% macro holding_qty(h, quantity) -%}
   {{ quantity|qty }}{% if h.unit %} {{ h.unit }}{% endif %}

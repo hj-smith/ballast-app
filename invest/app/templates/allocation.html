@@ -385,8 +385,8 @@
       <tbody>
         {% for r in otc_plan.rows %}
         <tr {% if r.limit_warning %}class="alloc-short-row"{% endif %}>
-          <td class="l"><strong>{{ r.code }}</strong><span class="s">{{ r.category_label }} · {{ r.share_class }}类</span></td>
-          <td class="l"><strong>{{ r.name }}</strong><span class="s">{{ r.role }}</span></td>
+          <td class="l"><strong>{{ r.code|stock(none, 'OTC_FUND') }}</strong><span class="s">{{ r.category_label }} · {{ r.share_class }}类</span></td>
+          <td class="l"><strong>{{ r.code|stock(r.name, 'OTC_FUND') }}</strong><span class="s">{{ r.role }}</span></td>
           <td class="l wrap tiny">
             {{ r.source_label }}
             {% if r.contract_etf %}<span class="s">合同联接：{{ r.contract_etf|stock(r.contract_etf_name|default(r.contract_etf)) }}</span>{% endif %}
@@ -519,8 +519,8 @@
         {% set prem_info = etf_premiums.get(r.code) %}
         {% set feeder = etf_feeders[r.code] %}
         <tr {% if r.shares == 0 %}class="alloc-short-row"{% endif %}>
-          <td class="l">{{ r.code|stock }}</td>
-          <td class="l"><strong>{{ r.name }}</strong><span class="s">{{ feeder.label }} {{ feeder.code }}{% if feeder.name %} {{ feeder.name }}{% endif %}</span></td>
+          <td class="l">{{ r.code|stock(none, 'ETF') }}</td>
+          <td class="l"><strong>{{ r.code|stock(r.name, 'ETF') }}</strong><span class="s">{{ feeder.label }} {{ feeder.code|stock(feeder.name or feeder.code, 'OTC_FUND') if feeder.code else '' }}</span></td>
           <td class="l">{{ r.role }}</td>
           <td class="num" data-target-weight="{{ r.weight }}"><strong>{{ "%.3f%%"|format(r.weight * 100) }}</strong></td>
           <td class="num">{{ "{:,.2f}".format(r.amount) }}</td>

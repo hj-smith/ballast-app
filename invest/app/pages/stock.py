@@ -80,14 +80,16 @@ def _hot_codes():
 
 
 @router.get("/stock/{code}", response_class=HTMLResponse)
-def stock_page(request: Request, code: str, account: str = ""):
-    sec = kit.find_security(code)
-    if sec is None and code.isdigit() and len(code) == 6:
+def stock_page(request: Request, code: str, account: str = "", kind: str = ""):
+    want_kind = (kind or "").strip()
+    sec = kit.find_security(code, want_kind or None)
+    want_otc = want_kind.lower() in ("fund", "otc", "otc_fund")
+    if (sec is None or (want_otc and sec["instrument_type"] != "OTC_FUND")) and code.isdigit() and len(code) == 6:
         # 场外基金第一次看：从全市场名录登记并拉历史净值
         from invest.modules.data import ensure_otc_fund, search_otc_fund
         if search_otc_fund(code, 1):
             ensure_otc_fund(code)
-            sec = kit.find_security(code)
+            sec = kit.find_security(code, "OTC_FUND" if want_otc else None)
     if sec is None:
         return kit.page(request, "stock_index.html", account, q=code, recent=_hot_codes(),
                         error=f"没找到 {code}")
@@ -193,8 +195,8 @@ def _period_key(day: date, period: str) -> str:
 
 
 @router.get("/api/bars/{code}")
-def api_bars(code: str, period: str = "D", adjust: str = "qfq"):
-    sec = kit.find_security(code)
+def api_bars(code: str, period: str = "D", adjust: str = "qfq", kind: str = ""):
+    sec = kit.find_security(code, (kind or "").strip() or None)
     if sec is None:
         raise HTTPException(404, f"未找到证券 {code}")
     if sec["instrument_type"] in kit.LISTED_FUND_DAILY:

@@ -498,9 +498,12 @@ def mobile_allocation(
     etf_items = []
     for row in data.get("etf_rows") or []:
         f = feeders.get(row.get("code"))
+        item_code = f["code"] if f else row.get("code")
+        item_type = "OTC_FUND" if f else ("GOLD_ACCUM" if str(item_code or "").upper().startswith("AU") else "ETF")
         etf_items.append({
-            "code": f["code"] if f else row.get("code"),
+            "code": item_code,
             "name": (f["name"] if f else None) or row.get("name"),
+            "instrument_type": item_type,
             "role": row.get("role") or row.get("bucket") or row.get("category"),
             "weight": row.get("weight"),
             "amount": row.get("target_amount") if row.get("target_amount") is not None else (
@@ -800,7 +803,7 @@ def mobile_radar(device: dict = Depends(device_from_request)):
         try:
             res = checkup(a["account_id"], today)
             for h in res["holdings"]:
-                if h.code:
+                if h.code and h.instrument_type == "STOCK":
                     held_codes[h.code] = h.name
         except Exception:
             continue
@@ -839,5 +842,190 @@ def mobile_radar(device: dict = Depends(device_from_request)):
             "job_status_label": status.get("job_status_label"),
             "alerts": status.get("health_alerts") or [],
             "steps": status.get("research_steps") or [],
+        },
+    })
+
+
+# ---------- 统一全资产行情与走势详情（股票 / ETF / 场外基金 / 积存金 / 可转债） ----------
+
+_ASSET_LABELS = {
+    "STOCK": "A 股",
+    "ETF": "场内 ETF",
+    "LOF": "场内 LOF",
+    "REIT": "公募 REIT",
+    "OTC_FUND": "场外基金",
+    "GOLD_ACCUM": "现货黄金 / 积存金",
+    "CB": "可转债",
+    "INDEX": "市场指数",
+}
+
+
+def _interval_return(vals: list[float], days: int) -> float | None:
+    if len(vals) < 2:
+        return None
+    idx = max(0, len(vals) - 1 - days)
+    if vals[idx] <= 0:
+        return None
+    return round(vals[-1] / vals[idx] - 1.0, 4)
+
+
+def _interval_max_dd(vals: list[float], days: int) -> float | None:
+    sub = vals[-days:] if len(vals) > days else vals
+    if len(sub) < 2:
+        return None
+    peak = sub[0]
+    mdd = 0.0
+    for v in sub:
+        if v > peak:
+            peak = v
+        elif peak > 0:
+            dd = v / peak - 1.0
+            if dd < mdd:
+                mdd = dd
+    return round(mdd, 4)
+
+
+@router.get("/api/m/asset/{code}")
+def mobile_asset_detail(
+    code: str,
+    kind: str = "",
+    name: str = "",
+    device: dict = Depends(device_from_request),
+):
+    """任意持仓或方案资产（股票、ETF、场外基金、黄金 AU9999、可转债等）统一行情与历史走势接口。"""
+    from invest.modules.portfolio import rebalance_diff as rd
+
+    raw_code = (code or "").strip()
+    clean_code = raw_code
+    for pfx in ("sh", "sz", "bj", "hk", "us", "SH", "SZ", "BJ", "HK", "US"):
+        if clean_code.startswith(pfx) and len(clean_code) > len(pfx) + 2:
+            clean_code = clean_code[len(pfx):]
+            break
+
+    want_kind = (kind or "").strip()
+    want_otc = want_kind.lower() in ("fund", "otc", "otc_fund")
+    want_gold = want_kind.lower() in ("gold", "gold_accum") or clean_code.upper().startswith("AU")
+
+    sec = kit.find_security(clean_code, "GOLD_ACCUM" if want_gold else (want_kind or None))
+    if (sec is None or (want_otc and sec["instrument_type"] != "OTC_FUND")) and clean_code.isdigit() and len(clean_code) == 6:
+        try:
+            from invest.modules.data import ensure_otc_fund, search_otc_fund
+            if search_otc_fund(clean_code, 1):
+                ensure_otc_fund(clean_code)
+                sec = kit.find_security(clean_code, "OTC_FUND")
+        except Exception:
+            pass
+
+    if sec is None:
+        raise HTTPException(404, f"本地库未找到资产 {raw_code}")
+
+    itype = str(sec.get("instrument_type") or "STOCK")
+    sec_code = str(sec.get("code") or clean_code)
+    sec_name = str(sec.get("name") or name or sec_code)
+    adjust = "none" if itype in kit.LISTED_FUND_DAILY or itype in ("OTC_FUND", "GOLD_ACCUM") else "qfq"
+
+    bars = kit.cached(
+        ("m-asset-bars", sec["security_id"], adjust),
+        180,
+        lambda: kit.daily_bars(sec["security_id"], adjust=adjust),
+    )
+
+    dates: list[str] = []
+    closes: list[float] = []
+    if bars is not None and not bars.empty:
+        df = bars.dropna(subset=["close"]).sort_values("trading_date")
+        dates = [str(d)[:10] for d in df["trading_date"].tolist()]
+        closes = [round(float(v), 4) for v in df["close"].tolist()]
+
+    # 若本地序列为场外基金且最新日期滞后，顺手叠加上实时最新净值与申购限额
+    fund_meta = None
+    etf_meta = None
+    price = closes[-1] if closes else None
+    prev_close = closes[-2] if len(closes) >= 2 else price
+    price_date = dates[-1] if dates else ""
+
+    if itype in ("OTC_FUND", "ETF", "LOF") and sec_code.isdigit() and len(sec_code) == 6:
+        try:
+            lim_map = rd.fetch_fund_realtime_limits([sec_code])
+            info = lim_map.get(sec_code)
+            if info:
+                if itype == "OTC_FUND":
+                    rt_nav = info.get("unit_nav")
+                    rt_date = info.get("nav_date") or ""
+                    if rt_nav and rt_date and (not price_date or rt_date > price_date):
+                        prev_close = price if price is not None else rt_nav
+                        price = round(float(rt_nav), 4)
+                        price_date = rt_date
+                        dates.append(rt_date)
+                        closes.append(price)
+                    max_buy = info.get("max_buy")
+                    if max_buy is None or max_buy >= 1e8:
+                        max_buy = None
+                        lim_txt = "不限额"
+                    elif max_buy <= 0:
+                        lim_txt = "暂停申购"
+                    elif max_buy >= 10000:
+                        lim_txt = f"单日限购 {max_buy / 10000:.2g} 万"
+                    else:
+                        lim_txt = f"单日限购 {int(max_buy):,} 元"
+                    fund_meta = {
+                        "purchase_status": info.get("sgzt") or "未知",
+                        "redeem_status": info.get("shzt") or "未知",
+                        "daily_limit": max_buy,
+                        "daily_limit_text": lim_txt,
+                        "buy_fee_rate": info.get("rate") or "",
+                        "nav_date": rt_date or price_date,
+                    }
+                elif itype == "ETF" and info.get("unit_nav") and price:
+                    nav = float(info["unit_nav"])
+                    prem = round(price / nav - 1.0, 4) if nav > 0 else None
+                    etf_meta = {
+                        "unit_nav": round(nav, 4),
+                        "nav_date": info.get("nav_date") or "",
+                        "premium_pct": prem,
+                        "is_high_premium": bool(prem is not None and prem >= 0.05),
+                    }
+        except Exception:
+            pass
+
+    change = round(price - prev_close, 4) if (price is not None and prev_close is not None) else None
+    pct = round(price / prev_close - 1.0, 4) if (price is not None and prev_close and prev_close > 0) else None
+    tail_1y = closes[-250:] if len(closes) > 250 else closes
+
+    # 返回最多 1500 个交易日（约 6 年）的日线序列，足够 3M/6M/1Y/3Y/全部 切换
+    max_pts = 1500
+    if len(dates) > max_pts:
+        s_dates = dates[-max_pts:]
+        s_vals = closes[-max_pts:]
+    else:
+        s_dates = dates
+        s_vals = closes
+
+    return _plain({
+        "code": sec_code,
+        "name": sec_name,
+        "security_id": sec.get("security_id"),
+        "instrument_type": itype,
+        "asset_label": _ASSET_LABELS.get(itype, itype),
+        "unit_label": "元/克" if itype == "GOLD_ACCUM" else "元",
+        "price": price,
+        "prev_close": prev_close,
+        "change": change,
+        "pct": pct,
+        "price_date": price_date,
+        "high_52w": round(max(tail_1y), 4) if tail_1y else None,
+        "low_52w": round(min(tail_1y), 4) if tail_1y else None,
+        "ret_3m": _interval_return(closes, 63),
+        "ret_6m": _interval_return(closes, 126),
+        "ret_1y": _interval_return(closes, 250),
+        "ret_3y": _interval_return(closes, 750),
+        "max_dd_1y": _interval_max_dd(closes, 250),
+        "max_dd_3y": _interval_max_dd(closes, 750),
+        "fund_meta": fund_meta,
+        "etf_meta": etf_meta,
+        "series": {
+            "dates": s_dates,
+            "values": s_vals,
+            "total_days": len(closes),
         },
     })

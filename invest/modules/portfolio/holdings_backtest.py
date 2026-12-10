@@ -89,7 +89,7 @@ def _target_sleeves(scheme: str, strategy: dict, capital: float) -> dict:
 
     if scheme in _STATIC_CLASS_WEIGHTS:
         static = _STATIC_CLASS_WEIGHTS[scheme]
-        return {("STOCK" if key == "CN_EQ" else key): value for key, value in static.items()}
+        return {("STOCK" if key in ("CN_EQ", "CN_DIV") else key): value for key, value in static.items()}
     if strategy["group"] != "cross_asset":
         return {"STOCK": 1.0}
     weights = dict.fromkeys(_SLEEVES, 0.0)

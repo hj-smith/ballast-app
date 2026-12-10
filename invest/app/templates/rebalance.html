@@ -89,7 +89,7 @@
 {% set show_acct_col = plan.account_plans and plan.account_plans|length > 1 %}
 {% macro qty(value, kind) %}{{ "{:,}".format(value) }}{% if kind in holding_units %} {{ holding_units[kind] }}{% endif %}{% endmacro %}
 {% macro price(value, kind) %}{% if value is none %}—{% elif kind == 'STOCK' %}{{ '%.2f'|format(value) }}{% elif kind == 'ETF' %}{{ '%.3f'|format(value) }}{% else %}{{ value }}{% endif %}{% endmacro %}
-{% macro code_link(code, kind) %}{% if kind in ('STOCK', 'ETF') %}{{ code|stock }}{% else %}{{ code }}{% endif %}{% endmacro %}
+{% macro code_link(code, kind) %}{% if code %}{{ code|stock(none, kind) }}{% else %}—{% endif %}{% endmacro %}
 
 <div class="head" style="margin-bottom:14px;">
   <div>

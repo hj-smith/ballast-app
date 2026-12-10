@@ -165,14 +165,34 @@ def securities() -> pd.DataFrame:
     return cached_sig("securities", file_sig(STD_SECURITIES_PATH), build)
 
 
-def find_security(text: str) -> dict | None:
-    """按代码（600036 / sh600036）或名称找证券；名称先精确再包含。"""
+_KIND_ALIASES: dict[str, tuple[str, ...]] = {
+    "fund": ("OTC_FUND",),
+    "otc": ("OTC_FUND",),
+    "otc_fund": ("OTC_FUND",),
+    "gold": ("GOLD_ACCUM",),
+    "gold_accum": ("GOLD_ACCUM",),
+    "etf": ("ETF", "LOF", "REIT"),
+    "stock": ("STOCK", "ETF", "LOF", "REIT"),
+    "a_stock": ("STOCK",),
+}
+
+
+def find_security(text: str, instrument_type: str | None = None) -> dict | None:
+    """按代码（600036 / sh600036）或名称找证券；可按 instrument_type/kind 消除股票与场外基金重号。"""
     text = text.strip().lower().removeprefix("sh").removeprefix("sz").removeprefix("bj")
     table = securities()
+    want = (instrument_type or "").strip().lower()
+    allowed: tuple[str, ...] | None = None
+    if want:
+        allowed = _KIND_ALIASES.get(want, (want.upper(),))
+        sub = table[table["instrument_type"].isin(allowed)]
+        if not sub.empty:
+            table = sub
     hit = table[table["code"].str.lower() == text]
-    listed_funds = hit[hit["instrument_type"].isin(LISTED_FUND_DAILY)]
-    if not listed_funds.empty:
-        hit = listed_funds
+    if not allowed:
+        listed_funds = hit[hit["instrument_type"].isin(LISTED_FUND_DAILY)]
+        if not listed_funds.empty:
+            hit = listed_funds
     if hit.empty:
         hit = table[table["name"].str.lower() == text]
     if hit.empty:
@@ -188,7 +208,7 @@ def search_securities(text: str, limit: int = 12) -> list[dict]:
     hit = (hit.assign(_listed_fund=hit["instrument_type"].isin(LISTED_FUND_DAILY),
                       _exact=hit["code"].str.lower() == text)
            .sort_values(["_exact", "_listed_fund"], ascending=False, kind="stable")
-           .drop_duplicates("code"))
+           .drop_duplicates(["code", "instrument_type"]))
     rows = hit.head(limit)[["code", "name", "instrument_type"]].to_dict("records")
     if len(rows) < limit and len(text) >= 2:
         # 场内没有的再到全市场场外基金名录里找（支付宝、银行买的基金）
@@ -197,10 +217,10 @@ def search_securities(text: str, limit: int = 12) -> list[dict]:
         found = funds[funds["code"].str.startswith(key) | funds["key"].str.contains(key, regex=False)]
         found = found.assign(rank=(found["key"] != key) * 2 + ~found["key"].str.startswith(key),
                              size=found["key"].str.len()).sort_values(["rank", "size", "code"])
-        seen = {row["code"] for row in rows}
+        seen = {(row["code"], row["instrument_type"]) for row in rows}
         rows += [{"code": code, "name": name, "instrument_type": "OTC_FUND"}
                  for code, name in found[["code", "name"]].head(limit).itertuples(index=False)
-                 if code not in seen][:limit - len(rows)]
+                 if (code, "OTC_FUND") not in seen][:limit - len(rows)]
     return rows
 
 

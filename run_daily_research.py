@@ -113,6 +113,7 @@ STEP_MODULE_FILES = {
         "invest/modules/data/strategy_sources.py",
         "invest/modules/research/dca_kelly.py",
     ),
+    "multi_year_refresh": ("invest/modules/backtest/multi_year.py",),
     "multi_assets": ("invest/modules/data/multi_asset_nav.py", "invest/modules/data/otc_funds.py"),
 }
 
@@ -122,6 +123,7 @@ STEP_DEPS = {
     "paper": ("wait_collect",),
     "candidate_review": ("scan",),
     "phase12_live_refresh": ("wait_collect",),
+    "multi_year_refresh": ("wait_collect", "index_bars"),
 }
 
 # 步骤实现修订号
@@ -130,7 +132,7 @@ STEP_REVISIONS = {
     "scan": "4",       # 4：规则生命周期（停用亏 80%–99.7% 旧短线）+ 输入数据指纹
     "paper": "6",      # 6：ETF 双源分红去重 + 缩股合份与相反取整规则 + 浓缩补齐
     "valuation": "2", "daily_view": "2", "candidate_review": "4",
-    "phase12_live_refresh": "2", "multi_assets": "1",
+    "phase12_live_refresh": "2", "multi_year_refresh": "1", "multi_assets": "1",
 }
 
 DEFAULT_MAX_MEMORY_GB = 12.0
@@ -571,6 +573,30 @@ def step_phase12_live_refresh(day, options):
     return STATUS_OK, summary
 
 
+def step_multi_year_refresh(day, options):
+    """盘后滚动刷新 11 年多资产回测曲线（multi_year_curves.json），避免持仓回测与方案对比停在旧日期。"""
+    if not is_trading_day("SSE", day):
+        return STATUS_SKIPPED, {"说明": "非交易日，跳过 11 年回测曲线刷新"}
+    from invest.modules.backtest import multi_year as my
+
+    target_str = day.isoformat()
+    if my.CURVES_JSON_PATH.exists():
+        try:
+            cur = my.load_multi_year_data(rebuild_if_missing=False)
+            cur_last = (cur.get("dates") or [""])[-1]
+            if cur_last >= target_str:
+                return STATUS_OK, {"截至": cur_last, "说明": "回测曲线已是当日最新，无需重算"}
+        except Exception:
+            pass
+    out = my.recompute_clean_11y(save=True)
+    m = out.get("meta") or {}
+    return STATUS_OK, {
+        "窗口": f"{m.get('start_date')}..{m.get('end_date')}",
+        "交易日": m.get("trading_days"),
+        "策略数": len(out.get("strategies") or []),
+    }
+
+
 STEPS = (
     ("wait_collect", "等采集完成", step_wait_collect),
     ("treasury", "国债增量", step_treasury),
@@ -583,6 +609,7 @@ STEPS = (
     ("daily_view", "每日结论", step_daily_view),
     ("candidate_review", "候选评级", step_candidate_review),
     ("phase12_live_refresh", "策略快照刷新", step_phase12_live_refresh),
+    ("multi_year_refresh", "11年回测曲线刷新", step_multi_year_refresh),
 )
 
 

@@ -2459,12 +2459,13 @@ def settings_recent_clear(account: str = Form("")):
 from markupsafe import Markup, escape as _escape
 
 
-def _stock_link(code, name=None):
-    """任何地方出现股票代码都能点进个股详情页：{{ code|stock(name) }}。"""
+def _stock_link(code, name=None, kind=None):
+    """任何地方出现资产代码都能点进详情页：{{ code|stock(name, kind) }}。"""
     if code in (None, ""):
         return ""
     label = f"{name}（{code}）" if name else str(code)
-    return Markup(f'<a class="stock-link" href="/stock/{_escape(code)}">{_escape(label)}</a>')
+    q = f"?kind={_escape(kind)}" if kind else ""
+    return Markup(f'<a class="stock-link" href="/stock/{_escape(code)}{q}">{_escape(label)}</a>')
 
 
 templates.env.filters["stock"] = _stock_link
