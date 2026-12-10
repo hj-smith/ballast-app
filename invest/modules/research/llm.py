@@ -24,6 +24,9 @@ MAX_TIMEOUT = 600
 
 # 常见服务商的 OpenAI 兼容地址；json_mode：schema = 支持 json_schema 严格输出，object = 只支持 json_object。
 PRESETS = [
+    {"id": "antigravity", "name": "Antigravity 官方外部执行器 (agy CLI)", "base_url": "cli://antigravity",
+     "json_mode": "schema",
+     "models": ["gemini-4-neon", "gemini-4-carbon", "gemini-4-hydrogen", "claude-opus-5-5", "claude-sonnet-5-5"]},
     {"id": "magpie", "name": "本机 Magpie 网关", "base_url": "http://127.0.0.1:3425/v1", "json_mode": "schema",
      "models": ["opencode-go/deepseek-v4.1-flash"]},
     {"id": "deepseek", "name": "DeepSeek 官方", "base_url": "https://api.deepseek.com/v1", "json_mode": "object",
@@ -55,6 +58,7 @@ TASKS = {
     "daily_view": "持仓每日结论（每只持仓 + 组合）",
     "candidate_review": "今日候选评级",
     "ai_debate": "个股多角色红蓝军辩论与自由追问",
+    "ai_committee": "AI 投委会动态择时与调仓决策",
     "report_reading": "长篇财报与公告精读对比",
     "nl_screening": "自然语言转选股条件",
     "vision_import": "持仓截图与图表多模态识别",
@@ -77,13 +81,58 @@ def clamp_temperature(value):
     return round(max(0.0, min(2.0, float(value))), 3)
 
 
+def _is_antigravity_provider(p) -> bool:
+    return bool(p and (p.get("id") == "antigravity" or str(p.get("base_url") or "").startswith("cli://antigravity")))
+
+
 def _default():
-    magpie = dict(
+    agy = dict(
         PRESETS[0],
         api_key="",
         enabled=True,
+        default_timeout=240,
+        models=["gemini-4-neon", "gemini-4-carbon", "claude-opus-5-5", "claude-sonnet-5-5"],
+        model_opts={
+            "gemini-4-neon": {
+                "reasoning": "high",
+                "context": 1000000,
+                "limit_output": 65536,
+                "levels": ["low", "medium", "high", "xhigh"],
+                "timeout": 300,
+                "tools_enabled": True,
+            },
+            "gemini-4-carbon": {
+                "reasoning": "medium",
+                "context": 1000000,
+                "limit_output": 65536,
+                "levels": ["low", "medium", "high"],
+                "timeout": 180,
+                "tools_enabled": True,
+            },
+            "claude-opus-5-5": {
+                "reasoning": "high",
+                "context": 200000,
+                "limit_output": 32768,
+                "levels": ["low", "medium", "high"],
+                "timeout": 300,
+                "tools_enabled": True,
+            },
+            "claude-sonnet-5-5": {
+                "reasoning": "medium",
+                "context": 200000,
+                "limit_output": 32768,
+                "levels": ["low", "medium", "high"],
+                "timeout": 240,
+                "tools_enabled": True,
+            },
+        },
+    )
+    magpie = dict(
+        PRESETS[1],
+        api_key="",
+        enabled=True,
         default_timeout=DEFAULT_TIMEOUT,
-        # 12-03 实测：GPT-6.2 Sol 严格按 JSON 结构回答、会调工具、4 秒内出结果；DeepSeek 不守结构化输出，作备用。
+        # 12-03 实测：GPT-6.2 Sol 严格按 JSON 结构回答、会调工具、4 秒内出结果；兼作多模态视觉与自动备用通道。
         models=[
             "codex/gpt-6.2-sol",
             "codex/gpt-6.2-astra",
@@ -125,10 +174,15 @@ def _default():
             },
         },
     )
+    tasks = {
+        task: ({"provider": "magpie", "model": "codex/gpt-6.2-sol"} if task == "vision_import"
+               else {"provider": "antigravity", "model": "gemini-4-neon"})
+        for task in TASKS
+    }
     return {
-        "providers": [magpie],
-        "tasks": {task: {"provider": "magpie", "model": "codex/gpt-6.2-sol"} for task in TASKS},
-        "fallback": {"enabled": True, "provider": "magpie", "model": "opencode-go/deepseek-v4.1-flash"},
+        "providers": [agy, magpie],
+        "tasks": tasks,
+        "fallback": {"enabled": True, "provider": "magpie", "model": "codex/gpt-6.2-sol"},
     }
 
 
@@ -309,6 +363,9 @@ def level_choices(opts):
 
 def list_models(p):
     """服务商 /models 返回的模型，带上下文、输出上限和思考档位（服务商给了才有）。"""
+    if _is_antigravity_provider(p):
+        from invest.modules.research import antigravity_cli
+        return antigravity_cli.list_models()
     timeout = min(clamp_timeout(p.get("default_timeout"), 20), 60)
     response = requests.get(p["base_url"].rstrip("/") + "/models", headers=_headers(p), timeout=timeout)
     response.raise_for_status()
@@ -323,7 +380,10 @@ def list_models(p):
 
 
 def test_provider(p):
-    """一键检测服务商连通性与握手延迟（优先检测 /models）。"""
+    """一键检测服务商连通性与握手延迟（优先检测 /models；外部执行器直测官方 CLI）。"""
+    if _is_antigravity_provider(p):
+        from invest.modules.research import antigravity_cli
+        return antigravity_cli.inspect_installation()
     url = p["base_url"].rstrip("/") + "/models"
     timeout = min(clamp_timeout(p.get("default_timeout"), 15), 25)
     start = perf_counter()
@@ -434,7 +494,11 @@ def _error_summary(exc):
 
 
 def _fallback_reason(exc):
-    """判断异常是否满足触发全局备用降级的条件：429 限流、5xx 服务端错、超时或连接错误。"""
+    """判断异常是否满足触发全局备用降级的条件：429 限流、5xx 服务端错、超时、连接错误或外部执行器未登录/异常。"""
+    from invest.modules.research.antigravity_cli import AntigravityCliError
+
+    if isinstance(exc, AntigravityCliError) and exc.retryable:
+        return f"外部执行器降级（{exc}）"
     if isinstance(exc, requests.Timeout):
         return f"主通道超时（{type(exc).__name__}）"
     if isinstance(exc, requests.ConnectionError):
@@ -450,6 +514,11 @@ def _fallback_reason(exc):
 
 def _post_chat(p, model, messages, json_schema=None, max_tokens=4000, opts=None, tools=None, tool_choice=None):
     opts = opts if opts is not None else model_opts(p, model)
+    if _is_antigravity_provider(p):
+        from invest.modules.research import antigravity_cli
+        return antigravity_cli.post_chat(
+            p, model, messages, json_schema=json_schema, max_tokens=max_tokens, opts=opts, tools=tools,
+        )
     max_tokens = effective_max_tokens(opts, max_tokens)
     timeout = effective_timeout(p, opts)
     if opts.get("context"):
@@ -582,8 +651,13 @@ def chat_json(messages, task, json_schema=None, max_tokens=4000):
     reply = chat(messages, task, json_schema=json_schema, max_tokens=max_tokens)
     text = (reply["content"] or "").strip()
     if text.startswith("```"):
-        text = re.sub(r"^```(?:json)?\s*|\s*```$", "", text)
-    return {**reply, "data": json.loads(text)}
+        text = re.sub(r"^```(?:json)?\s*|\s*```$", "", text).strip()
+    try:
+        parsed = json.loads(text)
+    except json.JSONDecodeError:
+        start = min((i for i in (text.find("{"), text.find("[")) if i >= 0), default=0)
+        parsed, _ = json.JSONDecoder().raw_decode(text[start:])
+    return {**reply, "data": parsed}
 
 
 def chat_with_tools(messages, task, tools, executor, max_rounds=8, max_tokens=4000, provider_model=None):

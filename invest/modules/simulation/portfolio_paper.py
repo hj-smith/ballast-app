@@ -57,6 +57,7 @@ MIN_COMMISSION = 5.0             # 传统券商单笔最低佣金 5 元对照口
 NN_STALE_TRADING_DAYS = 30       # 神经篮子超过 30 个交易日无新推理即提示停盘观察
 
 _STATIC_CLASS_WEIGHTS: dict[str, dict[str, float]] = {
+    "dividend_global_fortress": {"STOCK": 0.50, "GOLD": 0.20, "US_EQ": 0.20, "BOND": 0.10},
     "core_band_rebal": {"STOCK": 0.45, "GOLD": 0.20, "US_EQ": 0.15, "BOND": 0.20},
     "core_balanced": {"STOCK": 0.45, "GOLD": 0.20, "US_EQ": 0.15, "BOND": 0.20},
     "core_aggressive": {"STOCK": 0.55, "GOLD": 0.20, "US_EQ": 0.15, "BOND": 0.10},
@@ -72,8 +73,49 @@ FIVE_CORE_RULE_IDS = (
     "fscore_deep_value@1",
 )
 
-# 全部 18 套未淘汰策略的默认 100 万前向模拟盘定义
+# 全部 22 套未淘汰策略的默认 100 万前向模拟盘定义
 DEFAULT_PORTFOLIOS: tuple[dict, ...] = (
+    # 第零组：新一代超越候选与 AI 投委会前向模拟盘（4 个）
+    {
+        "account_id": "PORT:convex_four_engine",
+        "name": "四维正凸性红利堡垒（新一代旗舰）",
+        "category": "新一代旗舰",
+        "strategy_kind": "allocation",
+        "strategy_ref": "convex_four_engine",
+        "opening_cash": DEFAULT_OPENING_CASH,
+        "rebalance_days": 20,
+        "band_threshold": 0.05,
+    },
+    {
+        "account_id": "PORT:dividend_global_fortress",
+        "name": "红利现金流堡垒×全球双锚（±5%带）",
+        "category": "新一代旗舰",
+        "strategy_kind": "allocation",
+        "strategy_ref": "dividend_global_fortress",
+        "opening_cash": DEFAULT_OPENING_CASH,
+        "rebalance_days": 20,
+        "band_threshold": 0.05,
+    },
+    {
+        "account_id": "PORT:rate_cycle_allweather",
+        "name": "宏观利率周期×质量红利全天候",
+        "category": "新一代旗舰",
+        "strategy_kind": "allocation",
+        "strategy_ref": "rate_cycle_allweather",
+        "opening_cash": DEFAULT_OPENING_CASH,
+        "rebalance_days": 20,
+        "band_threshold": 0.05,
+    },
+    {
+        "account_id": "PORT:ai_committee_neon",
+        "name": "AI 投委会动态决策盘（Neon前向）",
+        "category": "AI 前向实盘",
+        "strategy_kind": "allocation",
+        "strategy_ref": "ai_committee_neon",
+        "opening_cash": DEFAULT_OPENING_CASH,
+        "rebalance_days": 10,
+        "band_threshold": None,
+    },
     # 第一组：跨资产与自适应配置模拟盘（9 个）
     {
         "account_id": "PORT:core_band_rebal",

@@ -253,6 +253,46 @@ class DebateBody(BaseModel):
     mode: str = "quick"
 
 
+@router.get("/api/m/ai/committee")
+def ai_committee_latest(device: dict = Depends(device_from_request)):
+    """获取最新一期 AI 投委会（默认官方 Antigravity Neon）动态决议与前向模拟盘状态。"""
+    from invest.modules.research import ai_committee, llm
+    from invest.modules.simulation import portfolio_paper
+
+    doc = ai_committee.load_latest_decision()
+    paper_summary = None
+    try:
+        items = portfolio_paper.list_portfolios()
+        for it in items:
+            if it.get("account_id") == "PORT:ai_committee_neon":
+                paper_summary = it
+                break
+    except Exception:
+        pass
+    try:
+        model_label = llm.task_label("ai_committee")
+    except Exception:
+        model_label = "Antigravity · gemini-4-neon"
+    return _plain({
+        "model_label": model_label,
+        "has_decision": bool(doc and doc.get("ok")),
+        "decision": doc,
+        "paper_portfolio": paper_summary,
+    })
+
+
+@router.post("/api/m/ai/committee/run")
+def ai_committee_run(force: bool = True, device: dict = Depends(device_from_request)):
+    """立即召开一轮 AI 投委会（Antigravity Neon），基于本地最新数据重算目标仓位与代表股。"""
+    from invest.modules.research import ai_committee
+
+    try:
+        doc = ai_committee.run_committee_decision(force=force)
+    except Exception as exc:
+        raise HTTPException(502, f"AI 投委会调用失败：{exc}") from exc
+    return _plain({"ok": True, "decision": doc})
+
+
 @router.post("/api/m/stock/{code}/debate")
 def stock_debate_run(code: str, body: DebateBody, device: dict = Depends(device_from_request)):
     """手机端一键发起电脑 AI 多空辩论并入库。"""
@@ -318,8 +358,12 @@ def stock_financials(code: str, device: dict = Depends(device_from_request)):
 # ---------- 跨资产配置中心（与桌面 /allocation 同源） ----------
 
 MOBILE_SCHEMES = (
+    "convex_four_engine",
+    "dividend_global_fortress",
+    "rate_cycle_allweather",
     "core_band_rebal",
     "erp_gravity_balanced",
+    "ai_committee_neon",
     "hmm_regime_adaptive",
     "hrp_graph_12y",
     "dual_core_nn_balanced",

@@ -26,6 +26,23 @@ FIVE_CORE_RULES = (
     ("fscore_deep_value@1", "F分深度价值", 0.15),
 )
 
+DIVIDEND_CASH_RULES = (
+    ("lowturn_fcf_dividend@1", "低换手现金红利", 0.50),
+    ("dividend_lowvol_hold@1", "持续红利低波", 0.50),
+)
+
+RATE_LOW_RULES = (
+    ("lowturn_fcf_dividend@1", "低换手现金红利", 0.375),
+    ("dividend_lowvol_hold@1", "持续红利低波", 0.375),
+    ("gross_quality_accrual@1", "毛利质量低应计", 0.25),
+)
+
+RATE_HIGH_RULES = (
+    ("lowturn_fcf_dividend@1", "低换手现金红利", 0.175),
+    ("dividend_lowvol_hold@1", "持续红利低波", 0.175),
+    ("gross_quality_accrual@1", "毛利质量低应计", 0.65),
+)
+
 GLOBAL_ETFS = [
     ("510880", "红利ETF", "A股红利", "CN_EQ"),
     ("510300", "沪深300ETF", "A股大盘", "CN_EQ"),
@@ -60,6 +77,10 @@ HMM_STATE_WEIGHTS = {
 }
 
 _SCHEME_BASE_DESCS: dict[str, str] = {
+    "convex_four_engine": "新一代旗舰候选（全周期零未来函数验证）：40% 红利现金流精锐双核（低换手现金红利+持续红利低波，约20只跨行业高息股，零单基黑天鹅）+ 15% 双低可转债正凸性引擎（实盘用可转债ETF 511380 或 B1 排雷双低转债篮子）+ 20% 美股（纳指 14% + 标普 6%，严控 QDII 限额）+ 18% 黄金（跌破 200 日均线自动减半转入十年国债锁盈）+ 7%+ 十年国债，±5% 偏离带再平衡。未来 5–10 年实盘最可能预期：年化 7.5%–9.0%（区间 5.5%–11.0%）、最大回撤 −10% 至 −13%。",
+    "dividend_global_fortress": "新一代稳健进攻候选：50% 红利现金流精锐双核（低换手现金红利 25% + 持续红利低波 25%，兼顾高股息、真实自由现金流与低波）+ 20% 黄金（518880）+ 20% 美股（纳指 13% + 标普 7%）+ 10% 十年国债（511260），±5% 偏离带低换手。近 5 年零前视回测年化 +15.23% / 回撤 −7.67% / 夏普 1.32，未来 5–10 年实盘最可能预期：年化 7.0%–8.5%（区间 5.0%–10.5%）、最大回撤 −11% 至 −14%。",
+    "rate_cycle_allweather": "新一代全周期自适应候选：依据中债 10 年期国债收益率相对 2 年均线位置自动切换 A 股风格——低利率重估期（y10 < 2年均线）倾斜 75% 红利现金流双核 + 25% 毛利质量，利率回升扩张期自动切回 65% 毛利质量 + 35% 红利双核，防范单一风格退潮；叠加 20% 美股 + 20% 黄金 200D 锁盈护盾 + 12% 十年国债。未来 5–10 年实盘最可能预期：年化 6.5%–8.0%（区间 4.5%–10.0%）、最大回撤 −11% 至 −14%。",
+    "ai_committee_neon": "由本机官方 Antigravity 外部执行器（Gemini 4 Neon）驱动的四席 AI 投委会动态方案：综合本地实时 PIT ERP、利率周期、跨资产趋势、B1 转债温度、B2 产业链雷达与 A1 排雷黑名单动态定权并精选 6–10 只代表股，经代码硬风控护栏校验（A股20–65%、美股QDII≤30%、黄金5–30%、国债≥10%、单股≤8%）。绝不伪造历史 LLM 回测，已接入 100 万前向模拟盘实盘跟踪验证。",
     "core_band_rebal": "以 45% 五项基本面组合 + 20% 黄金（518880）+ 15% 美股（纳指 513100 7.5% + 标普 513500 7.5%）+ 20% 五年国债（511010）作为固定锚定权重；仅在任一资产权重偏离目标超过 ±5 个百分点时触发调仓，免去频繁噪声换手。扣除过去十一年黄金/美股超级顺风贝塔后，未来 5–10 年个人实盘最可能预期：年化 5.5%–6.0%（范围 4%–7.5%）、最大回撤 −14% 至 −15%。",
     "erp_gravity_balanced": "在 45/20/15/20 核卫主锚基础上叠加全市场严格 PIT 滚动 5 年 ERP 估值重力（A2-2）：五项基本面股票核在 35%–55% 连续逆周期映射，黄金固定 20%、美股固定 15%（纳指/标普各 7.5%），五年国债 10%–30% 镜像吸收股债跷跷板，叠加 ±5% 偏离带再平衡。作为可选增强方案不替代置顶主锚，未来 5–10 年个人实盘最可能预期：年化 6.0%–6.5%（范围 4.5%–8.0%）、最大回撤 −13% 至 −15%。",
     "hmm_regime_adaptive": "基于近 2 年 A 股 60 日趋势与 40 日波动、黄金趋势及股债相关性 4 维宏观观测，在线拟合无状态转移矩阵的三态对角协方差高斯混合模型（GMM），平滑混合顺风/均衡/防守权重。相对固定权重增量统计显著性弱且对月内调仓相位敏感，未来 5–10 年实盘最可能年化约 5.5%（4%–7.5%）、最大回撤约 −15%，仅作辅助参考。",
@@ -74,6 +95,62 @@ _SCHEME_BASE_DESCS: dict[str, str] = {
 
 
 SCHEMES = {
+    "convex_four_engine": {
+        "name": "四维正凸性红利堡垒（红利双核+双低转债+美股+金盾 · 新一代旗舰）",
+        "short": "四维正凸性红利堡垒",
+        "category": "新一代旗舰",
+        "period_label": "11 年干净重算",
+        "style": "新一代旗舰 · 四维正凸性",
+        "desc": _SCHEME_BASE_DESCS["convex_four_engine"],
+        "forward_expect": "年化 7.5%–9.0%（5.5%–11.0%） / 回撤 −10%～−13%",
+        "raw_note": "待读取干净回测文件",
+        "metrics_11y": {
+            "cagr": None, "sharpe": None, "calmar": None, "max_dd": None,
+            "win_years": "—", "roll_3y": None, "is_cagr": None, "oos_cagr": None, "oos_dd": None,
+        },
+    },
+    "dividend_global_fortress": {
+        "name": "红利现金流堡垒 × 全球双锚（±5% 偏离带 · 新一代进攻）",
+        "short": "红利现金流堡垒",
+        "category": "新一代旗舰",
+        "period_label": "11 年干净重算",
+        "style": "新一代进攻 · 50%红利现金流",
+        "desc": _SCHEME_BASE_DESCS["dividend_global_fortress"],
+        "forward_expect": "年化 7.0%–8.5%（5.0%–10.5%） / 回撤 −11%～−14%",
+        "raw_note": "待读取干净回测文件",
+        "metrics_11y": {
+            "cagr": None, "sharpe": None, "calmar": None, "max_dd": None,
+            "win_years": "—", "roll_3y": None, "is_cagr": None, "oos_cagr": None, "oos_dd": None,
+        },
+    },
+    "rate_cycle_allweather": {
+        "name": "宏观利率周期 × 质量红利自适应全天候（新一代全周期）",
+        "short": "宏观利率周期全天候",
+        "category": "新一代旗舰",
+        "period_label": "11 年干净重算",
+        "style": "新一代全周期 · 利率风格自适应",
+        "desc": _SCHEME_BASE_DESCS["rate_cycle_allweather"],
+        "forward_expect": "年化 6.5%–8.0%（4.5%–10.0%） / 回撤 −11%～−14%",
+        "raw_note": "待读取干净回测文件",
+        "metrics_11y": {
+            "cagr": None, "sharpe": None, "calmar": None, "max_dd": None,
+            "win_years": "—", "roll_3y": None, "is_cagr": None, "oos_cagr": None, "oos_dd": None,
+        },
+    },
+    "ai_committee_neon": {
+        "name": "AI 投委会动态决策盘（Antigravity Neon · 前向实盘验证）",
+        "short": "AI 投委会(Neon前向)",
+        "category": "AI 前向实盘",
+        "period_label": "前向实盘验证（无伪回测）",
+        "style": "AI 四席投委会 · 硬风控护栏",
+        "desc": _SCHEME_BASE_DESCS["ai_committee_neon"],
+        "forward_expect": "前向模拟盘逐日验证（2026-12-10 起）",
+        "raw_note": "严格前向验证，不编造历史 LLM 回测",
+        "metrics_11y": {
+            "cagr": None, "sharpe": None, "calmar": None, "max_dd": None,
+            "win_years": "前向", "roll_3y": None, "is_cagr": None, "oos_cagr": None, "oos_dd": None,
+        },
+    },
     "core_band_rebal": {
         "name": "核卫固定权重 + 5% 偏离带再平衡（实盘主锚推荐）",
         "short": "核卫固定权重 + 5% 偏离带",
@@ -793,11 +870,13 @@ def _load_recent_etfs(as_of_day: date | None = None) -> dict:
         ann_vol = vol60 * np.sqrt(252)
         ma120 = float(s.tail(120).mean()) if len(s) >= 120 else float(s.mean())
         above_ma120 = float(s.iloc[-1]) >= ma120
+        ma200 = float(s.tail(200).mean()) if len(s) >= 200 else ma120
+        above_ma200 = float(s.iloc[-1]) >= ma200
         snap[code] = {
             "code": code, "name": name, "role": role, "group": grp,
             "close": close, "ret20": ret20, "ret60": ret60,
             "vol60": vol60, "ann_vol": ann_vol, "ma120": ma120,
-            "above_ma120": above_ma120,
+            "above_ma120": above_ma120, "ma200": ma200, "above_ma200": above_ma200,
         }
 
     hmm_regime = _compute_hmm_regime(piv, latest_day)
@@ -812,11 +891,40 @@ def _load_recent_etfs(as_of_day: date | None = None) -> dict:
     }
 
 
-def _build_five_core_basket(as_of_day: date | None = None) -> dict:
-    """穿透五项基本面组合指定日（默认最新日）入选个股，按规则内等权与规则间固定权重合并去重并归一化。"""
+def _live_rate_cycle_state(as_of_day: date | None = None) -> dict:
+    """读取中债 10Y 国债收益率相对 2 年均线位置，判定低利率红利期或利率回升扩张期。"""
+    files = sorted(str(p) for p in (paths.STD_ROOT / "treasury_yield").glob("year=*/*.parquet"))
+    if not files:
+        return {"regime": "low_rate", "label": "低利率红利重估期", "y10": None, "y10_ma": None}
+    cutoff_clause = "AND trading_date <= ?" if as_of_day is not None else ""
+    params: list = [files]
+    if as_of_day is not None:
+        params.append(as_of_day.isoformat())
+    with closing(duckdb.connect(config={"threads": 4})) as db:
+        df = db.execute(
+            f"SELECT trading_date, value AS y10 FROM read_parquet(?) "
+            f"WHERE tenor = '10Y' AND value IS NOT NULL {cutoff_clause} ORDER BY trading_date",
+            params,
+        ).df()
+    if df.empty:
+        return {"regime": "low_rate", "label": "低利率红利重估期", "y10": None, "y10_ma": None}
+    s = df.drop_duplicates("trading_date")["y10"].astype(float)
+    cur = float(s.iloc[-1])
+    ma = float(s.tail(500).mean()) if len(s) >= 120 else cur
+    low_rate = cur < ma
+    return {
+        "regime": "low_rate" if low_rate else "high_rate",
+        "label": "低利率红利重估期（75%红利/25%质量）" if low_rate else "利率回升扩张期（65%质量/35%红利）",
+        "y10": round(cur, 6),
+        "y10_ma": round(ma, 6),
+    }
+
+
+def _build_rule_basket(rules: tuple[tuple[str, str, float], ...], as_of_day: date | None = None) -> dict:
+    """按指定实证规则组穿透当日入选个股，按规则内等权与规则间权重合并去重并归一化。"""
     merged: dict[str, dict] = {}
     as_of = ""
-    for rule_id, label, rule_weight in FIVE_CORE_RULES:
+    for rule_id, label, rule_weight in rules:
         res = scan_rule(rule_id, day=as_of_day)
         day = str(res.get("day") or "")
         if day > as_of:
@@ -842,12 +950,15 @@ def _build_five_core_basket(as_of_day: date | None = None) -> dict:
                 if label not in entry["sources"]:
                     entry["sources"].append(label)
 
-    total_w = sum(item["weight"] for item in merged.values())
-    items = []
-    for item in merged.values():
-        items.append({**item, "weight": item["weight"] / total_w})
+    total_w = sum(item["weight"] for item in merged.values()) or 1.0
+    items = [{**item, "weight": item["weight"] / total_w} for item in merged.values()]
     items.sort(key=lambda x: (-x["weight"], x["code"]))
     return {"as_of": as_of, "items": items}
+
+
+def _build_five_core_basket(as_of_day: date | None = None) -> dict:
+    """穿透五项基本面组合指定日（默认最新日）入选个股，按规则内等权与规则间固定权重合并去重并归一化。"""
+    return _build_rule_basket(FIVE_CORE_RULES, as_of_day=as_of_day)
 
 
 def _calc_stock_lots(code: str, close: float, target_amount: float) -> tuple[int, float, str]:
@@ -877,8 +988,49 @@ def _penetrate_stock_picks(
     nn_weight: float,
     capital: float,
     as_of_day: date | None = None,
+    *,
+    custom_rules: tuple[tuple[str, str, float], ...] | None = None,
+    custom_basket_key: str = "five",
+    explicit_picks: list[dict] | None = None,
 ) -> tuple[list[dict], str, bool, str | None]:
-    """合并穿透五项基本面（及双核小神经观察名单）个股篮子，计算权重与整手执行明细（严格禁止历史日期混入未来篮子或未来价格）。"""
+    """合并穿透指定股票规则篮子（或 AI 投委会直选清单 / 双核小神经观察名单），计算权重与整手执行明细。"""
+    if explicit_picks is not None:
+        if five_weight <= 0 or not explicit_picks:
+            return [], (as_of_day.isoformat() if as_of_day else ""), True, None
+        codes = [str(it["code"]) for it in explicit_picks]
+        day_eff = as_of_day or date.today()
+        px_map = _lookup_asof_close(codes, day_eff)
+        valid = []
+        for it in explicit_picks:
+            code = str(it["code"])
+            px = px_map.get(code)
+            if px and px > 0:
+                valid.append((it, float(px)))
+        if not valid:
+            return [], day_eff.isoformat(), True, None
+        w_sum = sum(float(it.get("weight_in_a") or 0.1) for it, _ in valid) or 1.0
+        picks = []
+        for it, px in valid:
+            sleeve_w = float(it.get("weight_in_a") or 0.1) / w_sum
+            total_w = sleeve_w * five_weight
+            target_amt = capital * total_w
+            shares, actual_amt, note = _calc_stock_lots(str(it["code"]), px, target_amt)
+            picks.append({
+                "code": str(it["code"]),
+                "name": str(it.get("name") or it["code"]),
+                "industry": str(it.get("industry") or "未知"),
+                "sources": ["AI投委会(Neon)"] + list(it.get("rules") or []),
+                "sleeve_weight": sleeve_w,
+                "total_weight": total_w,
+                "target_amount": target_amt,
+                "close": px,
+                "shares": shares,
+                "actual_amount": actual_amt,
+                "note": note or str(it.get("reason") or ""),
+            })
+        picks.sort(key=lambda x: (-x["total_weight"], x["code"]))
+        return picks, day_eff.isoformat(), True, None
+
     stock_weight = five_weight + nn_weight
     if stock_weight <= 0:
         return [], "", True, None
@@ -889,7 +1041,12 @@ def _penetrate_stock_picks(
     nn_unavailable_reason: str | None = None
 
     if five_weight > 0:
-        basket = cached(("alloc-five-core-basket", as_of_day.isoformat() if as_of_day else "latest"), 600, lambda: _build_five_core_basket(as_of_day))
+        rules_use = custom_rules or FIVE_CORE_RULES
+        basket = cached(
+            (f"alloc-basket-{custom_basket_key}", as_of_day.isoformat() if as_of_day else "latest"),
+            600,
+            lambda: _build_rule_basket(rules_use, as_of_day=as_of_day),
+        )
         as_of = basket["as_of"]
         for item in basket["items"]:
             merged[item["code"]] = {
@@ -991,6 +1148,9 @@ def compute_live_allocation(scheme_id: str, capital: float = 1_000_000.0, as_of_
     five_weight = 0.0
     nn_weight = 0.0
     erp_gravity = None
+    custom_rules = None
+    custom_basket_key = "five"
+    explicit_picks = None
 
     def add_etf(code: str, weight: float, note: str = ""):
         info = etfs.get(code)
@@ -1035,7 +1195,96 @@ def compute_live_allocation(scheme_id: str, capital: float = 1_000_000.0, as_of_
             "note": note, "is_stock_sleeve": True, "href": href,
         })
 
-    if scheme_id == "core_band_rebal":
+    if scheme_id == "convex_four_engine":
+        custom_rules = DIVIDEND_CASH_RULES
+        custom_basket_key = "div_cash"
+        g_up = bool((etfs.get("518880") or {}).get("above_ma200", True))
+        g_w = 0.18 if g_up else 0.081
+        b_w = round(max(0.05, 1.0 - (0.40 + 0.15 + 0.14 + 0.06 + g_w)), 4)
+        add_stock_sleeve(
+            0.40,
+            "40% 红利现金流精锐双核（50% 低换手现金红利 + 50% 持续红利低波，约20只跨行业高息股）",
+            code="红利现金流双核",
+            name="A股红利现金流精锐双核",
+            ann_vol=0.125,
+            href="/alpha-rules#alpha-live",
+        )
+        add_etf("511380", 0.15, "15% 双低可转债正凸性引擎（场内用可转债ETF，进阶可用B1双低排雷前10只）")
+        add_etf("518880", g_w, "18% 黄金避险（站上200日线满额）" if g_up else "黄金跌破200日线触发慢速锁盈护盾，半仓转入十年国债")
+        add_etf("513100", 0.14, "14% 纳指科技出海（美股QDII合计严格控在20%）")
+        add_etf("513500", 0.06, "6% 标普大盘出海（美股QDII合计严格控在20%）")
+        add_etf("511260" if "511260" in etfs else "511010", b_w, f"十年国债利率防守（含黄金护盾避险回流）")
+    elif scheme_id == "dividend_global_fortress":
+        custom_rules = DIVIDEND_CASH_RULES
+        custom_basket_key = "div_cash"
+        add_stock_sleeve(
+            0.50,
+            "50% 红利现金流精锐双核（50% 低换手现金红利 + 50% 持续红利低波，±5% 偏离带再平衡）",
+            code="红利现金流双核",
+            name="A股红利现金流精锐双核",
+            ann_vol=0.125,
+            href="/alpha-rules#alpha-live",
+        )
+        add_etf("518880", 0.20, "20% 黄金避险主锚（偏离超 ±5% 触发再平衡）")
+        add_etf("513100", 0.13, "13% 纳指科技出海（美股合计 20%）")
+        add_etf("513500", 0.07, "7% 标普大盘出海（美股合计 20%）")
+        add_etf("511260" if "511260" in etfs else "511010", 0.10, "10% 十年国债利率压舱")
+    elif scheme_id == "rate_cycle_allweather":
+        rc = cached(("alloc-rate-cycle", day_key), 300, lambda: _live_rate_cycle_state(as_of_day))
+        custom_rules = RATE_LOW_RULES if rc["regime"] == "low_rate" else RATE_HIGH_RULES
+        custom_basket_key = f"rate_{rc['regime']}"
+        g_up = bool((etfs.get("518880") or {}).get("above_ma200", True))
+        g_w = 0.20 if g_up else 0.09
+        b_w = round(max(0.08, 1.0 - (0.48 + 0.14 + 0.06 + g_w)), 4)
+        y10_txt = f"当前10Y国债 {rc['y10']*100:.2f}% vs 2年均线 {rc['y10_ma']*100:.2f}%" if rc.get("y10") else "宏观利率周期判定"
+        add_stock_sleeve(
+            0.48,
+            f"48% 宏观利率周期自适应双核 · {rc['label']}（{y10_txt}）",
+            code="利率周期精锐双核",
+            name="A股利率周期质量红利双核",
+            ann_vol=0.135,
+            href="/alpha-rules#alpha-live",
+        )
+        add_etf("518880", g_w, "20% 黄金避险（站上200日线满额）" if g_up else "黄金跌破200日线半仓锁盈，转入十年国债")
+        add_etf("513100", 0.14, "14% 纳指科技出海（美股合计 20%）")
+        add_etf("513500", 0.06, "6% 标普大盘出海（美股合计 20%）")
+        add_etf("511260" if "511260" in etfs else "511010", b_w, "十年国债利率防守（吸收黄金趋势防守资金）")
+    elif scheme_id == "ai_committee_neon":
+        from invest.modules.research import ai_committee
+
+        doc = ai_committee.load_latest_decision()
+        if doc and doc.get("ok"):
+            ta = doc.get("target_allocation") or {}
+            explicit_picks = doc.get("selected_stocks") or []
+            add_stock_sleeve(
+                float(ta.get("a_share") or 0.45),
+                f"AI 投委会（{doc.get('model')} · {doc.get('as_of')}）动态选股 · {doc.get('headline') or ''}",
+                code="AI投委会精锐股",
+                name="AI 投委会（Neon）直选精锐股",
+                ann_vol=0.14,
+                href="/allocation?scheme=ai_committee_neon",
+            )
+            if float(ta.get("gold") or 0) > 0:
+                add_etf("518880", float(ta["gold"]), "AI 投委会核定黄金避险仓")
+            if float(ta.get("us_ndx") or 0) > 0:
+                add_etf("513100", float(ta["us_ndx"]), "AI 投委会核定纳指科技仓（QDII护栏≤30%）")
+            if float(ta.get("us_spx") or 0) > 0:
+                add_etf("513500", float(ta["us_spx"]), "AI 投委会核定标普大盘仓（QDII护栏≤30%）")
+            if float(ta.get("bond_10y") or 0) > 0:
+                add_etf("511260" if "511260" in etfs else "511010", float(ta["bond_10y"]), "AI 投委会核定十年国债防守仓")
+            if float(ta.get("bond_5y") or 0) > 0:
+                add_etf("511010", float(ta["bond_5y"]), "AI 投委会核定五年国债防守仓")
+            if float(ta.get("cb") or 0) > 0:
+                add_etf("511380", float(ta["cb"]), "AI 投委会核定可转债正凸性仓")
+        else:
+            custom_rules = DIVIDEND_CASH_RULES
+            custom_basket_key = "div_cash"
+            add_stock_sleeve(0.45, "AI 投委会尚未生成首期决议，暂按红利双核平衡兜底（可在 AI 投研一键触发）")
+            add_etf("518880", 0.15, "黄金默认避险")
+            add_etf("513100", 0.12, "纳指默认配置")
+            add_etf("513500", 0.08, "标普默认配置")
+            add_etf("511260" if "511260" in etfs else "511010", 0.20, "十年国债默认防守")
+    elif scheme_id == "core_band_rebal":
         add_stock_sleeve(
             0.45,
             "45% 固定目标主锚（仅当权重偏离超 ±5% 偏离带触发调仓）：中大盘低波(25%)+低换手现金流红利(25%)+持续红利(15%)+毛利质量低应计(20%)+F分价值(15%)",
@@ -1211,7 +1460,13 @@ def compute_live_allocation(scheme_id: str, capital: float = 1_000_000.0, as_of_
     rows.sort(key=lambda r: -r["weight"])
     etf_rows = [r for r in rows if not r["is_stock_sleeve"]]
     stock_picks, stock_as_of, nn_available, nn_unavailable_reason = _penetrate_stock_picks(
-        five_weight, nn_weight, capital, as_of_day=as_of_day
+        five_weight,
+        nn_weight,
+        capital,
+        as_of_day=as_of_day,
+        custom_rules=custom_rules,
+        custom_basket_key=custom_basket_key,
+        explicit_picks=explicit_picks,
     )
     if nn_weight > 0 and not nn_available:
         for r in rows:
