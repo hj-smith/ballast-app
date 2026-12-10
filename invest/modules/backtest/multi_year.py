@@ -3253,18 +3253,18 @@ def _augment_with_long_horizon_20y(data: dict) -> dict:
         )
         added_ids.add(sid)
 
-    # 若 RTX 3090 深度学习 v2（去微盘 16 年全样本外）曲线已落盘，自动挂载
+    # 若 RTX 3090 深度学习 v2（去微盘 16 年全样本外双审版）曲线已落盘，自动挂载
     if ROUND11B_AI_NAVS_PATH.exists():
         try:
             ai_df = pd.read_parquet(ROUND11B_AI_NAVS_PATH)
             ai_dates = [pd.Timestamp(d).strftime("%Y-%m-%d") for d in ai_df.index]
             ai_specs = [
-                ("p_vm30_ai_v2", "波管全天候 × 中大盘深度选股 v2（RTX 3090 · 16年OOS）", "波管×AI深度v2(16Y)", "long_20y", "20年双审主力", "#be123c", True, "/allocation", "16 年严格滚动样本外中大盘深度多架构集成（ResGateV2+CNN+GRU+MASTER+TabM+LightGBM，剔除微盘）装入 P-VM30 跨资产外壳。"),
-                ("ai_deep_v2_stock", "中大盘深度选股 v2（纯股票 · RTX 3090 · 16年OOS）", "AI深度v2纯股(16Y)", "ai_shadow", "AI 影子盘观察", "#9333ea", False, "/alpha-rules", "16 年严格滚动样本外中大盘深度多架构集成纯股票腿（中位市值 125 亿、市值行业双中性化，彻底告别旧版微盘）。"),
+                ("Dual_v2_Neut_in_PVM30", "p_vm30_dual_ai_v2", "波管全天候 × 二代AI静活双核（RTX 3090 · 16年OOS双审前向）", "波管×AI双核v2(16Y)", "long_20y", "20年双审主力", "#be123c", True, "/allocation?scheme=p_vm30_dual_ai_v2", "持衡+明镜双长老独立复算放行上线前向模拟盘：50% 六模AI(ResGate+CNN+GRU+MASTER+TabM+LGBM) + 50% 四支柱（中位市值 329–344 亿零微盘）装入 P-VM30 跨资产外壳，11.4年纯PIT +11.88% / 回撤 −10.0% / 夏普 1.13。"),
+                ("STOCK_NNv2_Neut_Q", "ai_deep_v2_stock", "三小神经 v2 去微盘中大盘纯股（RTX 3090 · 16年OOS · 影子观察）", "三小神经v2纯股(16Y)", "ai_shadow", "AI 影子盘观察", "#9333ea", False, "/allocation?scheme=p_vm30_dual_ai_v2", "彻底剔除旧版微盘壳股（中位市值 319–348 亿，零30亿以下股），16年三相位 OOS +12.81%、11.4年 +10.34%；纯股高波（回撤 −44.5%）双长老建议不单配，推荐与四支柱融合装入波管外壳即『波管×AI双核v2』。"),
             ]
-            for sid, name, short, grp, glbl, color, dvis, link, desc in ai_specs:
-                if sid in ai_df.columns and sid not in added_ids:
-                    nav_al = align_series(ai_dates, [None if pd.isna(v) else float(v) for v in ai_df[sid].to_numpy()])
+            for col_name, sid, name, short, grp, glbl, color, dvis, link, desc in ai_specs:
+                if col_name in ai_df.columns and sid not in added_ids:
+                    nav_al = align_series(ai_dates, [None if pd.isna(v) else float(v) for v in ai_df[col_name].to_numpy()])
                     merged_strategies.append(make_strategy_record(sid, name, short, grp, glbl, color, dvis, link, desc, nav_al))
                     added_ids.add(sid)
         except Exception:

@@ -108,6 +108,16 @@ DEFAULT_PORTFOLIOS: tuple[dict, ...] = (
         "band_threshold": None,
     },
     {
+        "account_id": "PORT:p_vm30_dual_ai_v2",
+        "name": "波管全天候 × 二代AI静活双核（16年OOS双审前向）",
+        "category": "16年AI前向验证",
+        "strategy_kind": "allocation",
+        "strategy_ref": "p_vm30_dual_ai_v2",
+        "opening_cash": DEFAULT_OPENING_CASH,
+        "rebalance_days": 20,
+        "band_threshold": None,
+    },
+    {
         "account_id": "PORT:lvbap30_allsec30",
         "name": "时代自适应 2.0 × 全行业四维30股（低回撤选股融合）",
         "category": "20.6年选股融合",
