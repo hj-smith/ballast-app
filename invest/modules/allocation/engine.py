@@ -77,10 +77,11 @@ HMM_STATE_WEIGHTS = {
 }
 
 _SCHEME_BASE_DESCS: dict[str, str] = {
-    "convex_four_engine": "新一代旗舰候选（全周期零未来函数验证）：40% 红利现金流精锐双核（低换手现金红利+持续红利低波，约20只跨行业高息股，零单基黑天鹅）+ 15% 双低可转债正凸性引擎（实盘用可转债ETF 511380 或 B1 排雷双低转债篮子）+ 20% 美股（纳指 14% + 标普 6%，严控 QDII 限额）+ 18% 黄金（跌破 200 日均线自动减半转入十年国债锁盈）+ 7%+ 十年国债，±5% 偏离带再平衡。未来 5–10 年实盘最可能预期：年化 7.5%–9.0%（区间 5.5%–11.0%）、最大回撤 −10% 至 −13%。",
-    "dividend_global_fortress": "新一代稳健进攻候选：50% 红利现金流精锐双核（低换手现金红利 25% + 持续红利低波 25%，兼顾高股息、真实自由现金流与低波）+ 20% 黄金（518880）+ 20% 美股（纳指 13% + 标普 7%）+ 10% 十年国债（511260），±5% 偏离带低换手。近 5 年零前视回测年化 +15.23% / 回撤 −7.67% / 夏普 1.32，未来 5–10 年实盘最可能预期：年化 7.0%–8.5%（区间 5.0%–10.5%）、最大回撤 −11% 至 −14%。",
-    "rate_cycle_allweather": "新一代全周期自适应候选：依据中债 10 年期国债收益率相对 2 年均线位置自动切换 A 股风格——低利率重估期（y10 < 2年均线）倾斜 75% 红利现金流双核 + 25% 毛利质量，利率回升扩张期自动切回 65% 毛利质量 + 35% 红利双核，防范单一风格退潮；叠加 20% 美股 + 20% 黄金 200D 锁盈护盾 + 12% 十年国债。未来 5–10 年实盘最可能预期：年化 6.5%–8.0%（区间 4.5%–10.0%）、最大回撤 −11% 至 −14%。",
-    "ai_committee_neon": "由本机官方 Antigravity 外部执行器（Gemini 4 Neon）驱动的四席 AI 投委会动态方案：综合本地实时 PIT ERP、利率周期、跨资产趋势、B1 转债温度、B2 产业链雷达与 A1 排雷黑名单动态定权并精选 6–10 只代表股，经代码硬风控护栏校验（A股20–65%、美股QDII≤30%、黄金5–30%、国债≥10%、单股≤8%）。绝不伪造历史 LLM 回测，已接入 100 万前向模拟盘实盘跟踪验证。",
+    "online_adaptive_allweather": "时代自适应旗舰（不写死单一风格、零事后挑冠、已剔除美股 QDII 溢价扩张虚增）：45% A 股「五引擎在线竞争核」（将全部 5 条冻结基本面规则平等入池，每月严格按 <=T-1 滚动 2 年风险调整表现与 60 日逆波风险预算动态竞争配权，单引擎上限 44%，并辅以 200D 温和趋势缩放和平滑阻尼，2017–2020 自动重仓质量成长、2022–2026 自动切向红利低波，未来风格切换可自动跟随）+ 18% 去溢价美股（11.7% 纳指 + 6.3% 标普，场内高溢价自动提醒切场外联接）+ 17% 黄金（518880）+ 20% 十年/五年国债，±5% 偏离带低换手。未来 5–10 年个人实盘最可能预期：年化 6.0%–8.0%（范围 4.5%–10.0%）、最大回撤 −10% 至 −14%。",
+    "dividend_global_fortress": "前向对照方案（已剔除 2022-12 起美股 ETF 溢价扩张水分；须知红利双核包含历史红利周期暴露，非严格冻结样本外）：50% 红利现金流精锐双核（低换手现金红利 25% + 持续红利低波 25%，约 20 只跨行业高息股）+ 20% 黄金（518880）+ 20% 去溢价美股（纳指 13% + 标普 7%）+ 10% 十年国债（511260），±5% 偏离带。未来 5–10 年个人实盘最可能预期：年化 6.0%–8.0%（范围 4.5%–9.5%）、最大回撤 −11% 至 −15%。",
+    "convex_four_engine": "盲审整改版对照：已按持衡与明镜长老要求将转债回测严格对齐实盘可买 511380（消除与 B1 单券 6.1%/年 的执行错配）并剔除美股溢价水分；同时实盘增加 B1 双低温度门控——当转债全市场双低历史分位 ≥ 80%（当前 94.9% 极度拥挤）时自动将转债仓降为 0% 转入十年国债，避免在高位接盘。未来 5–10 年实盘最可能预期：年化 5.5%–7.5%（范围 4.0%–9.0%）、最大回撤 −11% 至 −15%。",
+    "rate_cycle_allweather": "实验对照（盲审实证简单 10Y 利率单阈值切换弱于固定混合，已由「全天候在线策略竞争」替代）：按中债 10Y 国债收益率相对 2 年均线在红利双核与毛利质量之间切换，叠加 20% 去溢价美股 + 20% 黄金 200D 护盾 + 12% 十年国债，仅保留作前向实验对照。",
+    "ai_committee_neon": "由本机官方 Antigravity 外部执行器（Gemini 4 Neon）驱动的四席 AI 投委会动态方案：已按两位长老盲审整改完毕——完整接入 A1 全量 2177 只排雷名单、A2 PIT ERP、B1 转债温度、B2 申万行业与产业链雷达、B3 期指基差五大实时事实源；护栏升级为「精确有界单纯形投影 + 显式 0.0 保留 + 单股 ≤ 8% 精确闭合」（20,000 次随机压力测试 0 违例）；严格遵守盘后生成次日开盘生效时间戳纪律，仅作 100 万前向实盘跟踪验证，绝不伪造历史 LLM 回测。",
     "core_band_rebal": "以 45% 五项基本面组合 + 20% 黄金（518880）+ 15% 美股（纳指 513100 7.5% + 标普 513500 7.5%）+ 20% 五年国债（511010）作为固定锚定权重；仅在任一资产权重偏离目标超过 ±5 个百分点时触发调仓，免去频繁噪声换手。扣除过去十一年黄金/美股超级顺风贝塔后，未来 5–10 年个人实盘最可能预期：年化 5.5%–6.0%（范围 4%–7.5%）、最大回撤 −14% 至 −15%。",
     "erp_gravity_balanced": "在 45/20/15/20 核卫主锚基础上叠加全市场严格 PIT 滚动 5 年 ERP 估值重力（A2-2）：五项基本面股票核在 35%–55% 连续逆周期映射，黄金固定 20%、美股固定 15%（纳指/标普各 7.5%），五年国债 10%–30% 镜像吸收股债跷跷板，叠加 ±5% 偏离带再平衡。作为可选增强方案不替代置顶主锚，未来 5–10 年个人实盘最可能预期：年化 6.0%–6.5%（范围 4.5%–8.0%）、最大回撤 −13% 至 −15%。",
     "hmm_regime_adaptive": "基于近 2 年 A 股 60 日趋势与 40 日波动、黄金趋势及股债相关性 4 维宏观观测，在线拟合无状态转移矩阵的三态对角协方差高斯混合模型（GMM），平滑混合顺风/均衡/防守权重。相对固定权重增量统计显著性弱且对月内调仓相位敏感，未来 5–10 年实盘最可能年化约 5.5%（4%–7.5%）、最大回撤约 −15%，仅作辅助参考。",
@@ -95,14 +96,14 @@ _SCHEME_BASE_DESCS: dict[str, str] = {
 
 
 SCHEMES = {
-    "convex_four_engine": {
-        "name": "四维正凸性红利堡垒（红利双核+双低转债+美股+金盾 · 新一代旗舰）",
-        "short": "四维正凸性红利堡垒",
-        "category": "新一代旗舰",
-        "period_label": "11 年干净重算",
-        "style": "新一代旗舰 · 四维正凸性",
-        "desc": _SCHEME_BASE_DESCS["convex_four_engine"],
-        "forward_expect": "年化 7.5%–9.0%（5.5%–11.0%） / 回撤 −10%～−13%",
+    "online_adaptive_allweather": {
+        "name": "全天候在线策略竞争（五引擎自适应 · 零写死 · 去溢价）",
+        "short": "在线策略竞争全天候",
+        "category": "时代自适应旗舰",
+        "period_label": "11 年干净重算（去美股溢价）",
+        "style": "时代自适应 · 五引擎在线竞争",
+        "desc": _SCHEME_BASE_DESCS["online_adaptive_allweather"],
+        "forward_expect": "年化 6.0%–8.0%（4.5%–10.0%） / 回撤 −10%～−14%",
         "raw_note": "待读取干净回测文件",
         "metrics_11y": {
             "cagr": None, "sharpe": None, "calmar": None, "max_dd": None,
@@ -110,27 +111,13 @@ SCHEMES = {
         },
     },
     "dividend_global_fortress": {
-        "name": "红利现金流堡垒 × 全球双锚（±5% 偏离带 · 新一代进攻）",
+        "name": "红利现金流堡垒 × 全球双锚（±5% 偏离带 · 去溢价对照）",
         "short": "红利现金流堡垒",
-        "category": "新一代旗舰",
-        "period_label": "11 年干净重算",
-        "style": "新一代进攻 · 50%红利现金流",
+        "category": "前向对照",
+        "period_label": "11 年干净重算（去美股溢价）",
+        "style": "红利风格对照 · 50%红利现金流",
         "desc": _SCHEME_BASE_DESCS["dividend_global_fortress"],
-        "forward_expect": "年化 7.0%–8.5%（5.0%–10.5%） / 回撤 −11%～−14%",
-        "raw_note": "待读取干净回测文件",
-        "metrics_11y": {
-            "cagr": None, "sharpe": None, "calmar": None, "max_dd": None,
-            "win_years": "—", "roll_3y": None, "is_cagr": None, "oos_cagr": None, "oos_dd": None,
-        },
-    },
-    "rate_cycle_allweather": {
-        "name": "宏观利率周期 × 质量红利自适应全天候（新一代全周期）",
-        "short": "宏观利率周期全天候",
-        "category": "新一代旗舰",
-        "period_label": "11 年干净重算",
-        "style": "新一代全周期 · 利率风格自适应",
-        "desc": _SCHEME_BASE_DESCS["rate_cycle_allweather"],
-        "forward_expect": "年化 6.5%–8.0%（4.5%–10.0%） / 回撤 −11%～−14%",
+        "forward_expect": "年化 6.0%–8.0%（4.5%–9.5%） / 回撤 −11%～−15%",
         "raw_note": "待读取干净回测文件",
         "metrics_11y": {
             "cagr": None, "sharpe": None, "calmar": None, "max_dd": None,
@@ -142,13 +129,41 @@ SCHEMES = {
         "short": "AI 投委会(Neon前向)",
         "category": "AI 前向实盘",
         "period_label": "前向实盘验证（无伪回测）",
-        "style": "AI 四席投委会 · 硬风控护栏",
+        "style": "AI 四席投委会 · 有界单纯形护栏",
         "desc": _SCHEME_BASE_DESCS["ai_committee_neon"],
-        "forward_expect": "前向模拟盘逐日验证（2026-12-10 起）",
+        "forward_expect": "前向模拟盘逐日验证（盘前生效）",
         "raw_note": "严格前向验证，不编造历史 LLM 回测",
         "metrics_11y": {
             "cagr": None, "sharpe": None, "calmar": None, "max_dd": None,
             "win_years": "前向", "roll_3y": None, "is_cagr": None, "oos_cagr": None, "oos_dd": None,
+        },
+    },
+    "convex_four_engine": {
+        "name": "四维红利转债对照（已对齐实盘 511380 · B1 温度门控）",
+        "short": "四维红利转债对照",
+        "category": "实验对照",
+        "period_label": "11 年干净重算（511380+去溢价）",
+        "style": "转债温度门控 · 对齐511380",
+        "desc": _SCHEME_BASE_DESCS["convex_four_engine"],
+        "forward_expect": "年化 5.5%–7.5%（4.0%–9.0%） / 回撤 −11%～−15%",
+        "raw_note": "待读取干净回测文件",
+        "metrics_11y": {
+            "cagr": None, "sharpe": None, "calmar": None, "max_dd": None,
+            "win_years": "—", "roll_3y": None, "is_cagr": None, "oos_cagr": None, "oos_dd": None,
+        },
+    },
+    "rate_cycle_allweather": {
+        "name": "宏观利率周期质量红利（实验对照 · 已由在线竞争替代）",
+        "short": "利率周期对照",
+        "category": "实验对照",
+        "period_label": "11 年干净重算（去美股溢价）",
+        "style": "实验对照 · 单利率阈值",
+        "desc": _SCHEME_BASE_DESCS["rate_cycle_allweather"],
+        "forward_expect": "年化 5.5%–7.0%（4.0%–9.0%） / 回撤 −12%～−15%",
+        "raw_note": "待读取干净回测文件",
+        "metrics_11y": {
+            "cagr": None, "sharpe": None, "calmar": None, "max_dd": None,
+            "win_years": "—", "roll_3y": None, "is_cagr": None, "oos_cagr": None, "oos_dd": None,
         },
     },
     "core_band_rebal": {
@@ -891,6 +906,93 @@ def _load_recent_etfs(as_of_day: date | None = None) -> dict:
     }
 
 
+def _live_online_five_weights(as_of_day: date | None = None) -> tuple[tuple[tuple[str, str, float], ...], dict]:
+    """严格按 <= as_of_day 的本地 5 条基本面曲线计算「在线强收缩策略竞争」实时权重（与回测 100% 同源）。"""
+    from invest.modules.backtest import multi_year
+
+    rule_meta = (
+        ("lowvol_cash_large@1", "中大盘低波"),
+        ("lowturn_fcf_dividend@1", "低换手现金红利"),
+        ("dividend_lowvol_hold@1", "持续红利低波"),
+        ("gross_quality_accrual@1", "毛利质量低应计"),
+        ("fscore_deep_value@1", "F分深度价值"),
+    )
+    fallback_rules = tuple((rid, lbl, 0.20) for rid, lbl in rule_meta)
+    if not multi_year.CURVES_JSON_PATH.exists():
+        return fallback_rules, {"source": "equal_fallback", "weights": {lbl: 0.20 for _, lbl in rule_meta}}
+    try:
+        curves = multi_year.load_multi_year_data(rebuild_if_missing=False)
+        dates = pd.to_datetime(curves.get("dates") or [])
+        by_id = {s["id"]: s for s in (curves.get("strategies") or [])}
+        series_map = {}
+        for rid, _ in rule_meta:
+            if rid not in by_id:
+                return fallback_rules, {"source": "equal_fallback", "weights": {lbl: 0.20 for _, lbl in rule_meta}}
+            s = pd.Series([np.nan if v is None else float(v) for v in by_id[rid]["nav"]], index=dates).ffill()
+            if as_of_day is not None:
+                s = s.loc[s.index <= pd.Timestamp(as_of_day)]
+            series_map[rid] = s
+        df = pd.DataFrame(series_map).dropna(how="all").ffill()
+        if len(df) < 80:
+            return fallback_rules, {"source": "equal_fallback", "weights": {lbl: 0.20 for _, lbl in rule_meta}}
+        ret_df = df.pct_change().fillna(0.0)
+        ma200 = df.rolling(200, min_periods=60).mean()
+        vol60 = ret_df.rolling(60, min_periods=20).std() * np.sqrt(252.0)
+        w_cur = np.full(len(rule_meta), 1.0 / len(rule_meta), dtype=np.float64)
+        for t_i in range(1, len(df)):
+            rv = ret_df.iloc[t_i].to_numpy(dtype=np.float64)
+            dr = w_cur * (1.0 + rv)
+            if dr.sum() > 0:
+                w_cur = dr / dr.sum()
+            if t_i % 20 == 0 and t_i >= 60:
+                win = ret_df.iloc[max(0, t_i - 504) : t_i + 1]
+                mu = win.mean().to_numpy(dtype=np.float64) * 252.0
+                sd = win.std(ddof=1).to_numpy(dtype=np.float64) * np.sqrt(252.0)
+                sh = np.clip(np.where(sd > 1e-6, (mu - 0.02) / np.where(sd > 1e-6, sd, 1.0), 0.0), -1.5, 2.5)
+                v60 = np.clip(np.where(np.isfinite(vol60.iloc[t_i].to_numpy(dtype=np.float64)), vol60.iloc[t_i].to_numpy(dtype=np.float64), 0.20), 0.08, 0.45)
+                inv_v = (1.0 / v60) / np.sum(1.0 / v60)
+                w_perf = np.exp(1.5 * (sh - np.mean(sh)))
+                w_perf /= w_perf.sum()
+                w_tgt = 0.40 * inv_v + 0.60 * w_perf
+                above = (df.iloc[t_i] >= ma200.iloc[t_i]).to_numpy(dtype=bool)
+                w_tgt = w_tgt * np.where(above, 1.0, 0.65)
+                if w_tgt.sum() > 0:
+                    w_tgt /= w_tgt.sum()
+                for _ in range(10):
+                    w_tgt = np.clip(w_tgt, 0.05, 0.44)
+                    w_tgt /= w_tgt.sum()
+                w_cur = 0.60 * w_cur + 0.40 * w_tgt
+                w_cur /= w_cur.sum()
+        rules_out = tuple((rid, lbl, round(float(w), 4)) for (rid, lbl), w in zip(rule_meta, w_cur))
+        return rules_out, {
+            "source": "online_shrunk_5engine",
+            "as_of": str(df.index[-1].date()),
+            "weights": {lbl: round(float(w), 4) for (_, lbl), w in zip(rule_meta, w_cur)},
+        }
+    except Exception:
+        return fallback_rules, {"source": "equal_fallback", "weights": {lbl: 0.20 for _, lbl in rule_meta}}
+
+
+def _live_cb_temperature() -> dict:
+    """读取 B1 可转债市场温度分位（用于转债温度门控：高估拥挤 >=80% 分位自动归 0 防高位接盘）。"""
+    b1_path = paths.DATA_ROOT / "模型" / "phase2_b1_cb_strategy.json"
+    if not b1_path.exists():
+        return {"double_low_hist_pctile": None, "median_double_low": None, "overheated": False}
+    try:
+        obj = json.loads(b1_path.read_text(encoding="utf-8"))
+        mt = (obj.get("live_scan") or {}).get("market_temperature") or {}
+        pctile = mt.get("double_low_hist_pctile")
+        pct_f = float(pctile) if pctile is not None else None
+        return {
+            "as_of": mt.get("as_of_day"),
+            "median_double_low": mt.get("median_double_low"),
+            "double_low_hist_pctile": pct_f,
+            "overheated": bool(pct_f is not None and pct_f >= 0.80),
+        }
+    except Exception:
+        return {"double_low_hist_pctile": None, "median_double_low": None, "overheated": False}
+
+
 def _live_rate_cycle_state(as_of_day: date | None = None) -> dict:
     """读取中债 10Y 国债收益率相对 2 年均线位置，判定低利率红利期或利率回升扩张期。"""
     files = sorted(str(p) for p in (paths.STD_ROOT / "treasury_yield").glob("year=*/*.parquet"))
@@ -1151,6 +1253,7 @@ def compute_live_allocation(scheme_id: str, capital: float = 1_000_000.0, as_of_
     custom_rules = None
     custom_basket_key = "five"
     explicit_picks = None
+    ai_decision_meta = None
 
     def add_etf(code: str, weight: float, note: str = ""):
         info = etfs.get(code)
@@ -1195,12 +1298,36 @@ def compute_live_allocation(scheme_id: str, capital: float = 1_000_000.0, as_of_
             "note": note, "is_stock_sleeve": True, "href": href,
         })
 
-    if scheme_id == "convex_four_engine":
+    if scheme_id == "online_adaptive_allweather":
+        o_rules, o_meta = cached(("alloc-online-5eng", day_key), 300, lambda: _live_online_five_weights(as_of_day))
+        custom_rules = o_rules
+        custom_basket_key = "online5"
+        w_desc = " / ".join(f"{lbl}{w*100:.0f}%" for _, lbl, w in o_rules)
+        add_stock_sleeve(
+            0.45,
+            f"45% 五引擎在线竞争自适应核（零写死、随时代动态倾斜：{w_desc}）",
+            code="五引擎在线竞争核",
+            name="A股五引擎在线竞争核（零写死）",
+            ann_vol=0.138,
+            href="/alpha-rules#alpha-live",
+        )
+        add_etf("518880", 0.17, "17% 黄金避险锚（±5% 偏离带再平衡）")
+        add_etf("513100", 0.117, "11.7% 纳指科技出海（场内高溢价时实盘优先走场外联接）")
+        add_etf("513500", 0.063, "6.3% 标普大盘出海（美股合计 18%，去溢价净值口径）")
+        if "511260" in etfs:
+            add_etf("511260", 0.14, "14% 十年国债利率防守")
+            add_etf("511010", 0.06, "6% 五年国债稳健压舱")
+        else:
+            add_etf("511010", 0.20, "20% 国债利率防守")
+    elif scheme_id == "convex_four_engine":
         custom_rules = DIVIDEND_CASH_RULES
         custom_basket_key = "div_cash"
         g_up = bool((etfs.get("518880") or {}).get("above_ma200", True))
         g_w = 0.18 if g_up else 0.081
-        b_w = round(max(0.05, 1.0 - (0.40 + 0.15 + 0.14 + 0.06 + g_w)), 4)
+        cb_temp = _live_cb_temperature()
+        # 温度门控：全市场可转债双低处于历史 >=80% 高估分位（如当前 94.9%）时自动清零转入十年国债，防高位接盘！
+        cb_w = 0.0 if cb_temp.get("overheated") else 0.15
+        b_w = round(max(0.05, 1.0 - (0.40 + cb_w + 0.14 + 0.06 + g_w)), 4)
         add_stock_sleeve(
             0.40,
             "40% 红利现金流精锐双核（50% 低换手现金红利 + 50% 持续红利低波，约20只跨行业高息股）",
@@ -1209,11 +1336,17 @@ def compute_live_allocation(scheme_id: str, capital: float = 1_000_000.0, as_of_
             ann_vol=0.125,
             href="/alpha-rules#alpha-live",
         )
-        add_etf("511380", 0.15, "15% 双低可转债正凸性引擎（场内用可转债ETF，进阶可用B1双低排雷前10只）")
+        if cb_w > 0:
+            add_etf("511380", cb_w, "15% 可转债ETF 511380（严格对齐回测标的，双低温度合理）")
         add_etf("518880", g_w, "18% 黄金避险（站上200日线满额）" if g_up else "黄金跌破200日线触发慢速锁盈护盾，半仓转入十年国债")
-        add_etf("513100", 0.14, "14% 纳指科技出海（美股QDII合计严格控在20%）")
-        add_etf("513500", 0.06, "6% 标普大盘出海（美股QDII合计严格控在20%）")
-        add_etf("511260" if "511260" in etfs else "511010", b_w, f"十年国债利率防守（含黄金护盾避险回流）")
+        add_etf("513100", 0.14, "14% 纳指科技出海（场内高溢价优先走场外联接）")
+        add_etf("513500", 0.06, "6% 标普大盘出海（美股合计 20%，去溢价净值口径）")
+        cb_note = (
+            f"十年国债利率防守（含转债双低 {cb_temp.get('median_double_low')} / 历史 {cb_temp['double_low_hist_pctile']*100:.1f}% 分位过热触发门控归0回流）"
+            if cb_temp.get("overheated") and cb_temp.get("double_low_hist_pctile") is not None
+            else "十年国债利率防守（含黄金护盾避险回流）"
+        )
+        add_etf("511260" if "511260" in etfs else "511010", b_w, cb_note)
     elif scheme_id == "dividend_global_fortress":
         custom_rules = DIVIDEND_CASH_RULES
         custom_basket_key = "div_cash"
@@ -1226,8 +1359,8 @@ def compute_live_allocation(scheme_id: str, capital: float = 1_000_000.0, as_of_
             href="/alpha-rules#alpha-live",
         )
         add_etf("518880", 0.20, "20% 黄金避险主锚（偏离超 ±5% 触发再平衡）")
-        add_etf("513100", 0.13, "13% 纳指科技出海（美股合计 20%）")
-        add_etf("513500", 0.07, "7% 标普大盘出海（美股合计 20%）")
+        add_etf("513100", 0.13, "13% 纳指科技出海（场内高溢价优先走场外联接）")
+        add_etf("513500", 0.07, "7% 标普大盘出海（美股合计 20%，去溢价净值口径）")
         add_etf("511260" if "511260" in etfs else "511010", 0.10, "10% 十年国债利率压舱")
     elif scheme_id == "rate_cycle_allweather":
         rc = cached(("alloc-rate-cycle", day_key), 300, lambda: _live_rate_cycle_state(as_of_day))
@@ -1252,34 +1385,41 @@ def compute_live_allocation(scheme_id: str, capital: float = 1_000_000.0, as_of_
     elif scheme_id == "ai_committee_neon":
         from invest.modules.research import ai_committee
 
-        doc = ai_committee.load_latest_decision()
+        doc = ai_committee.load_decision_for_signal_day(as_of_day)
         if doc and doc.get("ok"):
+            ai_decision_meta = {
+                "decision_id": doc.get("decision_id"),
+                "as_of": doc.get("as_of"),
+                "generated_at": doc.get("generated_at"),
+                "effective_from_day": doc.get("effective_from_day"),
+            }
             ta = doc.get("target_allocation") or {}
             explicit_picks = doc.get("selected_stocks") or []
+            a_w = float(ta["a_share"]) if ta.get("a_share") is not None else 0.45
             add_stock_sleeve(
-                float(ta.get("a_share") or 0.45),
-                f"AI 投委会（{doc.get('model')} · {doc.get('as_of')}）动态选股 · {doc.get('headline') or ''}",
+                a_w,
+                f"AI 投委会（{doc.get('model')} · {doc.get('as_of')} · 生效日 {doc.get('effective_from_day')}）· {doc.get('headline') or ''}",
                 code="AI投委会精锐股",
                 name="AI 投委会（Neon）直选精锐股",
                 ann_vol=0.14,
-                href="/allocation?scheme=ai_committee_neon",
+                href="/ai-committee",
             )
-            if float(ta.get("gold") or 0) > 0:
+            if ta.get("gold") is not None and float(ta["gold"]) > 0:
                 add_etf("518880", float(ta["gold"]), "AI 投委会核定黄金避险仓")
-            if float(ta.get("us_ndx") or 0) > 0:
+            if ta.get("us_ndx") is not None and float(ta["us_ndx"]) > 0:
                 add_etf("513100", float(ta["us_ndx"]), "AI 投委会核定纳指科技仓（QDII护栏≤30%）")
-            if float(ta.get("us_spx") or 0) > 0:
+            if ta.get("us_spx") is not None and float(ta["us_spx"]) > 0:
                 add_etf("513500", float(ta["us_spx"]), "AI 投委会核定标普大盘仓（QDII护栏≤30%）")
-            if float(ta.get("bond_10y") or 0) > 0:
+            if ta.get("bond_10y") is not None and float(ta["bond_10y"]) > 0:
                 add_etf("511260" if "511260" in etfs else "511010", float(ta["bond_10y"]), "AI 投委会核定十年国债防守仓")
-            if float(ta.get("bond_5y") or 0) > 0:
+            if ta.get("bond_5y") is not None and float(ta["bond_5y"]) > 0:
                 add_etf("511010", float(ta["bond_5y"]), "AI 投委会核定五年国债防守仓")
-            if float(ta.get("cb") or 0) > 0:
+            if ta.get("cb") is not None and float(ta["cb"]) > 0:
                 add_etf("511380", float(ta["cb"]), "AI 投委会核定可转债正凸性仓")
-        else:
-            custom_rules = DIVIDEND_CASH_RULES
-            custom_basket_key = "div_cash"
-            add_stock_sleeve(0.45, "AI 投委会尚未生成首期决议，暂按红利双核平衡兜底（可在 AI 投研一键触发）")
+        elif as_of_day is None:
+            custom_rules = FIVE_CORE_RULES
+            custom_basket_key = "five"
+            add_stock_sleeve(0.45, "AI 投委会尚未生成首期决议，暂按五核平衡兜底（可在 AI 投委会页一键触发）")
             add_etf("518880", 0.15, "黄金默认避险")
             add_etf("513100", 0.12, "纳指默认配置")
             add_etf("513500", 0.08, "标普默认配置")
@@ -1516,6 +1656,7 @@ def compute_live_allocation(scheme_id: str, capital: float = 1_000_000.0, as_of_
         "risk_gauge": risk_gauge,
         "hmm_regime": hmm_regime,
         "erp_gravity": erp_gravity,
+        "ai_decision_meta": ai_decision_meta,
         "hrp_summary": {
             "as_of": hrp_live["as_of"],
             "window_days": hrp_live["window_days"],

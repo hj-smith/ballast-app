@@ -27,7 +27,7 @@ OTC_ROOT = STD_ROOT / "otc_funds"
 FUND_CATALOG = OTC_ROOT / "all_fund_list.parquet"
 USER_FUNDS = OTC_ROOT / "user_funds.json"
 GOLD_HISTORY = STD_ROOT / "other_assets" / "gold_au9999.parquet"
-SLEEVES = ("STOCK", "GOLD", "US_EQ", "BOND", "CASH", "OTHER")
+SLEEVES = ("STOCK", "GOLD", "US_EQ", "BOND", "CB", "CASH", "OTHER")
 _OVERRIDE_DDL = """CREATE TABLE IF NOT EXISTS asset_sleeve_override (
     security_id TEXT PRIMARY KEY, sleeve TEXT NOT NULL, updated_at TEXT)"""
 _CATALOG_COLUMNS = {"基金代码": "code", "基金简称": "name",
@@ -371,6 +371,8 @@ def classify_asset_sleeve(security: dict) -> str:
         return "US_EQ"
     if rule == "ETF_MONEY_TRADED" or any(word in description for word in ("货币", "日利", "现金")):
         return "CASH"
+    if str(security.get("code") or "") in ("511380", "511180") or any(word in description for word in ("可转债", "转债")):
+        return "CB"
     if rule == "ETF_BOND" or any(word in description for word in ("债", "国开", "利率", "固收", "信用")):
         return "BOND"
     if rule in ("ETF_CROSS_BORDER_ELIGIBLE", "ETF_CROSS_BORDER_513650", "ETF_COMMODITY_FUTURES") or any(

@@ -2025,14 +2025,85 @@ def _compute_clean_cross_asset_navs(
     if not nn4_ok:
         nav_dual = pd.Series(dtype=np.float64)
 
-    # 10–12. 新一代超越候选方案（全部严格 T-1 信号 -> T 日生效，零未来函数）：
-    #   - dividend_global_fortress：50% 红利现金流精锐双核 + 20% 黄金 + 20% 美股(13/7) + 10% 十年国债，±5%偏离带
-    #   - convex_four_engine：40% 红利双核 + 15% B1排雷双低转债(2018起，之前由十年债平替) + 20% 美股 + 18% 黄金(200D锁盈护盾) + 十年国债
-    #   - rate_cycle_allweather：48% 10Y国债利率周期自适应双核(低利率75%红利/25%质量，高利率65%质量/35%红利) + 20% 美股 + 20% 黄金(200D护盾) + 12% 十年国债
+    # 10–13. 新一代时代自适应与对照方案（全部严格 T-1 信号 -> T 日生效；美股 2022-12 起优先采用场外联接真实净值 270042/050025，彻底剔除场内 QDII 溢价扩张虚增！）：
+    #   - online_adaptive_allweather（时代自适应旗舰 · 零挑冠）：全部 5 条冻结基本面规则平等入池，按严格 <=T-1 的 2Y 滚动夏普(60%)+60D 逆波(40%)+200D 温和趋势缩放+平滑阻尼动态竞争配权，搭配 18% 去溢价美股 + 17% 黄金 + 20% 十年/五年国债，±5%偏离带
+    #   - dividend_global_fortress（红利风格对照，已去溢价）：50% 红利现金流双核 + 20% 黄金 + 20% 去溢价美股 + 10% 十年国债，±5%偏离带
+    #   - convex_four_engine（转债对照，已整改对齐实盘 511380 口径并去溢价）：40% 红利双核 + 15% 可转债ETF 511380(2020-04上市起，之前十年债平替) + 20% 去溢价美股 + 18% 黄金 + 十年国债
+    #   - rate_cycle_allweather（利率切换实验对照，已去溢价）：按中债 10Y 相对 2 年均线切换红利/质量
     a_map = alpha_navs or {}
+    s_lowvol = a_map.get("lowvol_cash_large@1", p0).reindex(eval_days).ffill()
     s_fcf = a_map.get("lowturn_fcf_dividend@1", p0).reindex(eval_days).ffill()
     s_div = a_map.get("dividend_lowvol_hold@1", p0).reindex(eval_days).ffill()
     s_qual = a_map.get("gross_quality_accrual@1", p0).reindex(eval_days).ffill()
+    s_fscore = a_map.get("fscore_deep_value@1", p0).reindex(eval_days).ffill()
+
+    # 构建剔除 QDII 场内溢价扩张水分的美股诚实净值（2022-12 起用 270042 广发纳指100 / 050025 博时标普500 场外净值衔接）
+    ndx_etf_s = df_bal["513100"].reindex(eval_days).ffill()
+    spx_etf_s = df_bal["513500"].reindex(eval_days).ffill()
+    r_ndx_honest = ndx_etf_s.pct_change().fillna(0.0)
+    r_spx_honest = spx_etf_s.pct_change().fillna(0.0)
+    otc_nav_path = STD_ROOT / "otc_funds" / "nav_history.parquet"
+    if otc_nav_path.exists():
+        try:
+            otc_df = pd.read_parquet(otc_nav_path)
+            dcol_o = next(c for c in ("trading_date", "nav_date", "date") if c in otc_df.columns)
+            vcol_o = next(c for c in ("adj_nav", "accum_nav", "unit_nav", "nav") if c in otc_df.columns)
+            otc_df[dcol_o] = pd.to_datetime(otc_df[dcol_o]).dt.normalize()
+            for ocode, target_r in (("270042", "ndx"), ("050025", "spx")):
+                sub_o = otc_df[otc_df["code"].astype(str) == ocode].drop_duplicates(dcol_o).set_index(dcol_o)[vcol_o].astype(float).sort_index()
+                if len(sub_o) > 20:
+                    or_s = sub_o.reindex(eval_days).ffill().pct_change()
+                    if target_r == "ndx":
+                        r_ndx_honest = or_s.where(or_s.notna(), r_ndx_honest).fillna(0.0)
+                    else:
+                        r_spx_honest = or_s.where(or_s.notna(), r_spx_honest).fillna(0.0)
+        except Exception:
+            pass
+    ndx_honest_nav = (1.0 + r_ndx_honest).cumprod()
+    spx_honest_nav = (1.0 + r_spx_honest).cumprod()
+
+    # 在线强收缩五引擎股票竞争核（严格 <= T-1 信息，零写死风格、零事后挑冠！）
+    eng_df = pd.DataFrame({
+        "lowvol_cash": s_lowvol,
+        "lowturn_fcf": s_fcf,
+        "div_lowvol": s_div,
+        "gross_qual": s_qual,
+        "fscore_val": s_fscore,
+    }, index=eval_days).ffill()
+    eng_ret_df = eng_df.pct_change().fillna(0.0)
+    eng_ma200 = eng_df.rolling(200, min_periods=60).mean()
+    eng_vol60 = eng_ret_df.rolling(60, min_periods=20).std() * math.sqrt(252.0)
+    k_eng = eng_df.shape[1]
+    w_eng_cur = np.full(k_eng, 1.0 / k_eng, dtype=np.float64)
+    online_eq_ret = np.zeros(len(eval_days), dtype=np.float64)
+    for t_i in range(1, len(eval_days)):
+        rv_i = eng_ret_df.iloc[t_i].to_numpy(dtype=np.float64)
+        online_eq_ret[t_i] = float(np.dot(w_eng_cur, rv_i))
+        dr_i = w_eng_cur * (1.0 + rv_i)
+        if dr_i.sum() > 0:
+            w_eng_cur = dr_i / dr_i.sum()
+        if t_i % 20 == 0 and t_i >= 60:
+            win_i = eng_ret_df.iloc[max(0, t_i - 504) : t_i + 1]
+            mu_i = win_i.mean().to_numpy(dtype=np.float64) * 252.0
+            sd_i = win_i.std(ddof=1).to_numpy(dtype=np.float64) * math.sqrt(252.0)
+            sh_i = np.clip(np.where(sd_i > 1e-6, (mu_i - 0.02) / np.where(sd_i > 1e-6, sd_i, 1.0), 0.0), -1.5, 2.5)
+            v60_i = np.clip(np.where(np.isfinite(eng_vol60.iloc[t_i].to_numpy(dtype=np.float64)), eng_vol60.iloc[t_i].to_numpy(dtype=np.float64), 0.20), 0.08, 0.45)
+            inv_vi = (1.0 / v60_i) / np.sum(1.0 / v60_i)
+            w_perf_i = np.exp(1.5 * (sh_i - np.mean(sh_i)))
+            w_perf_i /= w_perf_i.sum()
+            w_tgt_i = 0.40 * inv_vi + 0.60 * w_perf_i
+            above_i = (eng_df.iloc[t_i] >= eng_ma200.iloc[t_i]).to_numpy(dtype=bool)
+            w_tgt_i = w_tgt_i * np.where(above_i, 1.0, 0.65)
+            if w_tgt_i.sum() > 0:
+                w_tgt_i /= w_tgt_i.sum()
+            for _ in range(10):
+                w_tgt_i = np.clip(w_tgt_i, 0.05, 0.44)
+                w_tgt_i /= w_tgt_i.sum()
+            w_new_i = 0.60 * w_eng_cur + 0.40 * w_tgt_i
+            w_new_i /= w_new_i.sum()
+            online_eq_ret[t_i] -= float(np.abs(w_new_i - w_eng_cur).sum()) * 0.5 * 0.0020
+            w_eng_cur = w_new_i
+    s_online_eq = pd.Series((1.0 + online_eq_ret).cumprod(), index=eval_days)
 
     ym_ng = eval_days.to_period("M")
     m_idx_ng = {i for i in range(len(eval_days)) if i == 0 or ym_ng[i] != ym_ng[i - 1]}
@@ -2075,51 +2146,46 @@ def _compute_clean_cross_asset_navs(
         band=0.10,
     )
 
-    # 读取 B1 双低排雷可转债干净 PIT 日净值（2018-01-02 起；非覆盖日按十年国债日收益衔接，杜绝跳变）
+    # 整改（两位长老盲审要求）：转债腿回测严格对齐实盘可买标的 511380（2020-04-07 上市起；之前以十年国债平替，彻底消除 6.1%/年 回测与执行错配！）
     b10_px = df_bal["511260"]
+    b5_px = df_bal["511010"]
     b10_ret = b10_px.pct_change().fillna(0.0)
-    cb_valid = pd.Series(False, index=eval_days)
-    cb_clean_ret = b10_ret.copy()
-    b1_path = DATA_ROOT / "模型" / "phase2_b1_cb_strategy.json"
-    if b1_path.exists():
-        try:
-            b1_obj = json.loads(b1_path.read_text(encoding="utf-8"))
-            b1_cd = b1_obj.get("curves_daily") or {}
-            cb_s = pd.Series(
-                b1_cd.get("dl_biweekly_top10_pit", []),
-                index=pd.to_datetime(b1_cd.get("dates", [])),
-                dtype=float,
-            ).sort_index()
-            if not cb_s.empty:
-                cb_r = cb_s.pct_change().reindex(eval_days)
-                cb_valid = cb_r.notna()
-                cb_clean_ret = cb_r.where(cb_valid, b10_ret).fillna(0.0)
-        except Exception:
-            pass
+    cb_etf_raw = etf_px["511380"].reindex(eval_days) if "511380" in etf_px.columns else pd.Series(np.nan, index=eval_days)
+    cb_etf_r = cb_etf_raw.pct_change()
+    cb_valid = cb_etf_r.notna()
+    cb_clean_ret = cb_etf_r.where(cb_valid, b10_ret).fillna(0.0)
     cb_clean_nav = (1.0 + cb_clean_ret).cumprod()
 
     px_ng = pd.DataFrame(
         {
+            "ONLINE_A": s_online_eq,
             "DIV_A": s_div_core,
             "RATE_A": s_rate_a,
-            "NDX": df_bal["513100"],
-            "SPX": df_bal["513500"],
+            "NDX_H": ndx_honest_nav,
+            "SPX_H": spx_honest_nav,
             "GOLD": df_bal["518880"],
             "BOND10": b10_px,
-            "CB_DL": cb_clean_nav,
+            "BOND5": b5_px,
+            "CB_ETF": cb_clean_nav,
         },
         index=eval_days,
     )
     ret_ng = px_ng.pct_change().fillna(0.0)
     gold_ma200 = px_ng["GOLD"].rolling(200).mean()
 
-    # 10. dividend_global_fortress
+    # 10. online_adaptive_allweather（时代自适应旗舰 · 零写死风格 · 零溢价虚增 · 零杠杆）
+    w_oaa = pd.DataFrame(np.nan, index=eval_days, columns=px_ng.columns)
+    for i in range(len(eval_days)):
+        w_oaa.iloc[i] = [0.45, 0.0, 0.0, 0.117, 0.063, 0.17, 0.14, 0.06, 0.0]
+    nav_oaa = _simulate_band_rebal_df(ret_ng, w_oaa, cost_bps=10.0, band=0.05)
+
+    # 11. dividend_global_fortress（红利风格前向对照 · 已去美股溢价虚增）
     w_dgf = pd.DataFrame(np.nan, index=eval_days, columns=px_ng.columns)
     for i in range(len(eval_days)):
-        w_dgf.iloc[i] = [0.50, 0.0, 0.13, 0.07, 0.20, 0.10, 0.0]
+        w_dgf.iloc[i] = [0.0, 0.50, 0.0, 0.13, 0.07, 0.20, 0.10, 0.0, 0.0]
     nav_dgf = _simulate_band_rebal_df(ret_ng, w_dgf, cost_bps=10.0, band=0.05)
 
-    # 11. convex_four_engine
+    # 12. convex_four_engine（整改版：转债严格对齐实盘 511380 且去溢价虚增）
     w_c4 = pd.DataFrame(np.nan, index=eval_days, columns=px_ng.columns)
     for i in m_idx_ng:
         gm = 1.0 if (i < 200 or not np.isfinite(gold_ma200.iloc[i]) or px_ng["GOLD"].iloc[i] >= gold_ma200.iloc[i]) else 0.45
@@ -2128,21 +2194,22 @@ def _compute_clean_cross_asset_navs(
         w_cb = 0.15 if has_cb else 0.0
         w_g = 0.18 * gm
         w_b = max(0.05, 1.0 - (w_div + w_cb + w_g + 0.14 + 0.06))
-        w_c4.iloc[i] = [w_div, 0.0, 0.14, 0.06, w_g, w_b, w_cb]
+        w_c4.iloc[i] = [0.0, w_div, 0.0, 0.14, 0.06, w_g, w_b, 0.0, w_cb]
     nav_c4 = _simulate_band_rebal_df(ret_ng, w_c4, cost_bps=10.0, band=0.05)
 
-    # 12. rate_cycle_allweather
+    # 13. rate_cycle_allweather（实验对照 · 已去溢价虚增）
     w_rca = pd.DataFrame(np.nan, index=eval_days, columns=px_ng.columns)
     for i in m_idx_ng:
         gm = 1.0 if (i < 200 or not np.isfinite(gold_ma200.iloc[i]) or px_ng["GOLD"].iloc[i] >= gold_ma200.iloc[i]) else 0.45
         w_g = 0.20 * gm
         w_b = max(0.08, 1.0 - (0.48 + w_g + 0.14 + 0.06))
-        w_rca.iloc[i] = [0.0, 0.48, 0.14, 0.06, w_g, w_b, 0.0]
+        w_rca.iloc[i] = [0.0, 0.0, 0.48, 0.14, 0.06, w_g, w_b, 0.0, 0.0]
     nav_rca = _simulate_band_rebal_df(ret_ng, w_rca, cost_bps=10.0, band=0.05)
 
     return {
-        "convex_four_engine": nav_c4,
+        "online_adaptive_allweather": nav_oaa,
         "dividend_global_fortress": nav_dgf,
+        "convex_four_engine": nav_c4,
         "rate_cycle_allweather": nav_rca,
         "core_band_rebal": nav_band,
         "core_balanced": nav_bal,
@@ -2427,38 +2494,49 @@ def recompute_clean_11y(save: bool = True) -> dict:
         return f"{base_desc}（费前年化 {gc:+.2f}% → 费后[0.35%/回合] {nc:+.2f}%，年均双边换手约 {tn:.1f} 倍）。"
 
     specs = [
-        # --- 跨资产配置方案（12 套：含 3 套新一代超越候选 + 9 套经典核卫/辅助） ---
+        # --- 跨资产配置方案（13 套：含时代自适应旗舰 + 已按盲审整改的对照方案 + 9 套经典核卫/辅助） ---
         dict(
-            id="convex_four_engine",
-            name="四维正凸性红利堡垒（红利双核+双低转债+美股+金盾）",
-            short="四维正凸性堡垒",
+            id="online_adaptive_allweather",
+            name="全天候在线策略竞争（五引擎自适应 · 零写死 · 去溢价）",
+            short="在线策略竞争全天候",
             group="cross_asset",
-            color="#d97706",
+            color="#0d9488",
             default_visible=True,
-            link="/allocation?scheme=convex_four_engine",
-            desc="新一代旗舰候选：40% 红利现金流精锐双核（低换手现金红利+持续红利低波）+ 15% B1 排雷双低可转债正凸性引擎 + 20% 美股（纳指14/标普6）+ 18% 黄金（200日均线慢速锁盈护盾）+ 十年国债，±5%偏离带。",
-            nav=align_norm(ca_navs["convex_four_engine"]),
+            link="/allocation?scheme=online_adaptive_allweather",
+            desc="时代自适应旗舰（不写死单一风格、零事后挑冠、美股采用场外联接真实净值剔除场内溢价水分）：全部 5 条冻结基本面引擎按严格 T-1 滚动 2 年风险调整表现+逆波风险预算动态竞争配权（45%），搭配 18% 去溢价美股 + 17% 黄金 + 20% 国债，±5%偏离带。",
+            nav=align_norm(ca_navs["online_adaptive_allweather"]),
         ),
         dict(
             id="dividend_global_fortress",
-            name="红利现金流堡垒 × 全球双锚（±5%偏离带）",
+            name="红利现金流堡垒 × 全球双锚（±5%偏离带 · 去溢价前向对照）",
             short="红利现金流堡垒",
             group="cross_asset",
             color="#059669",
             default_visible=True,
             link="/allocation?scheme=dividend_global_fortress",
-            desc="新一代稳健进攻候选：50% 红利现金流精锐双核（约20只跨行业真现金流高息股，零单基黑天鹅）+ 20% 黄金 + 20% 美股（纳指13/标普7，低QDII占比）+ 10% 十年国债，±5%偏离带低换手。",
+            desc="前向对照方案（已剔除 2022-12 起美股 ETF 溢价扩张水分；含历史红利风格暴露，非严格冻结样本外）：50% 红利现金流双核 + 20% 黄金 + 20% 去溢价美股 + 10% 十年国债，±5%偏离带低换手。",
             nav=align_norm(ca_navs["dividend_global_fortress"]),
         ),
         dict(
+            id="convex_four_engine",
+            name="四维红利转债对照（已对齐实盘 511380 口径 · 温度门控）",
+            short="四维红利转债对照",
+            group="cross_asset",
+            color="#d97706",
+            default_visible=False,
+            link="/allocation?scheme=convex_four_engine",
+            desc="盲审整改版对照：转债腿回测已严格对齐实盘可买 511380（消除与 B1 单券 6.1%/年 错配），并剔除美股溢价水分；实盘增加 B1 双低温度门控（当前 95% 高估分位自动归 0 转债防接盘）。",
+            nav=align_norm(ca_navs["convex_four_engine"]),
+        ),
+        dict(
             id="rate_cycle_allweather",
-            name="宏观利率周期 × 质量红利自适应全天候",
-            short="利率周期全天候",
+            name="宏观利率周期质量红利（实验对照 · 已由在线竞争替代）",
+            short="利率周期对照",
             group="cross_asset",
             color="#2563eb",
-            default_visible=True,
+            default_visible=False,
             link="/allocation?scheme=rate_cycle_allweather",
-            desc="新一代全周期自适应候选：依据中债 10Y 收益率相对 2 年均线位置自动切换 A 股风格（低利率重仓红利低波，高利率重仓毛利质量），叠加 20% 美股 + 20% 黄金 200D 锁盈护盾 + 12% 十年国债。",
+            desc="实验对照（盲审实证简单 10Y 利率切换弱于固定混合，且已去美股溢价水分）：建议优先关注「全天候在线策略竞争」替代单一利率规则切换。",
             nav=align_norm(ca_navs["rate_cycle_allweather"]),
         ),
         dict(

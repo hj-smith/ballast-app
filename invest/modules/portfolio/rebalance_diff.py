@@ -88,7 +88,8 @@ CLASS_LABELS = {
     "STOCK": "A股权益",
     "GOLD": "黄金",
     "US_EQ": "美股",
-    "BOND": "债券",
+    "BOND": "国债/纯债",
+    "CB": "可转债",
     "CASH": "现金",
     "OTHER": "其他资产",
 }
@@ -411,19 +412,43 @@ def fetch_market_snapshots(
                     near_limit_up = close >= upper * 0.995
                     near_limit_down = close <= lower * 1.005
 
+                close_by_date = {
+                    str(pd.Timestamp(r_dt).date()): float(r_cl)
+                    for r_dt, r_cl in zip(grp["trading_date"].tail(25), grp["close"].tail(25))
+                    if pd.notna(r_cl) and float(r_cl) > 0
+                }
                 nav_info = nav_map.get(code)
                 premium = None
                 nav_date = None
                 unit_nav = None
-                if nav_info and nav_info["unit_nav"] > 0 and close > 0:
-                    unit_nav = nav_info["unit_nav"]
+                premium_date_matched = False
+                premium_basis = None
+                if nav_info and close > 0:
                     nav_date = nav_info["nav_date"]
-                    premium = close / unit_nav - 1.0
+                    iopv_val = nav_info.get("iopv")
+                    if iopv_val and iopv_val > 0 and nav_date == bar_date:
+                        unit_nav = iopv_val
+                        premium = close / iopv_val - 1.0
+                        premium_date_matched = True
+                        premium_basis = "same_date_iopv"
+                    elif nav_info["unit_nav"] > 0:
+                        unit_nav = nav_info["unit_nav"]
+                        matched_close = close_by_date.get(nav_date)
+                        if matched_close and matched_close > 0:
+                            # 严格同日净值折溢价（彻底避免把 T-2 到 T 的隔夜涨跌误算成溢价！）
+                            premium = matched_close / unit_nav - 1.0
+                            premium_date_matched = True
+                            premium_basis = "same_date_nav" if nav_date == bar_date else "lagged_same_date_nav"
+                        else:
+                            premium = close / unit_nav - 1.0
+                            premium_date_matched = False
+                            premium_basis = "mismatched_date_fallback"
 
                 snaps[code] = {
                     "code": code,
                     "close": close,
                     "price_date": bar_date,
+                    "close_by_date": close_by_date,
                     "prev_close": prev_close,
                     "volume": vol,
                     "amount": amt,
@@ -436,6 +461,8 @@ def fetch_market_snapshots(
                     "premium": premium,
                     "nav_date": nav_date,
                     "unit_nav": unit_nav,
+                    "premium_date_matched": premium_date_matched,
+                    "premium_basis": premium_basis,
                     "is_cross_border": code in CROSS_BORDER_ETFS,
                     "premium_alert": bool(
                         code in CROSS_BORDER_ETFS
@@ -1181,10 +1208,14 @@ def _targets_by_sleeve(targets, tradable, held_values, sellable, prices, classes
         sp = snap_map.get(code) or {}
         if sp.get("premium") is not None:
             return float(sp["premium"])
-        px = prices.get(code)
-        nav = (limits.get(code) or {}).get("unit_nav")
-        if px and nav and nav > 0:
-            return px / nav - 1.0
+        lim = limits.get(code) or {}
+        nav = lim.get("unit_nav")
+        if nav and nav > 0:
+            nav_dt = str(lim.get("nav_date") or "")
+            matched_px = (sp.get("close_by_date") or {}).get(nav_dt) if nav_dt else None
+            px = matched_px or prices.get(code)
+            if px and px > 0:
+                return float(px) / float(nav) - 1.0
         return None
 
     effective = {} if allocate else dict(tradable)
@@ -1238,6 +1269,13 @@ def _targets_by_sleeve(targets, tradable, held_values, sellable, prices, classes
                     f"{kept_amt / capital * 100:.1f}%（约 {kept_amt / 10000:.2f} 万），仅减仓超出部分；新增个股已自动避开银行股并精选 {len(chosen_targets) if stock_rem_budget > 0 else 0} 只代表股互补。"
                 )
             continue
+        if (not rotate_stocks) and allocate and sleeve == "STOCK" and target_codes and held and warn_list is not None:
+            otc_a = [c for c in held if c not in target_codes and get_meta(c)["instrument_type"] == "OTC_FUND"]
+            if otc_a:
+                sample_a = "、".join(f"{c}({get_meta(c).get('name', c)})" for c in otc_a[:2])
+                warn_list.append(
+                    f"[口径说明] 当前未开启「穿透换股」，A 股大类将继续由您现有基金（如 {sample_a}）承接，其收益与页面规则篮子回测曲线并非同一篮子；若需按方案规则换股执行，请勾选「穿透换股」。"
+                )
         if sleeve == "CASH":
             # 货币基金先抵扣现金目标；超过现金目标的部分才赎回。
             explicit = sum(targets[c]["weight"] * capital for c in targets if classes[c] == sleeve)

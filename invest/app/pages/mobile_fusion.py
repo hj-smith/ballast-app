@@ -358,12 +358,13 @@ def stock_financials(code: str, device: dict = Depends(device_from_request)):
 # ---------- 跨资产配置中心（与桌面 /allocation 同源） ----------
 
 MOBILE_SCHEMES = (
-    "convex_four_engine",
-    "dividend_global_fortress",
-    "rate_cycle_allweather",
+    "online_adaptive_allweather",
     "core_band_rebal",
-    "erp_gravity_balanced",
+    "dividend_global_fortress",
     "ai_committee_neon",
+    "erp_gravity_balanced",
+    "convex_four_engine",
+    "rate_cycle_allweather",
     "hmm_regime_adaptive",
     "hrp_graph_12y",
     "dual_core_nn_balanced",

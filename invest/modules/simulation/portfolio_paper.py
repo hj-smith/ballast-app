@@ -57,6 +57,7 @@ MIN_COMMISSION = 5.0             # 传统券商单笔最低佣金 5 元对照口
 NN_STALE_TRADING_DAYS = 30       # 神经篮子超过 30 个交易日无新推理即提示停盘观察
 
 _STATIC_CLASS_WEIGHTS: dict[str, dict[str, float]] = {
+    "online_adaptive_allweather": {"STOCK": 0.45, "GOLD": 0.17, "US_EQ": 0.18, "BOND": 0.20},
     "dividend_global_fortress": {"STOCK": 0.50, "GOLD": 0.20, "US_EQ": 0.20, "BOND": 0.10},
     "core_band_rebal": {"STOCK": 0.45, "GOLD": 0.20, "US_EQ": 0.15, "BOND": 0.20},
     "core_balanced": {"STOCK": 0.45, "GOLD": 0.20, "US_EQ": 0.15, "BOND": 0.20},
@@ -75,33 +76,23 @@ FIVE_CORE_RULE_IDS = (
 
 # 全部 22 套未淘汰策略的默认 100 万前向模拟盘定义
 DEFAULT_PORTFOLIOS: tuple[dict, ...] = (
-    # 第零组：新一代超越候选与 AI 投委会前向模拟盘（4 个）
+    # 第零组：时代自适应旗舰、前向对照与 AI 投委会模拟盘（5 个）
     {
-        "account_id": "PORT:convex_four_engine",
-        "name": "四维正凸性红利堡垒（新一代旗舰）",
-        "category": "新一代旗舰",
+        "account_id": "PORT:online_adaptive_allweather",
+        "name": "全天候在线策略竞争（五引擎零写死旗舰）",
+        "category": "时代自适应旗舰",
         "strategy_kind": "allocation",
-        "strategy_ref": "convex_four_engine",
+        "strategy_ref": "online_adaptive_allweather",
         "opening_cash": DEFAULT_OPENING_CASH,
         "rebalance_days": 20,
         "band_threshold": 0.05,
     },
     {
         "account_id": "PORT:dividend_global_fortress",
-        "name": "红利现金流堡垒×全球双锚（±5%带）",
-        "category": "新一代旗舰",
+        "name": "红利现金流堡垒×全球双锚（±5%带对照）",
+        "category": "前向对照",
         "strategy_kind": "allocation",
         "strategy_ref": "dividend_global_fortress",
-        "opening_cash": DEFAULT_OPENING_CASH,
-        "rebalance_days": 20,
-        "band_threshold": 0.05,
-    },
-    {
-        "account_id": "PORT:rate_cycle_allweather",
-        "name": "宏观利率周期×质量红利全天候",
-        "category": "新一代旗舰",
-        "strategy_kind": "allocation",
-        "strategy_ref": "rate_cycle_allweather",
         "opening_cash": DEFAULT_OPENING_CASH,
         "rebalance_days": 20,
         "band_threshold": 0.05,
@@ -115,6 +106,26 @@ DEFAULT_PORTFOLIOS: tuple[dict, ...] = (
         "opening_cash": DEFAULT_OPENING_CASH,
         "rebalance_days": 10,
         "band_threshold": None,
+    },
+    {
+        "account_id": "PORT:convex_four_engine",
+        "name": "四维红利转债对照（511380+温度门控）",
+        "category": "实验对照",
+        "strategy_kind": "allocation",
+        "strategy_ref": "convex_four_engine",
+        "opening_cash": DEFAULT_OPENING_CASH,
+        "rebalance_days": 20,
+        "band_threshold": 0.05,
+    },
+    {
+        "account_id": "PORT:rate_cycle_allweather",
+        "name": "宏观利率周期质量红利（实验对照）",
+        "category": "实验对照",
+        "strategy_kind": "allocation",
+        "strategy_ref": "rate_cycle_allweather",
+        "opening_cash": DEFAULT_OPENING_CASH,
+        "rebalance_days": 20,
+        "band_threshold": 0.05,
     },
     # 第一组：跨资产与自适应配置模拟盘（9 个）
     {
@@ -975,6 +986,8 @@ def compute_target_basket(
         data = alloc_engine.compute_live_allocation(strategy_ref, capital=capital, as_of_day=day)
         if data["has_nn_sleeve"]:
             snapshot_meta = _asof_memo(("nn", day), lambda: adaptive_snapshot_asof(day))["snapshot_meta"]
+        elif strategy_ref == "ai_committee_neon" and data.get("ai_decision_meta"):
+            snapshot_meta = dict(data["ai_decision_meta"])
         for row in data["etf_rows"]:
             code = str(row["code"])
             qty = int(row["shares"])
@@ -1155,6 +1168,9 @@ def _queue_initial_orders(
         else compute_target_basket(strategy_kind, strategy_ref, opening_cash, start_day, set())
     )
     exec_day = next_trading_day("SSE", start_day).isoformat()
+    eff_from = str((basket.get("snapshot") or {}).get("effective_from_day") or "")
+    if eff_from and eff_from > exec_day:
+        exec_day = eff_from
     signal_day = start_day.isoformat()
     now_iso = _now_iso()
     created = 0
@@ -1453,7 +1469,11 @@ def _snapshot_note(basket: dict) -> str:
     snap = basket.get("snapshot") or {}
     if not snap:
         return ""
-    return f" · {'沿用' if snap['carried'] else '当期'}{snap['basket_rebalance_day']}调仓篮子（信号日 {snap['signal_day']}）"
+    if "decision_id" in snap:
+        return f" · AI投委会决议 {snap['decision_id']}（盘前生效日 {snap.get('effective_from_day', '')}）"
+    if "basket_rebalance_day" in snap:
+        return f" · {'沿用' if snap.get('carried') else '当期'}{snap['basket_rebalance_day']}调仓篮子（信号日 {snap.get('signal_day', '')}）"
+    return ""
 
 
 def _affordable_buy_qty(code: str, inst_type: str, price: float, req_qty: int, cash: float) -> int:
@@ -1789,6 +1809,8 @@ def _advance_one_day(
                     stock_budget = min(nav * stock_target_w, stock_mv + max(0.0, cash - fee_buf)) if stock_mv < nav * stock_target_w else stock_mv
                     basket = basket_for(stock_budget / stock_target_w)
             snapshot_meta = basket.get("snapshot") or {}
+            eff_from = str(snapshot_meta.get("effective_from_day") or "")
+            order_exec_day = eff_from if (eff_from and eff_from > next_day_str) else next_day_str
             note = _snapshot_note(basket)
             target_map = {
                 item["code"]: item for item in basket["items"]
@@ -1809,7 +1831,7 @@ def _advance_one_day(
                         """INSERT OR IGNORE INTO port_paper_order
                            (order_id, account_id, signal_day, exec_day, code, name, side, qty, status, reason, created_at)
                            VALUES (?, ?, ?, ?, ?, ?, 'SELL', ?, 'PENDING', ?, ?)""",
-                        (f"{account_id}:{day_str}:SELL:{code}", account_id, day_str, next_day_str,
+                        (f"{account_id}:{day_str}:SELL:{code}", account_id, day_str, order_exec_day,
                          code, pos["name"], sell_qty, why, now_iso),
                     )
                     rebal_orders += 1
@@ -1830,7 +1852,7 @@ def _advance_one_day(
                         """INSERT OR IGNORE INTO port_paper_order
                            (order_id, account_id, signal_day, exec_day, code, name, side, qty, status, reason, created_at)
                            VALUES (?, ?, ?, ?, ?, ?, 'BUY', ?, 'PENDING', ?, ?)""",
-                        (f"{account_id}:{day_str}:BUY:{code}", account_id, day_str, next_day_str,
+                        (f"{account_id}:{day_str}:BUY:{code}", account_id, day_str, order_exec_day,
                          code, tgt["name"], buy_qty, why, now_iso),
                     )
                     rebal_orders += 1
