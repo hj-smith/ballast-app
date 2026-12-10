@@ -119,10 +119,15 @@ def compute_all_schemes_compare(
 
     if len(dated) < 2:
         return [], {}
+    use_long = dated[0] < "2015-07-01"
+    lh = None
+    if use_long:
+        from invest.modules.backtest import long_horizon
+        lh = long_horizon.load_long_horizon_20y(rebuild_if_missing=False)
     data = multi_year.load_multi_year_data(rebuild_if_missing=False)
-    all_dates = data.get("dates") or []
-    strategies = {row["id"]: row for row in data.get("strategies") or [] if row.get("group") == "cross_asset"}
-    erp = _erp_reference()
+    all_dates = (lh.get("dates") or []) if lh else (data.get("dates") or [])
+    strategies = (lh.get("strategies") or {}) if lh else {row["id"]: row for row in data.get("strategies") or [] if row.get("group") == "cross_asset"}
+    erp = None if lh else _erp_reference()
     bench_map = dict(zip(dated, bench_nav))
     cal_years = sorted({int(d[:4]) for d in dated})
 
@@ -140,7 +145,7 @@ def compute_all_schemes_compare(
     aligned_navs: dict[str, list[float | None]] = {}
 
     for sid, meta in SCHEMES.items():
-        if sid == _ERP_SCHEME:
+        if sid == _ERP_SCHEME and not lh:
             if not erp:
                 continue
             s_dates, st = erp
@@ -415,7 +420,21 @@ def run_holdings_backtest(
     strategies = {row["id"]: row for row in data["strategies"]}
     bench = strategies[data["meta"]["benchmark_id"]]
     target_dates = dates = pd.to_datetime(data["dates"])
-    if scheme == _ERP_SCHEME:
+    splice_date = None
+    disclosure = None
+
+    lh = None
+    if years >= 12:
+        from invest.modules.backtest import long_horizon
+        lh = long_horizon.load_long_horizon_20y(rebuild_if_missing=False)
+
+    if lh and scheme in (lh.get("strategies") or {}) and "benchmark_hs300" in lh["strategies"]:
+        target_dates = dates = pd.to_datetime(lh["dates"])
+        target = lh["strategies"][scheme]
+        bench = lh["strategies"]["benchmark_hs300"]
+        splice_date = (lh.get("meta") or {}).get("splice_date")
+        disclosure = (lh.get("meta") or {}).get("disclosure")
+    elif scheme == _ERP_SCHEME:
         erp = _erp_reference()
         if erp is None:
             raise ValueError("ERP 估值重力增强方案没有可用的历史净值")
@@ -426,7 +445,7 @@ def run_holdings_backtest(
     reference = pd.DataFrame({"target": pd.Series(target["nav"], index=target_dates, dtype=float),
                               "bench": pd.Series(bench["nav"], index=dates, dtype=float)})
     reference = reference.where(np.isfinite(reference) & (reference > 0)).dropna()
-    if years < 12:
+    if years < 20:
         reference = reference.loc[reference.index[-1] - pd.DateOffset(years=years):]
     dates = reference.index
     if len(dates) < 2:
@@ -511,6 +530,6 @@ def run_holdings_backtest(
         "dates": dated, "user_nav": nav_lists[0], "target_nav": nav_lists[1], "bench_nav": nav_lists[2],
         "metrics": metrics, "coverage": coverage, "sleeve_compare": sleeve_compare,
         "monte_carlo": monte_carlo, "all_schemes_compare": all_schemes_compare,
-        "scheme_navs": scheme_navs,
+        "scheme_navs": scheme_navs, "splice_date": splice_date, "disclosure": disclosure,
     }
 

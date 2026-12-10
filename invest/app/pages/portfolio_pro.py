@@ -438,7 +438,7 @@ def portfolio_backtest(
     request: Request,
     account: str = "",
     target_scheme: str = "online_adaptive_allweather",
-    years: Literal["1", "3", "5", "10", "12"] = "12",
+    years: Literal["1", "3", "5", "10", "11", "21"] = "21",
     rebal_freq: Literal["NONE", "Q", "BAND5"] = "Q",
     mc_years: Literal["5", "10"] = "5",
     monthly_dca: FiniteFloat = Query(0, ge=0),

@@ -426,14 +426,16 @@ def _allocation_backtest_pack(scheme_id: str) -> tuple[dict | None, list[dict]]:
     def _load():
         if not multi_year.CURVES_JSON_PATH.is_file():
             return None
+        from invest.modules.backtest import long_horizon
         data = multi_year.load_multi_year_data(rebuild_if_missing=False)
         erp = hb._erp_reference()
-        return data, erp
+        lh = long_horizon.load_long_horizon_20y(rebuild_if_missing=False)
+        return data, erp, lh
 
-    packed = kit.cached("mobile-alloc-my-curves-v1", 300, _load)
+    packed = kit.cached("mobile-alloc-my-curves-v2", 300, _load)
     if not packed:
         return None, []
-    data, erp = packed
+    data, erp, lh = packed
     dates_all = list(data.get("dates") or [])
     by_id = {s["id"]: s for s in (data.get("strategies") or [])}
     bench_id = (data.get("meta") or {}).get("benchmark_id") or "benchmark_hs300"
@@ -476,10 +478,21 @@ def _allocation_backtest_pack(scheme_id: str) -> tuple[dict | None, list[dict]]:
             "win_years": win_yrs,
         })
 
-    s_dates, s_nav, st = _get_series(scheme_id)
+    # 折线图优先使用 20.8 年全周期（2006-03 起，2015-07 后严格衔接实盘 ETF 口径），让手机端自由滑块可直达 2008 危机
+    splice_date = None
+    disclosure = None
+    if lh and scheme_id in (lh.get("strategies") or {}) and "benchmark_hs300" in lh["strategies"]:
+        s_dates = list(lh["dates"])
+        s_nav = list(lh["strategies"][scheme_id]["nav"])
+        b_map_use = dict(zip(s_dates, lh["strategies"]["benchmark_hs300"]["nav"]))
+        splice_date = (lh.get("meta") or {}).get("splice_date")
+        disclosure = (lh.get("meta") or {}).get("disclosure")
+    else:
+        s_dates, s_nav, st = _get_series(scheme_id)
+        b_map_use = bench_map
     bt_out = None
     if len(s_dates) >= 2 and len(s_nav) == len(s_dates):
-        paired = [(d, float(v), float(bench_map[d])) for d, v in zip(s_dates, s_nav) if d in bench_map and v and bench_map[d]]
+        paired = [(d, float(v), float(b_map_use[d])) for d, v in zip(s_dates, s_nav) if d in b_map_use and v and b_map_use[d]]
         if len(paired) >= 2:
             p_dates = [x[0] for x in paired]
             p_nav = [x[1] / paired[0][1] for x in paired]
@@ -494,6 +507,8 @@ def _allocation_backtest_pack(scheme_id: str) -> tuple[dict | None, list[dict]]:
             bt_out = {
                 "start_date": p_dates[0],
                 "end_date": p_dates[-1],
+                "splice_date": splice_date,
+                "disclosure": disclosure,
                 "dates": p_dates,
                 "scheme_nav": [round(v, 4) for v in p_nav],
                 "bench_nav": [round(v, 4) for v in p_bench],
@@ -731,7 +746,7 @@ def mobile_rebalance(
 def mobile_portfolio_backtest(
     account: str = "",
     scheme: str = "online_adaptive_allweather",
-    years: int = 12,
+    years: int = 21,
     rebal_freq: str = "Q",
     device: dict = Depends(device_from_request),
 ):
@@ -765,7 +780,7 @@ def mobile_portfolio_backtest(
     if not holdings and cash_total <= 0:
         return _plain({"has_real_account": False, "message": "所选账户暂无有效估值持仓。"})
 
-    yrs = max(1, min(15, int(years or 12)))
+    yrs = max(1, min(25, int(years or 21)))
     freq = rebal_freq if rebal_freq in ("NONE", "Q", "BAND5") else "Q"
     avail = hb.available_target_schemes()
     scheme_id = scheme if scheme in avail else "online_adaptive_allweather"
@@ -783,7 +798,7 @@ def mobile_portfolio_backtest(
         )
 
     try:
-        bt = kit.cached(("mobile-hold-bt-v3", scheme_id, yrs, freq, round(cash_total, 0), sig), 90, _compute)
+        bt = kit.cached(("mobile-hold-bt-v4", scheme_id, yrs, freq, round(cash_total, 0), sig), 90, _compute)
     except Exception as exc:
         raise HTTPException(500, f"持仓回测失败：{exc}") from exc
 
@@ -829,6 +844,8 @@ def mobile_portfolio_backtest(
         "rebal_freq": freq,
         "start_date": dates[0] if dates else "",
         "end_date": dates[-1] if dates else "",
+        "splice_date": bt.get("splice_date"),
+        "disclosure": bt.get("disclosure"),
         "dates": dates,
         "user_nav": [round(float(v), 4) for v in bt["user_nav"]],
         "target_nav": [round(float(v), 4) for v in bt["target_nav"]],
