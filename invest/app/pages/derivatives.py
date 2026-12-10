@@ -384,6 +384,12 @@ def derivatives_page(request: Request, account: str = ""):
             dh.calculate_option_overlay("510300", 500_000.0, otm_call_pct=0.05, otm_put_pct=0.08, days=30)
         ),
     )
+    user_assets = _resolve_user_total_assets()
+    initial_shield = kit.cached(
+        ("derivatives-cxsjc-shield", int(round(user_assets))),
+        120,
+        lambda: kit.clean_json(dh.compute_cxsjc_and_synlong_live(total_assets=user_assets)),
+    )
 
     return page(
         request,
@@ -400,6 +406,7 @@ def derivatives_page(request: Request, account: str = ""):
         option_bt_rows=option_bt_rows,
         black_swan_rows=black_swan_rows,
         initial_overlay=initial_overlay,
+        initial_shield=initial_shield,
         option_underlyings=OPTION_UNDERLYINGS,
         quick_positions=QUICK_POSITIONS,
         otm_options=OTM_OPTIONS,
@@ -409,6 +416,38 @@ def derivatives_page(request: Request, account: str = ""):
 @router.get("/api/derivatives/dashboard")
 def derivatives_dashboard_api(as_of: str = ""):
     return _get_live_dashboard_payload(as_of=as_of)
+
+
+def _resolve_user_total_assets() -> float:
+    """读取用户当前实盘账本总资产（含现金），无账本时回退 1,366,000 元。"""
+    try:
+        from invest.modules.portfolio import portfolio_pro as pp
+        snap = pp.build_portfolio_snapshot()
+        val = float((snap.get("summary") or {}).get("total_assets") or 0.0)
+        if val >= 50_000.0:
+            return val
+    except Exception:
+        pass
+    return 1_366_000.0
+
+
+@router.get("/api/derivatives/option-shield")
+@router.get("/api/m/derivatives/option-shield")
+def derivatives_option_shield_api(
+    total_assets: float = 0.0,
+    shield_pct: float = 0.12,
+    cap_otm_pct: float = 0.10,
+    synlong_pct: float = 0.25,
+):
+    assets = float(total_assets) if total_assets and total_assets >= 50_000.0 else _resolve_user_total_assets()
+    return kit.clean_json(
+        dh.compute_cxsjc_and_synlong_live(
+            total_assets=assets,
+            shield_pct=shield_pct,
+            cap_otm_pct=cap_otm_pct,
+            synlong_pct=synlong_pct,
+        )
+    )
 
 
 @router.post("/api/derivatives/option-overlay")

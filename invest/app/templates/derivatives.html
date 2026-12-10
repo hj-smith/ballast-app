@@ -200,6 +200,7 @@ details.deriv-fold summary {
     </p>
   </div>
   <div class="deriv-anchor-links">
+    <a href="#cxsjc-shield">510300 熊市盾 & 510500 贴水</a>
     <a href="#futures-basis">股指期货贴水看板</a>
     <a href="#futures-backtest">11 年展期实证</a>
     <a href="#option-calculator">期权备兑/领口计算器</a>
@@ -229,6 +230,161 @@ details.deriv-fold summary {
       <strong>黄金期权口径与人工底线</strong>
       {{ eligibility.etf_options.gold_option_note }}
     </div>
+  </div>
+</section>
+
+<!-- ==================== 模块零：510300 CXSJC 熊市盾与 510500 全现金合成多头实时面板 ==================== -->
+{% set sh = initial_shield.bear_shield_510300 %}
+{% set sl = initial_shield.synlong_510500 %}
+<section class="deriv-card" id="cxsjc-shield" aria-label="510300 CXSJC 熊市盾与 510500 合成多头实盘面板">
+  <h2>模块零：510300 期权熊市盾（CXSJC 锁保证金）与 510500 合成多头贴水实盘面板
+    <span class="hint">上交所实时期权链快照 {{ initial_shield.option_snapshot_time_bj }} · 已自动剔除 A 后缀除权非标合约</span>
+  </h2>
+
+  <form id="shield-calc-form" style="display:flex;flex-wrap:wrap;gap:10px;align-items:flex-end;margin-bottom:14px;padding:10px 12px;background:var(--page);border:1px solid var(--line-soft);border-radius:6px;">
+    <label style="font-size:12.5px;color:var(--ink-2);">总资产（元）<br>
+      <input type="number" id="sh-assets" value="{{ initial_shield.total_assets_rmb|int }}" min="50000" step="10000" style="width:130px;padding:5px 8px;border:1px solid var(--line);border-radius:5px;background:var(--paper);color:var(--ink);font-weight:600;">
+    </label>
+    <label style="font-size:12.5px;color:var(--ink-2);">510300 熊市盾比例<br>
+      <select id="sh-pct" style="padding:5px 8px;border:1px solid var(--line);border-radius:5px;background:var(--paper);color:var(--ink);">
+        <option value="0.08">8%</option>
+        <option value="0.10">10%</option>
+        <option value="0.12" selected>12%（推荐）</option>
+        <option value="0.15">15%</option>
+        <option value="0.20">20%</option>
+      </select>
+    </label>
+    <label style="font-size:12.5px;color:var(--ink-2);">CXSJC 封顶虚值<br>
+      <select id="sh-cap" style="padding:5px 8px;border:1px solid var(--line);border-radius:5px;background:var(--paper);color:var(--ink);">
+        <option value="0.08">+8%</option>
+        <option value="0.10" selected>+10%（推荐）</option>
+        <option value="0.12">+12%</option>
+      </select>
+    </label>
+    <label style="font-size:12.5px;color:var(--ink-2);">510500 合成多头比例<br>
+      <select id="sl-pct" style="padding:5px 8px;border:1px solid var(--line);border-radius:5px;background:var(--paper);color:var(--ink);">
+        <option value="0.15">15%</option>
+        <option value="0.20">20%</option>
+        <option value="0.25" selected>25%</option>
+        <option value="0.30">30%</option>
+      </select>
+    </label>
+    <button type="submit" style="padding:6px 14px;border-radius:5px;border:1px solid var(--clay);background:var(--clay);color:#fff;font-size:13px;font-weight:600;cursor:pointer;">重算实盘张数</button>
+    <span id="sh-status" style="font-size:12px;color:var(--ink-2);">已按你当前实盘总资产自动带入</span>
+  </form>
+
+  <div class="deriv-fut-grid" id="shield-grid-body">
+    <!-- 左卡：510300 CXSJC 熊市盾 -->
+    <article class="deriv-fut-card tone-{{ sh.signal_tone }}">
+      <div class="deriv-fut-top">
+        <div class="deriv-fut-title">
+          510300 · CXSJC 熊市盾（次月平替 IF 空单）
+          <small>标的现价 {{ "%.3f"|format(sh.spot_price) }} · 到期 {{ sh.expiry_date or "—" }}（{{ sh.dte or "—" }} 天） · 1 张≈{{ "{:,.0f}".format(sh.one_lot_notional_rmb or 0) }} 元</small>
+        </div>
+        <span class="deriv-badge {{ sh.signal_tone }}" id="sh-badge">{{ sh.signal_label }}</span>
+      </div>
+
+      <div style="display:flex;flex-direction:column;gap:5px;font-size:12.5px;background:var(--paper);border:1px solid var(--line-soft);border-radius:6px;padding:8px 10px;" id="sh-conds">
+        {% for cond in sh.conditions %}
+        <div style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+          <span>{% if cond.passed %}✅{% else %}⬜{% endif %} {{ cond.label }}</span>
+          <strong style="color:var(--ink);">{{ cond.detail }}</strong>
+        </div>
+        {% endfor %}
+      </div>
+
+      <div class="deriv-mini-grid" id="sh-kpis">
+        <div class="deriv-mini">
+          <div class="k">精确整数张数 / 名义覆盖</div>
+          <div class="v">{{ sh.contracts or 0 }} 张 · ¥{{ "{:,.0f}".format(sh.actual_notional_rmb or 0) }}</div>
+          <div class="n">占总资产 {{ "%.2f"|format((sh.actual_hedge_pct or 0)*100) }}%（远细于 IF 1手≈120万）</div>
+        </div>
+        <div class="deriv-mini">
+          <div class="k">CXSJC 锁死保证金（三级权限）</div>
+          <div class="v">¥{{ "{:,.0f}".format(sh.cxsjc_locked_margin_rmb or 0) }}（{{ "%.2f"|format((sh.cxsjc_margin_pct_of_assets or 0)*100) }}%）</div>
+          <div class="n">单月极限逼空封顶风险 ¥{{ "{:,.0f}".format(sh.max_monthly_cap_loss_rmb or 0) }}</div>
+        </div>
+        <div class="deriv-mini">
+          <div class="k">开仓净权利金收支</div>
+          <div class="v">¥{{ "{:+,.0f}".format(sh.net_premium_rmb or 0) }}</div>
+          <div class="n">估算三腿佣金合计仅 ¥{{ "{:,.0f}".format(sh.est_commission_rmb or 0) }}</div>
+        </div>
+        <div class="deriv-mini">
+          <div class="k">盘口合成空头隐含年化基差</div>
+          <div class="v">{{ "%+.2f"|format((sh.implied_ann_basis or 0)*100) }}%</div>
+          <div class="n">门控 ≥ -4.0%（避免深贴水空单被割）</div>
+        </div>
+      </div>
+
+      <div class="tablewrap">
+        <table style="width:100%;font-size:12px;border-collapse:collapse;" id="sh-legs-table">
+          <thead><tr style="border-bottom:1px solid var(--line);color:var(--ink-2);text-align:left;"><th style="padding:4px 6px;">角色</th><th style="padding:4px 6px;">合约</th><th style="padding:4px 6px;">行权价</th><th style="padding:4px 6px;">盘口价</th><th style="padding:4px 6px;">张数</th></tr></thead>
+          <tbody>
+            {% for lg in (sh.legs or []) %}
+            <tr style="border-bottom:1px solid var(--line-soft);">
+              <td style="padding:4px 6px;">{{ lg.role }}</td>
+              <td style="padding:4px 6px;font-weight:600;">{{ lg.contract_name }}</td>
+              <td style="padding:4px 6px;">{{ "%.3f"|format(lg.strike) }}</td>
+              <td style="padding:4px 6px;">{{ "%.4f"|format(lg.price) }}</td>
+              <td style="padding:4px 6px;">{{ lg.lots }}</td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </article>
+
+    <!-- 右卡：510500 全现金零杠杆合成多头 -->
+    <article class="deriv-fut-card tone-{{ sl.signal_tone or 'live' }}">
+      <div class="deriv-fut-top">
+        <div class="deriv-fut-title">
+          510500 · 季月全现金合成多头（贴水收割参考）
+          <small>标的现价 {{ "%.3f"|format(sl.spot_price) }} · 季月 {{ sl.expiry_date or "—" }}（{{ sl.dte or "—" }} 天） · 1 张≈{{ "{:,.0f}".format(sl.one_lot_notional_rmb or 0) }} 元</small>
+        </div>
+        <span class="deriv-badge {{ sl.signal_tone or 'live' }}" id="sl-badge">{{ sl.signal_label or "监控中" }}</span>
+      </div>
+
+      <div class="deriv-mini-grid" id="sl-kpis">
+        <div class="deriv-mini">
+          <div class="k">期权盘口真实隐含年化贴水</div>
+          <div class="v deriv-pos">{{ "%+.2f"|format((sl.option_implied_ann_discount or 0)*100) }}%</div>
+          <div class="n">对照 IC 远季年化基差 {{ "%+.2f"|format((sl.ic_far_ann_basis or 0)*100) }}%</div>
+        </div>
+        <div class="deriv-mini">
+          <div class="k">扣费 + 70% 短债息净增厚</div>
+          <div class="v deriv-pos">{{ "%+.2f"|format((sl.est_net_excess_vs_510500 or 0)*100) }}% / 年</div>
+          <div class="n">短债息 +{{ "%.2f"|format((sl.cash_parking_ann_yield or 0)*100) }}% · 季月换仓 -{{ "%.2f"|format((sl.roll_friction_ann or 0)*100) }}%</div>
+        </div>
+        <div class="deriv-mini">
+          <div class="k">期权户现金（30% 保证金+缓冲）</div>
+          <div class="v">¥{{ "{:,.0f}".format(sl.margin_acct_cash_30pct_rmb or 0) }}</div>
+          <div class="n">对应 {{ sl.contracts or 0 }} 张 · 名义 ¥{{ "{:,.0f}".format(sl.actual_notional_rmb or 0) }}</div>
+        </div>
+        <div class="deriv-mini">
+          <div class="k">普通户短债/货币 ETF（70% 吃息）</div>
+          <div class="v">¥{{ "{:,.0f}".format(sl.short_bond_cash_70pct_rmb or 0) }}</div>
+          <div class="n">100% 现金全覆盖 · 零净杠杆（当前1Y国债 {{ "%.2f"|format((sl.short_bond_yield or 0)*100) }}%）</div>
+        </div>
+      </div>
+
+      <div class="tablewrap">
+        <table style="width:100%;font-size:12px;border-collapse:collapse;" id="sl-legs-table">
+          <thead><tr style="border-bottom:1px solid var(--line);color:var(--ink-2);text-align:left;"><th style="padding:4px 6px;">角色</th><th style="padding:4px 6px;">合约</th><th style="padding:4px 6px;">行权价</th><th style="padding:4px 6px;">盘口价</th><th style="padding:4px 6px;">张数</th></tr></thead>
+          <tbody>
+            {% for lg in (sl.legs or []) %}
+            <tr style="border-bottom:1px solid var(--line-soft);">
+              <td style="padding:4px 6px;">{{ lg.role }}</td>
+              <td style="padding:4px 6px;font-weight:600;">{{ lg.contract_name }}</td>
+              <td style="padding:4px 6px;">{{ "%.3f"|format(lg.strike) }}</td>
+              <td style="padding:4px 6px;">{{ "%.4f"|format(lg.price) }}</td>
+              <td style="padding:4px 6px;">{{ lg.lots }}</td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+      <div class="deriv-verdict">{{ sl.exchange_rule_note }} 实证提醒：仅用于替代中证500敞口吃贴水，切勿用其替代 512890 红利低波底仓。</div>
+    </article>
   </div>
 </section>
 
@@ -930,6 +1086,66 @@ details.deriv-fold summary {
   form.addEventListener('submit', function (e) {
     e.preventDefault();
     runCalc();
+  });
+})();
+
+(function () {
+  var sForm = document.getElementById('shield-calc-form');
+  if (!sForm) return;
+  function fmtInt(v) { return Math.round(Number(v || 0)).toLocaleString('zh-CN'); }
+  function fmtPct(v, sign) {
+    var x = (Number(v || 0) * 100).toFixed(2);
+    return (sign && Number(v || 0) >= 0 ? '+' : '') + x + '%';
+  }
+  async function recalcShield() {
+    var st = document.getElementById('sh-status');
+    var a = document.getElementById('sh-assets').value || 1366000;
+    var sp = document.getElementById('sh-pct').value || 0.12;
+    var cp = document.getElementById('sh-cap').value || 0.10;
+    var slp = document.getElementById('sl-pct').value || 0.25;
+    if (st) st.textContent = '重算中...';
+    try {
+      var res = await fetch('/api/derivatives/option-shield?total_assets=' + encodeURIComponent(a) + '&shield_pct=' + encodeURIComponent(sp) + '&cap_otm_pct=' + encodeURIComponent(cp) + '&synlong_pct=' + encodeURIComponent(slp));
+      var d = await res.json();
+      var sh = d.bear_shield_510300 || {};
+      var sl = d.synlong_510500 || {};
+      var k1 = document.getElementById('sh-kpis');
+      if (k1) {
+        k1.innerHTML =
+          '<div class="deriv-mini"><div class="k">精确整数张数 / 名义覆盖</div><div class="v">' + (sh.contracts||0) + ' 张 · ¥' + fmtInt(sh.actual_notional_rmb) + '</div><div class="n">占总资产 ' + fmtPct(sh.actual_hedge_pct, false) + '</div></div>' +
+          '<div class="deriv-mini"><div class="k">CXSJC 锁死保证金（三级权限）</div><div class="v">¥' + fmtInt(sh.cxsjc_locked_margin_rmb) + '（' + fmtPct(sh.cxsjc_margin_pct_of_assets, false) + '）</div><div class="n">单月极限逼空封顶风险 ¥' + fmtInt(sh.max_monthly_cap_loss_rmb) + '</div></div>' +
+          '<div class="deriv-mini"><div class="k">开仓净权利金收支</div><div class="v">¥' + (Number(sh.net_premium_rmb||0)>=0?'+':'') + fmtInt(sh.net_premium_rmb) + '</div><div class="n">估算三腿佣金合计仅 ¥' + fmtInt(sh.est_commission_rmb) + '</div></div>' +
+          '<div class="deriv-mini"><div class="k">盘口合成空头隐含年化基差</div><div class="v">' + fmtPct(sh.implied_ann_basis, true) + '</div><div class="n">门控 ≥ -4.0%</div></div>';
+      }
+      var t1 = document.querySelector('#sh-legs-table tbody');
+      if (t1 && sh.legs) {
+        t1.innerHTML = sh.legs.map(function (lg) {
+          return '<tr style="border-bottom:1px solid var(--line-soft);"><td style="padding:4px 6px;">' + lg.role + '</td><td style="padding:4px 6px;font-weight:600;">' + lg.contract_name + '</td><td style="padding:4px 6px;">' + Number(lg.strike).toFixed(3) + '</td><td style="padding:4px 6px;">' + Number(lg.price).toFixed(4) + '</td><td style="padding:4px 6px;">' + lg.lots + '</td></tr>';
+        }).join('');
+      }
+      var k2 = document.getElementById('sl-kpis');
+      if (k2) {
+        k2.innerHTML =
+          '<div class="deriv-mini"><div class="k">期权盘口真实隐含年化贴水</div><div class="v deriv-pos">' + fmtPct(sl.option_implied_ann_discount, true) + '</div><div class="n">对照 IC 远季年化基差 ' + fmtPct(sl.ic_far_ann_basis, true) + '</div></div>' +
+          '<div class="deriv-mini"><div class="k">扣费 + 70% 短债息净增厚</div><div class="v deriv-pos">' + fmtPct(sl.est_net_excess_vs_510500, true) + ' / 年</div><div class="n">短债息 +' + fmtPct(sl.cash_parking_ann_yield, false) + ' · 季月换仓 -' + fmtPct(sl.roll_friction_ann, false) + '</div></div>' +
+          '<div class="deriv-mini"><div class="k">期权户现金（30% 保证金+缓冲）</div><div class="v">¥' + fmtInt(sl.margin_acct_cash_30pct_rmb) + '</div><div class="n">对应 ' + (sl.contracts||0) + ' 张 · 名义 ¥' + fmtInt(sl.actual_notional_rmb) + '</div></div>' +
+          '<div class="deriv-mini"><div class="k">普通户短债/货币 ETF（70% 吃息）</div><div class="v">¥' + fmtInt(sl.short_bond_cash_70pct_rmb) + '</div><div class="n">100% 现金全覆盖 · 零净杠杆</div></div>';
+      }
+      var t2 = document.querySelector('#sl-legs-table tbody');
+      if (t2 && sl.legs) {
+        t2.innerHTML = sl.legs.map(function (lg) {
+          return '<tr style="border-bottom:1px solid var(--line-soft);"><td style="padding:4px 6px;">' + lg.role + '</td><td style="padding:4px 6px;font-weight:600;">' + lg.contract_name + '</td><td style="padding:4px 6px;">' + Number(lg.strike).toFixed(3) + '</td><td style="padding:4px 6px;">' + Number(lg.price).toFixed(4) + '</td><td style="padding:4px 6px;">' + lg.lots + '</td></tr>';
+        }).join('');
+      }
+      if (st) st.textContent = '已按 ¥' + fmtInt(d.total_assets_rmb) + ' 实时重算';
+    } catch (err) {
+      if (st) st.textContent = '重算失败：' + err;
+    }
+  }
+  sForm.addEventListener('submit', function (e) { e.preventDefault(); recalcShield(); });
+  ['sh-pct', 'sh-cap', 'sl-pct'].forEach(function (id) {
+    var el = document.getElementById(id);
+    if (el) el.addEventListener('change', recalcShield);
   });
 })();
 </script>

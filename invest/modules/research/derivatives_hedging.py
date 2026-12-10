@@ -1638,6 +1638,262 @@ def calculate_option_overlay(
 
 
 # ---------------------------------------------------------------------------
+# 510300 CXSJC 期权熊市盾（锁保证金）与 510500 全现金合成多头实时实盘计算器
+# ---------------------------------------------------------------------------
+
+def _pick_live_option_pair(
+    chain: pd.DataFrame,
+    underlying_code: str,
+    spot: float,
+    min_dte: int,
+    max_dte: int,
+    as_of_date: date,
+) -> dict[str, Any] | None:
+    """从上交所真实期权链筛选标准合约（剔除 A/B 后缀除权非标合约），匹配目标到期月与最接近平值的 Call/Put。"""
+    sub = chain[chain["underlying_code"].astype(str) == str(underlying_code)].copy()
+    if sub.empty:
+        return None
+    # 严格剔除除权非标合约（名称末尾带 A/B 或合约单位 != 10000）
+    sub["is_std"] = (
+        ~sub["contract_name"].astype(str).str.endswith(("A", "B", "C"))
+        & (pd.to_numeric(sub["contract_unit"], errors="coerce").fillna(10000.0).sub(10000.0).abs() < 1.0)
+    )
+    if sub["is_std"].any():
+        sub = sub[sub["is_std"]].copy()
+    sub["exp_dt"] = pd.to_datetime(sub["expiry_date"], errors="coerce").dt.date
+    sub = sub.dropna(subset=["exp_dt"])
+    sub["dte"] = sub["exp_dt"].apply(lambda d: (d - as_of_date).days)
+    in_rng = sub[(sub["dte"] >= min_dte) & (sub["dte"] <= max_dte)]
+    if in_rng.empty:
+        in_rng = sub[sub["dte"] >= 10]
+    if in_rng.empty:
+        return None
+    # 选满足条件里最近的到期日（熊市盾选次月，合成多头选季月）
+    target_exp = sorted(in_rng["exp_dt"].unique())[0]
+    month_df = in_rng[in_rng["exp_dt"] == target_exp].copy()
+    month_df["strike"] = pd.to_numeric(month_df["strike"], errors="coerce")
+    month_df["bid"] = pd.to_numeric(month_df["bid"], errors="coerce")
+    month_df["ask"] = pd.to_numeric(month_df["ask"], errors="coerce")
+    month_df["last"] = pd.to_numeric(month_df["last"], errors="coerce")
+    month_df = month_df.dropna(subset=["strike"])
+
+    calls = month_df[month_df["option_type"].astype(str).str.lower() == "call"]
+    puts = month_df[month_df["option_type"].astype(str).str.lower() == "put"]
+    common_strikes = sorted(set(calls["strike"]).intersection(set(puts["strike"])))
+    if not common_strikes:
+        return None
+    atm_k = min(common_strikes, key=lambda k: abs(k - spot))
+    c_atm = calls[calls["strike"] == atm_k].iloc[0]
+    p_atm = puts[puts["strike"] == atm_k].iloc[0]
+
+    def _quote(row: pd.Series) -> dict[str, Any]:
+        b = float(row["bid"]) if pd.notna(row["bid"]) and float(row["bid"]) > 0 else float(row["last"] or 0.0)
+        a = float(row["ask"]) if pd.notna(row["ask"]) and float(row["ask"]) > 0 else float(row["last"] or 0.0)
+        mid = 0.5 * (b + a) if (b > 0 and a > 0) else float(row["last"] or 0.0)
+        return {
+            "contract_name": str(row["contract_name"]),
+            "trading_code": str(row.get("trading_code") or ""),
+            "strike": round(float(row["strike"]), 4),
+            "expiry_date": str(target_exp),
+            "dte": int(row["dte"]),
+            "contract_unit": int(round(float(row.get("contract_unit") or 10000))),
+            "bid": round(b, 4),
+            "ask": round(a, 4),
+            "mid": round(mid, 4),
+            "last": round(float(row["last"]), 4) if pd.notna(row["last"]) else round(mid, 4),
+            "iv": round(float(row["iv"]), 4) if pd.notna(row.get("iv")) else None,
+        }
+
+    return {
+        "expiry_date": str(target_exp),
+        "dte": int((target_exp - as_of_date).days),
+        "atm_strike": round(float(atm_k), 4),
+        "call_atm": _quote(c_atm),
+        "put_atm": _quote(p_atm),
+        "calls_month": calls,
+    }
+
+
+def compute_cxsjc_and_synlong_live(
+    total_assets: float = 1_366_000.0,
+    shield_pct: float = 0.12,
+    cap_otm_pct: float = 0.10,
+    synlong_pct: float = 0.25,
+) -> dict[str, Any]:
+    """基于今日最新上交所期权链与中金所贴水，实时计算：
+    1) 510300 CXSJC 熊市盾（卖平值 Call + 买平值 Put + 买虚值 Call 申报认购熊市价差锁保证金）今日信号与精确整数张数；
+    2) 510500 全现金覆盖季月合成多头（30% 现金留期权户 + 70% 现金买短债 ETF）实时隐含贴水与资金分账。
+    """
+    total_assets = max(50_000.0, float(total_assets))
+    shield_pct = float(np.clip(shield_pct, 0.05, 0.30))
+    cap_otm_pct = float(np.clip(cap_otm_pct, 0.05, 0.15))
+    synlong_pct = float(np.clip(synlong_pct, 0.05, 0.40))
+
+    live_dash = compute_live_derivatives_dashboard()
+    as_of_str = str(live_dash.get("as_of_date") or datetime.now(BJ).strftime("%Y-%m-%d"))
+    as_of_dt = date.fromisoformat(as_of_str[:10])
+
+    # 1) 读取沪深 300 趋势信号 (MA200 & 60日动量) + 中金所 IF/IC 真实年化贴水
+    itr = pd.read_parquet(TRI_PATH)
+    itr["trading_date"] = pd.to_datetime(itr["trading_date"]).dt.normalize()
+    hs300 = itr[itr["variety"] == "IF"].sort_values("trading_date").drop_duplicates("trading_date")
+    hs300_close = float(hs300["tri_close"].iloc[-1])
+    hs300_ma200 = float(hs300["tri_close"].tail(200).mean())
+    hs300_mom60 = float(hs300["tri_close"].iloc[-1] / hs300["tri_close"].iloc[-61] - 1.0) if len(hs300) > 61 else 0.0
+    below_ma200 = hs300_close < hs300_ma200
+    mom60_neg = hs300_mom60 < -0.03
+
+    vars_live = live_dash.get("varieties") or {}
+    # 用远季 IF（避开临交割最后 10 天近月年化失真）并优先以 510300 期权自身真实盘口隐含基差为准
+    if_far_basis = float(((vars_live.get("IF") or {}).get("far_quarter_contract") or {}).get("ann_basis_pct") or -0.025)
+    ic_far_basis = float(((vars_live.get("IC") or {}).get("far_quarter_contract") or {}).get("ann_basis_pct") or -0.06)
+
+    # 读取最新 510300 / 510500 现货收盘价与最新 1Y 短债利率
+    pvrp = pd.read_parquet(PIT_VOL_PATH) if PIT_VOL_PATH.exists() else pd.DataFrame()
+    spot_map = {}
+    if not pvrp.empty:
+        for code in ("510300", "510500"):
+            sub = pvrp[pvrp["underlying_code"].astype(str) == code].sort_values("trading_date")
+            if not sub.empty:
+                spot_map[code] = float(sub["close"].iloc[-1])
+    spot_300 = spot_map.get("510300", 4.0)
+    spot_500 = spot_map.get("510500", 6.0)
+
+    # 读取最新 1Y 国债收益率
+    y1_rate = 0.015
+    ty_files = sorted((STD_ROOT / "treasury_yield").rglob("*.parquet"))
+    if ty_files:
+        ty_last = pd.read_parquet(ty_files[-1])
+        ty1 = ty_last[ty_last["tenor"] == "1Y"].sort_values("trading_date")
+        if not ty1.empty:
+            y1_rate = float(pd.to_numeric(ty1["value"].iloc[-1], errors="coerce"))
+
+    # 2) 读取上交所实时期权链（精准取 510300/510500 自身最新快照时间，避免取到 AU_FUT 末行时间）
+    chain = pd.read_parquet(LIVE_CHAIN_PATH) if LIVE_CHAIN_PATH.exists() else pd.DataFrame()
+    sse_rows = chain[chain["underlying_code"].astype(str).isin(["510300", "510500"])] if not chain.empty else pd.DataFrame()
+    snap_time = str(sse_rows["snapshot_time_bj"].iloc[-1]) if (not sse_rows.empty and "snapshot_time_bj" in sse_rows.columns) else as_of_str
+
+    # 2A) 510300 CXSJC 熊市盾（选次月 20~65 天到期）
+    p300 = _pick_live_option_pair(chain, "510300", spot_300, min_dte=20, max_dte=65, as_of_date=as_of_dt) if not chain.empty else None
+    syn_impl_basis = if_far_basis
+    if p300:
+        c_atm_pre, p_atm_pre = p300["call_atm"], p300["put_atm"]
+        syn_impl_basis = ((c_atm_pre["bid"] - p_atm_pre["ask"] + c_atm_pre["strike"] - spot_300) / spot_300) * (365.0 / max(1, p300["dte"]))
+    basis_ok_shield = syn_impl_basis >= -0.04
+    shield_active = below_ma200 and mom60_neg and basis_ok_shield
+    shield_block: dict[str, Any] = {
+        "signal_active": shield_active,
+        "signal_label": "触发开盾（熊市趋势确认且期权基差友好）" if shield_active else "今日观望（不开盾，保留纯现货满收益）",
+        "signal_tone": "alert" if shield_active else "ok",
+        "conditions": [
+            {"label": "沪深300全收益跌破 200 日均线", "passed": below_ma200, "detail": f"现价 {hs300_close:.1f} vs MA200 {hs300_ma200:.1f}"},
+            {"label": "60 日动量 < -3.0%", "passed": mom60_neg, "detail": f"60日动量 {hs300_mom60 * 100:+.2f}%"},
+            {"label": "510300 期权隐含年化基差 ≥ -4.0%", "passed": basis_ok_shield, "detail": f"期权盘口隐含基差 {syn_impl_basis * 100:+.2f}%（IF远季 {if_far_basis * 100:+.2f}%）"},
+        ],
+        "spot_price": round(spot_300, 4),
+        "target_notional_rmb": round(total_assets * shield_pct, 2),
+        "shield_pct": round(shield_pct, 4),
+        "cap_otm_pct": round(cap_otm_pct, 4),
+    }
+    if p300:
+        unit_val = spot_300 * 10000.0
+        n_lots = max(1, int(round((total_assets * shield_pct) / max(unit_val, 1.0))))
+        actual_notional = n_lots * unit_val
+        calls_m = p300["calls_month"]
+        target_cap_k = p300["atm_strike"] * (1.0 + cap_otm_pct)
+        cap_candidates = calls_m[calls_m["strike"] > p300["atm_strike"]]
+        cap_row = cap_candidates.iloc[(cap_candidates["strike"] - target_cap_k).abs().argsort()[:1]].iloc[0] if not cap_candidates.empty else calls_m.iloc[-1]
+        cap_k = float(cap_row["strike"])
+        cap_ask = float(cap_row["ask"]) if pd.notna(cap_row["ask"]) and float(cap_row["ask"]) > 0 else float(cap_row["last"] or 0.0)
+        cap_name = str(cap_row["contract_name"])
+
+        c_atm = p300["call_atm"]
+        p_atm = p300["put_atm"]
+        # 卖平值 Call 收 bid, 买平值 Put 付 ask, 买虚值 Call 付 cap_ask
+        net_prem_per_share = c_atm["bid"] - p_atm["ask"] - cap_ask
+        net_prem_rmb = net_prem_per_share * 10000.0 * n_lots
+        # 上交所 CXSJC（认购熊市价差）组合保证金 = (K_cap - K_atm) * 10000 * n_lots（彻底锁死最大逼空风险！）
+        cxsjc_margin_rmb = max(0.0, cap_k - c_atm["strike"]) * 10000.0 * n_lots
+        max_upside_loss_rmb = max(0.0, (cap_k - spot_300) * 10000.0 * n_lots - net_prem_rmb)
+        dte = max(1, p300["dte"])
+        # 隐含合成空头年化基差成本
+        syn_impl_basis = ((c_atm["bid"] - p_atm["ask"] + c_atm["strike"] - spot_300) / spot_300) * (365.0 / dte)
+
+        shield_block.update({
+            "expiry_date": p300["expiry_date"],
+            "dte": dte,
+            "contracts": n_lots,
+            "one_lot_notional_rmb": round(unit_val, 2),
+            "actual_notional_rmb": round(actual_notional, 2),
+            "actual_hedge_pct": round(actual_notional / total_assets, 4),
+            "implied_ann_basis": round(syn_impl_basis, 4),
+            "legs": [
+                {"role": "卖开平值 Call（构成合成空头）", "action": "卖出开仓", "contract_name": c_atm["contract_name"], "strike": c_atm["strike"], "price": c_atm["bid"], "lots": n_lots, "cashflow_rmb": round(c_atm["bid"] * 10000 * n_lots, 2)},
+                {"role": "买开平值 Put（构成合成空头）", "action": "买入开仓", "contract_name": p_atm["contract_name"], "strike": p_atm["strike"], "price": p_atm["ask"], "lots": n_lots, "cashflow_rmb": round(-p_atm["ask"] * 10000 * n_lots, 2)},
+                {"role": "买开虚值 Call（向券商申报 CXSJC 锁保证金）", "action": "买入开仓", "contract_name": cap_name, "strike": round(cap_k, 4), "price": round(cap_ask, 4), "lots": n_lots, "cashflow_rmb": round(-cap_ask * 10000 * n_lots, 2)},
+            ],
+            "net_premium_rmb": round(net_prem_rmb, 2),
+            "cxsjc_locked_margin_rmb": round(cxsjc_margin_rmb, 2),
+            "cxsjc_margin_pct_of_assets": round(cxsjc_margin_rmb / total_assets, 4),
+            "max_monthly_cap_loss_rmb": round(max_upside_loss_rmb, 2),
+            "est_commission_rmb": round(n_lots * 3 * 2.0, 2),  # 单张约 2 元佣金（卖开免经手/结算费）
+        })
+
+    # 2B) 510500 全现金覆盖季月合成多头（精准选季月 65~150 天到期）
+    p500 = _pick_live_option_pair(chain, "510500", spot_500, min_dte=65, max_dte=150, as_of_date=as_of_dt) if not chain.empty else None
+    synlong_block: dict[str, Any] = {
+        "spot_price": round(spot_500, 4),
+        "ic_far_ann_basis": round(ic_far_basis, 4),
+        "short_bond_yield": round(y1_rate, 4),
+        "target_notional_rmb": round(total_assets * synlong_pct, 2),
+        "synlong_pct": round(synlong_pct, 4),
+        "exchange_rule_note": "上交所期权证券冲抵保证金暂未实施，须采用「30%现金留期权户(约17%卖Put保证金+13%缓冲) + 70%现金留普通户买短债/货币ETF吃息」实现100%零杠杆全现金覆盖。",
+    }
+    if p500:
+        unit_val500 = spot_500 * 10000.0
+        n_lots500 = max(1, int(round((total_assets * synlong_pct) / max(unit_val500, 1.0))))
+        act_notional500 = n_lots500 * unit_val500
+        c5 = p500["call_atm"]
+        p5 = p500["put_atm"]
+        dte5 = max(1, p500["dte"])
+        # 买平值 Call 付 ask, 卖平值 Put 收 bid -> 合成多头隐含价格 = C_ask - P_bid + K
+        syn_entry_px = c5["ask"] - p5["bid"] + c5["strike"]
+        # 年化贴水红利（正数代表相对现货折价买入，期权到期收敛赚贴水！）
+        opt_ann_discount = ((spot_500 - syn_entry_px) / spot_500) * (365.0 / dte5)
+        cash_yield_70 = 0.70 * max(0.0, y1_rate - 0.0025) + 0.30 * 0.0020
+        roll_cost_ann = 0.0045  # 季月全年换仓 4 次约 45 bps
+        net_excess_est = opt_ann_discount + cash_yield_70 - roll_cost_ann
+        is_deep = opt_ann_discount >= 0.04
+        synlong_block.update({
+            "expiry_date": p500["expiry_date"],
+            "dte": dte5,
+            "contracts": n_lots500,
+            "one_lot_notional_rmb": round(unit_val500, 2),
+            "actual_notional_rmb": round(act_notional500, 2),
+            "option_implied_ann_discount": round(opt_ann_discount, 4),
+            "cash_parking_ann_yield": round(cash_yield_70, 4),
+            "roll_friction_ann": round(roll_cost_ann, 4),
+            "est_net_excess_vs_510500": round(net_excess_est, 4),
+            "signal_label": "期权贴水丰厚（≥4% · 可替代中证500现货，切勿替代红利低波底仓）" if is_deep else "期权盘口贴水偏窄（<4% · 持有现货或红利低波更佳；IC期货深贴水可对照）",
+            "signal_tone": "ok" if is_deep else "live",
+            "margin_acct_cash_30pct_rmb": round(act_notional500 * 0.30, 2),
+            "short_bond_cash_70pct_rmb": round(act_notional500 * 0.70, 2),
+            "legs": [
+                {"role": "买开季月平值 Call", "action": "买入开仓", "contract_name": c5["contract_name"], "strike": c5["strike"], "price": c5["ask"], "lots": n_lots500},
+                {"role": "卖开季月平值 Put", "action": "卖出开仓", "contract_name": p5["contract_name"], "strike": p5["strike"], "price": p5["bid"], "lots": n_lots500},
+            ],
+        })
+
+    return {
+        "as_of_date": as_of_str,
+        "option_snapshot_time_bj": snap_time,
+        "total_assets_rmb": round(total_assets, 2),
+        "bear_shield_510300": shield_block,
+        "synlong_510500": synlong_block,
+    }
+
+
+# ---------------------------------------------------------------------------
 # 一键全量实证与落盘入口
 # ---------------------------------------------------------------------------
 
