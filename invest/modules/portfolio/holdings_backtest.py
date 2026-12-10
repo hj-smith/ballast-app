@@ -113,12 +113,12 @@ def compute_all_schemes_compare(
     bench_nav: list[float],
     user_metrics: dict,
     bench_metrics: dict,
-) -> list[dict]:
-    """按本次持仓回测完全相同的起止日，一次性横向对比当前持仓 vs 全部 10 套 Ballast 方案 vs 沪深300。"""
+) -> tuple[list[dict], dict[str, list[float | None]]]:
+    """按本次持仓回测完全相同的起止日，一次性横向对比当前持仓 vs 全部 Ballast 方案 vs 沪深300，并返回对齐净值曲线。"""
     from invest.modules.allocation.engine import SCHEMES
 
     if len(dated) < 2:
-        return []
+        return [], {}
     data = multi_year.load_multi_year_data(rebuild_if_missing=False)
     all_dates = data.get("dates") or []
     strategies = {row["id"]: row for row in data.get("strategies") or [] if row.get("group") == "cross_asset"}
@@ -137,6 +137,7 @@ def compute_all_schemes_compare(
         "volatility": user_metrics.get("volatility"),
         "win_years": user_metrics.get("win_years"),
     }]
+    aligned_navs: dict[str, list[float | None]] = {}
 
     for sid, meta in SCHEMES.items():
         if sid == _ERP_SCHEME:
@@ -160,9 +161,19 @@ def compute_all_schemes_compare(
         ]
         if len(paired) < 20:
             continue
+        first_v = paired[0][1]
         p_dates = [x[0] for x in paired]
-        p_nav = [x[1] / paired[0][1] for x in paired]
+        p_nav = [x[1] / first_v for x in paired]
         p_bench = [x[2] / paired[0][2] for x in paired]
+        # 按 dated 全长对齐（前置缺值留 None，供前端任意自由划选时间区间实时重算）
+        last_v: float | None = None
+        curve_aligned: list[float | None] = []
+        for d in dated:
+            raw_v = s_map.get(d)
+            if raw_v is not None and np.isfinite(raw_v) and float(raw_v) > 0:
+                last_v = float(raw_v) / first_v
+            curve_aligned.append(last_v)
+        aligned_navs[sid] = curve_aligned
         m = multi_year.compute_interval_metrics(p_dates, p_nav, p_bench, rf=_RF)
         _, wy = multi_year.compute_yearly_returns(p_dates, p_nav, cal_years)
         rows.append({
@@ -190,7 +201,7 @@ def compute_all_schemes_compare(
         "win_years": bench_metrics.get("win_years"),
     })
     rows.sort(key=lambda r: (r.get("sharpe") if r.get("sharpe") is not None else -99.0), reverse=True)
-    return rows
+    return rows, aligned_navs
 
 
 def _series(values, dates) -> pd.Series:
@@ -415,7 +426,8 @@ def run_holdings_backtest(
     reference = pd.DataFrame({"target": pd.Series(target["nav"], index=target_dates, dtype=float),
                               "bench": pd.Series(bench["nav"], index=dates, dtype=float)})
     reference = reference.where(np.isfinite(reference) & (reference > 0)).dropna()
-    reference = reference.loc[reference.index[-1] - pd.DateOffset(years=years):]
+    if years < 12:
+        reference = reference.loc[reference.index[-1] - pd.DateOffset(years=years):]
     dates = reference.index
     if len(dates) < 2:
         raise ValueError("目标方案与沪深300的共同样本不足两个交易日")
@@ -492,12 +504,13 @@ def run_holdings_backtest(
     t0 = perf_counter()
     monte_carlo = _monte_carlo(curves, capital, mc_years, monthly_dca)
     monte_carlo["elapsed_ms"] = (perf_counter() - t0) * 1000
-    all_schemes_compare = compute_all_schemes_compare(
+    all_schemes_compare, scheme_navs = compute_all_schemes_compare(
         dated, nav_lists[0], nav_lists[2], metrics["user"], metrics["bench"],
     )
     return {
         "dates": dated, "user_nav": nav_lists[0], "target_nav": nav_lists[1], "bench_nav": nav_lists[2],
         "metrics": metrics, "coverage": coverage, "sleeve_compare": sleeve_compare,
         "monte_carlo": monte_carlo, "all_schemes_compare": all_schemes_compare,
+        "scheme_navs": scheme_navs,
     }
 

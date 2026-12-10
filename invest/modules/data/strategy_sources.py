@@ -36,7 +36,9 @@ DERIV_STD_DIR = STD_ROOT / "derivatives"
 CFFEX_PATH = DERIV_STD_DIR / "cffex_futures_daily.parquet"
 TRI_PATH = DERIV_STD_DIR / "index_total_return.parquet"
 PIT_VOL_PATH = DERIV_STD_DIR / "pit_vol_vrp_curve.parquet"
+LIVE_OPTION_CHAIN_PATH = DERIV_STD_DIR / "etf_option_chain_snapshot.parquet"
 DERIV_MANIFEST_PATH = DERIV_STD_DIR / "manifest.json"
+DIVIDEND_TRI_PATH = STD_ROOT / "other_assets" / "dividend_tri_indices.parquet"
 
 CB_STD_DIR = STD_ROOT / "convertible_bonds"
 CB_BASIC_PATH = CB_STD_DIR / "cb_basic.parquet"
@@ -63,6 +65,14 @@ TRI_SPECS: tuple[tuple[str, str, str, str], ...] = (
     ("IM", "000852", "H00852", "中证1000"),
     ("IH", "000016", "H00016", "上证50"),
 )
+
+DIVIDEND_TRI_SPECS: tuple[tuple[str, str], ...] = (
+    ("H20269", "中证红利低波动全收益指数"),
+    ("H30269", "中证红利低波动指数"),
+    ("H00922", "中证红利全收益指数"),
+)
+
+SSE_OPTION_UNDERLYINGS: tuple[str, ...] = ("510050", "510300", "510500")
 
 RATING_SCORE_MAP: dict[str, float] = {
     "C": 0.0, "CC": 0.0, "CCC": 0.0,
@@ -381,12 +391,216 @@ def _update_cffex_futures(target_d: date) -> dict[str, Any]:
     }
 
 
+def _update_dividend_tri_indices(target_d: date) -> dict[str, Any]:
+    """全量/增量更新官方中证红利低波全收益(H20269)、红利低波价格(H30269)与中证红利全收益(H00922)。"""
+    hist = None
+    max_d = date(2012, 12, 31)
+    if DIVIDEND_TRI_PATH.exists():
+        hist = pd.read_parquet(DIVIDEND_TRI_PATH)
+        if not hist.empty:
+            hist["trading_date"] = pd.to_datetime(hist["trading_date"]).dt.date
+            max_d = max(hist["trading_date"])
+            if max_d >= target_d and set(x[0] for x in DIVIDEND_TRI_SPECS).issubset(set(hist["code"].unique())):
+                return {"updated": False, "max_date": max_d.isoformat(), "rows": len(hist), "added_rows": 0}
+
+    fetch_start = date(2013, 1, 1) if hist is None or hist.empty else (max_d - timedelta(days=5))
+    rows: list[dict[str, Any]] = []
+    for code, name in DIVIDEND_TRI_SPECS:
+        r = requests.get(
+            CSINDEX_PERF_URL,
+            params={
+                "indexCode": code,
+                "startDate": fetch_start.strftime("%Y%m%d"),
+                "endDate": target_d.strftime("%Y%m%d"),
+            },
+            headers={**HTTP_HEADERS, "Referer": "https://www.csindex.com.cn/"},
+            timeout=45,
+        )
+        r.raise_for_status()
+        for item in (r.json() or {}).get("data") or []:
+            td_raw = str(item.get("tradeDate") or "").strip()
+            if len(td_raw) == 8 and td_raw.isdigit():
+                d_val = date(int(td_raw[:4]), int(td_raw[4:6]), int(td_raw[6:8]))
+            else:
+                d_val = _to_date(td_raw)
+            c_val = _to_float(item.get("close"))
+            pct_val = _to_float(item.get("changePct"))
+            if math.isfinite(c_val) and c_val > 0:
+                rows.append({
+                    "trading_date": d_val,
+                    "code": code,
+                    "name": name,
+                    "close": c_val,
+                    "pct_chg": pct_val / 100.0 if math.isfinite(pct_val) else np.nan,
+                    "source": "csindex:perf",
+                })
+
+    if not rows:
+        return {"updated": False, "max_date": max_d.isoformat(), "rows": len(hist) if hist is not None else 0, "added_rows": 0}
+
+    add_df = pd.DataFrame(rows)
+    if hist is not None and not hist.empty:
+        merged = pd.concat([hist, add_df], ignore_index=True)
+    else:
+        merged = add_df
+    merged = (
+        merged.sort_values(["code", "trading_date"])
+        .drop_duplicates(["code", "trading_date"], keep="last")
+        .reset_index(drop=True)
+    )
+    _atomic_write_parquet(merged, DIVIDEND_TRI_PATH)
+    new_max = max(merged["trading_date"])
+    return {
+        "updated": True,
+        "max_date": new_max.isoformat(),
+        "rows": len(merged),
+        "added_rows": len(merged) - (len(hist) if hist is not None else 0),
+    }
+
+
+def _update_etf_option_chain_snapshot() -> dict[str, Any]:
+    """刷新上交所 510050 / 510300 / 510500 实时期权链快照（合约列表 + 新浪五档报价与希腊字母）。"""
+    df_sse = ak.option_current_day_sse()
+    if df_sse is None or df_sse.empty:
+        raise RuntimeError("ak.option_current_day_sse 返回为空")
+
+    df_sse = df_sse.copy()
+    df_sse["underlying_code"] = df_sse["标的券名称及代码"].astype(str).str.extract(r"\((\d{6})\)")[0]
+    sub = df_sse[df_sse["underlying_code"].isin(SSE_OPTION_UNDERLYINGS)].copy()
+    if sub.empty:
+        raise RuntimeError("上交所期权列表未匹配到 510050/510300/510500")
+
+    cids = sub["合约编码"].astype(str).str.strip().tolist()
+    op_map: dict[str, list[str]] = {}
+    so_map: dict[str, list[str]] = {}
+
+    batch_size = 40
+    for start in range(0, len(cids), batch_size):
+        chunk = cids[start:start + batch_size]
+        codes = ",".join([f"CON_OP_{cid}" for cid in chunk] + [f"CON_SO_{cid}" for cid in chunk])
+        r = requests.get(
+            f"https://hq.sinajs.cn/list={codes}",
+            headers={"Referer": "https://finance.sina.com.cn/", "User-Agent": HTTP_HEADERS["User-Agent"]},
+            timeout=15,
+        )
+        r.raise_for_status()
+        for line in r.text.splitlines():
+            line = line.strip()
+            if not line or "=" not in line:
+                continue
+            head, _, body = line.partition("=")
+            val = body.strip().strip(";").strip('"')
+            if not val:
+                continue
+            parts = val.split(",")
+            if "CON_OP_" in head:
+                cid = head.split("CON_OP_")[-1].strip()
+                op_map[cid] = parts
+            elif "CON_SO_" in head:
+                cid = head.split("CON_SO_")[-1].strip()
+                so_map[cid] = parts
+
+    now_bj = datetime.now(BJ).strftime("%Y-%m-%d %H:%M:%S")
+    records: list[dict[str, Any]] = []
+    for rec in sub.to_dict(orient="records"):
+        cid = str(rec.get("合约编码") or "").strip()
+        op = op_map.get(cid) or []
+        so = so_map.get(cid) or []
+        exp_raw = str(rec.get("到期日") or "").strip()
+        if len(exp_raw) == 8 and exp_raw.isdigit():
+            exp_d = date(int(exp_raw[:4]), int(exp_raw[4:6]), int(exp_raw[6:8]))
+        else:
+            exp_d = _to_date(exp_raw)
+        opt_type = "call" if str(rec.get("类型") or "").strip() == "认购" else "put"
+
+        bid = _to_float(op[1]) if len(op) > 1 else np.nan
+        last = _to_float(op[2]) if len(op) > 2 else np.nan
+        ask = _to_float(op[3]) if len(op) > 3 else np.nan
+        oi = _to_float(op[5]) if len(op) > 5 else np.nan
+        prev_close = _to_float(op[8]) if len(op) > 8 else np.nan
+        vol = _to_float(op[41]) if len(op) > 41 else (_to_float(so[4]) if len(so) > 4 else np.nan)
+        snap_t = str(op[32]).strip() if len(op) > 32 and str(op[32]).strip() else now_bj
+
+        if math.isfinite(bid) and bid > 0 and math.isfinite(ask) and ask > 0:
+            ref_px = 0.5 * (bid + ask)
+        elif math.isfinite(last) and last > 0:
+            ref_px = last
+        elif math.isfinite(prev_close) and prev_close > 0:
+            ref_px = prev_close
+        else:
+            ref_px = np.nan
+
+        delta = _to_float(so[5]) if len(so) > 5 else np.nan
+        gamma = _to_float(so[6]) if len(so) > 6 else np.nan
+        theta = _to_float(so[7]) if len(so) > 7 else np.nan
+        vega = _to_float(so[8]) if len(so) > 8 else np.nan
+        iv = _to_float(so[9]) if len(so) > 9 else np.nan
+        if math.isfinite(iv) and iv <= 0.002:
+            iv = np.nan
+
+        records.append({
+            "snapshot_time_bj": snap_t,
+            "exchange": "SSE",
+            "underlying_code": str(rec["underlying_code"]),
+            "contract_id": cid,
+            "trading_code": str(rec.get("合约交易代码") or "").strip(),
+            "contract_name": str(rec.get("合约简称") or "").strip(),
+            "option_type": opt_type,
+            "strike": _to_float(rec.get("行权价")),
+            "contract_unit": _to_float(rec.get("合约单位")),
+            "expiry_date": exp_d,
+            "bid": bid,
+            "ask": ask,
+            "last": last,
+            "prev_close": prev_close,
+            "ref_price": ref_px,
+            "volume": vol,
+            "open_interest": oi,
+            "delta": delta,
+            "gamma": gamma,
+            "theta": theta,
+            "vega": vega,
+            "iv": iv,
+            "source": "sse:option_current_day+sina:CON_OP_SO",
+        })
+
+    new_sse = pd.DataFrame(records)
+    # 保留既有非 SSE（例如上期所黄金期权 AU_FUT）参考记录，避免信息丢失
+    if LIVE_OPTION_CHAIN_PATH.exists():
+        old_df = pd.read_parquet(LIVE_OPTION_CHAIN_PATH)
+        keep_non_sse = old_df[old_df["exchange"] != "SSE"].copy()
+        if not keep_non_sse.empty:
+            out = pd.concat([new_sse, keep_non_sse[new_sse.columns]], ignore_index=True)
+        else:
+            out = new_sse
+    else:
+        out = new_sse
+
+    _atomic_write_parquet(out, LIVE_OPTION_CHAIN_PATH)
+    return {
+        "updated": True,
+        "sse_contracts": len(new_sse),
+        "total_contracts": len(out),
+        "snapshot_time_bj": str(new_sse["snapshot_time_bj"].max()) if not new_sse.empty else now_bj,
+    }
+
+
 def update_derivatives_sources(target_day: date | str) -> dict[str, Any]:
-    """增量更新 B3 所需的全收益指数、CFFEX 官方日线与本地 PIT 波动率曲面至 target_day。"""
+    """增量更新 B3 所需的全收益指数、CFFEX 官方日线、红利低波全收益、上交所实时期权链与本地 PIT 波动率曲面至 target_day。"""
     t0 = time.perf_counter()
     target_d = _to_date(target_day)
     tri_res = _update_index_total_return(target_d)
     fut_res = _update_cffex_futures(target_d)
+
+    try:
+        div_tri_res = _update_dividend_tri_indices(target_d)
+    except Exception as exc:
+        div_tri_res = {"updated": False, "error": f"{type(exc).__name__}: {exc}"}
+
+    try:
+        opt_chain_res = _update_etf_option_chain_snapshot()
+    except Exception as exc:
+        opt_chain_res = {"updated": False, "error": f"{type(exc).__name__}: {exc}"}
 
     vol_updated = False
     vol_max = None
@@ -404,6 +618,8 @@ def update_derivatives_sources(target_day: date | str) -> dict[str, Any]:
         "seconds": round(time.perf_counter() - t0, 2),
         "tri": tri_res,
         "cffex": fut_res,
+        "dividend_tri": div_tri_res,
+        "etf_option_chain": opt_chain_res,
         "pit_vol_curve": {"updated": vol_updated, "max_date": vol_max.isoformat() if vol_max else None},
     }
 

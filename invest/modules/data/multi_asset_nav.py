@@ -328,6 +328,27 @@ def load_asset_price_series(
             adjusted = hfq * (float(raw.iloc[-1]) / float(hfq.iloc[-1])) if not hfq.empty and float(hfq.iloc[-1]) > 0 else raw
     else:
         adjusted = raw
+
+    # 红利低波 ETF / 联接（512890 / 007466 / 007467，2019-01 才上市）早期（2013-2019）无缝拼接官方中证红利低波全收益指数 H20269（扣 0.6%/年运作费）
+    if str(security.get("code") or "") in ("512890", "007466", "007467") and not adjusted.empty and start < adjusted.index[0]:
+        div_tri_path = STD_ROOT / "other_assets" / "dividend_tri_indices.parquet"
+        if div_tri_path.exists():
+            div_df = pd.read_parquet(div_tri_path)
+            sub_h = div_df[div_df["code"] == "H20269"].copy()
+            if not sub_h.empty:
+                sub_h["trading_date"] = pd.to_datetime(sub_h["trading_date"]).dt.date
+                h_ser = sub_h.drop_duplicates("trading_date", keep="last").set_index("trading_date")["close"].astype(float).sort_index()
+                first_d = adjusted.index[0]
+                pre = h_ser.loc[start:first_d]
+                if len(pre) >= 2 and float(pre.iloc[-1]) > 0:
+                    # 倒推扣 0.60%/年运作费，对齐至首日真实净值
+                    n_pre = len(pre) - 1
+                    fee_drag = (1.0 - 0.006 / 252.0) ** (-np.arange(n_pre, 0, -1, dtype=float))
+                    pre_vals = (pre.iloc[:-1].to_numpy(dtype=float) / float(pre.iloc[-1])) * float(adjusted.iloc[0]) * fee_drag
+                    pre_s = pd.Series(pre_vals, index=pre.index[:-1], name="adj_nav")
+                    adjusted = pd.concat([pre_s, adjusted]).sort_index()
+                    raw = pd.concat([pre_s.rename("raw_price"), raw]).sort_index()
+
     return raw, adjusted.rename("adj_nav")
 
 

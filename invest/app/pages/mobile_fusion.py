@@ -484,7 +484,7 @@ def _allocation_backtest_pack(scheme_id: str) -> tuple[dict | None, list[dict]]:
             p_dates = [x[0] for x in paired]
             p_nav = [x[1] / paired[0][1] for x in paired]
             p_bench = [x[2] / paired[0][2] for x in paired]
-            idxs = _downsample_indices(len(p_dates), 180)
+            idxs = _downsample_indices(len(p_dates), 360)
             m_s = multi_year.compute_interval_metrics(p_dates, p_nav, p_bench, rf=0.02)
             m_b = multi_year.compute_interval_metrics(p_dates, p_bench, p_bench, rf=0.02)
             y_s = _yearly_from_series(p_dates, p_nav)
@@ -731,8 +731,8 @@ def mobile_rebalance(
 @router.get("/api/m/portfolio/backtest")
 def mobile_portfolio_backtest(
     account: str = "",
-    scheme: str = "core_band_rebal",
-    years: int = 5,
+    scheme: str = "online_adaptive_allweather",
+    years: int = 12,
     rebal_freq: str = "Q",
     device: dict = Depends(device_from_request),
 ):
@@ -766,10 +766,10 @@ def mobile_portfolio_backtest(
     if not holdings and cash_total <= 0:
         return _plain({"has_real_account": False, "message": "所选账户暂无有效估值持仓。"})
 
-    yrs = max(1, min(11, int(years or 5)))
+    yrs = max(1, min(15, int(years or 12)))
     freq = rebal_freq if rebal_freq in ("NONE", "Q", "BAND5") else "Q"
     avail = hb.available_target_schemes()
-    scheme_id = scheme if scheme in avail else "core_band_rebal"
+    scheme_id = scheme if scheme in avail else "online_adaptive_allweather"
     sig = tuple(sorted((h["code"], round(h["market_value"], 0)) for h in holdings))
 
     def _compute():
@@ -784,12 +784,18 @@ def mobile_portfolio_backtest(
         )
 
     try:
-        bt = kit.cached(("mobile-hold-bt-v1", scheme_id, yrs, freq, round(cash_total, 0), sig), 90, _compute)
+        bt = kit.cached(("mobile-hold-bt-v2", scheme_id, yrs, freq, round(cash_total, 0), sig), 90, _compute)
     except Exception as exc:
         raise HTTPException(500, f"持仓回测失败：{exc}") from exc
 
     dates = bt["dates"]
-    idxs = _downsample_indices(len(dates), 180)
+    idxs = _downsample_indices(len(dates), 360)
+    raw_scheme_navs = bt.get("scheme_navs") or {}
+    scheme_curves = {
+        sid: [round(float(arr[i]), 4) if arr[i] is not None else None for i in idxs]
+        for sid, arr in raw_scheme_navs.items()
+        if len(arr) == len(dates)
+    }
     y_u = _yearly_from_series(dates, bt["user_nav"])
     y_t = _yearly_from_series(dates, bt["target_nav"])
     y_b = _yearly_from_series(dates, bt["bench_nav"])
@@ -829,6 +835,7 @@ def mobile_portfolio_backtest(
         "user_nav": [round(float(bt["user_nav"][i]), 4) for i in idxs],
         "target_nav": [round(float(bt["target_nav"][i]), 4) for i in idxs],
         "bench_nav": [round(float(bt["bench_nav"][i]), 4) for i in idxs],
+        "scheme_curves": scheme_curves,
         "metrics": bt.get("metrics"),
         "yearly": [{"year": y, "user": y_u.get(y), "target": y_t.get(y), "bench": y_b.get(y)} for y in cal_years],
         "monte_carlo": {

@@ -74,8 +74,8 @@
   <form id="portfolio-comparison-form" method="get" action="/portfolio/backtest">
     <input type="hidden" name="account" value="{{ selected }}">
     <div class="port-compare-controls">
-      <label>对比方案 <select name="target_scheme">{% for key, item in schemes.items() %}<option value="{{ key }}" {% if key == 'core_band_rebal' %}selected{% endif %}>{{ item.short }}</option>{% endfor %}</select></label>
-      <label>回测年数 <select name="years"><option value="3">3 年</option><option value="5" selected>5 年</option><option value="10">10 年</option></select></label>
+      <label>对比方案 <select name="target_scheme">{% for key, item in schemes.items() %}<option value="{{ key }}" {% if key == 'online_adaptive_allweather' %}selected{% endif %}>{{ item.short }}</option>{% endfor %}</select></label>
+      <label>加载历史长度 <select name="years"><option value="12" selected>全部（近11.5年·推荐自由滑选）</option><option value="10">10 年</option><option value="5">5 年</option><option value="3">3 年</option><option value="1">1 年</option></select></label>
       <label>现有持仓再平衡 <select name="rebal_freq">{% for key, label in rebalance_modes.items() %}<option value="{{ key }}" {% if key == 'Q' %}selected{% endif %}>{{ label }}</option>{% endfor %}</select></label>
       <label>推演年数 <select name="mc_years"><option value="5" selected>5 年</option><option value="10">10 年</option></select></label>
       <label>每月定投（元） <input name="monthly_dca" type="number" min="0" step=".01" value="0" required></label>
@@ -95,8 +95,22 @@
 <div class="port-compare-result">
   <section aria-labelledby="portfolio-history-title">
   {% set first = comparison.dates[0] %}{% set last = comparison.dates[-1] %}{% set total = comparison.dates|length %}
-  <h3 id="portfolio-history-title">历史回测</h3>
-  <p class="port-note">{{ first }} 至 {{ last }} · {{ scheme }} · 现有持仓{{ rebal_label }}</p>
+  <h3 id="portfolio-history-title">历史回测（拖动下方滑块或选起止日期，实时重算任意区间绩效与全方案排行）</h3>
+  <p class="port-note"><strong id="bt-active-range">{{ first }} 至 {{ last }}</strong>（<span id="bt-active-days">{{ total }}</span> 交易日） · {{ scheme }} · 现有持仓{{ rebal_label }}</p>
+  <div class="port-range-bar" style="display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin:8px 0 10px">
+    <button type="button" class="rb-pill" data-bt-preset="all">全部({{ ((total / 243)|round(1)) }}年)</button>
+    <button type="button" class="rb-pill" data-bt-preset="1y">近1年</button>
+    <button type="button" class="rb-pill" data-bt-preset="3y">近3年</button>
+    <button type="button" class="rb-pill" data-bt-preset="5y">近5年</button>
+    <button type="button" class="rb-pill" data-bt-preset="bear18">2018熊市</button>
+    <button type="button" class="rb-pill" data-bt-preset="bear21_24">21-24熊市</button>
+    <button type="button" class="rb-pill" data-bt-preset="bull924">924至今</button>
+    <span style="display:inline-flex;align-items:center;gap:4px;margin-left:auto;font-size:12px;color:var(--muted)">
+      <input type="date" id="bt-date-start" value="{{ first }}" min="{{ first }}" max="{{ last }}" style="padding:3px 6px;border:1px solid var(--line);border-radius:6px;background:var(--bg);color:var(--ink);font-size:12px">
+      <span>至</span>
+      <input type="date" id="bt-date-end" value="{{ last }}" min="{{ first }}" max="{{ last }}" style="padding:3px 6px;border:1px solid var(--line);border-radius:6px;background:var(--bg);color:var(--ink);font-size:12px">
+    </span>
+  </div>
   <div class="port-plot" data-choice-chart="history" role="img" aria-label="现有持仓、目标方案与沪深 300 的历史净值"></div>
   <div class="tablewrap"><table class="port-table" aria-label="回测绩效对比"><thead><tr><th scope="col">绩效指标</th>{% for key, label in comparison_series %}<th scope="col">{{ label }}</th>{% endfor %}</tr></thead><tbody>
   {% for field, label in [('cagr', '年化收益'), ('total_return', '累计收益'), ('max_dd', '最大回撤'), ('volatility', '年化波动率'), ('sharpe', '夏普比率'), ('calmar', '卡玛比率'), ('win_years', '正收益年份 / 样本年份')] %}
@@ -107,8 +121,8 @@
   </tbody></table></div>
   <p class="port-note">按当前市值分配回测本金，账本现金不计息。目标方案沿用原有策略。夏普按 2% 无风险利率计算，首尾不足一年的区间也计入样本年份。</p>
   {% if comparison.all_schemes_compare %}
-  <h4>现有持仓 vs 全部 {{ comparison.all_schemes_compare|length - 2 }} 套 Ballast 方案（同窗横向排行，按夏普排序）</h4>
-  <div class="tablewrap"><table class="port-table" aria-label="全方案同窗横向排行"><thead><tr><th scope="col" class="l">组合 / 方案</th><th scope="col">年化收益</th><th scope="col">累计收益</th><th scope="col">最大回撤</th><th scope="col">夏普比率</th><th scope="col">正收益年</th><th scope="col">操作</th></tr></thead><tbody>
+  <h4>现有持仓 vs 全部 {{ comparison.all_schemes_compare|length - 2 }} 套 Ballast 方案（同窗横向排行，按夏普排序 · <span id="bt-rank-range">{{ first }} ~ {{ last }}</span>）</h4>
+  <div class="tablewrap"><table class="port-table" id="bt-all-schemes-table" aria-label="全方案同窗横向排行"><thead><tr><th scope="col" class="l">组合 / 方案</th><th scope="col">年化收益</th><th scope="col">累计收益</th><th scope="col">最大回撤</th><th scope="col">夏普比率</th><th scope="col">正收益年</th><th scope="col">操作</th></tr></thead><tbody>
   {% for row in comparison.all_schemes_compare %}
   <tr {% if row.is_user %}style="background:var(--clay-soft);font-weight:700;"{% elif row.id == scheme_id %}style="background:var(--head);font-weight:600;"{% endif %}>
     <td class="l">{{ '★ ' if row.is_user else ('● ' if row.id == scheme_id else '') }}{{ row.short }}</td>
@@ -153,6 +167,7 @@
   {% if rebalance_url %}<a href="{{ rebalance_url }}">按此方案去实盘调仓</a>{% endif %}
   </section>
   <script type="application/json" data-comparison-history>{{ [comparison.dates, comparison.user_nav, comparison.target_nav, comparison.bench_nav]|tojson }}</script>
+  <script type="application/json" data-comparison-schemes>{{ {"scheme_id": scheme_id, "meta": comparison.all_schemes_compare, "navs": comparison.scheme_navs}|tojson }}</script>
   <script type="application/json" data-comparison-fan>{{ mc|tojson }}</script>
 </div>
 {% endif %}
@@ -291,15 +306,175 @@ window.addEventListener('DOMContentLoaded', async () => {
       return chart;
     };
     const read = name => JSON.parse(result.querySelector(`[data-comparison-${name}]`).textContent);
+    const fmtPct = v => (v == null || !isFinite(v)) ? '—' : ((v * 100).toFixed(2) + '%');
+    const fmtNum = (v, d = 3) => (v == null || !isFinite(v)) ? '—' : v.toFixed(d);
+    const calcRangeMetrics = (dates, nav, lo, hi) => {
+      const pts = [];
+      for (let i = lo; i <= hi; i++) {
+        const v = nav[i];
+        if (v != null && isFinite(v) && v > 0) pts.push([dates[i], v]);
+      }
+      if (pts.length < 2) return null;
+      const d0 = new Date(pts[0][0] + 'T00:00:00Z'), d1 = new Date(pts[pts.length - 1][0] + 'T00:00:00Z');
+      const calDays = Math.max(1, (d1 - d0) / 86400000);
+      const yrs = calDays >= 20 ? calDays / 365.25 : Math.max((pts.length - 1) / 252, 1 / 252);
+      const v0 = pts[0][1], v1 = pts[pts.length - 1][1];
+      const total_return = v1 / v0 - 1;
+      const cagr = Math.pow(v1 / v0, 1 / yrs) - 1;
+      const rets = [];
+      let peak = v0, max_dd = 0;
+      const yrFirst = {}, yrLast = {};
+      for (let i = 0; i < pts.length; i++) {
+        const [dt, v] = pts[i];
+        if (v > peak) peak = v;
+        const dd = v / peak - 1;
+        if (dd < max_dd) max_dd = dd;
+        if (i > 0) rets.push(v / pts[i - 1][1] - 1);
+        const y = dt.slice(0, 4);
+        if (!(y in yrFirst)) yrFirst[y] = v;
+        yrLast[y] = v;
+      }
+      const ppy = Math.max(12, Math.min(252, (pts.length - 1) / Math.max(yrs, 1 / 252)));
+      let mean = 0, sq = 0;
+      for (const r of rets) mean += r;
+      mean /= rets.length;
+      for (const r of rets) sq += (r - mean) * (r - mean);
+      const vol = rets.length > 1 ? Math.sqrt(sq / (rets.length - 1)) * Math.sqrt(ppy) : 0;
+      const sharpe = vol > 1e-8 ? (mean * ppy - 0.02) / vol : null;
+      const calmar = max_dd < -1e-6 ? cagr / Math.abs(max_dd) : null;
+      const yrsArr = Object.keys(yrFirst).sort();
+      let win = 0, prevEnd = null;
+      for (const y of yrsArr) {
+        const base = prevEnd ?? yrFirst[y];
+        if (yrLast[y] / base - 1 > 0) win++;
+        prevEnd = yrLast[y];
+      }
+      return { cagr, total_return, max_dd, volatility: vol, sharpe, calmar, win_years: `${win}/${yrsArr.length}` };
+    };
     const plotResults = () => {
       const [dates, ...curves] = read('history');
-      createChart('history').setOption({
+      const schemePack = result.querySelector('[data-comparison-schemes]') ? read('schemes') : null;
+      const histChart = createChart('history');
+      let curLo = 0, curHi = dates.length - 1;
+      const renderSlice = (lo, hi, syncZoom = false) => {
+        lo = Math.max(0, Math.min(dates.length - 2, lo));
+        hi = Math.max(lo + 1, Math.min(dates.length - 1, hi));
+        curLo = lo; curHi = hi;
+        const normCurves = curves.map(arr => {
+          const base = arr[lo] > 0 ? arr[lo] : 1;
+          return arr.map(v => +(v / base).toFixed(4));
+        });
+        const opt = {
+          series: names.map((name, i) => ({ name, type: 'line', showSymbol: false, data: normCurves[i] })),
+        };
+        if (syncZoom) {
+          opt.dataZoom = [
+            { type: 'inside', startValue: lo, endValue: hi },
+            { type: 'slider', height: 24, startValue: lo, endValue: hi },
+          ];
+        }
+        histChart.setOption(opt);
+        const rEl = result.querySelector('#bt-active-range');
+        const dEl = result.querySelector('#bt-active-days');
+        const rkEl = result.querySelector('#bt-rank-range');
+        if (rEl) rEl.textContent = `${dates[lo]} 至 ${dates[hi]}`;
+        if (dEl) dEl.textContent = String(hi - lo + 1);
+        if (rkEl) rkEl.textContent = `${dates[lo]} ~ ${dates[hi]}`;
+        const inpS = result.querySelector('#bt-date-start');
+        const inpE = result.querySelector('#bt-date-end');
+        if (inpS) inpS.value = dates[lo];
+        if (inpE) inpE.value = dates[hi];
+        const mMap = {
+          user: calcRangeMetrics(dates, curves[0], lo, hi),
+          target: calcRangeMetrics(dates, curves[1], lo, hi),
+          bench: calcRangeMetrics(dates, curves[2], lo, hi),
+        };
+        result.querySelectorAll('td[data-metric][data-series]').forEach(td => {
+          const m = mMap[td.dataset.series];
+          if (!m) return;
+          const f = td.dataset.metric;
+          td.textContent = f === 'win_years' ? m[f] : ((f === 'sharpe' || f === 'calmar') ? fmtNum(m[f], 3) : fmtPct(m[f]));
+        });
+        if (schemePack && schemePack.navs) {
+          const tbody = result.querySelector('#bt-all-schemes-table tbody');
+          if (tbody) {
+            const rows = [];
+            if (mMap.user) rows.push({ id: '__user__', short: '我的当前持仓', is_user: true, ...mMap.user });
+            if (mMap.bench) rows.push({ id: '__bench__', short: '沪深300（基准）', is_bench: true, ...mMap.bench });
+            const metaById = {};
+            (schemePack.meta || []).forEach(r => { metaById[r.id] = r; });
+            Object.entries(schemePack.navs).forEach(([sid, arr]) => {
+              const sm = calcRangeMetrics(dates, arr, lo, hi);
+              if (sm) rows.push({ id: sid, short: (metaById[sid]?.short) || sid, ...sm });
+            });
+            rows.sort((a, b) => (b.sharpe ?? -99) - (a.sharpe ?? -99));
+            tbody.innerHTML = rows.map(r => {
+              const isCur = r.id === schemePack.scheme_id;
+              const style = r.is_user ? 'background:var(--clay-soft);font-weight:700;' : (isCur ? 'background:var(--head);font-weight:600;' : '');
+              const pfx = r.is_user ? '★ ' : (isCur ? '● ' : '');
+              const op = (r.is_user || r.is_bench) ? '—' : (isCur ? '当前对比' : `<button type="button" class="rb-pill" data-pick-scheme="${r.id}">切到此方案</button>`);
+              return `<tr style="${style}"><td class="l">${pfx}${r.short}</td><td>${fmtPct(r.cagr)}</td><td>${fmtPct(r.total_return)}</td><td>${fmtPct(r.max_dd)}</td><td>${fmtNum(r.sharpe, 3)}</td><td>${r.win_years || '—'}</td><td>${op}</td></tr>`;
+            }).join('');
+            tbody.querySelectorAll('[data-pick-scheme]').forEach(btn => {
+              btn.addEventListener('click', () => {
+                const sel = form.querySelector('select[name="target_scheme"]');
+                if (sel) { sel.value = btn.dataset.pickScheme; form.requestSubmit(); }
+              });
+            });
+          }
+        }
+      };
+      histChart.setOption({
         animation: false, color: palette, legend: { data: names }, tooltip: { trigger: 'axis', valueFormatter: value => value.toFixed(3) },
-        grid: { top: 48, left: 58, right: 22, bottom: 66 },
+        grid: { top: 48, left: 58, right: 22, bottom: 72 },
         xAxis: { type: 'category', data: dates, boundaryGap: false }, yAxis: { type: 'value', name: '净值', scale: true },
-        dataZoom: [{type: 'inside'}, {type: 'slider', height: 18}],
+        dataZoom: [{ type: 'inside', startValue: 0, endValue: dates.length - 1 }, { type: 'slider', height: 24, startValue: 0, endValue: dates.length - 1 }],
         series: names.map((name, i) => ({ name, type: 'line', showSymbol: false, data: curves[i] })),
       });
+      let zoomTimer = null;
+      histChart.on('datazoom', () => {
+        clearTimeout(zoomTimer);
+        zoomTimer = setTimeout(() => {
+          const dz = histChart.getOption().dataZoom?.[0];
+          if (!dz) return;
+          const lo = dz.startValue != null ? dz.startValue : Math.round((dz.start / 100) * (dates.length - 1));
+          const hi = dz.endValue != null ? dz.endValue : Math.round((dz.end / 100) * (dates.length - 1));
+          if (lo !== curLo || hi !== curHi) renderSlice(lo, hi, false);
+        }, 40);
+      });
+      const findIdx = target => {
+        let idx = dates.findIndex(d => d >= target);
+        return idx < 0 ? dates.length - 1 : idx;
+      };
+      const addYearsStr = (iso, delta) => {
+        const y = parseInt(iso.slice(0, 4), 10) + delta;
+        return `${y}${iso.slice(4)}`;
+      };
+      result.querySelectorAll('[data-bt-preset]').forEach(btn => {
+        btn.addEventListener('click', () => {
+          const p = btn.dataset.btPreset;
+          const lastD = dates[dates.length - 1];
+          let lo = 0, hi = dates.length - 1;
+          if (p === '1y') lo = findIdx(addYearsStr(lastD, -1));
+          else if (p === '3y') lo = findIdx(addYearsStr(lastD, -3));
+          else if (p === '5y') lo = findIdx(addYearsStr(lastD, -5));
+          else if (p === 'bear18') { lo = findIdx('2018-01-01'); hi = findIdx('2019-01-15'); }
+          else if (p === 'bear21_24') { lo = findIdx('2021-02-18'); hi = findIdx('2024-09-18'); }
+          else if (p === 'bull924') { lo = findIdx('2024-09-20'); hi = dates.length - 1; }
+          renderSlice(lo, hi, true);
+        });
+      });
+      const inpS = result.querySelector('#bt-date-start');
+      const inpE = result.querySelector('#bt-date-end');
+      const onDateInput = () => {
+        if (!inpS || !inpE || !inpS.value || !inpE.value) return;
+        const lo = findIdx(inpS.value);
+        let hi = findIdx(inpE.value);
+        if (dates[hi] > inpE.value && hi > 0) hi--;
+        if (hi > lo) renderSlice(lo, hi, true);
+      };
+      if (inpS) inpS.addEventListener('change', onDateInput);
+      if (inpE) inpE.addEventListener('change', onDateInput);
       const mc = read('fan');
       const fan = createChart('fan');
       const choice = result.querySelector('#portfolio-fan-series');
