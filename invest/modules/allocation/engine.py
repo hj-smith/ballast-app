@@ -159,14 +159,14 @@ SCHEMES = {
         },
     },
     "p_vm30_dual_ai_v2": {
-        "name": "波管全天候 × 二代AI静活双核（P-VM30 × Dual-AI v2 · 16年OOS双审前向）",
+        "name": "波管全天候 × 二代AI静活双核（P-VM30 × Dual-AI v2 · 19年真闭卷OOS含08危机）",
         "short": "波管×AI静活双核v2",
-        "category": "16年AI前向验证",
-        "period_label": "16 年全样本外（2011–2026）",
+        "category": "19年AI双审前向",
+        "period_label": "19 年全样本外（2008–2026，含 08 危机）",
         "style": "双审放行前向 · 六模AI+四支柱中大盘",
         "desc": _SCHEME_BASE_DESCS["p_vm30_dual_ai_v2"],
         "forward_expect": "年化 6.5%–9.0%（相对ETF +0.5～+1.0pp） / 回撤 −10%～−15%",
-        "raw_note": "11.4年纯PIT三相位 +11.88% / 夏普 1.13 / 回撤 −10.0%（100万整手 +11.31%）",
+        "raw_note": "19年含08危机 +10.49% / 08年仅跌−8.9%；11.4年纯PIT +11.88% / 夏普 1.13 / 回撤 −10.0%",
         "metrics_11y": {
             "cagr": 0.1188, "sharpe": 1.13, "calmar": 1.19, "max_dd": -0.100,
             "win_years": "11/16胜ETF", "roll_3y": None, "is_cagr": None, "oos_cagr": 0.1096, "oos_dd": -0.133,

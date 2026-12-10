@@ -38,6 +38,7 @@ CLEAN_METRICS_PATH = BACKTEST_DATA_DIR / "clean_11y_metrics.json"
 LONG_HORIZON_20Y_PATH = BACKTEST_DATA_DIR / "long_horizon_20y_curves.json"
 LONG_HORIZON_20Y_RULES_PATH = BACKTEST_DATA_DIR / "long_horizon_20y_rules_navs.parquet"
 ROUND11B_AI_NAVS_PATH = BACKTEST_DATA_DIR / "round11b_nn_v2_navs.parquet"
+ROUND11B_AI_19Y_NAVS_PATH = BACKTEST_DATA_DIR / "round11b_nn_v2_19y_navs.parquet"
 
 RESEARCH_11Y_OUT = PROJECT_ROOT / "scratch" / "research_11y" / "out"
 RESEARCH_ADAPTIVE_OUT = PROJECT_ROOT / "scratch" / "research_adaptive" / "out"
@@ -3253,14 +3254,38 @@ def _augment_with_long_horizon_20y(data: dict) -> dict:
         )
         added_ids.add(sid)
 
-    # 若 RTX 3090 深度学习 v2（去微盘 16 年全样本外双审版）曲线已落盘，自动挂载
-    if ROUND11B_AI_NAVS_PATH.exists():
+    # 若 RTX 3090 深度学习 v2（去微盘 19 年/16 年全样本外双审版）曲线已落盘，优先挂载 19 年真闭卷版（2008-01 起含 08 危机）
+    ai_nav_path = ROUND11B_AI_19Y_NAVS_PATH if ROUND11B_AI_19Y_NAVS_PATH.exists() else ROUND11B_AI_NAVS_PATH
+    if ai_nav_path.exists():
         try:
-            ai_df = pd.read_parquet(ROUND11B_AI_NAVS_PATH)
+            ai_df = pd.read_parquet(ai_nav_path)
             ai_dates = [pd.Timestamp(d).strftime("%Y-%m-%d") for d in ai_df.index]
+            is_19y = ai_nav_path == ROUND11B_AI_19Y_NAVS_PATH
             ai_specs = [
-                ("Dual_v2_Neut_in_PVM30", "p_vm30_dual_ai_v2", "波管全天候 × 二代AI静活双核（RTX 3090 · 16年OOS双审前向）", "波管×AI双核v2(16Y)", "long_20y", "20年双审主力", "#be123c", True, "/allocation?scheme=p_vm30_dual_ai_v2", "持衡+明镜双长老独立复算放行上线前向模拟盘：50% 六模AI(ResGate+CNN+GRU+MASTER+TabM+LGBM) + 50% 四支柱（中位市值 329–344 亿零微盘）装入 P-VM30 跨资产外壳，11.4年纯PIT +11.88% / 回撤 −10.0% / 夏普 1.13。"),
-                ("STOCK_NNv2_Neut_Q", "ai_deep_v2_stock", "三小神经 v2 去微盘中大盘纯股（RTX 3090 · 16年OOS · 影子观察）", "三小神经v2纯股(16Y)", "ai_shadow", "AI 影子盘观察", "#9333ea", False, "/allocation?scheme=p_vm30_dual_ai_v2", "彻底剔除旧版微盘壳股（中位市值 319–348 亿，零30亿以下股），16年三相位 OOS +12.81%、11.4年 +10.34%；纯股高波（回撤 −44.5%）双长老建议不单配，推荐与四支柱融合装入波管外壳即『波管×AI双核v2』。"),
+                (
+                    "Dual_v2_Neut_in_PVM30_19Y" if is_19y else "Dual_v2_Neut_in_PVM30",
+                    "p_vm30_dual_ai_v2",
+                    "波管全天候 × 二代AI静活双核（RTX 3090 · 19年真闭卷OOS含08危机）" if is_19y else "波管全天候 × 二代AI静活双核（RTX 3090 · 16年OOS双审前向）",
+                    "波管×AI双核v2(19Y)" if is_19y else "波管×AI双核v2(16Y)",
+                    "long_20y",
+                    "20年双审主力",
+                    "#be123c",
+                    True,
+                    "/allocation?scheme=p_vm30_dual_ai_v2",
+                    "持衡+明镜双长老放行上线前向模拟盘（2008-01起补齐早期6个闭卷点，完整历经08危机仅跌−8.9%、19年+10.49%/Sh 0.92；2011–26后段100%原样保留，11.4年纯PIT +11.88%/回撤−10.0%/Sh 1.13）。",
+                ),
+                (
+                    "STOCK_NNv2_Neut_Q_19Y" if is_19y else "STOCK_NNv2_Neut_Q",
+                    "ai_deep_v2_stock",
+                    "三小神经 v2 去微盘中大盘纯股（RTX 3090 · 19年OOS · 影子观察）" if is_19y else "三小神经 v2 去微盘中大盘纯股（RTX 3090 · 16年OOS · 影子观察）",
+                    "三小神经v2纯股(19Y)" if is_19y else "三小神经v2纯股(16Y)",
+                    "ai_shadow",
+                    "AI 影子盘观察",
+                    "#9333ea",
+                    False,
+                    "/allocation?scheme=p_vm30_dual_ai_v2",
+                    "彻底剔除微盘壳股（中位市值 319–348 亿，零30亿以下股），19年真闭卷 OOS +9.32%（11.4年 +10.34%）；纯股高波（08年回撤 −68%）双长老建议不单配，推荐与四支柱融合装入波管外壳即『波管×AI双核v2』。",
+                ),
             ]
             for col_name, sid, name, short, grp, glbl, color, dvis, link, desc in ai_specs:
                 if col_name in ai_df.columns and sid not in added_ids:
@@ -3352,6 +3377,7 @@ def load_multi_year_data(rebuild_if_missing: bool = True) -> dict:
             LONG_HORIZON_20Y_PATH.stat().st_mtime if LONG_HORIZON_20Y_PATH.exists() else 0,
             LONG_HORIZON_20Y_RULES_PATH.stat().st_mtime if LONG_HORIZON_20Y_RULES_PATH.exists() else 0,
             ROUND11B_AI_NAVS_PATH.stat().st_mtime if ROUND11B_AI_NAVS_PATH.exists() else 0,
+            ROUND11B_AI_19Y_NAVS_PATH.stat().st_mtime if ROUND11B_AI_19Y_NAVS_PATH.exists() else 0,
         )
         if _CACHE["mtime"] == sig and _CACHE["payload"] is not None:
             return _CACHE["payload"]  # type: ignore[return-value]
