@@ -333,6 +333,9 @@ details.deriv-fold summary {
           </tbody>
         </table>
       </div>
+      <div class="deriv-verdict">
+        <strong>上交所 CXSJC 自动拆解红线（实盘必看）：</strong>上交所 <code>CXSJC/CNSJC</code> 价差组合保证金将于<strong>到期日前 2 个交易日日终自动解除</strong>并转为单腿裸卖保证金！务必在 <strong>DTE = 5–7 自然日</strong>（14:35–14:50 平稳窗）先平旧组合、限价开新腿，并于 <strong>14:55 前申报新 CXSJC</strong>；严禁触碰分红除权生成的 A 合约。
+      </div>
     </article>
 
     <!-- 右卡：510500 全现金零杠杆合成多头 -->
@@ -404,7 +407,7 @@ details.deriv-fold summary {
           </tbody>
         </table>
       </div>
-      <div class="deriv-verdict">{{ sl.exchange_rule_note }} {{ sl.three_ledger_note or '' }}</div>
+      <div class="deriv-verdict">{{ sl.exchange_rule_note }} {{ sl.three_ledger_note or '' }} <strong>滚仓微结构护栏：</strong>最佳滚仓窗 <strong>DTE = 10–14 自然日</strong>（避开临期 5 日 Gamma/Pin Risk 尖峰与除权 A 合约），14:35–14:50 拆单（单笔 ≤10–15 张、挂 Mid±1–2 tick 限价）。</div>
     </article>
   </div>
 </section>
@@ -914,7 +917,7 @@ details.deriv-fold summary {
     <strong>实盘定位与硬护栏（非主引擎、不加净杠杆）</strong>：{{ cg.honest_expectation }}
     <div style="margin-top:6px;font-size:12.5px;color:var(--ink-2);display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px 14px;">
       <div>• <strong>实划现金底线：</strong>{{ cg.cash_carveout_pct }}</div>
-      <div>• <strong>资金门槛：</strong>{{ cg.min_subaccount_rmb }}</div>
+      <div>• <strong>资金门槛与分档（第 27c 轮定案）：</strong>{{ cg.min_subaccount_rmb }}；<strong>300W 户（90W 子账户）优先仅做下表信号强度前 12 名（动态 Top-12，21–26 组合 +15.39% / 回撤 -6.3%）</strong>；<strong>500W 户（150W 子账户）铺满全 30 品种（7.5Y +15.08% / 回撤 -8.7% / LW p=0.047**）</strong>。</div>
       <div>• <strong>单品与过大合约拦截：</strong>{{ cg.single_product_cap }}</div>
       <div>• <strong>板块与总保证金红线：</strong>{{ cg.sector_margin_cap }}</div>
     </div>

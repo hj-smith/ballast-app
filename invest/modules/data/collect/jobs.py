@@ -144,8 +144,15 @@ def minute_job(ctx):
                         # 原响应与最近交易日的子集分开保存，均保留源单位。
                         write_sdk_frame("tdx", f"minute_{p}m_response",
                                         {"code": s.code, "exchange": s.exchange, "frequency": freq}, raw)
+                        if raw.empty or "datetime" not in raw.columns:
+                            return {"rows": 0, "latest_date": None,
+                                    "requested_date": str(ctx.trade_date), "empty": True}
                         dates = pd.to_datetime(raw["datetime"]).dt.date
-                        actual_date = max(dates[dates <= ctx.trade_date])
+                        elig_dates = dates[dates <= ctx.trade_date]
+                        if elig_dates.empty:
+                            return {"rows": 0, "latest_date": str(max(dates)),
+                                    "requested_date": str(ctx.trade_date), "empty": True}
+                        actual_date = max(elig_dates)
                         frame = raw[dates == actual_date].reset_index(drop=True)
                         write_sdk_frame("tdx", f"minute_{p}m", {
                             "security_id": s.security_id, "code": s.code, "exchange": s.exchange,
