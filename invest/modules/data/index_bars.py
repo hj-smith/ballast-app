@@ -95,9 +95,20 @@ def _index_floor_date(code: str, end: date) -> date | None:
     return None if hist.empty else hist.trading_date.min()
 
 
+def _sessions_only(table: pd.DataFrame) -> pd.DataFrame:
+    if table.empty:
+        return table
+    dates = table["trading_date"]
+    sessions = trading_days_between("SSE", dates.min(), dates.max())
+    return table.loc[dates.isin(sessions)].copy()
+
+
 def _store(table: pd.DataFrame, code: str, source: str, raw: str) -> int:
     table = table.copy()
     table["trading_date"] = pd.to_datetime(table["trading_date"]).dt.date
+    table = _sessions_only(table)
+    if table.empty:
+        return 0
     table["code"], table["source"], table["raw_ref"] = code, source, raw
     table["available_at"] = table.trading_date.map(lambda d: session_close_utc("SSE", d))
     # 官方响应没有量额单位声明；保持原始数值并明确待确认，不暗猜换算。
@@ -129,12 +140,15 @@ def _fetch_official(code, first: date, last: date, interval_seconds) -> int:
         response, raw = _get("csindex", "index_daily",
             "https://www.csindex.com.cn/csindex-home/perf/index-perf",
             {"indexCode": code, "startDate": first.strftime("%Y%m%d"),
-             "endDate": last.strftime("%Y%m%d")}, interval_seconds)
+             "endDate": (last + timedelta(days=1)).strftime("%Y%m%d")}, interval_seconds)
         table = pd.DataFrame(response.json()["data"])
         source = "csindex"
         if not table.empty:
             table = table.rename(columns={"tradeDate": "trading_date", "peg": "pe_ttm",
                                           "tradingVol": "volume", "tradingValue": "amount"})
+            dates = pd.to_datetime(table["trading_date"], format="%Y%m%d").dt.date
+            table = table.loc[dates.between(first, last)].copy()
+            table["trading_date"] = dates.loc[table.index]
     return 0 if table.empty else _store(table, code, source, raw)
 
 
@@ -188,7 +202,7 @@ def load_index_daily(code, start: date, end: date) -> pd.DataFrame:
     frame = _load(ROOT, start, end)
     if frame.empty:
         return pd.DataFrame(columns=COLUMNS)
-    return frame[frame.code == code].sort_values("trading_date").reset_index(drop=True)
+    return _sessions_only(frame[frame.code == code]).sort_values("trading_date").reset_index(drop=True)
 
 
 def compare_sina(code, start: date, end: date) -> dict:
