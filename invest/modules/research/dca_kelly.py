@@ -414,7 +414,7 @@ def _build_commodity_trend_nav(dates: pd.DatetimeIndex, y1_cgb: pd.Series, fee_s
     rf_d = y1_cgb.reindex(idx).ffill().shift(1).fillna(RF_ANNUAL).to_numpy(dtype=np.float64) / 252.0
     daily_r = (w_mat * r_np).sum(axis=1) + rf_d - turn * (FUTURES_ONEWAY_COST * fee_scale)
     nav = pd.Series(np.cumprod(1.0 + daily_r), index=idx).reindex(dates).ffill()
-    return nav / float(nav.iloc[0])
+    return nav / float(nav.dropna().iloc[0])
 
 
 def _extend_series_from_paper_nav(
