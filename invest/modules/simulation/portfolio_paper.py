@@ -1078,6 +1078,8 @@ def compute_target_basket(
     snapshot_meta: dict = {}
 
     if strategy_kind == "allocation":
+        if strategy_ref == "hk_connect_v2_lowbeta":
+            raise alloc_engine.SignalUnavailable("港股通仅提供配置估算，当前模拟盘使用内地行情和交易日历，不能撮合港股")
         data = alloc_engine.compute_live_allocation(strategy_ref, capital=capital, as_of_day=day)
         if data["has_nn_sleeve"]:
             snapshot_meta = _asof_memo(("nn", day), lambda: adaptive_snapshot_asof(day))["snapshot_meta"]

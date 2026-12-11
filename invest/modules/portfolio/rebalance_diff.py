@@ -852,6 +852,8 @@ def build_target_weights(
     band_pct = None
 
     if kind == "alloc":
+        if ref == "hk_connect_v2_lowbeta":
+            raise alloc_engine.SignalUnavailable("港股通仅提供配置估算，当前调仓单尚未支持港股手数、汇兑及费用")
         with _ALLOC_WARM_LOCK:
             data = alloc_engine.compute_live_allocation(ref, capital=max(capital, 10_000.0))
         as_of = str(data.get("as_of") or "")

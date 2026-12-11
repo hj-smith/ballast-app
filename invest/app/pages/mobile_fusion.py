@@ -18,6 +18,7 @@ from invest.app import kit
 from invest.app.pages.mobile import _plain, device_from_request
 from invest.app.pages.mobile_portfolio import _real_accounts
 from invest.modules.allocation.engine import DEFAULT_SCHEME
+from invest.modules.allocation.signal_history import SignalUnavailable
 from invest.platform.runtime.paths import BUSINESS_DB
 
 router = APIRouter()
@@ -636,6 +637,8 @@ def mobile_allocation(
     data = alloc_page._allocation(scheme_id, cap)
     default_mode = "full" if scheme_id == DEFAULT_SCHEME else "top5"
     concise_key = concise if concise in alloc_page.CONCISE_MODES else default_mode
+    if scheme_id == "hk_connect_v2_lowbeta":
+        concise_key = "full"
     data = alloc_page._apply_concise(data, concise_key)
     feeders = alloc_page._etf_feeders(data.get("etf_rows") or [], "A") if mode == "otc" else {}
 
@@ -672,6 +675,8 @@ def mobile_allocation(
                 cap * float(w_val or 0)
             ),
             "price": row.get("close") or row.get("price"),
+            "price_date": row.get("price_date"),
+            "lot_size": row.get("lot_size"),
             "shares": row.get("shares"),
             "rule": row.get("rule_label") or row.get("rule") or row.get("reason"),
         })
@@ -698,6 +703,8 @@ def mobile_allocation(
         "capital": cap,
         "mode": "otc" if mode == "otc" else "etf",
         "concise": concise_key,
+        "gate_note": data.get("gate_note"),
+        "stock_as_of": (data.get("execution_summary") or {}).get("stock_as_of"),
         "a_share_leg_mode": data.get("a_share_leg_mode") or ("stocks" if stock_items else "etf"),
         "supports_stock_toggle": bool(data.get("supports_stock_toggle")),
         "full_stock_count": int(data.get("full_stock_count") or 0),
@@ -778,6 +785,8 @@ def mobile_rebalance(
             keep_cap=eff_keep,
             max_stocks=eff_max_stocks,
         )
+    except SignalUnavailable as exc:
+        raise HTTPException(422, str(exc)) from exc
     except Exception as exc:
         raise HTTPException(500, f"生成调仓方案失败：{exc}") from exc
 
@@ -894,6 +903,8 @@ def mobile_staged_rebalance(
             target_assets=plan["target_assets"],
             optimizer="linear" if str(optimizer or "convex").lower() == "linear" else "convex",
         )
+    except SignalUnavailable as exc:
+        raise HTTPException(422, str(exc)) from exc
     except Exception as exc:
         raise HTTPException(500, f"生成分期凸优化调仓方案失败：{exc}") from exc
 

@@ -12,13 +12,15 @@
 from __future__ import annotations
 
 import json
+import logging
 import re
 import sqlite3
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
 from invest.modules.research import llm
+from invest.modules.allocation.signal_history import cutoff_at, write_json
 from invest.platform.runtime.paths import BUSINESS_DB, DATA_ROOT
 
 BJ = timezone(timedelta(hours=8))
@@ -281,7 +283,7 @@ def run_live_gate_for_dual_v2(*, days_back: int = 30, save: bool = True) -> dict
             continue
         snap = json.loads(sp.read_text(encoding="utf-8"))
         models = snap.get("models") or {}
-        for mk in ("Dual_v2_Neut_Q", "Dual_v2_Neut", "Dual_v4_KM_3SeedDet"):
+        for mk in ("Dual_v2_Neut_Q", "Dual_v2_Neut", "Dual_v4_KM_3SeedDet", "Dual_v4_KM_BullOnly05"):
             cands = (models.get(mk) or {}).get("top30") or (models.get(mk) or {}).get("candidates") or []
             for c in cands:
                 cd = str(c.get("code") or "")
@@ -302,7 +304,9 @@ def run_live_gate_for_dual_v2(*, days_back: int = 30, save: bool = True) -> dict
     result["days_back"] = days_back
     if save:
         CACHE_PATH.parent.mkdir(parents=True, exist_ok=True)
-        CACHE_PATH.write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")
+        archive_gate(load_latest_gate())
+        archive_gate(result)
+        write_json(CACHE_PATH, result)
     return result
 
 
@@ -313,3 +317,48 @@ def load_latest_gate() -> dict[str, Any] | None:
         return json.loads(CACHE_PATH.read_text(encoding="utf-8"))
     except Exception:
         return None
+
+
+def gate_time(doc):
+    if not doc or doc.get("status") != "OK" or not doc.get("updated_at"):
+        return None
+    value = str(doc["updated_at"])
+    if len(value) < 16:
+        return None
+    try:
+        instant = datetime.fromisoformat(value)
+    except ValueError:
+        return None
+    return instant.astimezone(BJ) if instant.tzinfo else instant.replace(tzinfo=BJ)
+
+
+def archive_gate(doc):
+    instant = gate_time(doc)
+    if instant is None:
+        return
+    path = CACHE_PATH.parent / "semantic_gate_history" / f"{instant:%Y%m%d_%H%M%S_%f}.json"
+    path.parent.mkdir(exist_ok=True)
+    if not path.exists():
+        write_json(path, doc)
+
+
+def gate_as_of(day: date | None):
+    cutoff = cutoff_at(day)
+    earliest = cutoff - timedelta(days=3)
+    latest = load_latest_gate()
+    instant = gate_time(latest)
+    if instant and earliest <= instant <= cutoff:
+        return latest
+    folder = CACHE_PATH.parent / "semantic_gate_history"
+    for offset in range(4):
+        prefix = (cutoff - timedelta(days=offset)).strftime("%Y%m%d")
+        for path in sorted(folder.glob(f"{prefix}_*.json"), reverse=True):
+            try:
+                doc = json.loads(path.read_text(encoding="utf8"))
+            except (OSError, ValueError):
+                logging.exception("无法读取历史公告评分 %s", path)
+                continue
+            instant = gate_time(doc)
+            if instant and earliest <= instant <= cutoff:
+                return doc
+    return None

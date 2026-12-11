@@ -22,7 +22,8 @@ from urllib.parse import urlencode
 import pandas as pd
 from fastapi import FastAPI, File, Form, Request, UploadFile
 from fastapi.middleware.gzip import GZipMiddleware
-from fastapi.responses import FileResponse, HTMLResponse, RedirectResponse, Response
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response
+from invest.modules.allocation.signal_history import SignalUnavailable
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
 
@@ -124,6 +125,15 @@ async def lifespan(app):
 
 
 app = FastAPI(title="Ballast", lifespan=lifespan)
+
+
+@app.exception_handler(SignalUnavailable)
+async def signal_unavailable(request: Request, error: SignalUnavailable):
+    if request.url.path.startswith("/api/"):
+        return JSONResponse({"detail": str(error)}, status_code=422)
+    return Response(str(error), media_type="text/plain", status_code=422)
+
+
 app.add_middleware(GZipMiddleware, minimum_size=512, compresslevel=5)
 app.mount("/static", CachedStaticFiles(directory=HERE / "static"), name="static")
 templates = Jinja2Templates(directory=HERE / "templates")

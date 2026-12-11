@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import json
 from contextlib import closing
-from datetime import date
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
 import duckdb
@@ -13,6 +13,7 @@ from scipy.cluster.hierarchy import leaves_list, linkage
 from scipy.spatial.distance import squareform
 
 from invest.app.kit import cached
+from invest.modules.allocation.signal_history import BJ, SignalUnavailable, cutoff_at, snapshot_as_of
 from invest.modules.screening.alpha_rules import scan_rule
 from invest.platform.runtime import paths
 
@@ -785,34 +786,18 @@ def _load_nn_v2_live_picks(
     实盘日（无历史回放泄漏）自动叠加 `gemini-4-hydrogen` 脱敏公告 8 条硬排雷闸与有界 ±10% 语义微调。
     """
     use_path = snap_path or NN_V2_LIVE_SNAPSHOT_PATH
-    if not use_path.is_file():
-        return [], {}
+    doc = snapshot_as_of(use_path, as_of_day)
+    if not doc:
+        return [], {"stale_or_early": True}
     try:
-        doc = json.loads(use_path.read_text(encoding="utf-8"))
         rebal_dt = str(doc.get("rebal_date") or "")
-        if as_of_day is not None and rebal_dt and as_of_day.isoformat() < rebal_dt:
-            return [], {"stale_or_early": True, "rebal_date": rebal_dt}
         m = (doc.get("models") or {}).get(model_key) or {}
         rows = m.get("top30") or m.get("picks") or []
 
         # Strictly live-only semantic gate overlay (never applied to historical dates before gate timestamp!)
-        gate_doc = None
-        gate_items: dict[str, dict] = {}
-        try:
-            from invest.modules.research import semantic_gate as sg
-            g = sg.load_latest_gate()
-            if g and g.get("status") == "OK":
-                g_date = str(g.get("updated_at") or "")[:10]
-                is_live_window = (
-                    as_of_day is None
-                    or (bool(g_date) and (date.fromisoformat(g_date) - as_of_day).days <= 3)
-                )
-                if is_live_window:
-                    gate_doc = g
-                    gate_items = g.get("items") or {}
-        except Exception:
-            gate_doc = None
-            gate_items = {}
+        from invest.modules.research import semantic_gate as sg
+        gate_doc = sg.gate_as_of(as_of_day)
+        gate_items = (gate_doc or {}).get("items") or {}
 
         out = []
         vetoed_codes = []
@@ -854,8 +839,9 @@ def _load_nn_v2_live_picks(
             "merged_3ph_count": m.get("merged_3ph_count"),
             "merged_3ph_median_mcap_yi": m.get("merged_3ph_median_mcap_yi"),
             "semantic_gate_status": gate_doc.get("status") if gate_doc else None,
+            "semantic_gate_updated_at": gate_doc.get("updated_at") if gate_doc else None,
             "semantic_gate_model": gate_doc.get("model") if gate_doc else None,
-            "semantic_gate_scored": gate_doc.get("scored_count") if gate_doc else 0,
+            "semantic_gate_scored": sum(bool(gate_items.get(str(item["code"]), {}).get("grounded")) for item in rows),
             "semantic_gate_vetoed": vetoed_codes,
         }
     except Exception:
@@ -1002,6 +988,9 @@ def _compute_hmm_regime(piv: pd.DataFrame, as_of: str) -> dict:
             }
 
     fb = _load_adaptive_snapshot()["hmm_fallback"]
+    if not as_of or fb["date"] > as_of:
+        return {"as_of": as_of, "source": "unavailable", "sample_days": 0,
+                "state": "历史数据不足", "probs": {}, "weights": {}, "obs": None}
     probs = {k: float(v) for k, v in fb["probs"].items()}
     s_p = sum(probs.values()) or 1.0
     probs = {k: v / s_p for k, v in probs.items()}
@@ -1173,7 +1162,7 @@ def _cap_weights(raw_w: np.ndarray, max_weight: float = 0.40) -> np.ndarray:
 
 def _bar_files_for_day(as_of_day: date | None, lookback_years: int) -> list[str]:
     """按请求日年份精确定位所需年度 daily_bars 分区文件，避免历史日期加载截断。"""
-    ref_year = (as_of_day or date.today()).year
+    ref_year = (as_of_day or datetime.now(BJ).date()).year
     min_year = str(ref_year - lookback_years)
     max_year = str(ref_year)
     files = sorted(
@@ -1183,7 +1172,7 @@ def _bar_files_for_day(as_of_day: date | None, lookback_years: int) -> list[str]
     return files or sorted(str(p) for p in (paths.STD_ROOT / "daily_bars").glob("year=*/*.parquet"))
 
 
-def _lookup_asof_close(codes: list[str], as_of_day: date) -> dict[str, float]:
+def _lookup_asof_close(codes: list[str], as_of_day: date, quote_days=None) -> dict[str, float]:
     """查询指定证券截至 as_of_day 的真实最新收盘价，严禁读取未来价格。"""
     if not codes:
         return {}
@@ -1196,7 +1185,7 @@ def _lookup_asof_close(codes: list[str], as_of_day: date) -> dict[str, float]:
     files = _bar_files_for_day(as_of_day, 1)
     with closing(duckdb.connect(config={"threads": 4})) as db:
         df = db.execute(
-            """SELECT security_id, close
+            """SELECT security_id, close, trading_date
                FROM read_parquet(?)
                WHERE security_id IN (SELECT UNNEST(?))
                  AND trading_date <= ?
@@ -1204,6 +1193,8 @@ def _lookup_asof_close(codes: list[str], as_of_day: date) -> dict[str, float]:
                QUALIFY row_number() OVER (PARTITION BY security_id ORDER BY trading_date DESC) = 1""",
             [files, list(sid_to_code.keys()), as_of_day.isoformat()],
         ).df()
+    if quote_days is not None:
+        quote_days.update({sid_to_code[row.security_id]: str(row.trading_date)[:10] for row in df.itertuples(index=False)})
     return {
         sid_to_code[row.security_id]: float(row.close)
         for row in df.itertuples(index=False)
@@ -1527,6 +1518,31 @@ def _calc_stock_lots(code: str, close: float, target_amount: float) -> tuple[int
     return shares, round(shares * close, 2), ""
 
 
+def _hk_prices_in_cny(codes: list[str], as_of_day: date | None, quote_days=None) -> dict[str, float]:
+    folder = paths.STD_ROOT / "hk_connect"
+    bar_path = folder / "hk_daily_raw.parquet"
+    fx_path = folder / "sgt_fx.parquet"
+    if not bar_path.is_file() or not fx_path.is_file():
+        return {}
+    cutoff = cutoff_at(as_of_day)
+    through = cutoff.date() - timedelta(days=1) if cutoff.hour < 17 else cutoff.date()
+    fx = pd.read_parquet(fx_path, columns=["trading_date", "mid_fx", "currency"])
+    available = fx[(pd.to_datetime(fx["trading_date"]).dt.date <= through) & fx.currency.eq("HKD") & (fx.mid_fx > 0)]
+    if available.empty:
+        return {}
+    rate = float(available.sort_values("trading_date").mid_fx.iloc[-1])
+    with closing(duckdb.connect()) as connection:
+        rows = connection.execute(
+            """SELECT code, close, date FROM read_parquet(?)
+               WHERE code IN (SELECT UNNEST(?)) AND CAST(date AS DATE) <= ? AND close > 0
+               QUALIFY ROW_NUMBER() OVER (PARTITION BY code ORDER BY date DESC) = 1""",
+            [str(bar_path), codes, through],
+        ).fetchall()
+    if quote_days is not None:
+        quote_days.update({str(code).zfill(5): str(day)[:10] for code, _, day in rows})
+    return {str(code).zfill(5): round(float(close) * rate, 2) for code, close, _ in rows}
+
+
 def _penetrate_stock_picks(
     five_weight: float,
     nn_weight: float,
@@ -1542,40 +1558,22 @@ def _penetrate_stock_picks(
         if five_weight <= 0 or not explicit_picks:
             return [], (as_of_day.isoformat() if as_of_day else ""), True, None
         codes = [str(it["code"]) for it in explicit_picks]
-        day_eff = as_of_day or date.today()
-        px_map = _lookup_asof_close(codes, day_eff)
+        day_eff = as_of_day or datetime.now(BJ).date()
+        quote_days = {}
+        px_map = _lookup_asof_close(codes, day_eff, quote_days)
         valid = []
-        hk_px_map: dict[str, float] = {}
-        if any(it.get("is_hk") for it in explicit_picks):
-            hk_bar_path = paths.STD_ROOT / "hk_connect" / "hk_daily_raw.parquet"
-            fx_path = paths.STD_ROOT / "hk_connect" / "sgt_fx.parquet"
-            hkd_cny = 0.92
-            if fx_path.is_file():
-                try:
-                    fx_df = pd.read_parquet(fx_path)
-                    if len(fx_df) > 0 and "mid_fx" in fx_df.columns:
-                        v_fx = float(fx_df.sort_values("trading_date")["mid_fx"].dropna().iloc[-1])
-                        if 0.5 < v_fx < 1.5:
-                            hkd_cny = v_fx
-                except Exception:
-                    pass
-            if hk_bar_path.is_file():
-                try:
-                    hk_codes_need = [str(it["code"]).zfill(5) for it in explicit_picks if it.get("is_hk")]
-                    with closing(duckdb.connect()) as con:
-                        rows_hk = con.execute(
-                            "SELECT code, close FROM read_parquet(?) WHERE code IN (SELECT UNNEST(?)) QUALIFY ROW_NUMBER() OVER (PARTITION BY code ORDER BY date DESC) = 1",
-                            [str(hk_bar_path), hk_codes_need],
-                        ).fetchall()
-                    for hc, hp in rows_hk:
-                        if hp and float(hp) > 0:
-                            hk_px_map[str(hc).zfill(5)] = round(float(hp) * hkd_cny, 2)
-                except Exception:
-                    hk_px_map = {}
+        hk_codes = [str(item["code"]).zfill(5) for item in explicit_picks if item.get("is_hk")]
+        hk_px_map = _hk_prices_in_cny(hk_codes, as_of_day, quote_days) if hk_codes else {}
+        if set(hk_codes) - hk_px_map.keys():
+            raise SignalUnavailable("港股历史价格或港币汇率不完整，暂不提供估值")
+        hk_lots = {}
+        if hk_codes and as_of_day is None:
+            metadata = pd.read_parquet(paths.STD_ROOT / "hk_connect" / "hk_meta.parquet", columns=["code", "lot_size"])
+            hk_lots = metadata.dropna().set_index("code").lot_size.to_dict()
         for it in explicit_picks:
             code = str(it["code"])
             if it.get("is_hk"):
-                px = hk_px_map.get(code.zfill(5)) or float(it.get("close") or 0.0)
+                px = hk_px_map.get(code.zfill(5), 0.)
                 valid.append((it, float(px)))
             else:
                 px = px_map.get(code)
@@ -1590,7 +1588,10 @@ def _penetrate_stock_picks(
             total_w = sleeve_w * five_weight
             target_amt = capital * total_w
             if it.get("is_hk"):
-                shares, actual_amt, note = 0, target_amt, str(it.get("reason") or "港股通按每手买入（15股等权门槛约35万）")
+                lot = int(hk_lots.get(str(it["code"]), 0))
+                shares = int(target_amt / (lot * px)) * lot if lot > 0 and px > 0 else 0
+                actual_amt = round(shares * px, 2)
+                note = f"每手 {lot} 股，人民币折算仅供参考，未扣费" if lot else "缺少当时每手股数，只列目标权重"
             else:
                 shares, actual_amt, note = _calc_stock_lots(str(it["code"]), px, target_amt)
             picks.append({
@@ -1602,12 +1603,14 @@ def _penetrate_stock_picks(
                 "total_weight": total_w,
                 "target_amount": target_amt,
                 "close": px if px > 0 else None,
+                "price_date": quote_days.get(str(it["code"])),
+                "lot_size": hk_lots.get(str(it["code"])),
                 "shares": shares,
                 "actual_amount": actual_amt,
                 "note": note or str(it.get("reason") or ""),
             })
         picks.sort(key=lambda x: (-x["total_weight"], x["code"]))
-        return picks, day_eff.isoformat(), True, None
+        return picks, max(quote_days.values(), default=""), True, None
 
     stock_weight = five_weight + nn_weight
     if stock_weight <= 0:
@@ -1731,6 +1734,7 @@ def compute_live_allocation(scheme_id: str, capital: float = 1_000_000.0, as_of_
     custom_basket_key = "five"
     explicit_picks = None
     ai_decision_meta = None
+    gate_note = ""
 
     def add_etf(code: str, weight: float, note: str = ""):
         info = etfs.get(code)
@@ -1811,7 +1815,8 @@ def compute_live_allocation(scheme_id: str, capital: float = 1_000_000.0, as_of_
                     g_note = ""
                     if ai_meta.get("semantic_gate_status") == "OK":
                         v_cnt = len(ai_meta.get("semantic_gate_vetoed") or [])
-                        g_note = f"；Hydrogen公告排雷已审 {ai_meta.get('semantic_gate_scored', 0)} 只（否决 {v_cnt} 只）"
+                        g_note = f"；公告评分 {ai_meta['semantic_gate_updated_at']}，本篮子覆盖 {ai_meta['semantic_gate_scored']} 只（否决 {v_cnt} 只）"
+                    gate_note = g_note or "；当前无有效公告评分，沿用冻结权重"
                     add_stock_sleeve(
                         float(wt),
                         f"19年OOS双审升级四代双核 Top-30（52特征 Kronos-small + 完整 MASTER + 3种子 TabICLv2 + 四支柱 50/50 + 单参数牛市上行 Beta +5%，单行业≤4、中位市值 {med_mc:.0f} 亿蓝筹零微盘{g_note}；按 P-VM30 外壳核定动态仓位）",
@@ -1822,16 +1827,7 @@ def compute_live_allocation(scheme_id: str, capital: float = 1_000_000.0, as_of_
                         trend=f"冻结篮子 {ai_meta.get('rebal_date', '')} · 中位市值 {med_mc:.0f} 亿" + (" · Hydrogen闸已审" if g_note else ""),
                     )
                 else:
-                    custom_rules = ALLSEC30_RULES
-                    custom_basket_key = "allsec30"
-                    add_stock_sleeve(
-                        float(wt),
-                        "早于四代Kronos-MASTER双核实盘冻结日，已安全回退全行业四维多因子 30 股（零未来函数防泄漏）",
-                        code="全行业四维30股",
-                        name="A股四代Kronos双核（回退四支柱）",
-                        ann_vol=0.145,
-                        href="/alpha-rules#alpha-live",
-                    )
+                    raise SignalUnavailable("信号时点没有可核验的四代双核名单，暂不生成委托")
                 continue
             if use_dual_ai_v2_leg and code == "512890" and float(wt) > 0:
                 ai_picks, ai_meta = _load_nn_v2_live_picks("Dual_v2_Neut_Q", as_of_day=as_of_day)
@@ -1841,7 +1837,8 @@ def compute_live_allocation(scheme_id: str, capital: float = 1_000_000.0, as_of_
                     g_note = ""
                     if ai_meta.get("semantic_gate_status") == "OK":
                         v_cnt = len(ai_meta.get("semantic_gate_vetoed") or [])
-                        g_note = f"；Hydrogen公告排雷已审 {ai_meta.get('semantic_gate_scored', 0)} 只（否决 {v_cnt} 只）"
+                        g_note = f"；公告评分 {ai_meta['semantic_gate_updated_at']}，本篮子覆盖 {ai_meta['semantic_gate_scored']} 只（否决 {v_cnt} 只）"
+                    gate_note = g_note or "；当前无有效公告评分，沿用冻结权重"
                     add_stock_sleeve(
                         float(wt),
                         f"19年OOS双审放行「二代AI静活双核 Top-30」（50% 六模AI集成 + 50% 四支柱，单行业≤4、中位市值 {med_mc:.0f} 亿零微盘{g_note}；按 P-VM30 外壳核定动态仓位）",
@@ -1852,16 +1849,7 @@ def compute_live_allocation(scheme_id: str, capital: float = 1_000_000.0, as_of_
                         trend=f"冻结篮子 {ai_meta.get('rebal_date', '')} · 中位市值 {med_mc:.0f} 亿" + (f" · Hydrogen闸已审" if g_note else ""),
                     )
                 else:
-                    custom_rules = ALLSEC30_RULES
-                    custom_basket_key = "allsec30"
-                    add_stock_sleeve(
-                        float(wt),
-                        "早于二代AI双核实盘冻结日，已安全回退全行业四维多因子 30 股（零未来函数防泄漏）",
-                        code="全行业四维30股",
-                        name="A股二代AI双核（回退四支柱）",
-                        ann_vol=0.145,
-                        href="/alpha-rules#alpha-live",
-                    )
+                    raise SignalUnavailable("信号时点没有可核验的二代双核名单，暂不生成委托")
                 continue
             if use_allsec_leg and code == "512890" and float(wt) > 0:
                 custom_rules = ALLSEC30_RULES
@@ -2033,6 +2021,8 @@ def compute_live_allocation(scheme_id: str, capital: float = 1_000_000.0, as_of_
         add_etf("513500", float(etf_w["513500"]), row_notes.get("513500", "美股大盘出海分散锚（7.5%）"))
         add_etf("511010", float(etf_w["511010"]), row_notes.get("511010", "股债跷跷板镜像吸收仓（10%–30%）"))
     elif scheme_id == "hmm_regime_adaptive":
+        if not hmm_regime["weights"]:
+            raise SignalUnavailable("信号日可用样本不足，不能用未来三态快照生成模拟委托")
         hw = hmm_regime["weights"]
         probs = hmm_regime["probs"]
         state_note = (
@@ -2137,9 +2127,9 @@ def compute_live_allocation(scheme_id: str, capital: float = 1_000_000.0, as_of_
         am_rebal = market["as_of"]
         am_med_mc = 862.0
         am_top_inds = ""
-        if ALPHA_MAX_LIVE_SNAPSHOT_PATH.is_file():
+        am_doc = snapshot_as_of(ALPHA_MAX_LIVE_SNAPSHOT_PATH, as_of_day)
+        if am_doc:
             try:
-                am_doc = json.loads(ALPHA_MAX_LIVE_SNAPSHOT_PATH.read_text(encoding="utf-8"))
                 am_rebal = str(am_doc.get("as_of_rebal_date") or am_rebal)
                 raw_picks = am_doc.get("picks") or []
                 mcs = [float(x.get("mcap_yi") or 0) for x in raw_picks if float(x.get("mcap_yi") or 0) > 0]
@@ -2176,9 +2166,7 @@ def compute_live_allocation(scheme_id: str, capital: float = 1_000_000.0, as_of_
                 trend=f"冻结篮子 {am_rebal} · 单行业≤4 · 中位市值 {am_med_mc:.0f} 亿",
             )
         else:
-            custom_rules = ALLSEC30_RULES
-            custom_basket_key = "allsec30"
-            add_stock_sleeve(0.565, "Alpha-Max 快照未就绪，暂回退全行业四维多因子 30 股", ann_vol=0.200)
+            raise SignalUnavailable("信号时点没有可核验的 Alpha-Max 名单，暂不生成委托")
         add_etf("513100", 0.200, "全球科技成长引擎（纳斯达克 100 · QDII 合计 28.5% ≤ 30% 红线）")
         add_etf("513500", 0.085, "美股宽基压舱（标普 500 · 与纳指合计 28.5%）")
         add_etf("518880", 0.150, "黄金宏观对冲腿（无信用风险 · 替代 1.5% 长期死债）")
@@ -2192,6 +2180,8 @@ def compute_live_allocation(scheme_id: str, capital: float = 1_000_000.0, as_of_
         wd_t, wa_t, use_vb4, dt_label = dt_cfg
         d_sub = compute_live_allocation("p_vm30_dual_ai_v2", capital=capital, as_of_day=as_of_day)
         a_sub = compute_live_allocation("ballast_alpha_max", capital=capital, as_of_day=as_of_day)
+        if not use_vb4:
+            gate_note = d_sub["gate_note"]
 
         # 1) 跨双轨净额合并 ETF 权重（自动抵销重合纳指/标普/黄金，零对敲）
         etf_merged: dict[str, float] = {}
@@ -2260,7 +2250,7 @@ def compute_live_allocation(scheme_id: str, capital: float = 1_000_000.0, as_of_
             explicit_picks = merged_picks
             add_stock_sleeve(
                 merged_stk_w,
-                f"{dt_label}：防御 {int(round(wd_t*100))}% + 进攻 {int(round(wa_t*100))}% 跨轨净额合单，共 {len(merged_picks)} 只中大盘蓝筹（零对敲印花税）",
+                f"{dt_label}，防御 {int(round(wd_t*100))}% + 进攻 {int(round(wa_t*100))}%，合并后共 {len(merged_picks)} 只股票{gate_note}",
                 code="双轨合单蓝筹",
                 name=f"双轨跨轨合单 A 股核心（{len(merged_picks)} 股）",
                 ann_vol=0.175 if wd_t >= 0.5 else 0.195,
@@ -2271,14 +2261,14 @@ def compute_live_allocation(scheme_id: str, capital: float = 1_000_000.0, as_of_
         # 零 QDII 港股通 2.0 双桶低 Beta 研究可选腿（9 只 0% 税注销回购成长 + 6 只高 FCF 红利，每手约 35 万门槛）
         hk_picks: list[dict] = []
         hk_as_of = market["as_of"]
-        if HK_V2_LOWBETA_LIVE_SNAPSHOT_PATH.is_file():
+        hk_doc = snapshot_as_of(HK_V2_LOWBETA_LIVE_SNAPSHOT_PATH, as_of_day)
+        if hk_doc:
             try:
-                hk_doc = json.loads(HK_V2_LOWBETA_LIVE_SNAPSHOT_PATH.read_text(encoding="utf-8"))
                 hk_as_of = str(hk_doc.get("as_of") or hk_as_of)
                 raw_top15 = hk_doc.get("top15") or []
                 w_each = 1.0 / max(len(raw_top15), 1)
                 for it in raw_top15:
-                    tax_pct = int(round(float(it.get("div_tax_rate") or 0.2) * 100))
+                    tax_pct = int(round(float(it["div_tax_rate"] if it.get("div_tax_rate") is not None else 0.2) * 100))
                     hk_picks.append({
                         "code": str(it.get("code") or ""),
                         "name": str(it.get("name") or ""),
@@ -2308,6 +2298,8 @@ def compute_live_allocation(scheme_id: str, capital: float = 1_000_000.0, as_of_
             href="/backtest",
             trend=f"冻结篮子 {hk_as_of} · 零 QDII · 门槛约 35 万",
         )
+        if not hk_picks:
+            raise SignalUnavailable("信号日没有可用的港股通冻结名单")
         explicit_picks = hk_picks
     elif scheme_id == "global_rp_trend":
         grp_order = ("CN_EQ", "GL_EQ", "GOLD", "COMM", "BOND", "CB")
@@ -2405,6 +2397,7 @@ def compute_live_allocation(scheme_id: str, capital: float = 1_000_000.0, as_of_
         "scheme_id": scheme_id,
         "scheme": SCHEMES[scheme_id],
         "as_of": market["as_of"],
+        "gate_note": gate_note,
         "capital": capital,
         "rows": rows,
         "etf_rows": etf_rows,

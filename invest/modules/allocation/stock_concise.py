@@ -144,6 +144,9 @@ def apply_concise_mode_to_allocation(alloc_data: dict, mode: str = 'top8') -> di
     supports_toggle = scheme_id in ETF_TO_STOCK_TOGGLE_SCHEMES or float(data.get('stock_weight') or 0.0) > 0
     data['supports_stock_toggle'] = supports_toggle
     data['full_stock_count'] = len(alloc_data.get('stock_picks', []))
+    if scheme_id == 'hk_connect_v2_lowbeta':
+        data.update(supports_stock_toggle=False, concise_mode='full', recommended_concise_mode='full')
+        return data
     data['concise_mode'] = mode
     data['recommended_concise_mode'] = 'etf' if scheme_id in ETF_TO_STOCK_TOGGLE_SCHEMES else recommended_mode_for_capital(capital)
 

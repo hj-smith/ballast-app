@@ -170,6 +170,7 @@
       {% endif %}
       · 全页夏普统一按 <strong>rf = 2.0%</strong>
     </p>
+    {% if data.gate_note %}<p class="sub">当前预览{{ data.gate_note }}。模拟盘按信号日北京时间 15:00 截止，盘后公告不计入当日收盘信号。</p>{% endif %}
   </div>
   <div class="actions">
     {% if data.scheme_id != default_scheme %}
@@ -973,6 +974,10 @@
   </section>
 
   <section class="alloc-card" style="margin-bottom:0;" aria-label="三态高斯混合实时宏观择态">
+    {% if hm.source == 'unavailable' %}
+    <h3>三态高斯混合模型</h3>
+    <p class="sub">截至 {{ hm.as_of }} 可用历史不足，暂不展示状态概率。</p>
+    {% else %}
     <h3>
       <span>当前宏观状态 · 三态高斯混合（GMM）实时择态</span>
       <span class="alloc-badge live">主态：{{ hm.state }} · 辅助参考</span>
@@ -1001,6 +1006,7 @@
       当前已应用该实时状态概率混合权重。
       {% endif %}
     </p>
+    {% endif %}
   </section>
 </div>
 
