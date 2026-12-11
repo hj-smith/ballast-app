@@ -205,6 +205,7 @@ details.deriv-fold summary {
     <a href="#futures-backtest">11 年展期实证</a>
     <a href="#option-calculator">期权备兑/领口计算器</a>
     <a href="#option-backtest">期权与黑天鹅实证</a>
+    <a href="#commodity-cta">引擎 3 · 商品 CTA</a>
   </div>
 </div>
 
@@ -897,6 +898,136 @@ details.deriv-fold summary {
     </table>
   </div>
 </section>
+
+<!-- ==================== 模块三：引擎 3 · 全市场 30 品种商品期货 CTA 周频信号与实盘风控台 ==================== -->
+{% if cta_live and cta_live.signals %}
+{% set cg = cta_live.guardrails or {} %}
+{% set cs = cta_live.empirical_summary or {} %}
+{% set s90 = cs.get('Full30_Eq3_90W_SubAcct') or {} %}
+{% set s150 = cs.get('Full30_Eq3_150W_SubAcct') or {} %}
+<section class="deriv-card" id="commodity-cta" aria-label="引擎3 全市场30品种商品期货CTA周频信号与风控台">
+  <h2>模块三：引擎 3 · 全市场 {{ cta_live.n_products }} 品种商品期货 CTA 周频信号与实盘风控台（可选独立分散器）
+    <span class="hint">单合约逐日真实行情截至 {{ cta_live.as_of }} · 三信号等权（TSMOM + 未复权Carry + 250日BMOM） · 仅限 300W/500W+ 开通商品期货户</span>
+  </h2>
+
+  <div class="deriv-warn-box" style="margin-bottom:12px;">
+    <strong>实盘定位与硬护栏（非主引擎、不加净杠杆）</strong>：{{ cg.honest_expectation }}
+    <div style="margin-top:6px;font-size:12.5px;color:var(--ink-2);display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px 14px;">
+      <div>• <strong>实划现金底线：</strong>{{ cg.cash_carveout_pct }}</div>
+      <div>• <strong>资金门槛：</strong>{{ cg.min_subaccount_rmb }}</div>
+      <div>• <strong>单品与过大合约拦截：</strong>{{ cg.single_product_cap }}</div>
+      <div>• <strong>板块与总保证金红线：</strong>{{ cg.sector_margin_cap }}</div>
+    </div>
+  </div>
+
+  <div class="deriv-mini-grid" style="grid-template-columns:repeat(4,minmax(0,1fr));margin-bottom:14px;">
+    <div class="deriv-mini">
+      <div class="k">与现役权益核心日频相关性</div>
+      <div class="v deriv-pos">r = {{ "%+.3f"|format(cta_live.corr_v2 or 0) }}</div>
+      <div class="n">vs v4+Bull05：{{ "%+.3f"|format(cta_live.corr_v4_bull05 or 0) }}（近零正交）</div>
+    </div>
+    <div class="deriv-mini">
+      <div class="k">90W 子账户（300W 叠 30%）</div>
+      <div class="v">{{ "%+.2f%%"|format(s90.full_cagr or 0) }} / Sh {{ "%.2f"|format(s90.full_sh or 0) }}</div>
+      <div class="n">2021–26：{{ "%+.2f%%"|format(s90.post20_cagr or 0) }} · 最大保证金 {{ "%.1f%%"|format(s90.max_mgn_pct or 0) }}</div>
+    </div>
+    <div class="deriv-mini">
+      <div class="k">150W 子账户（500W 叠 30%）</div>
+      <div class="v">{{ "%+.2f%%"|format(s150.full_cagr or 0) }} / Sh {{ "%.2f"|format(s150.full_sh or 0) }}</div>
+      <div class="n">2021–26：{{ "%+.2f%%"|format(s150.post20_cagr or 0) }} · 最大保证金 {{ "%.1f%%"|format(s150.max_mgn_pct or 0) }}</div>
+    </div>
+    <div class="deriv-mini">
+      <div class="k">周频下单时间窗（防夜盘跳空）</div>
+      <div class="v" style="font-size:13.5px;">夜盘周四 20:55 · 日盘周五 09:05</div>
+      <div class="n">5 日线性换月（双边 1-tick + 1bp） · 节假日持仓过节</div>
+    </div>
+  </div>
+
+  {% if cta_live.carved_out_ledger %}
+  <div class="deriv-subhead" style="margin-top:8px;">
+    <h3>真实现金划出组合账本（90% 主核心 + 10% 实划期货现金 + 30% CTA 整手，2018-08–2026-12）</h3>
+    <span class="sub">逐日全扣双边 1-tick 价差 + 手续费 + 5 日换月成本，零虚构保证金重叠</span>
+  </div>
+  <div class="tablewrap" style="margin-bottom:14px;">
+    <table>
+      <thead>
+        <tr>
+          <th class="l">组合账本（实扣 10% 期货保证金现金）</th>
+          <th>7.5 年年化</th>
+          <th>最大回撤</th>
+          <th>夏普(rf=2%)</th>
+          <th>2021–26 年化</th>
+          <th>2021–26 回撤</th>
+          <th>LW 检验 p 值</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for lname, lv in cta_live.carved_out_ledger.items() %}
+        <tr class="{{ 'deriv-row-anchor' if lname.endswith('_Only') else 'deriv-row-blend' }}">
+          <td class="l"><strong>{{ lname }}</strong></td>
+          <td class="num {{ 'deriv-pos' if not lname.endswith('_Only') else '' }}">{{ "%+.2f%%"|format(lv.full_cagr) }}</td>
+          <td class="num">{{ "%.2f%%"|format(lv.full_mdd) }}</td>
+          <td class="num"><strong>{{ "%.3f"|format(lv.full_sh) }}</strong></td>
+          <td class="num">{{ "%+.2f%%"|format(lv.post20_cagr) }}</td>
+          <td class="num">{{ "%.2f%%"|format(lv.post20_mdd) }}</td>
+          <td class="num">{% if lname.endswith('_Only') %}基准{% else %}{{ "%.4f"|format(lv.lwp_vs_core) }}{% endif %}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% endif %}
+
+  <div class="deriv-subhead">
+    <h3>最新周频 30 品种实盘信号与参考整手数（按信号强度排序 · 人工确认限价下单）</h3>
+    <span class="sub">仅展示最新主力/次主力真合约；单手名义 &gt; 15% 子账户（90W 对应 &gt; 13.5W）自动标记跳过</span>
+  </div>
+  <div class="tablewrap">
+    <table>
+      <thead>
+        <tr>
+          <th class="l">品种 / 板块</th>
+          <th class="l">主力 / 次主力合约</th>
+          <th>最新价</th>
+          <th>单手名义 / 保证金</th>
+          <th>TSMOM / Carry / BMOM</th>
+          <th>综合信号</th>
+          <th>90W 手数</th>
+          <th>150W 手数</th>
+          <th class="l">建议执行时间窗</th>
+        </tr>
+      </thead>
+      <tbody>
+        {% for item in cta_live.signals %}
+        <tr class="{{ 'deriv-row-warn' if item.skip_90w_oversized else '' }}">
+          <td class="l">
+            <strong>{{ item.product }} · {{ item.name }}</strong>
+            <span class="s">{{ item.sector }}</span>
+          </td>
+          <td class="l"><strong>{{ item.dominant_contract }}</strong><span class="s">次：{{ item.next_contract }}</span></td>
+          <td class="num">{{ "%.1f"|format(item.price) if item.price is not none else "—" }}</td>
+          <td class="num">{{ "{:,.0f}".format(item.lot_notional_rmb) if item.lot_notional_rmb is not none else "—" }}<span class="s">保 ¥{{ "{:,.0f}".format(item.lot_margin_rmb) if item.lot_margin_rmb is not none else "—" }}</span></td>
+          <td class="num">{{ "%+.2f"|format(item.sig_tsmom) if item.sig_tsmom is not none else "—" }} / {{ "%+.2f"|format(item.sig_carry) if item.sig_carry is not none else "—" }} / {{ "%+.2f"|format(item.sig_bmom) if item.sig_bmom is not none else "—" }}</td>
+          <td class="num {{ 'deriv-pos' if (item.sig_combined or 0) > 0.15 else 'deriv-neg' if (item.sig_combined or 0) < -0.15 else '' }}">
+            <strong>{{ "%+.3f"|format(item.sig_combined) if item.sig_combined is not none else "—" }}</strong>
+            <span class="s">{{ item.direction }}</span>
+          </td>
+          <td class="num">
+            {% if item.skip_90w_oversized %}
+              <span class="deriv-badge warn">跳过(&gt;15%)</span>
+            {% else %}
+              <strong>{{ "%+d"|format(item.lots_90w) if item.lots_90w != 0 else "0" }}</strong>
+            {% endif %}
+          </td>
+          <td class="num"><strong>{{ "%+d"|format(item.lots_150w) if item.lots_150w != 0 else "0" }}</strong></td>
+          <td class="l tiny">{{ item.next_exec_window_bj }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</section>
+{% endif %}
 
 <script>
 (function () {

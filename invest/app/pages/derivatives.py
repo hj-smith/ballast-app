@@ -61,6 +61,15 @@ def _load_b3_model_json() -> dict[str, Any]:
                           lambda: kit.clean_json(json.loads(path.read_text(encoding="utf-8"))))
 
 
+def _load_commodity_cta_live() -> dict[str, Any]:
+    from invest.platform.runtime import paths
+    path = paths.DATA_ROOT / "回测" / "cta_full30_live_signals.json"
+    if not path.is_file():
+        return {}
+    return kit.cached_sig("derivatives-cta-full30-live", path.stat().st_mtime_ns,
+                          lambda: kit.clean_json(json.loads(path.read_text(encoding="utf-8"))))
+
+
 def _build_variety_cards(live_dash: dict[str, Any], model_doc: dict[str, Any]) -> list[dict[str, Any]]:
     """结合实时贴水快照与 11 年中金所真实回测结论，构建四大股指期货状态卡片。"""
     live_vars = live_dash.get("varieties") or {}
@@ -390,6 +399,7 @@ def derivatives_page(request: Request, account: str = ""):
         120,
         lambda: kit.clean_json(dh.compute_cxsjc_and_synlong_live(total_assets=user_assets)),
     )
+    cta_live = _load_commodity_cta_live()
 
     return page(
         request,
@@ -407,6 +417,7 @@ def derivatives_page(request: Request, account: str = ""):
         black_swan_rows=black_swan_rows,
         initial_overlay=initial_overlay,
         initial_shield=initial_shield,
+        cta_live=cta_live,
         option_underlyings=OPTION_UNDERLYINGS,
         quick_positions=QUICK_POSITIONS,
         otm_options=OTM_OPTIONS,
@@ -455,6 +466,16 @@ def derivatives_option_shield_api(
 def derivatives_option_carry_history_api():
     from invest.modules.data import strategy_sources as ss
     return kit.clean_json(ss.load_retail_option_carry_summary())
+
+
+@router.get("/api/derivatives/commodity-cta-signals")
+@router.get("/api/m/derivatives/commodity-cta-signals")
+def derivatives_commodity_cta_signals_api():
+    """引擎 3：全市场 30 品种商品期货 CTA（<15万/手）周频三信号等权与实盘风控台。"""
+    doc = _load_commodity_cta_live()
+    if not doc:
+        return {"status": "MISSING", "detail": "尚未生成 cta_full30_live_signals.json"}
+    return kit.clean_json({"status": "OK", **doc})
 
 
 @router.get("/api/derivatives/treasury-futures-summary")
