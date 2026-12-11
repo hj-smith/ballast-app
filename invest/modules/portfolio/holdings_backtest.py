@@ -8,7 +8,7 @@ from time import perf_counter
 import numpy as np
 import pandas as pd
 
-from invest.modules.backtest import multi_year
+from invest.modules.backtest import multi_year, quant_stats
 from invest.modules.data.bars import ADJ_FACTOR_ROOT, DAILY_ROOT, _partition_paths
 from invest.modules.data.securities import resolve
 from invest.platform.runtime.paths import STD_ROOT
@@ -614,12 +614,19 @@ def run_holdings_backtest(
     for i, key in enumerate(("user", "target", "bench")):
         row = multi_year.compute_interval_metrics(dated, nav_lists[i], nav_lists[1], rf=_RF)
         _, win_years = multi_year.compute_yearly_returns(dated, nav_lists[i], calendar_years)
+        qa = quant_stats.audit_return_series(daily_returns[:, i], risk_free=_RF)
         metrics[key] = {
             **{name: row[name] for name in ("cagr", "total_return", "max_dd", "sharpe", "calmar")},
             "volatility": row["ann_vol"], "win_years": win_years,
             "corr_to_target": float(np.corrcoef(daily_returns[:, i], daily_returns[:, 1])[0, 1])
             if vol[i] > 0 and vol[1] > 0 else None,
             "excess_vs_target": row["excess_cagr"],
+            "psr": qa["psr"],
+            "lo_t_stat": qa["lo_t_stat"],
+            "min_track_years": qa["min_track_years"],
+            "hist_var_95": qa["hist_var_95"],
+            "hist_es_95": qa["hist_es_95"],
+            "longest_underwater_days": qa["longest_underwater_days"],
         }
     target_weights = _target_sleeves(scheme, target, capital)
     sleeve_compare = {
