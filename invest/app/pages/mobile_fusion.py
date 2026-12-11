@@ -357,32 +357,49 @@ def stock_financials(code: str, device: dict = Depends(device_from_request)):
 
 # ---------- 跨资产配置中心（与桌面 /allocation 同源） ----------
 
-MOBILE_SCHEMES = (
-    "p_vm30_allweather",
-    "lvbap30_adaptive",
-    "p_vm30_allsec30",
-    "p_vm30_dual_ai_v2",
-    "p_vm30_dual_ai_v4_km",
-    "ballast_alpha_max",
-    "hk_connect_v2_lowbeta",
-    "lvbap30_allsec30",
-    "lowrate_cb_reserve",
-    "online_adaptive_allweather",
-    "core_band_rebal",
-    "dividend_global_fortress",
-    "ai_committee_neon",
-    "erp_gravity_balanced",
-    "convex_four_engine",
-    "rate_cycle_allweather",
-    "hmm_regime_adaptive",
-    "hrp_graph_12y",
-    "dual_core_nn_balanced",
-    "core_balanced",
-    "quadrant_permanent",
-    "global_rp_trend",
-    "core_defensive_rp",
-    "core_aggressive",
-)
+def _all_scheme_ids() -> list[str]:
+    """单一真相源：所有移动端方案列表与排行榜均直接派生自 engine.SCHEMES，绝不另起硬编码清单。"""
+    from invest.modules.allocation import engine as alloc
+    return list(alloc.SCHEMES.keys())
+
+
+def _scheme_display_meta(sid: str, sc: dict) -> tuple[str, str | None]:
+    """根据单一真相源 SCHEMES 生成准确的年化口径标签与顶部横幅，避免前端硬编码错配。"""
+    period = str(sc.get("period_label") or "")
+    if sid == "ballast_alpha_max":
+        return (
+            "10 年年化",
+            "【双盲审定稿 · 进攻复利旗舰】0% 死债不装波管壳，56.5% A 股 ValBoom_Eq3 景气估值共振 20 股（单行业≤4 / 20% 硬顶、中位市值 477 亿零微盘）+ 20% 纳指 + 8.5% 标普 + 15% 黄金；建议用下方「双轨确定性分仓驾驶舱」与防御 P-VM30 按需配比控回撤。",
+        )
+    if sid == "p_vm30_dual_ai_v2":
+        return (
+            "11.4 年年化",
+            "【19 年双审防御主力】保留 P-VM30 跨资产波管外壳（回撤 −10% 档），A 股核心腿由 50% 六模深度学习集成 + 50% 全行业四支柱中大盘 30 股构成（单行业≤4、零微盘）。",
+        )
+    if sid == "p_vm30_dual_ai_v4_km":
+        return (
+            "11.4 年年化",
+            "【19 年双审平行前向】保留 P-VM30 波管外壳，A 股核心腿采用 52 特征 Kronos-small K 线嵌入 + 完整 MASTER + 3 种子 TabICLv2 + 四支柱 + 单参数牛市上行 Beta（+5%，防守态自动归零），483 亿蓝筹零微盘。",
+        )
+    if sid == "hk_connect_v2_lowbeta":
+        return (
+            "11.4 年税后",
+            "【零 QDII 港股研究可选腿】港股通 2.0 双桶低 Beta（9 只 0% 税注销式回购成长 + 6 只高 FCF 红利，已实扣 H 股 20% / 红筹 28% 红利税，15 股实盘门槛约 35 万元），0 占用 30% QDII 红线。",
+        )
+    if sid in ("p_vm30_allsec30", "lvbap30_allsec30"):
+        return (
+            "20.6 年年化",
+            "【20.6 年双盲审 ETF×个股融合】保留 P-VM30/LVBAP-30 跨资产波管风控外壳，A 股核心腿直连全行业四维多因子 30 股（AllSec-Int30，剔除后 30% 微盘壳股、申万行业内中性化、季频低换手）。",
+        )
+    if "20.8" in period:
+        return ("20.8 年年化", None)
+    if "20.6" in period or "20." in period:
+        return ("20.6 年年化", None)
+    if "19 年" in period:
+        return ("19 年年化", None)
+    if "11.4" in period:
+        return ("11.4 年年化", None)
+    return ("11 年年化", None)
 
 
 def _downsample_indices(n: int, max_pts: int = 180) -> list[int]:
@@ -441,9 +458,9 @@ def _allocation_backtest_pack(scheme_id: str) -> tuple[dict | None, list[dict]]:
         lh = long_horizon.load_long_horizon_20y(rebuild_if_missing=False)
         return data, erp, lh
 
-    packed = kit.cached("mobile-alloc-my-curves-v3", 300, _load)
+    packed = kit.cached("mobile-alloc-my-curves-v4", 300, _load)
     if not packed:
-        return None, []
+        return None, [], []
     data, erp, lh = packed
     dates_all = list(data.get("dates") or [])
     by_id = {s["id"]: s for s in (data.get("strategies") or [])}
@@ -452,7 +469,7 @@ def _allocation_backtest_pack(scheme_id: str) -> tuple[dict | None, list[dict]]:
     bench_id = (data.get("meta") or {}).get("benchmark_id") or "benchmark_hs300"
     bench = by_id.get(bench_id)
     if not bench or not dates_all:
-        return None, []
+        return None, [], []
     bench_map = dict(zip(dates_all, bench.get("nav") or []))
 
     def _get_series(sid: str) -> tuple[list[str], list[float], dict]:
@@ -467,20 +484,24 @@ def _allocation_backtest_pack(scheme_id: str) -> tuple[dict | None, list[dict]]:
             return lh_dates, list(lst.get("nav") or []), lst
         return [], [], {}
 
+    scheme_ids = _all_scheme_ids()
+
     def _build_compare(use_lh: bool) -> list[dict]:
         rows: list[dict] = []
         if use_lh:
             if not lh or not lh_dates or "benchmark_hs300" not in lh_strats:
                 return rows
             b_map = dict(zip(lh_dates, lh_strats["benchmark_hs300"].get("nav") or []))
-            for sid in MOBILE_SCHEMES:
+            for sid in scheme_ids:
                 lst = lh_strats.get(sid)
-                if not lst:
+                if lst and len(lst.get("nav") or []) == len(lh_dates):
+                    s_dates_i, s_nav_i, st_meta = lh_dates, list(lst.get("nav") or []), lst
+                else:
+                    # 自动无缝衔接 multi_year 动态挂载的新旗舰（19Y AI双核v2/v4+Beta、19Y Alpha-Max、11.4Y 港股通2.0），永不漏方案！
+                    s_dates_i, s_nav_i, st_meta = _get_series(sid)
+                if len(s_dates_i) < 2 or len(s_nav_i) != len(s_dates_i):
                     continue
-                s_nav = list(lst.get("nav") or [])
-                if len(s_nav) != len(lh_dates):
-                    continue
-                paired = [(d, float(v), float(b_map[d])) for d, v in zip(lh_dates, s_nav) if d in b_map and v and b_map[d]]
+                paired = [(d, float(v), float(b_map[d])) for d, v in zip(s_dates_i, s_nav_i) if d in b_map and v and b_map[d]]
                 if len(paired) < 2:
                     continue
                 p_dates = [x[0] for x in paired]
@@ -492,7 +513,7 @@ def _allocation_backtest_pack(scheme_id: str) -> tuple[dict | None, list[dict]]:
                 info = alloc.SCHEMES.get(sid) or {}
                 rows.append({
                     "id": sid,
-                    "short": info.get("short") or lst.get("name") or sid,
+                    "short": info.get("short") or st_meta.get("name") or sid,
                     "category": info.get("category") or "",
                     "style": info.get("style") or "",
                     "cagr": m.get("cagr"),
@@ -505,7 +526,7 @@ def _allocation_backtest_pack(scheme_id: str) -> tuple[dict | None, list[dict]]:
                 })
             return rows
 
-        for sid in MOBILE_SCHEMES:
+        for sid in scheme_ids:
             s_dates, s_nav, st = _get_series(sid)
             if len(s_dates) < 2 or len(s_nav) != len(s_dates):
                 continue
@@ -627,7 +648,7 @@ def mobile_allocation(
         })
 
     stock_items = []
-    for row in (data.get("stock_picks") or [])[:15]:
+    for row in (data.get("stock_picks") or [])[:30]:
         w_val = row.get("weight") if row.get("weight") is not None else row.get("total_weight")
         stock_items.append({
             "code": row.get("code"),
@@ -643,6 +664,7 @@ def mobile_allocation(
         })
 
     sc = data.get("scheme") or {}
+    cagr_label, banner_text = _scheme_display_meta(scheme_id, sc)
     bt_pack, scheme_compare_11y, scheme_compare_20y = _allocation_backtest_pack(scheme_id)
     return _plain({
         "scheme_id": scheme_id,
@@ -653,6 +675,8 @@ def mobile_allocation(
             "style": sc.get("style"),
             "desc": sc.get("desc"),
             "period_label": sc.get("period_label"),
+            "cagr_label": cagr_label,
+            "banner_text": banner_text,
             "forward_expect": sc.get("forward_expect"),
             "raw_note": sc.get("raw_note"),
             "metrics_11y": sc.get("metrics_11y"),
@@ -689,7 +713,7 @@ def _mobile_schemes_meta(only_ids: set[str] | None = None) -> list[dict]:
     from invest.modules.allocation import engine as alloc
 
     out = []
-    for sid in MOBILE_SCHEMES:
+    for sid in _all_scheme_ids():
         if only_ids is not None and sid not in only_ids:
             continue
         info = alloc.SCHEMES.get(sid)
@@ -1315,6 +1339,7 @@ def mobile_allocation_dual_track(
     w_def: float = 0.5,
     capital: float = 1_000_000.0,
     def_scheme: str = "p_vm30_dual_ai_v2",
+    device: dict = Depends(device_from_request),
 ):
     from invest.app.pages import allocation as alloc_page
     return _plain(alloc_page.compute_dual_track_cockpit(w_def=w_def, capital=capital, def_scheme=def_scheme))
