@@ -127,6 +127,8 @@ _SCHEME_BASE_DESCS: dict[str, str] = {
 }
 
 
+DEFAULT_SCHEME = "dual_track_5050_v2"
+
 SCHEMES = {
     "p_vm30_allweather": {
         "name": "极简波动率管理全天候（P-VM30 · 20.8年双审主力 · 全ETF）",

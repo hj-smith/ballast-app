@@ -649,17 +649,16 @@ def _paper_summary() -> dict:
 
 
 def _home_metrics() -> dict | None:
-    """从干净 11 年回测文件动态读取首页实证与配置业绩，杜绝手抄旧数。"""
+    """从回测文件读取选股业绩，从配置引擎读取方案目录。"""
+    from invest.modules.allocation.engine import DEFAULT_SCHEME, SCHEMES
     def load():
         path = DATA_ROOT / "回测" / "clean_11y_metrics.json"
         if not path.exists():
             return None
         data = json.loads(path.read_text(encoding="utf-8"))
         rules = data.get("rules") or {}
-        schemes = data.get("schemes") or {}
         combo = rules.get("five_core_combo") or {}
         bench = rules.get("benchmark_hs300") or {}
-        anchor = schemes.get("core_band_rebal") or {}
         oos_best = None
         for rid in ALPHA_RULE_ORDER:
             item = rules.get(rid)
@@ -675,12 +674,8 @@ def _home_metrics() -> dict | None:
             "oos_champ_name": oos_best.get("name", "") if oos_best else "",
             "oos_champ_cagr": oos_best.get("oos_cagr") if oos_best else None,
             "oos_champ_win_years": oos_best.get("oos_win_years", "") if oos_best else "",
-            "scheme_count": len(schemes),
-            "anchor_name": anchor.get("name"),
-            "anchor_cagr": anchor.get("cagr"),
-            "anchor_dd": anchor.get("max_dd"),
-            "anchor_sharpe": anchor.get("sharpe"),
-            "anchor_win_years": anchor.get("win_years", ""),
+            "scheme_count": len(SCHEMES),
+            "default_name": SCHEMES[DEFAULT_SCHEME]["short"],
         }
     return kit.cached_sig("home_clean_11y_metrics", _path_sig(DATA_ROOT / "回测" / "clean_11y_metrics.json"), load)
 

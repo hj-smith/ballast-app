@@ -123,7 +123,7 @@ class DcaPlanRequest(BaseModel):
     new_cash: float = DEFAULT_DCA_NEW_CASH
     current_holdings: dict[str, float] = Field(default_factory=lambda: dict(DEFAULT_DCA_HOLDINGS))
     target_weights: dict[str, float] | None = None
-    scheme: str = 'core_band_rebal'
+    scheme: str = alloc.DEFAULT_SCHEME
     min_trade: float = 100.0
     fee_scale: float = 1.0
 
@@ -362,7 +362,7 @@ def _risk_notes(data: dict, etf_premiums: dict[str, dict], stock_codes: list[str
 @router.get('/allocation')
 def allocation_page(
     request: Request,
-    scheme: str = 'p_vm30_allweather',
+    scheme: str = alloc.DEFAULT_SCHEME,
     capital: float | str = 1000000.0,
     mode: str = 'etf',
     channel: str = '',
@@ -372,7 +372,9 @@ def allocation_page(
 ):
     m = _norm_mode(channel or mode)
     sc = _norm_share_class(share_class)
-    if not concise:
+    if not concise and scheme == alloc.DEFAULT_SCHEME:
+        concise = 'full'
+    elif not concise:
         concise = 'etf' if scheme in stock_concise.ETF_TO_STOCK_TOGGLE_SCHEMES else 'top8'
     sources = _allocation_sources()
     full_data = _allocation(scheme, capital, sources)
@@ -425,13 +427,14 @@ def allocation_page(
         share_class=sc,
         otc_plan=otc_plan,
         schemes=alloc.SCHEMES,
+        default_scheme=alloc.DEFAULT_SCHEME,
         quick_capitals=QUICK_CAPITALS,
     )
 
 
 @router.get('/api/allocation')
 def allocation_api(
-    scheme: str = 'core_band_rebal',
+    scheme: str = alloc.DEFAULT_SCHEME,
     capital: float | str = 1000000.0,
     mode: str = 'etf',
     channel: str = '',
@@ -496,7 +499,7 @@ def allocation_dca_plan_api(req: DcaPlanRequest):
 
 @router.get('/allocation/export.csv')
 def allocation_export_csv(
-    scheme: str = 'core_band_rebal',
+    scheme: str = alloc.DEFAULT_SCHEME,
     capital: float | str = 1000000.0,
     mode: str = 'etf',
     channel: str = '',

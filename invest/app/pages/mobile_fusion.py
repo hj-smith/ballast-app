@@ -17,6 +17,7 @@ from pydantic import BaseModel
 from invest.app import kit
 from invest.app.pages.mobile import _plain, device_from_request
 from invest.app.pages.mobile_portfolio import _real_accounts
+from invest.modules.allocation.engine import DEFAULT_SCHEME
 from invest.platform.runtime.paths import BUSINESS_DB
 
 router = APIRouter()
@@ -621,19 +622,20 @@ def _allocation_backtest_pack(scheme_id: str) -> tuple[dict | None, list[dict]]:
 
 @router.get("/api/m/allocation")
 def mobile_allocation(
-    scheme: str = "p_vm30_allweather",
+    scheme: str = DEFAULT_SCHEME,
     capital: float = 500000.0,
     mode: str = "etf",
-    concise: str = "top5",
+    concise: str = "",
     device: dict = Depends(device_from_request),
 ):
     from invest.app.pages import allocation as alloc_page
     from invest.modules.allocation import engine as alloc
 
-    scheme_id = scheme if scheme in alloc.SCHEMES else "p_vm30_allweather"
+    scheme_id = scheme if scheme in alloc.SCHEMES else DEFAULT_SCHEME
     cap = max(1000.0, float(capital or 500000.0))
     data = alloc_page._allocation(scheme_id, cap)
-    concise_key = concise if concise in alloc_page.CONCISE_MODES else "top5"
+    default_mode = "full" if scheme_id == DEFAULT_SCHEME else "top5"
+    concise_key = concise if concise in alloc_page.CONCISE_MODES else default_mode
     data = alloc_page._apply_concise(data, concise_key)
     feeders = alloc_page._etf_feeders(data.get("etf_rows") or [], "A") if mode == "otc" else {}
 
@@ -659,8 +661,8 @@ def mobile_allocation(
         })
 
     stock_items = []
-    for row in (data.get("stock_picks") or [])[:30]:
-        w_val = row.get("weight") if row.get("weight") is not None else row.get("total_weight")
+    for row in data.get("stock_picks") or []:
+        w_val = row.get("total_weight") if row.get("total_weight") is not None else row.get("weight")
         stock_items.append({
             "code": row.get("code"),
             "name": row.get("name"),

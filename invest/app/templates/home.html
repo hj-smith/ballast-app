@@ -129,12 +129,12 @@
   </div>
   <div class="panel" style="border-left: 4px solid var(--clay); display: flex; flex-direction: column; justify-content: space-between; gap: 10px;">
     <div>
-      <h3 style="margin-bottom: 6px;"><a href="{{ url('/allocation', account=account) }}" style="color: var(--ink);">跨资产配置中心（{{ hm.scheme_count }} 套方案{% if hm.anchor_cagr is not none %}，实盘主锚 11 年年化 {{ '%+.2f%%'|format(hm.anchor_cagr * 100) }}、回撤 {{ '%.2f%%'|format(hm.anchor_dd * 100) }}{% endif %}）</a></h3>
-      <p style="margin: 0 0 8px;">覆盖{% if hm.anchor_name %}{{ hm.anchor_name }}实盘主锚、{% endif %}三态高斯混合择态、层次风险平价、静活双核平衡等 {{ hm.scheme_count }} 套跨资产方案。{% if hm.anchor_cagr is not none %}主锚 11 年年化 <b>{{ '%+.2f%%'|format(hm.anchor_cagr * 100) }}</b>、最大回撤 <b>{{ '%.2f%%'|format(hm.anchor_dd * 100) }}</b>、夏普 <b>{{ '%.2f'|format(hm.anchor_sharpe) }}</b>（{{ hm.anchor_win_years }} 年正收益），{% endif %}按总资金实时穿透 ETF 与整手个股或场外基金配比。</p>
+      <h3 style="margin-bottom: 6px;"><a href="{{ url('/allocation', account=account) }}" style="color: var(--ink);">跨资产配置中心（{{ hm.scheme_count }} 套方案）</a></h3>
+      <p style="margin: 0 0 8px;">默认打开{{ hm.default_name }}。防御和进攻各占一半，重合的股票与 ETF 合并显示。可按本金查看整手清单或场外基金配比。</p>
     </div>
     <div class="actions">
       <a class="btn primary" href="{{ url('/allocation', account=account) }}">跨资产配置（{{ hm.scheme_count }} 套）</a>
-      <a class="btn" href="{{ url('/allocation', account=account, scheme='core_band_rebal') }}">查看实盘主锚配比</a>
+      <a class="btn" href="{{ url('/allocation', account=account, scheme='core_band_rebal') }}">对照核卫固定配比</a>
     </div>
   </div>
 </div>

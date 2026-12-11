@@ -172,8 +172,8 @@
     </p>
   </div>
   <div class="actions">
-    {% if data.scheme_id != 'core_band_rebal' %}
-    <a class="btn" href="{{ allocation_link(scheme='core_band_rebal') }}">切回实盘主锚</a>
+    {% if data.scheme_id != default_scheme %}
+    <a class="btn" href="{{ allocation_link(scheme=default_scheme, selected='full') }}">返回默认双轨 50/50</a>
     {% endif %}
     <a class="btn" download href="{{ export_url }}">导出今日{{ '场外' if mode == 'otc' else '场内' }}清单 CSV</a>
   </div>
@@ -361,7 +361,7 @@
           <option value="{{ sid }}" {% if sid == data.scheme_id %}selected{% endif %}>{{ s.short }}（{{ s.style }}）</option>
           {% endfor %}
         </optgroup>
-        <optgroup label="实盘主锚推荐">
+        <optgroup label="固定配比与波动管理">
           {% for sid, s in schemes.items() if s.category in ('实盘主锚', '20.8年双审主力') %}
           <option value="{{ sid }}" {% if sid == data.scheme_id %}selected{% endif %}>{{ s.short }}（{{ s.style }}）</option>
           {% endfor %}
