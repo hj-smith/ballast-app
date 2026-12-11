@@ -1360,7 +1360,7 @@ def mobile_allocation_live_radars(
     from invest.modules.data import live_risk_radars
     data = kit.cached_sig(
         "alloc-live-radars",
-        kit.files_sig([live_risk_radars.SFC_PARQUET, live_risk_radars.VRP_PARQUET, live_risk_radars.HK_LIVE_JSON]),
+        live_risk_radars.radar_signature(kit.files_sig),
         live_risk_radars.build_all_live_radars,
     )
     return _plain(data)

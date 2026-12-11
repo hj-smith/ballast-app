@@ -5,11 +5,14 @@ import json
 import re
 import sqlite3
 import time
+from math import isfinite
+from xml.etree import ElementTree
 from io import BytesIO
 from datetime import date, datetime, timedelta, timezone
 
 import akshare as ak
 import pandas as pd
+from akshare.exceptions import DataParsingError
 from akshare.utils import http
 
 from invest.platform.persistence.files import write_parquet
@@ -128,12 +131,21 @@ def snapshot_job(ctx):
 
 
 def minute_job(ctx):
-    securities = _sample(ctx, _universe(ctx))
-    ctx.detail["universe_count"] = len(_universe(ctx))
+    securities = _universe(ctx)
+    ctx.detail["universe_count"] = len(securities)
+    _minute_batches(ctx, _sample(ctx, securities))
+
+
+def _minute_batches(ctx, securities, *, exact_date=False):
     ctx.detail["periods"] = list(ctx.config.minute_periods)
     ctx.detail["sample_securities"] = len(securities)
     for start in range(0, len(securities), ctx.config.tdx_batch_size):
-        client = tdx.open_client()
+        try:
+            client = tdx.open_client()
+        except TimeoutError as error:
+            ctx.detail.setdefault("connection_retries", []).append({
+                "start": start, "error": f"TimeoutError: {error}"})
+            client = tdx.open_client()
         try:
             for security in securities.iloc[start:start + ctx.config.tdx_batch_size].itertuples():
                 for period in ctx.config.minute_periods:
@@ -148,7 +160,7 @@ def minute_job(ctx):
                             return {"rows": 0, "latest_date": None,
                                     "requested_date": str(ctx.trade_date), "empty": True}
                         dates = pd.to_datetime(raw["datetime"]).dt.date
-                        elig_dates = dates[dates <= ctx.trade_date]
+                        elig_dates = dates[dates == ctx.trade_date] if exact_date else dates[dates <= ctx.trade_date]
                         if elig_dates.empty:
                             return {"rows": 0, "latest_date": str(max(dates)),
                                     "requested_date": str(ctx.trade_date), "empty": True}
@@ -292,10 +304,70 @@ def _rotation(ctx, instrument_type=None):
     return chosen
 
 
+def _szse_cash_pcf(content, symbol, trade_date):
+    """深交所现金替代项可能省略 ComponentShare，原样保留为空。"""
+    root = ElementTree.fromstring(content)
+    if (root.findtext("{*}SecurityID") != symbol
+            or root.findtext("{*}TradingDay") != trade_date.strftime("%Y%m%d")):
+        raise DataParsingError("申购赎回清单代码或日期与请求不符")
+    rows = []
+    for component in root.findall("{*}Components/{*}Component"):
+        code = component.findtext("{*}UnderlyingSecurityID")
+        flag = component.findtext("{*}SubstituteFlag")
+        quantity = component.findtext("{*}ComponentShare")
+        creation = component.findtext("{*}CreationCashSubstitute")
+        redemption = component.findtext("{*}RedemptionCashSubstitute")
+        if not code:
+            raise DataParsingError("申购赎回清单证券明细缺失")
+        if quantity is None and flag == "2" and creation and redemption:
+            if not all(isfinite(float(value)) and float(value) >= 0 for value in (creation, redemption)):
+                raise DataParsingError("现金替代金额应为非负数")
+        elif not quantity or not isfinite(float(quantity)) or float(quantity) < 0:
+            raise DataParsingError("证券数量应为非负数")
+        rows.append({
+            "基金代码": symbol, "交易日期": trade_date,
+            "申赎单位": root.findtext("{*}CreationRedemptionUnit"),
+            "申赎单位净值": root.findtext("{*}NAVperCU"),
+            "现金差额": root.findtext("{*}CashComponent"),
+            "预估现金差额": root.findtext("{*}EstimateCashComponent"),
+            "证券代码": code, "证券简称": component.findtext("{*}UnderlyingSymbol"),
+            "市场代码": component.findtext("{*}UnderlyingSecurityIDSource"),
+            "证券数量": quantity, "现金替代标志": flag,
+            "申购溢价比例": component.findtext("{*}PremiumRatio"),
+            "赎回折价比例": component.findtext("{*}DiscountRatio"),
+            "申购替代金额": creation, "赎回替代金额": redemption,
+            "申赎现金": code == "159900",
+        })
+    if not rows or len(rows) != int(root.findtext("{*}TotalRecordNum")):
+        raise DataParsingError("申购赎回清单证券明细数量不符")
+    frame = pd.DataFrame(rows)
+    for column in ("申赎单位", "申赎单位净值", "现金差额", "预估现金差额", "证券数量",
+                   "申购溢价比例", "赎回折价比例", "申购替代金额", "赎回替代金额"):
+        frame[column] = pd.to_numeric(frame[column]).astype(float)
+    return frame
+
+
+def _pcf(symbol, trade_date):
+    try:
+        frame = ak.fund_etf_pcf(symbol=symbol)
+    except DataParsingError as error:
+        if symbol.startswith("15") and str(error) == "证券数量应为非负数":
+            response = http.get("https://reportdocs.static.szse.cn/files/text/ETFDown/"
+                                f"pcf_{symbol}_{trade_date:%Y%m%d}.xml")
+            response.raise_for_status()
+            return _szse_cash_pcf(response.content, symbol, trade_date)
+        if not symbol.startswith("5") or str(error) != "申购赎回清单应为 XML 文件":
+            raise
+        frame = ak.fund_etf_pcf(symbol=symbol)
+    if frame.empty or not frame["交易日期"].eq(trade_date).all():
+        raise DataParsingError(f"{symbol} 申购赎回清单交易日期与 {trade_date} 不符")
+    return frame
+
+
 def pcf_job(ctx):
     for row in _rotation(ctx, "ETF").itertuples():
         ctx.item(row.code, "szse" if row.exchange == "SZSE" else "sse", "fund_etf_pcf",
-                 lambda c=row.code: ak.fund_etf_pcf(symbol=c), {"symbol": row.code})
+                 lambda c=row.code: _pcf(c, ctx.trade_date), {"symbol": row.code})
 
 
 def news_job(ctx):

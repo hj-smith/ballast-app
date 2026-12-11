@@ -1,0 +1,67 @@
+import json
+import tempfile
+import unittest
+from datetime import date
+from pathlib import Path
+from unittest.mock import patch
+
+import pandas as pd
+
+from invest.modules.data import live_risk_radars as radar, refresh_risk_radars as refresh
+
+
+class RiskRadarsTest(unittest.TestCase):
+    def test_week_not_used_before_available_date(self):
+        raw = (b"Date,Stock Code,Stock Name,Aggregated Reportable Short Positions (Shares),"
+               b"Aggregated Reportable Short Positions (HK$)\n04/12/2026,1,Sample,1000,2000000000\n")
+        added = refresh.sfc_week(raw, pd.Timestamp("2026-12-04"), date(2026, 12, 12), "Fri, 11 Dec 2026 03:41:04 GMT")
+        self.assertEqual(added.available_date.iloc[0], pd.Timestamp("2026-12-14"))
+        previous = added.assign(snapshot_date=pd.Timestamp("2026-11-27"),
+                                available_date=pd.Timestamp("2026-12-07"), short_hkd=1)
+        with tempfile.TemporaryDirectory() as folder:
+            archive = Path(folder) / "sfc.parquet"
+            pd.concat([previous, added]).to_parquet(archive, index=False)
+            picks = Path(folder) / "picks.json"
+            picks.write_text(json.dumps({"as_of": "2026-12-01", "top15": [{"code": "00001"}]}), encoding="utf8")
+            with patch.object(radar, "HK_LIVE_JSON", picks), patch.object(radar, "SFC_PARQUET", archive), \
+                    patch.object(radar, "radar_clock") as clock, patch.object(radar, "latest_close", return_value=None):
+                clock.return_value = (date(2026, 12, 12), False)
+                signature = radar.radar_signature(tuple)
+                before = radar.build_hk_sfc_crowding_radar()
+                self.assertEqual(before["snapshot_date"], "2026-11-27")
+                self.assertEqual(before["archived_date"], "2026-12-04")
+                self.assertFalse(before["candidate_alerts"])
+                clock.return_value = (date(2026, 12, 14), False)
+                self.assertNotEqual(signature, radar.radar_signature(tuple))
+                after = radar.build_hk_sfc_crowding_radar()
+                self.assertEqual(after["candidate_alerts"][0]["hk_code"], "00001")
+                clock.return_value = (date(2026, 12, 21), False)
+                self.assertTrue(radar.build_hk_sfc_crowding_radar()["stale"])
+                self.assertFalse(radar.build_hk_sfc_crowding_radar()["candidate_alerts"])
+
+    def test_qvix_per_symbol_and_no_future_quotes(self):
+        dates = pd.bdate_range(end="2026-12-14", periods=65)
+        quotes = pd.DataFrame({"trading_date": dates, "underlying_code": "510050", "hv20": .1,
+                               "real_qvix_iv": [.1] * 61 + [.3, .4, .5, .8], "adj_close": 1.})
+        with tempfile.TemporaryDirectory() as folder:
+            archive = Path(folder) / "vrp.parquet"
+            pd.concat([quotes, quotes.iloc[:-2].assign(underlying_code="510300")]).to_parquet(archive, index=False)
+            with patch.object(radar, "VRP_PARQUET", archive), patch.object(radar, "latest_close", return_value=date(2026, 12, 11)):
+                result = radar.build_etf_option_vrp_radar()
+                self.assertEqual(result["stale_count"], 1)
+                self.assertEqual(result["rows"][0]["qvix_pct"], 50)
+                self.assertTrue(result["rows"][0]["active"])
+                self.assertFalse(result["rows"][1]["active"])
+
+    def test_only_valid_new_quotes_once(self):
+        history = pd.DataFrame({"underlying_code": list(refresh.ETF_COLUMNS), "qvix_name": ["50", "300", "500"],
+                                "trading_date": date(2026, 11, 18), "iv_decimal": .19})
+        line = ["2026/11/19"] + [""] * 70
+        line[1:5] = ["20", "21", "18", "19"]
+        line[9:13] = ["20", "18", "21", "19"]
+        raw = (",".join(map(str, range(1, 72))) + "\n" + ",".join(line)).encode()
+        through = date(2026, 12, 11)
+        addition = refresh.qvix_increment(raw, history, through)
+        self.assertEqual(addition.underlying_code.tolist(), ["510050"])
+        self.assertEqual(addition.iv_decimal.iloc[0], .19)
+        self.assertTrue(refresh.qvix_increment(raw, pd.concat([history, addition]), through).empty)

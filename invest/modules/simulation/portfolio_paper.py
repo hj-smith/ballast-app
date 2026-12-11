@@ -1248,6 +1248,15 @@ def compute_target_basket(
     }
 
 
+def _executable_open(planned_day: str, created_at: str) -> str:
+    created = datetime.fromisoformat(created_at).astimezone(BJ)
+    cutoff = created.replace(hour=9, minute=25, second=0, microsecond=0)
+    earliest = created.date() if created >= cutoff else created.date() - timedelta(days=1)
+    if planned_day > earliest.isoformat():
+        return planned_day
+    return next_trading_day("SSE", earliest).isoformat()
+
+
 def _queue_initial_orders(
     conn: sqlite3.Connection,
     account_id: str,
@@ -1268,6 +1277,7 @@ def _queue_initial_orders(
         exec_day = eff_from
     signal_day = start_day.isoformat()
     now_iso = _now_iso()
+    exec_day = _executable_open(exec_day, now_iso)
     created = 0
     for item in basket["items"]:
         if item["qty"] <= 0:
@@ -1586,6 +1596,33 @@ def _affordable_buy_qty(code: str, inst_type: str, price: float, req_qty: int, c
     return max(qty, 0)
 
 
+def restore_position_costs(conn, account_id, positions):
+    """用成交与送转重新计算移动均价，恢复旧仓四位小数舍入前的持仓成本。"""
+    if not positions:
+        return
+    costs = {}
+    for code, side, qty, price, fee in conn.execute(
+        """SELECT code, side, qty, price, fee FROM (
+               SELECT code, side, qty, price, fee, trading_date AS day, rowid AS seq
+               FROM port_paper_fill WHERE account_id = ?
+               UNION ALL
+               SELECT code, 'SPLIT', shares_added, 0, 0, ex_date, 0
+               FROM port_paper_corp_action WHERE account_id = ? AND shares_added <> 0
+           ) ORDER BY day, seq""", (account_id, account_id)
+    ):
+        held, cost = costs.get(code, (0, 0.0))
+        if side == "BUY":
+            costs[code] = held + qty, cost + round(price * qty + fee, 2)
+        elif side == "SELL":
+            costs[code] = held - qty, cost * (held - qty) / held
+        else:
+            costs[code] = held + qty, cost
+    for position in positions:
+        qty, cost = costs.get(position["code"], (0, 0.0))
+        if qty == position["qty"] and qty > 0:
+            position["avg_cost"] = cost / qty
+
+
 def _advance_one_day(
     conn: sqlite3.Connection,
     account_id: str,
@@ -1618,6 +1655,7 @@ def _advance_one_day(
         if int(r["qty"]) > 0
     }
 
+    restore_position_costs(conn, account_id, positions.values())
     needed_codes = sorted({r["code"] for r in pending_rows} | set(positions.keys()))
     bars = bars_provider(needed_codes, day) if bars_provider else load_bars_for_day(needed_codes, day)
     bars = {code: dict(bar) for code, bar in bars.items()}   # 复权改价只作用于本次撮合，不污染调用方的行情
@@ -1716,7 +1754,7 @@ def _advance_one_day(
                 if new_total_qty <= 0:
                     positions.pop(code, None)
                 else:
-                    pos["avg_cost"] = round(qty0 * pos["avg_cost"] / new_total_qty, 4)
+                    pos["avg_cost"] = qty0 * pos["avg_cost"] / new_total_qty
                     pos["qty"] = new_total_qty
             dividend_cash += cash_amount
             shares_added_total += added
@@ -1732,6 +1770,10 @@ def _advance_one_day(
         # ① 撮合当日可执行委托（先卖后买）；只顺延被阻塞的那只证券，其余照常成交
         blocked_sells: list[str] = []
         for order in pending_rows:
+            if _executable_open(day_str, order["created_at"]) > day_str:
+                defer(order, "委托生成时已过开盘集合竞价")
+                blocked_count += 1
+                continue
             code = order["code"]
             side = order["side"]
             req_qty = int(order["qty"])
@@ -1806,7 +1848,7 @@ def _advance_one_day(
                     new_qty = pos["qty"] + exec_qty
                     total_cost = pos["qty"] * pos["avg_cost"] + gross + fee
                     pos["qty"] = new_qty
-                    pos["avg_cost"] = round(total_cost / new_qty, 4)
+                    pos["avg_cost"] = total_cost / new_qty
                     pos["last_price"] = open_px
                     pos["market_value"] = round(new_qty * open_px, 2)
                     pos["updated_day"] = day_str
@@ -1816,7 +1858,7 @@ def _advance_one_day(
                         "name": sec_name,
                         "instrument_type": inst_type,
                         "qty": exec_qty,
-                        "avg_cost": round((gross + fee) / exec_qty, 4),
+                        "avg_cost": (gross + fee) / exec_qty,
                         "last_price": open_px,
                         "market_value": round(exec_qty * open_px, 2),
                         "updated_day": day_str,
@@ -1912,6 +1954,7 @@ def _advance_one_day(
                 if item["qty"] > 0 and (rebal_mode != "stock_only" or item["instrument_type"] == "STOCK")
             }
             now_iso = _now_iso()
+            order_exec_day = _executable_open(order_exec_day, now_iso)
             for code, pos in sorted(positions.items()):
                 if code in blocked_codes:
                     continue
@@ -2077,6 +2120,79 @@ def step_all_portfolios(
     ]
 
 
+def _performance(conn, account_id=None):
+    rows = conn.execute(
+        """WITH fills AS (
+               SELECT f.account_id, f.trading_date, SUM(f.fee) AS fees, COUNT(*) AS trades,
+                      SUM(CASE WHEN o.created_at IS NULL OR julianday(o.created_at) >=
+                               julianday(f.trading_date || 'T09:25:00+08:00') THEN 1 ELSE 0 END) AS replay
+               FROM port_paper_fill f LEFT JOIN port_paper_order o
+                 ON o.account_id = f.account_id AND f.fill_id = 'FILL:' || o.order_id || ':' || f.trading_date
+               WHERE (? IS NULL OR f.account_id = ?)
+               GROUP BY f.account_id, f.trading_date
+           )
+           SELECT n.*, a.opening_cash, COALESCE(f.replay, 0) AS replay, COALESCE(f.fees, 0) AS fees,
+                  COALESCE(f.trades, 0) AS trades
+           FROM port_paper_nav n JOIN port_paper_account a USING (account_id)
+           LEFT JOIN fills f USING (account_id, trading_date)
+           WHERE (? IS NULL OR n.account_id = ?)
+           ORDER BY n.account_id, n.trading_date""",
+        (account_id, account_id, account_id, account_id),
+    )
+    histories = {}
+    for row in rows:
+        histories.setdefault(row["account_id"], []).append(dict(row))
+    return histories
+
+
+def _return_summary(history):
+    latest = history[-1]
+    anchor = next((row for row in reversed(history) if row["replay"]), history[0])
+    previous = history[-2] if len(history) > 1 else None
+    observed = latest["trading_date"] > anchor["trading_date"]
+    return {
+        "valuation_day": latest["trading_date"],
+        "previous_day": previous["trading_date"] if previous else None,
+        "daily_pnl": round(latest["nav"] - previous["nav"], 2) if previous else None,
+        "daily_return": latest["nav"] / previous["nav"] - 1 if previous and previous["nav"] > 0 else None,
+        "total_pnl": round(latest["nav"] - latest["opening_cash"], 2),
+        "total_fees": round(sum(row["fees"] for row in history), 2),
+        "replay_count": sum(row["replay"] for row in history),
+        "observation_start": anchor["trading_date"],
+        "observation_pnl": round(latest["nav"] - anchor["nav"], 2) if observed else None,
+        "observation_return": latest["nav"] / anchor["nav"] - 1 if observed and anchor["nav"] > 0 else None,
+        "observation_days": sum(row["trading_date"] > anchor["trading_date"] for row in history),
+    }
+
+
+def observation_series(history, index_code="000300"):
+    if not history:
+        return [], None
+    start = _return_summary(history)["observation_start"]
+    window = [row for row in history if row["trading_date"] >= start]
+    first_buy = next((row["trading_date"] for row in window if row["trades"]), None)
+    anchor = start if window[0]["replay"] else first_buy
+    prices = {}
+    if anchor:
+        index = load_index_daily(index_code, date.fromisoformat(anchor), date.fromisoformat(window[-1]["trading_date"]))
+        prices = {row.trading_date.isoformat(): row for row in index.itertuples()}
+    base = None
+    if anchor in prices:
+        base = prices[anchor].close if window[0]["replay"] else prices[anchor].open
+    complete = base is not None and pd.notna(base) and base > 0 and all(
+        day in prices and pd.notna(prices[day].close) and prices[day].close > 0
+        for day in (row["trading_date"] for row in window) if day >= anchor)
+    series = []
+    for row in window:
+        day = row["trading_date"]
+        benchmark = None
+        if complete:
+            benchmark = float(prices[day].close / base) if day >= anchor else 1.0
+        series.append({"date": day, "normalized_nav": row["nav"] / window[0]["nav"],
+                       "benchmark_normalized": benchmark})
+    return series, (f"{anchor} 收盘" if window[0]["replay"] else f"{anchor} 开盘") if complete else None
+
+
 def list_portfolios(db_path: Path | str | None = None) -> list[dict]:
     """列出全部组合模拟账户及其最新净值、累计收益、持仓数、待执行委托数与成交数。"""
     with closing(_connect(db_path)) as conn:
@@ -2097,20 +2213,14 @@ def list_portfolios(db_path: Path | str | None = None) -> list[dict]:
                 "SELECT account_id, COUNT(*) FROM port_paper_fill GROUP BY account_id"
             ).fetchall()
         )
-        latest_navs: dict[str, dict] = {}
-        for row in conn.execute(
-            """SELECT n.account_id, n.trading_date, n.nav, n.cash, n.receivable_cash, n.market_value, n.unit_nav
-               FROM port_paper_nav n
-               JOIN (SELECT account_id, MAX(trading_date) AS mx FROM port_paper_nav GROUP BY account_id) m
-                 ON n.account_id = m.account_id AND n.trading_date = m.mx"""
-        ).fetchall():
-            latest_navs[row["account_id"]] = dict(row)
+        histories = _performance(conn)
 
     items = []
     for a in accts:
         aid = a["account_id"]
         opening = float(a["opening_cash"])
-        nav_row = latest_navs.get(aid)
+        history = histories.get(aid, [])
+        nav_row = history[-1] if history else None
         ending_nav = float(nav_row["nav"]) if nav_row else float(a["cash"])
         mv = float(nav_row["market_value"]) if nav_row else 0.0
         cash = float(nav_row["cash"]) if nav_row else float(a["cash"])
@@ -2130,6 +2240,7 @@ def list_portfolios(db_path: Path | str | None = None) -> list[dict]:
             "ending_nav": ending_nav,
             "unit_nav": float(nav_row["unit_nav"]) if nav_row else 1.0,
             "total_return": total_return,
+            **(_return_summary(history) if history else {}),
             "position_ratio": (mv / ending_nav) if ending_nav > 0 else 0.0,
             "rebalance_days": int(a["rebalance_days"]),
             "band_threshold": a["band_threshold"],
@@ -2167,6 +2278,7 @@ def portfolio_detail(account_id: str, db_path: Path | str | None = None) -> dict
                 (account_id,),
             ).fetchall()
         ]
+        restore_position_costs(conn, account_id, positions)
         pending_orders = [
             dict(r)
             for r in conn.execute(
@@ -2186,15 +2298,12 @@ def portfolio_detail(account_id: str, db_path: Path | str | None = None) -> dict
                 (account_id,),
             ).fetchall()
         ]
-        nav_rows = [
-            dict(r)
-            for r in conn.execute(
-                """SELECT * FROM port_paper_nav
-                   WHERE account_id = ?
-                   ORDER BY trading_date""",
-                (account_id,),
-            ).fetchall()
-        ]
+        nav_rows = _performance(conn, account_id).get(account_id, [])
+        fills = conn.execute(
+            """SELECT code, side, qty, price, fee FROM port_paper_fill
+               WHERE account_id = ? AND trading_date <= ?""",
+            (account_id, nav_rows[-1]["trading_date"] if nav_rows else ""),
+        ).fetchall()
         partial_orders = [
             dict(r)
             for r in conn.execute(
@@ -2222,6 +2331,10 @@ def portfolio_detail(account_id: str, db_path: Path | str | None = None) -> dict
     )
     mv = float(last_nav["market_value"]) if last_nav else 0.0
     total_return = (ending_nav / opening - 1.0) if opening > 0 else 0.0
+    summary = _return_summary(nav_rows) if nav_rows else {}
+    intraday = bool(recent_fills and last_nav and recent_fills[0]["trading_date"] > last_nav["trading_date"])
+    holdings_nav = (sum(pos["market_value"] for pos in positions) + acct["cash"] + acct["receivable_cash"]
+                    if intraday else ending_nav)
 
     nn_stale_warning = ""
     if acct["strategy_kind"] == "nn_shadow" or acct["strategy_ref"] == "dual_core_nn_balanced":
@@ -2229,19 +2342,12 @@ def portfolio_detail(account_id: str, db_path: Path | str | None = None) -> dict
         nn_meta = adaptive_snapshot_asof(ref_day)["snapshot_meta"]
         nn_stale_warning = nn_meta.get("stale_warning", "")
 
-    # 为净值曲线补充同期沪深 300 基准归一化净值
-    bench_map: dict[str, float] = {}
-    if nav_rows:
-        d0 = date.fromisoformat(nav_rows[0]["trading_date"])
-        d1 = date.fromisoformat(nav_rows[-1]["trading_date"])
-        idx = load_index_daily("000300", d0, d1)
-        if not idx.empty:
-            base = float(idx.iloc[0]["close"])
-            if base > 0:
-                bench_map = {
-                    row["trading_date"].isoformat(): float(row["close"]) / base
-                    for _, row in idx.iterrows()
-                }
+    observed_series, benchmark_start = observation_series(nav_rows)
+    bench_map = {row["date"]: row["benchmark_normalized"] for row in observed_series}
+    min5_extra = sum(calc_fee_min5_diff(_instrument_type_of(row["code"]), row["side"], row["qty"] * row["price"])
+                     for row in fills)
+    backtest_extra = sum(calc_fee_backtest_equiv(row["side"], row["qty"] * row["price"]) - row["fee"]
+                         for row in fills)
 
     nav_series = [
         {
@@ -2250,11 +2356,15 @@ def portfolio_detail(account_id: str, db_path: Path | str | None = None) -> dict
             "cash": float(r["cash"]),
             "receivable_cash": float(r.get("receivable_cash") or 0.0),
             "market_value": float(r["market_value"]),
-            "normalized_nav": float(r["unit_nav"]),
+            "normalized_nav": float(r["nav"]) / opening,
             "benchmark_normalized": bench_map.get(r["trading_date"]),
         }
         for r in nav_rows
     ]
+
+    benchmark_return = None
+    if len(observed_series) > 1 and observed_series[-1]["benchmark_normalized"] is not None:
+        benchmark_return = observed_series[-1]["benchmark_normalized"] - 1
 
     for p in positions:
         cost_total = float(p["avg_cost"]) * int(p["qty"])
@@ -2262,16 +2372,26 @@ def portfolio_detail(account_id: str, db_path: Path | str | None = None) -> dict
         pnl = mv_i - cost_total
         p["unrealized_pnl"] = round(pnl, 2)
         p["unrealized_pct"] = (pnl / cost_total) if cost_total > 0 else 0.0
-        p["weight"] = (mv_i / ending_nav) if ending_nav > 0 else 0.0
+        p["weight"] = (mv_i / holdings_nav) if holdings_nav > 0 else 0.0
 
     for o in pending_orders:
         o["instrument_type"] = _instrument_type_of(o["code"])
 
     buy_pending = sum(1 for o in pending_orders if o["side"] == "BUY")
     sell_pending = sum(1 for o in pending_orders if o["side"] == "SELL")
+    floating = round(sum(item["unrealized_pnl"] for item in positions), 2)
 
     return {
         "account": dict(acct),
+        **summary,
+        "intraday_day": recent_fills[0]["trading_date"] if intraday else None,
+        "observation_series": observed_series,
+        "observation_benchmark_return": benchmark_return,
+        "benchmark_start": benchmark_start,
+        "floating_pnl": floating,
+        "other_pnl": None if intraday else round(ending_nav - opening - floating, 2) + 0.0,
+        "min5_pnl": round(ending_nav - opening - min5_extra, 2),
+        "backtest_cost_pnl": round(ending_nav - opening - backtest_extra, 2),
         "ending_nav": ending_nav,
         "cash": cash,
         "receivable_cash": receivable,
@@ -2423,14 +2543,16 @@ def fill_pending_orders_at_morning_open(day: date | None = None) -> dict:
                 for r in conn.execute("SELECT * FROM port_paper_position WHERE account_id = ?", (account_id,)).fetchall()
                 if int(r["qty"]) > 0
             }
+            restore_position_costs(conn, account_id, positions.values())
             needed = sorted({r["code"] for r in pending_rows} | set(positions.keys()))
             bars = {c: dict(bars_all[c]) for c in needed if c in bars_all}
             events = load_corporate_actions_for_day(needed, day) if needed else {}
-            for code, event in events.items():
-                bar = bars.get(code)
-                if bar and bar.get("prev_close"):
-                    bar["prev_close_raw"] = bar["prev_close"]
-                    bar["prev_close"] = _ex_reference_close(bar, event)
+            if events or any(_executable_open(day_str, order["created_at"]) > day_str for order in pending_rows):
+                tot_deferred += len(pending_rows)
+                details.append({"account_id": account_id, "filled_buys": 0, "filled_sells": 0,
+                                "deferred": len(pending_rows), "cancelled": 0, "partial": 0,
+                                "cash_after": acct["cash"], "note": "涉及权益事件或迟到委托，交由盘后按时序结算"})
+                continue
 
             cash = float(acct["cash"])
             receivable_cash = float(acct["receivable_cash"] if "receivable_cash" in acct.keys() else 0.0)
@@ -2453,6 +2575,9 @@ def fill_pending_orders_at_morning_open(day: date | None = None) -> dict:
                         "UPDATE port_paper_corp_action SET settled = 1 WHERE account_id = ? AND code = ? AND ex_date = ?",
                         (account_id, due["code"], due["ex_date"]),
                     )
+                if due_rows:
+                    conn.execute("UPDATE port_paper_account SET cash = ?, receivable_cash = ? WHERE account_id = ?",
+                                 (cash, receivable_cash, account_id))
 
                 for order in pending_rows:
                     code = order["code"]
@@ -2535,7 +2660,7 @@ def fill_pending_orders_at_morning_open(day: date | None = None) -> dict:
                             new_qty = pos["qty"] + exec_qty
                             total_cost = pos["qty"] * pos["avg_cost"] + gross + fee
                             pos["qty"] = new_qty
-                            pos["avg_cost"] = round(total_cost / new_qty, 4)
+                            pos["avg_cost"] = total_cost / new_qty
                             pos["last_price"] = mark_px
                             pos["market_value"] = round(new_qty * mark_px, 2)
                             pos["updated_day"] = day_str
@@ -2545,7 +2670,7 @@ def fill_pending_orders_at_morning_open(day: date | None = None) -> dict:
                                 "name": sec_name,
                                 "instrument_type": inst_type,
                                 "qty": exec_qty,
-                                "avg_cost": round((gross + fee) / exec_qty, 4),
+                                "avg_cost": (gross + fee) / exec_qty,
                                 "last_price": mark_px,
                                 "market_value": round(exec_qty * mark_px, 2),
                                 "updated_day": day_str,

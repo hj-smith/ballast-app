@@ -390,7 +390,7 @@ def build_pit_vol_vrp_curve(save: bool = True) -> tuple[pd.DataFrame, dict[str, 
         # 合并真实市场 QVIX（若有）
         q_sub = qvix_df[qvix_df["underlying_code"] == code][["trading_date", "iv_decimal"]].rename(
             columns={"iv_decimal": "real_qvix_iv"}
-        )
+        ).drop_duplicates().drop_duplicates("trading_date", keep=False)
         out = out.merge(q_sub, on="trading_date", how="left")
         out = out[out["trading_date"] >= date(2015, 1, 1)].reset_index(drop=True)
         out["data_nature"] = np.where(

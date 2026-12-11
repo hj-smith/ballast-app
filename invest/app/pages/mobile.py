@@ -247,7 +247,10 @@ def today(device: dict = Depends(device_from_request)):
             "summary": server._paper_summary(),
             "anchor": anchor,
             "portfolios": [{k: p.get(k) for k in ("account_id", "name", "category", "unit_nav", "total_return",
-                                                    "ending_nav", "current_day", "position_count", "is_default")}
+                                                    "ending_nav", "current_day", "position_count", "is_default",
+                                                    "valuation_day", "previous_day", "observation_start", "observation_days",
+                                                    "daily_return", "daily_pnl", "observation_return", "observation_pnl",
+                                                    "replay_count", "total_pnl", "total_fees")}
                            for p in ports],
         },
         "metrics": server._home_metrics(),
@@ -324,7 +327,11 @@ def paper_detail(account_id: str, device: dict = Depends(device_from_request)):
         }
     payload = {k: detail.get(k) for k in ("account", "ending_nav", "cash", "market_value", "total_return",
                                           "position_ratio", "holdings", "pending_orders", "recent_fills",
-                                          "nav_series")}
+                                          "nav_series", "receivable_cash", "intraday_day", "valuation_day", "previous_day",
+                                          "daily_return", "daily_pnl", "total_pnl", "total_fees", "replay_count",
+                                          "observation_return", "observation_pnl", "observation_days", "observation_start",
+                                          "observation_series", "observation_benchmark_return", "benchmark_start",
+                                          "floating_pnl", "other_pnl", "min5_pnl", "backtest_cost_pnl", "nn_stale_warning")}
     payload["strategy_info"] = strategy_info
     return _plain(payload)
 

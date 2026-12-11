@@ -1,0 +1,150 @@
+"""增量归档 SFC 周报及第三方 ETF 波动率，保留上游原文与逐次回执。"""
+import json
+import re
+from datetime import datetime, timedelta, timezone
+from email.utils import parsedate_to_datetime
+from io import BytesIO
+from urllib.request import Request, urlopen
+
+import numpy as np
+import pandas as pd
+
+from invest.modules.data.live_risk_radars import BJ, SFC_PARQUET, VRP_PARQUET, latest_close
+from invest.modules.research.derivatives_hedging import QVIX_PATH, build_pit_vol_vrp_curve
+from invest.platform.persistence.files import write_parquet
+from invest.platform.persistence.raw import write_http_bytes
+from invest.platform.runtime.paths import DATA_ROOT
+
+SFC_INDEX = ("https://www.sfc.hk/en/Regulatory-functions/Market/Short-position-reporting/"
+             "Aggregated-reportable-short-positions-of-specified-shares")
+QVIX_URL = "http://1.optbbs.com/d/csv/d/k.csv"
+ETF_COLUMNS = {"510050": 1, "510300": 9, "510500": 67}
+
+
+def fetch(source, dataset, url):
+    requested = datetime.now(timezone.utc)
+    with urlopen(Request(url, headers={"User-Agent": "Mozilla/5.0"}), timeout=30) as response:
+        raw = response.read()
+        modified = response.headers.get("Last-Modified")
+        write_http_bytes(source, dataset, url, {"last_modified": modified}, raw, requested, response.status)
+    return raw, modified
+
+
+def sfc_week(raw, day, observed, modified):
+    frame = pd.read_csv(BytesIO(raw), dtype=str)
+    dates = pd.to_datetime(frame["Date"], format="%d/%m/%Y")
+    if frame.empty or not dates.eq(day).all():
+        raise ValueError("SFC 周报日期不一致")
+    published = parsedate_to_datetime(modified).astimezone(BJ).date() if modified else observed
+    available = max(day.date() + timedelta(days=10), observed, published + timedelta(days=1))
+    while available.weekday() >= 5:
+        available += timedelta(days=1)
+    result = pd.DataFrame({
+        "snapshot_date": day, "available_date": pd.Timestamp(available),
+        "hk_code": frame["Stock Code"].str.strip().str.zfill(5),
+        "stock_name": frame["Stock Name"].str.strip(),
+        "short_shares": pd.to_numeric(frame["Aggregated Reportable Short Positions (Shares)"]),
+        "short_hkd": pd.to_numeric(frame["Aggregated Reportable Short Positions (HK$)"]),
+    })
+    if (result.isna().any().any() or not result.hk_code.str.fullmatch(r"\d{5}").all()
+            or result.hk_code.duplicated().any() or (result[["short_shares", "short_hkd"]] < 0).any().any()):
+        raise ValueError("SFC 周报明细异常")
+    return result
+
+
+def refresh_sfc():
+    original = pd.read_parquet(SFC_PARQUET)
+    latest = original.snapshot_date.max()
+    index, _ = fetch("sfc", "weekly_index", SFC_INDEX)
+    links = re.findall(r'href="(https://www\.sfc\.hk/-/media/EN/pdf/spr/[^"]*?_(\d{8})\.csv[^"]*)"',
+                       index.decode("utf8"), re.I)
+    if not links:
+        raise ValueError("未找到 SFC 周报下载链接")
+    weeks = []
+    for text, url in sorted({text: url for url, text in links}.items()):
+        day = pd.Timestamp(text)
+        if day <= latest:
+            continue
+        raw, modified = fetch("sfc", "short_positions", url)
+        weeks.append(sfc_week(raw, day, datetime.now(BJ).date(), modified))
+    updated = pd.concat([original, *weeks], ignore_index=True)
+    if weeks:
+        write_parquet(updated, SFC_PARQUET)
+    return {"added": len(updated) - len(original), "total": len(updated), "weeks": updated.snapshot_date.nunique(),
+            "snapshot": updated.snapshot_date.max().date(), "available": updated.available_date.max().date()}
+
+
+def qvix_increment(raw, original, through):
+    columns = [0] + [start + offset for start in ETF_COLUMNS.values() for offset in range(4)]
+    source = pd.read_csv(BytesIO(raw), encoding="gbk", header=0, dtype=str, usecols=columns)
+    if list(source.columns[1:]) != [str(number + 1) for number in columns[1:]]:
+        raise ValueError("QVIX 上游列序变化，暂停入库")
+    dates = pd.to_datetime(source.iloc[:, 0], format="%Y/%m/%d", errors="coerce").dt.date
+    pieces = []
+    for index, code in enumerate(ETF_COLUMNS):
+        subset = original[original.underlying_code == code]
+        fresh = (dates > subset.trading_date.max()) & (dates <= through)
+        values = source.loc[fresh].iloc[:, 1 + 4 * index:5 + 4 * index].apply(pd.to_numeric, errors="coerce").astype(float)
+        values.columns = ["open", "high", "low", "close"]
+        values["trading_date"] = dates[fresh]
+        values = values.dropna().drop_duplicates().drop_duplicates("trading_date", keep=False)
+        prices = values[["open", "high", "low", "close"]]
+        valid = (np.isfinite(prices) & (prices > 0)).all(axis=1)
+        valid &= prices.high.eq(prices.max(axis=1)) & prices.low.eq(prices.min(axis=1))
+        values = values.loc[valid].copy()
+        values["underlying_code"] = code
+        values["qvix_name"] = subset.qvix_name.iloc[-1]
+        values["iv_decimal"] = values.close / 100
+        values["source"] = "1.optbbs.com"
+        pieces.append(values)
+    return pd.concat(pieces, ignore_index=True)[original.columns]
+
+
+def refresh_qvix():
+    through = latest_close()
+    if through is None:
+        raise ValueError("交易日历未覆盖当前日期")
+    now = datetime.now(BJ)
+    if through == now.date() and now.hour < 20:
+        raise ValueError("当日 QVIX 等待晚间归档")
+    raw, modified = fetch("optbbs", "qvix_daily", QVIX_URL)
+    original = pd.read_parquet(QVIX_PATH)
+    addition = qvix_increment(raw, original, through)
+    updated = original
+    if not addition.empty:
+        updated = pd.concat([original, addition], ignore_index=True).sort_values(["underlying_code", "trading_date"])
+        write_parquet(updated, QVIX_PATH)
+    curve, _ = build_pit_vol_vrp_curve(save=False)
+    keys = ["underlying_code", "trading_date"]
+    previous = pd.read_parquet(VRP_PARQUET)
+    if curve.duplicated(keys).any() or not previous.set_index(keys).index.isin(curve.set_index(keys).index).all():
+        raise ValueError("波动率曲线重复或日期倒退")
+    if not curve.equals(previous):
+        write_parquet(curve, VRP_PARQUET)
+    actual = curve[curve.real_qvix_iv.notna()].groupby("underlying_code").trading_date.max().to_dict()
+    return {"added": len(addition), "modified": modified, "expected": through, "actual": actual,
+            "stale": [code for code in ETF_COLUMNS if actual.get(code) != through],
+            "duplicate_keys": int(updated.duplicated(keys).sum())}
+
+
+def main():
+    started = datetime.now(BJ)
+    result = {"started": started}
+    failed = []
+    for key, action in (("sfc", refresh_sfc), ("qvix", refresh_qvix)):
+        try:
+            result[key] = action()
+        except Exception as error:
+            result[key] = {"error": f"{type(error).__name__}: {error}"}
+            failed.append(error)
+    result["status"] = "failed" if failed else "stale" if result["qvix"]["stale"] else "ok"
+    log = DATA_ROOT / "runlog" / f"risk_radars_{started:%Y%m%d_%H%M%S_%f}.json"
+    output = json.dumps(result, default=str, ensure_ascii=False, indent=2)
+    log.write_text(output, encoding="utf8")
+    print(output)
+    if failed:
+        raise failed[0]
+
+
+if __name__ == "__main__":
+    main()

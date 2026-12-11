@@ -1011,12 +1011,15 @@
     <h3>
       <span>香港证监会 SFC 官方周频淡仓拥挤雷达</span>
       {% if sfc.available %}
-      <span class="alloc-badge {{ 'warn' if sfc.candidate_alerts else 'ok' }}">{{ '命中 ' ~ (sfc.candidate_alerts|length) ~ ' 只候选警示' if sfc.candidate_alerts else '候选池无极端淡仓拥挤' }}</span>
+      <span class="alloc-badge {{ 'warn' if sfc.candidate_alerts or not sfc.candidate_count else 'ok' }}">{{ '周报待更新，暂停预警' if sfc.stale else '候选名单待更新' if not sfc.candidate_count else (sfc.candidate_alerts|length) ~ ' / ' ~ sfc.candidate_count ~ ' 只触及预警线' }}</span>
       {% endif %}
     </h3>
     {% if sfc.available %}
     <div class="sub" style="margin-bottom:8px;">
-      官源快照日 <strong>{{ sfc.snapshot_date }}</strong>（严守 T+6 可用日 {{ sfc.available_date }}）· 已归档 {{ sfc.total_weeks }} 周 / {{ "{:,}".format(sfc.total_rows) }} 行 · 本期达申报线 {{ sfc.active_shorted_count }} 只
+      当前快照 <strong>{{ sfc.snapshot_date }}</strong>（{{ sfc.available_date }} 起可用）· 已生效 {{ sfc.total_weeks }} 周 / {{ "{:,}".format(sfc.total_rows) }} 行 · 本期达申报线 {{ sfc.active_shorted_count }} 只
+      {% if sfc.archived_date != sfc.snapshot_date %}<br>已归档 {{ sfc.archived_date }}，{{ sfc.archived_available_date }} 起可用{% endif %}
+      {% if sfc.candidate_as_of %}<br>候选名单日期 {{ sfc.candidate_as_of }}{% endif %}
+      {% if sfc.candidate_alerts %}<br>触及预警线的候选股包括 {{ sfc.candidate_alerts|map(attribute='name')|join('、') }}。{% endif %}
     </div>
     <div class="tablewrap">
       <table>
@@ -1043,12 +1046,12 @@
     <h3>
       <span>场内 ETF 期权 VRP 闲置现金卖沽雷达</span>
       {% if vrp.available %}
-      <span class="alloc-badge {{ 'live' if vrp.any_active else 'ok' }}">{{ '存在激活标的' if vrp.any_active else '全部休眠留守货基' }}</span>
+      <span class="alloc-badge {{ 'warn' if vrp.stale_count else 'live' if vrp.any_active else 'ok' }}">{{ vrp.stale_count ~ ' 项报价过期，已暂停对应信号' if vrp.stale_count else '存在激活标的' if vrp.any_active else '全部休眠留守货基' }}</span>
       {% endif %}
     </h3>
     {% if vrp.available %}
     <div class="sub" style="margin-bottom:8px;">
-      真实官方 QVIX 截至 <strong>{{ vrp.as_of }}</strong> · 激活闸门：VRP(QVIX−HV20) &gt; +3.0% 且 1Y IV Rank &gt; 35%
+      第三方 QVIX 来自 {{ vrp.source }} · 最近收盘日 <strong>{{ vrp.expected_date or '日历待更新' }}</strong> · 过期数据仅作历史参考
     </div>
     <div class="tablewrap">
       <table>
@@ -1056,7 +1059,7 @@
         <tbody>
           {% for r in vrp.rows %}
           <tr>
-            <td class="l"><strong>{{ r.code }}</strong> {{ r.name }}</td>
+            <td class="l"><strong>{{ r.code }}</strong> {{ r.name }}<br>{{ r.as_of }}</td>
             <td class="num">{{ "%.1f%%"|format(r.qvix_pct) }}</td>
             <td class="num">{{ "%.1f%%"|format(r.hv20_pct) }}</td>
             <td class="num" style="font-weight:600;color:{{ 'var(--up,#15803d)' if r.vrp_pct > 3.0 else 'var(--muted,#64748b)' }};">{{ "%+.1f%%"|format(r.vrp_pct) }}</td>

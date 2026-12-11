@@ -24,6 +24,7 @@ from invest.modules.allocation.engine import DEFAULT_SCHEME, SCHEMES
 from invest.modules.data.rates import treasury_yield
 from invest.modules.ledger import Account, AccountState, Fill, apply_fill
 from invest.modules.ledger.core import apply_cash_dividend
+from invest.modules.simulation import portfolio_paper
 from invest.modules.portfolio import advanced, holdings_backtest
 from invest.platform import calendar
 from invest.platform.runtime.paths import BUSINESS_DB, RAW_ROOT, SYSTEM_ROOT
@@ -255,14 +256,15 @@ def _port_paper_model(account_id: str, end: date) -> dict:
         positions = [dict(r) for r in conn.execute(
             "SELECT * FROM port_paper_position WHERE account_id=? AND qty>0 ORDER BY market_value DESC, code",
             (account_id,))]
+        portfolio_paper.restore_position_costs(conn, account_id, positions)
         pending_orders = [dict(r) for r in conn.execute(
             "SELECT * FROM port_paper_order WHERE account_id=? AND status='PENDING' ORDER BY code",
             (account_id,))]
-        nav_rows = [dict(r) for r in conn.execute(
-            "SELECT * FROM port_paper_nav WHERE account_id=? ORDER BY trading_date", (account_id,))]
+        nav_rows = portfolio_paper._performance(conn, account_id).get(account_id, [])
 
     securities_df = kit.securities()
-    by_code = securities_df.set_index("code").to_dict("index")
+    listed = securities_df[securities_df["instrument_type"].isin(["STOCK", "ETF"])]
+    by_code = listed.set_index("code").to_dict("index")
 
     pending_preview = not positions and bool(pending_orders)
     source_rows = positions if positions else [
@@ -309,6 +311,7 @@ def _port_paper_model(account_id: str, end: date) -> dict:
     actual_cash = Decimal(str(last_nav["cash"])) if last_nav else Decimal(str(acct["cash"]))
     actual_mv = Decimal(str(last_nav["market_value"])) if last_nav else ZERO
     actual_equity = Decimal(str(last_nav["nav"])) if last_nav else actual_cash
+    actual_receivable = Decimal(str(last_nav["receivable_cash"])) if last_nav else ZERO
 
     preview_mv = sum((h["value"] for h in holdings if h["value"] is not None), ZERO)
     if pending_preview:
@@ -340,33 +343,27 @@ def _port_paper_model(account_id: str, end: date) -> dict:
     curve = []
     peak = 1.0
     max_dd = 0.0
-    bench_base = None
-    if nav_rows:
-        d0 = date.fromisoformat(nav_rows[0]["trading_date"])
-        b_series = index.loc[d0:]
-        if not b_series.empty:
-            bench_base = float(b_series.iloc[0])
-    for nr in nav_rows:
-        u = float(nr["unit_nav"])
+    observed, benchmark_start = portfolio_paper.observation_series(nav_rows)
+    for point in observed:
+        u = point["normalized_nav"]
         peak = max(peak, u)
         max_dd = max(max_dd, 1.0 - u / peak)
-        d = date.fromisoformat(nr["trading_date"])
-        b_val = index.get(d)
-        curve.append([nr["trading_date"], u, float(b_val / bench_base) if bench_base and b_val is not None else None])
+        curve.append([point["date"], u, point["benchmark_normalized"]])
 
-    twr = (float(nav_rows[-1]["unit_nav"]) - 1.0) if nav_rows else 0.0
-    elapsed = (date.fromisoformat(nav_rows[-1]["trading_date"]) - date.fromisoformat(nav_rows[0]["trading_date"])).days if len(nav_rows) >= 2 else 0
-    twr_annual = (float(nav_rows[-1]["unit_nav"]) ** (365 / elapsed) - 1.0) if elapsed > 0 else None
+    twr = curve[-1][1] - 1 if len(curve) >= 2 else None
+    elapsed = (date.fromisoformat(curve[-1][0]) - date.fromisoformat(curve[0][0])).days if curve else 0
+    twr_annual = (1 + twr) ** (365 / elapsed) - 1 if elapsed >= 365 else None
     performance = dict(
-        twr=twr, twr_annual=twr_annual, xirr=twr_annual, max_drawdown=max_dd,
-        curve=curve,
-        reason="组合刚刚建户运行，尚需更多交易日累积净值序列" if len(nav_rows) < 2 else None,
+        twr=twr, twr_annual=twr_annual, xirr=None, max_drawdown=max_dd if elapsed else None,
+        curve=curve, paper=True, benchmark_start=benchmark_start,
+        replay_count=sum(row["replay"] for row in nav_rows),
+        reason="观察期不足一年，不展示年化" if elapsed < 365 else None,
     )
-    accounts = [dict(identity=acct["name"], cash=actual_cash, receivable=ZERO,
+    accounts = [dict(identity=acct["name"], cash=actual_cash, receivable=actual_receivable,
                      value=actual_mv, equity=actual_equity, holdings=holdings)]
     return dict(
         accounts=accounts, holdings=holdings, industries=industries, industry_hhi=ind_hhi,
-        cash=actual_cash, receivable=ZERO, value=actual_mv, equity=actual_equity,
+        cash=actual_cash, receivable=actual_receivable, value=actual_mv, equity=actual_equity,
         preview_value=preview_mv, pending_preview=pending_preview, pending_count=len(pending_orders),
         pending_note=reason_note,
         end=end, risk_start=risk_start,

@@ -41,7 +41,7 @@ def _nav_svg(series: list[dict]) -> str | None:
     pts = [p for p in series if p.get("normalized_nav") is not None]
     if len(pts) < 2:
         return None
-    w, h, pad_l, pad_r, pad_t = 640, 190, 46, 76, 12
+    w, h, pad_l, pad_r, pad_t = 640, 190, 52, 105, 12
     values = [p["normalized_nav"] for p in pts] + [
         p["benchmark_normalized"] for p in pts if p.get("benchmark_normalized") is not None
     ]
@@ -68,8 +68,11 @@ def _nav_svg(series: list[dict]) -> str | None:
         f'<text x="{w - pad_r + 6}" y="{ys(last["normalized_nav"]) + 4:.1f}" font-size="11" fill="var(--ink-2)">组合 {last["normalized_nav"]:.{nd}f}</text>'
     )
     if last.get("benchmark_normalized") is not None:
+        label_y = ys(last["benchmark_normalized"])
+        if abs(label_y - ys(last["normalized_nav"])) < 15:
+            label_y = ys(last["normalized_nav"]) + (15 if label_y < h / 2 else -15)
         parts.append(
-            f'<text x="{w - pad_r + 6}" y="{ys(last["benchmark_normalized"]) + 4:.1f}" font-size="11" fill="var(--ink-2)">沪深300 {last["benchmark_normalized"]:.{nd}f}</text>'
+            f'<text x="{w - pad_r + 6}" y="{label_y + 4:.1f}" font-size="11" fill="var(--ink-2)">沪深300 {last["benchmark_normalized"]:.{nd}f}</text>'
         )
     step = (w - pad_l - pad_r) / max(len(pts) - 1, 1)
     for i, p in enumerate(pts):
@@ -134,7 +137,7 @@ def build_portfolio_context(port: str = "", msg: str = "", account: str = "") ->
     )
     detail = pp.portfolio_detail(selected_id) if selected_id else None
     if detail:
-        detail["nav_svg"] = _nav_svg(detail["nav_series"])
+        detail["nav_svg"] = _nav_svg(detail["observation_series"])
         detail["rebal_label"] = _rebal_label(detail["account"])
 
     running_count = sum(1 for p in portfolios if p["status"] == "RUNNING")

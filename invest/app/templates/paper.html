@@ -9,6 +9,10 @@
 .pp-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(260px, 100%), 1fr)); gap: 11px; }
 .pp-card { position: relative; transition: border-color .15s, transform .12s; min-width: 0; }
 .pp-card:hover { transform: translateY(-1px); }
+.pp-result { display:flex; justify-content:space-between; gap:6px; flex-wrap:wrap; font-size:14px; margin-top:6px; font-variant-numeric:tabular-nums; }
+.pp-card .pp-result strong { white-space:nowrap; }
+.pp-card.lead .pp-result strong { color:inherit; }
+.pp-card .n { line-height:1.6; margin-top:6px; }
 .pp-card-top { display: flex; justify-content: space-between; align-items: flex-start; gap: 8px; margin-bottom: 4px; }
 .pp-card-top .k { font-weight: 600; color: var(--ink); font-size: 13.5px; line-height: 1.4; min-width: 0; overflow-wrap: anywhere; }
 .kpi.lead .pp-card-top .k { color: #f6f2ea; }
@@ -32,6 +36,10 @@
 .pp-create-form select, .pp-create-form input { width: 100%; max-width: 100%; min-width: 0; box-sizing: border-box; }
 #port-detail, #port-detail .grid2 > div, .grid2 > .panel { min-width: 0; max-width: 100%; }
 svg.chart { max-width: 100%; height: auto; display: block; }
+#port-detail { scroll-margin-top:68px; }
+#port-detail .kpis { grid-template-columns:repeat(3,minmax(0,1fr)); }
+@media(max-width:820px) { #port-detail .kpis { grid-template-columns:repeat(2,minmax(0,1fr)); } }
+@media(max-width:480px) { #port-detail .kpis { grid-template-columns:1fr; } }
 @media (max-width: 900px) {
   .pp-create-form .f { flex: 1 1 100% !important; width: 100% !important; min-width: 0 !important; }
 }
@@ -43,7 +51,7 @@ svg.chart { max-width: 100%; height: auto; display: block; }
 <div class="head">
   <div>
     <h1>模拟交易中心</h1>
-    <div class="sub">前向实盘级模拟账户 · 100 万起步 · 每日盘后按收盘信号定权、次一交易日开盘整手撮合（免五比例费率：股票买 0.03% / 卖 0.08% 含印花税，ETF 0.02%，与 11 年回测含滑点 0.12%/0.23% 及传统最低 5 元佣金口径另列对照）</div>
+    <div class="sub">按收盘净值计算。股票买入扣 0.03%，卖出扣 0.08%（含印花税），ETF 双边各扣 0.02%。不设最低佣金，未计滑点。各盘起点不同，横向比较请看相同日期的涨跌。</div>
   </div>
   <div class="actions">
     <form method="post" action="/paper/portfolio/step">
@@ -61,17 +69,17 @@ svg.chart { max-width: 100%; height: auto; display: block; }
 {% endif %}
 
 <details class="pp-create-box" {% if not pp.portfolios %}open{% endif %}>
-  <summary>一键新建自定义模拟盘（支持全部 9 套跨资产方案 + 9 条实证选股规则 + 五项合成与小神经影子盘）</summary>
+  <summary>新建自定义模拟盘</summary>
   <form method="post" action="/paper/portfolio/create" class="pp-create-form">
     <input type="hidden" name="account" value="{{ account or '' }}">
     <label class="f" style="flex: 2; min-width: 260px;">选择策略
       <select name="strategy" required>
-        <optgroup label="跨资产配置方案（9 套）">
+        <optgroup label="跨资产配置方案（{{ pp.alloc_schemes|length }} 套）">
           {% for sid, s in pp.alloc_schemes.items() %}
           <option value="allocation:{{ sid }}">{{ s.short }}（{{ s.category }}）</option>
           {% endfor %}
         </optgroup>
-        <optgroup label="实证选股规则（9 条，含 2 条对照规则）">
+        <optgroup label="实证选股规则（{{ pp.alpha_rules|length }} 条）">
           {% for rid, r in pp.alpha_rules.items() %}
           <option value="alpha_rule:{{ rid }}">{{ r.name }}（{{ r.source }}）</option>
           {% endfor %}
@@ -88,7 +96,7 @@ svg.chart { max-width: 100%; height: auto; display: block; }
     <label class="f" style="flex: 1; min-width: 180px;">自定义名称（可选）
       <input type="text" name="name" placeholder="留空自动命名">
     </label>
-    <button class="primary" type="submit">创建并排明日建仓单</button>
+    <button class="primary" type="submit">创建并安排下一次开盘建仓</button>
   </form>
 </details>
 
@@ -128,11 +136,14 @@ svg.chart { max-width: 100%; height: auto; display: block; }
       <div class="k">{{ p.name }}</div>
       <span class="pp-pill {{ 'running' if p.status == 'RUNNING' else 'paused' }}">{{ '运行中' if p.status == 'RUNNING' else '已暂停' }}</span>
     </div>
-    <div class="v">{{ p.ending_nav|money }}</div>
+    <div class="pp-result"><span>{{ p.valuation_day }} 收盘</span>
+      <strong class="{{ p.daily_return|signed }}">{% if p.previous_day %}{{ p.daily_pnl|money }} 元 · {{ p.daily_return|pct }}{% else %}仅有起始净值{% endif %}</strong></div>
+    <div class="pp-result"><span>观察期 {{ p.observation_days }} 日</span>
+      <strong class="{{ p.observation_return|signed }}">{{ p.observation_return|pct if p.observation_days else '待下一次收盘' }}</strong></div>
     <div class="n">
-      累计 <span class="{{ p.total_return|signed }}">{{ p.total_return|pct }}</span>
-      · 持仓 {{ p.position_count }} 只 · 明日挂单 {{ p.pending_count }} 笔
-      <br>{{ p.rebal_label }} · {{ p.start_day }} 起{% if p.current_day %}，推进至 {{ p.current_day }}{% endif %}
+      {{ p.observation_start }} 起 · 总资产 {{ p.ending_nav|money }} 元
+      <br>{{ p.rebal_label }} · 持仓 {{ p.position_count }} 只 · 待执行 {{ p.pending_count }} 笔
+      {% if p.replay_count %}<br>原账含 {{ p.replay_count }} 笔开盘补算，观察期已扣除该段{% endif %}
     </div>
   </a>
   {% endfor %}
@@ -163,42 +174,58 @@ svg.chart { max-width: 100%; height: auto; display: block; }
     </div>
   </div>
 
+  {% if d.replay_count %}
+  <div class="note warn">原账含 {{ d.replay_count }} 笔无法核实为开盘前提交的成交。观察期从 {{ d.observation_start }} 收盘重新计起，沿用当时持仓。原账累计仅供对账。</div>
+  {% endif %}
+  {% if d.intraday_day %}<div class="note warn">{{ d.intraday_day }} 已有盘中成交。持仓明细按盘中快照展示，资产和收益仍截至 {{ d.valuation_day }} 收盘。</div>{% endif %}
   <div class="kpis" style="margin-bottom: 14px;">
+    <div class="kpi">
+      <div class="k">{{ d.valuation_day }} 账面涨跌</div>
+      <div class="v {{ d.daily_return|signed }}">{{ d.daily_return|pct }}</div>
+      <div class="n">{% if d.previous_day %}较 {{ d.previous_day }} 收盘 {{ d.daily_pnl|money }} 元{% else %}待首次结算{% endif %}</div>
+    </div>
+    <div class="kpi">
+      <div class="k">观察期收益 · {{ d.observation_days }} 个交易日</div>
+      <div class="v {{ d.observation_return|signed }}">{{ d.observation_return|pct }}</div>
+      <div class="n">自 {{ d.observation_start }} 收盘起{% if d.observation_days %} {{ d.observation_pnl|money }} 元{% else %}，待下一次收盘{% endif %}</div>
+    </div>
     <div class="kpi">
       <div class="k">总资产净值（元）</div>
       <div class="v">{{ d.ending_nav|money }}</div>
       <div class="n">单位净值 {{ "%.4f"|format(d.ending_nav / a.opening_cash) }}</div>
     </div>
     <div class="kpi">
-      <div class="k">累计收益率</div>
+      <div class="k">原账累计 · 已扣费</div>
       <div class="v {{ d.total_return|signed }}">{{ d.total_return|pct }}</div>
-      <div class="n">状态：{{ '运行中' if a.status == 'RUNNING' else '已暂停' }}</div>
+      <div class="n">盈亏 {{ d.total_pnl|money }} 元 · 已扣 {{ d.total_fees|money }} 元</div>
     </div>
     <div class="kpi">
-      <div class="k">持仓市值（{{ d.holdings|length }} 只）</div>
+      <div class="k">收盘持仓市值</div>
       <div class="v">{{ d.market_value|money }}</div>
       <div class="n">仓位 {{ d.position_ratio|pct }}</div>
     </div>
     <div class="kpi">
-      <div class="k">可用现金（元）</div>
+      <div class="k">收盘现金（元）</div>
       <div class="v">{{ d.cash|money }}</div>
-      <div class="n">{% if d.receivable_cash %}在途分红应收 {{ d.receivable_cash|money }} 元 · {% endif %}明日待执行：买 {{ d.buy_pending_count }} / 卖 {{ d.sell_pending_count }} 笔</div>
+      <div class="n">{% if d.receivable_cash %}在途分红应收 {{ d.receivable_cash|money }} 元 · {% endif %}待执行买 {{ d.buy_pending_count }} / 卖 {{ d.sell_pending_count }} 笔</div>
     </div>
   </div>
 
+  <p class="sub">持仓浮动盈亏 {{ d.floating_pnl|money }} 元{% if d.other_pnl is not none %} · 卖出结转、分红和尾差合计 {{ d.other_pnl|money }} 元{% endif %}。持仓浮盈不含已卖出的盈亏与分红。</p>
+  <p class="sub">固定原账成交股数，若每笔佣金最低 5 元，累计盈亏为 {{ d.min5_pnl|money }} 元。若改用含滑点的回测费率（买 0.12%、卖 0.23%），累计盈亏为 {{ d.backtest_cost_pnl|money }} 元。两种情景分别估算，未重排订单。</p>
   {% if d.nav_svg %}
   <div class="panel" style="margin-bottom: 14px; background: var(--page);">
-    <span class="s"><i class="sw" style="background: {{ STRATEGY_COLOR }}"></i>模拟组合　<i class="sw" style="background: {{ BENCH_COLOR }}"></i>沪深 300（同日起点归一到 1）</span>
+    <span class="s"><i class="sw" style="background: {{ STRATEGY_COLOR }}"></i>观察期组合　{% if d.observation_benchmark_return is not none %}<i class="sw" style="background: {{ BENCH_COLOR }}"></i>同期沪深 300 价格指数 {{ d.observation_benchmark_return|pct }}（从 {{ d.benchmark_start }} 起算）{% else %}尚未建仓或指数行情不完整，暂不比较{% endif %}</span>
     {{ d.nav_svg|safe }}
   </div>
   {% else %}
   <div class="note" style="margin-bottom: 14px;">
-    当前处于起始建账日（{{ a.start_day }}，初始净值 {{ d.ending_nav|money }} 元）。已排好 <strong>{{ d.pending_orders|length }}</strong> 笔次一交易日开盘建仓委托，推进 2 个交易日以上后自动绘制净值对比曲线。
+    观察期还没有两个收盘点，下一次结算后再显示收益曲线。
   </div>
   {% endif %}
 
   <div style="margin-bottom: 16px;">
-    <h3 style="margin: 0 0 8px;">明日开盘待执行买卖指令明细 <span class="hint">{{ d.pending_orders|length }} 笔（买 {{ d.buy_pending_count }} / 卖 {{ d.sell_pending_count }}）</span></h3>
+    <h3 style="margin: 0 0 8px;">开盘待执行指令 <span class="hint">{{ d.pending_orders|length }} 笔（买 {{ d.buy_pending_count }} / 卖 {{ d.sell_pending_count }}）</span></h3>
     {% if d.pending_orders %}
     <div class="tablewrap">
       <table>
@@ -236,7 +263,7 @@ svg.chart { max-width: 100%; height: auto; display: block; }
       <div class="tablewrap">
         <table>
           <thead>
-            <tr><th class="l">代码 / 名称</th><th class="l">类型</th><th>股数</th><th>成本价</th><th>收盘价</th><th>市值</th><th>权重</th><th>浮盈</th></tr>
+            <tr><th class="l">代码 / 名称</th><th class="l">类型</th><th>股数</th><th>含费成本价</th><th>{{ '盘中价' if d.intraday_day else '收盘价' }}</th><th>市值</th><th>权重</th><th>浮动盈亏</th></tr>
           </thead>
           <tbody>
             {% for h in d.holdings %}
@@ -244,7 +271,7 @@ svg.chart { max-width: 100%; height: auto; display: block; }
               <td class="l">{{ h.code|stock(h.name) }}</td>
               <td class="l"><span class="pp-kind">{{ 'ETF' if h.instrument_type == 'ETF' else 'A股' }}</span></td>
               <td class="num">{{ h.qty|qty }}</td>
-              <td class="num">{{ h.avg_cost|price }}</td>
+              <td class="num">{{ "%.6f"|format(h.avg_cost) }}</td>
               <td class="num">{{ h.last_price|price }}</td>
               <td class="num">{{ h.market_value|money }}</td>
               <td class="num">{{ h.weight|pct }}</td>

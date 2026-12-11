@@ -401,7 +401,7 @@ def allocation_page(
     )
     live_radars = kit.cached_sig(
         'alloc-live-radars',
-        kit.files_sig([live_risk_radars.SFC_PARQUET, live_risk_radars.VRP_PARQUET, live_risk_radars.HK_LIVE_JSON]),
+        live_risk_radars.radar_signature(kit.files_sig),
         live_risk_radars.build_all_live_radars,
     )
     return page(
@@ -887,7 +887,7 @@ def api_allocation_dual_track(
 def api_allocation_live_radars():
     data = kit.cached_sig(
         'alloc-live-radars',
-        kit.files_sig([live_risk_radars.SFC_PARQUET, live_risk_radars.VRP_PARQUET, live_risk_radars.HK_LIVE_JSON]),
+        live_risk_radars.radar_signature(kit.files_sig),
         live_risk_radars.build_all_live_radars,
     )
     return kit.clean_json(data)
