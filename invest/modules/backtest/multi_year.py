@@ -3389,19 +3389,19 @@ def _augment_with_long_horizon_20y(data: dict) -> dict:
                     "#dc2626",
                     True,
                     "/allocation?scheme=ballast_alpha_max",
-                    "0% 死债不装波管壳进攻旗舰：56.5% A股 ValBoom_TieFix_Eq3 Top-20（50% AI6+Strict_38F_6Kronos + 25% 四支柱 + 25% 零调参并列均秩三元行业共振，单行业≤8、中位市值862亿零微盘）+ 20% 纳指 + 8.5% 标普 + 15% 黄金。10Y +18.16% (-17.6%, Sh 1.24) / 5Y +20.20% (-12.2%) / 3Y +23.37% (-12.2%) / 19Y +13.28% (-55.7%)；100万整手10Y +16.96% / 300万 +17.45%。",
+                    "0% 死债不装波管壳双审定稿进攻旗舰（单行业≤4 / 浮点1e-9精确并列）：56.5% A股 ValBoom_TieFix_Eq3 Top-20（N_eff=6.25、中位市值477亿零微盘）+ 20% 纳指 + 8.5% 标普 + 15% 黄金。10Y +18.70% (-16.3%, Sh 1.26) / 5Y +19.73% (-11.8%) / 3Y +23.23% (-11.8%) / 19Y +13.46% (-55.6%)；100万整手11.4Y +15.23%(10Y +17.53%) / 300万 +15.74%(10Y +18.10%)。",
                 ),
                 (
                     "AlphaMax_STK19_NAV",
                     "alpha_max_valboom_stock",
-                    "ValBoom_Eq3 景气估值共振纯股 20 股（862亿蓝筹 · 19年 · 影子观察）",
+                    "ValBoom_Eq3 景气估值共振纯股 20 股（单行业≤4 · 477亿蓝筹 · 19年 · 影子观察）",
                     "ValBoom_Eq3纯股20(19Y)",
                     "ai_shadow",
                     "AI 影子盘观察",
                     "#ea580c",
                     False,
                     "/allocation?scheme=ballast_alpha_max",
-                    "50% AI6+Strict_38F_6Kronos + 25% 四支柱 + 25% 并列均秩 ValBoom_Eq3 纯股 20 股（单行业≤8），19Y +13.61%（vs 基准 +10.85%，反号差 +8.98pp/年），三时代（08–14 / 15–20 / 21–26）全胜基准。",
+                    "50% AI6+Strict_38F_6Kronos + 25% 四支柱 + 25% 1e-9精确并列均秩 ValBoom_Eq3 纯股 20 股（单行业≤4），19Y +13.95%（反号差 +8.89pp/年，行业60D真实IC +0.058, t=2.4，剔银行反升、18/18胜安慰剂）。",
                 ),
             ]
             for col_name, sid, name, short, grp, glbl, color, dvis, link, desc in am_specs:
