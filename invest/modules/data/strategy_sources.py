@@ -593,12 +593,16 @@ def _update_etf_option_chain_snapshot() -> dict[str, Any]:
 
 
 def append_option_chain_daily_history(chain_df: pd.DataFrame, trading_day: str | date) -> int:
-    """每日幂等归档上交所 510050 / 510300 / 510500 全行权价盘口与希腊字母至 option_chain_daily_history.parquet。"""
+    """每日幂等归档上交所 510050 / 510300 / 510500 全行权价盘口与希腊字母至 option_chain_daily_history.parquet（自动跳过盘前空盘口）。"""
     td = _to_date(trading_day)
     if chain_df is None or chain_df.empty:
         return 0
     sse = chain_df[chain_df["exchange"].astype(str) == "SSE"].copy() if "exchange" in chain_df.columns else chain_df.copy()
     if sse.empty:
+        return 0
+    # 拒绝盘前/休市空盘口（有效买一卖一占比 < 30% 时不覆写历史）
+    valid_q = ((pd.to_numeric(sse["bid"], errors="coerce") > 0) & (pd.to_numeric(sse["ask"], errors="coerce") > 0)).mean()
+    if float(valid_q) < 0.30:
         return 0
     sse["trading_date"] = td.isoformat()
     if OPTION_CHAIN_DAILY_HISTORY_PATH.exists():
@@ -1384,10 +1388,19 @@ def update_cb_sources(target_day: date | str) -> dict[str, Any]:
 
 def main() -> int:
     import argparse
+    from invest.platform.calendar import is_trading_day
     parser = argparse.ArgumentParser(description="B1（可转债）与 B3（衍生品）增量日更采集")
-    parser.add_argument("--day", type=date.fromisoformat, required=True, help="目标交易日 YYYY-MM-DD")
-    parser.add_argument("--only", choices=("all", "b1", "b3"), default="all")
+    parser.add_argument("--day", type=date.fromisoformat, default=datetime.now(BJ).date(), help="目标交易日 YYYY-MM-DD")
+    parser.add_argument("--only", choices=("all", "b1", "b3", "option_snapshot"), default="all")
+    parser.add_argument("--force-non-trading", action="store_true", help="非交易日仍强制抓取")
     args = parser.parse_args()
+    if args.only == "option_snapshot":
+        if not is_trading_day("SSE", args.day) and not args.force_non_trading:
+            print(json.dumps({"skipped": True, "reason": "non_trading_day", "day": args.day.isoformat()}, ensure_ascii=False))
+            return 0
+        res = _update_etf_option_chain_snapshot()
+        print(json.dumps({"day": args.day.isoformat(), "option_snapshot": res}, ensure_ascii=False, indent=2))
+        return 0
     out: dict[str, Any] = {}
     if args.only in ("all", "b3"):
         out["b3"] = update_derivatives_sources(args.day)
