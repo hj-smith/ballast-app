@@ -13,7 +13,7 @@ import pandas as pd
 
 from invest.modules.portfolio.holdings_backtest import _allocation, _allocation_row_sleeve, _asset_prices, _sleeve
 from invest.modules.portfolio.rebalance_diff import (
-    ETF_FEE_RATE, FRACTIONAL_TYPES, STOCK_BUY_COMMISSION_RATE, STOCK_SELL_TOTAL_RATE, is_star_stock,
+    DEFAULT_STRATEGY, ETF_FEE_RATE, FRACTIONAL_TYPES, STOCK_BUY_COMMISSION_RATE, STOCK_SELL_TOTAL_RATE, is_star_stock,
 )
 
 _ZERO = Decimal(0)
@@ -334,7 +334,7 @@ def _holding_lots(holding):
 def build_staged_rebalance_plan(
     holdings: list[dict],
     cash: float,
-    target_scheme: str = "alloc:core_band_rebal",
+    target_scheme: str = DEFAULT_STRATEGY,
     stages: int = 3,
     monthly_cash: float = 0.0,
     keep_same_sleeve: bool = True,

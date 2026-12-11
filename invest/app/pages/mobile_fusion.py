@@ -750,7 +750,7 @@ def _mobile_schemes_meta(only_ids: set[str] | None = None) -> list[dict]:
 def mobile_rebalance(
     account: str = "",
     extra_cash: float = 0.0,
-    scheme: str = "p_vm30_allweather",
+    scheme: str = DEFAULT_SCHEME,
     incremental_only: bool = False,
     rotate_stocks: bool = False,
     tranches: int = 1,
@@ -814,24 +814,17 @@ def mobile_rebalance(
     cur_cash = float(totals.get("current_cash") or 0.0)
     otc_sells = [o for o in sells if o.get("instrument_type") == "OTC_FUND"]
     otc_sell_amt = round(sum(float(o.get("amount") or 0.0) for o in otc_sells), 2)
-    buy_amt = round(sum(float(o.get("amount") or 0.0) for o in buys), 2)
+    settlement = plan["settlement"]
+    buy_amt = totals["buy_total_cost"]
     settlement_guide = None
-    if otc_sells and buy_amt > cur_cash + float(extra_cash or 0.0) + 100.0:
-        has_002849 = any(o.get("code") == "002849" for o in otc_sells)
-        fee_tip = (
-            "赎回 002849 前，先在京东金融与雪球分别点「预览赎回」对比持有期费率，优先赎低费那户（全程最多省 0～1.37 万元）；"
-            if has_002849 else ""
-        )
+    if otc_sells and settlement["redemption_gap"] > 0:
         settlement_guide = {
             "current_cash": round(cur_cash, 2),
             "in_transit_otc_sell": otc_sell_amt,
-            "step1": f"第 1 步（今日 15:00 前仅提交卖出）：{fee_tip}场外基金卖出约 {otc_sell_amt / 10000:.2f} 万为在途资金，今日不要同步挂买单。",
-            "step2": f"第 2 步（T+2～T+3 资金到账后再买）：当前可用现款仅 {cur_cash:,.2f} 元，等净款到账转入券商账户后，再按实际到账金额执行下方买入（预计约 {buy_amt / 10000:.2f} 万），完成后截图同步持仓。",
-            "watch_alert": (
-                "002849 跟踪哨兵：原经理刘榕俊已离任、新经理杨超独自掌舵 186 天，且 2026-12-01 主题投资风格新规已施行；请紧盯后续 1–2 份季报是否被迫调仓科技股或超额转负。"
-                if (eff_keep > 0 and any(o.get("code") == "002849" for o in sells)) or eff_keep > 0
-                else None
-            ),
+            **settlement,
+            "step1": f"账面现金 {cur_cash:,.2f} 元。场外赎回预计净回款 {settlement['otc_net_expected']:,.2f} 元，到账前不可用。请核对各笔赎回费和到账日。",
+            "step2": f"本批买入含费 {buy_amt:,.2f} 元。即使其他卖款和新增资金均可用，仍缺 {settlement['redemption_gap']:,.2f} 元。到账后请按实际余额重算。",
+            "watch_alert": None,
         }
 
     meta = plan.get("strategy_meta") or {}
@@ -865,7 +858,7 @@ def mobile_rebalance(
 @router.get("/api/m/portfolio/staged-rebalance")
 def mobile_staged_rebalance(
     account: str = "",
-    scheme: str = "p_vm30_allweather",
+    scheme: str = DEFAULT_SCHEME,
     stages: int = 6,
     monthly_cash: float = 0.0,
     max_turnover_per_stage: float = 0.125,
@@ -923,7 +916,7 @@ def mobile_staged_rebalance(
 @router.get("/api/m/portfolio/backtest")
 def mobile_portfolio_backtest(
     account: str = "",
-    scheme: str = "p_vm30_allweather",
+    scheme: str = DEFAULT_SCHEME,
     years: int = 21,
     rebal_freq: str = "Q",
     device: dict = Depends(device_from_request),
@@ -961,7 +954,7 @@ def mobile_portfolio_backtest(
     yrs = max(1, min(25, int(years or 21)))
     freq = rebal_freq if rebal_freq in ("NONE", "Q", "BAND5") else "Q"
     avail = hb.available_target_schemes()
-    scheme_id = scheme if scheme in avail else "p_vm30_allweather"
+    scheme_id = scheme if scheme in avail else DEFAULT_SCHEME
     sig = tuple(sorted((h["code"], round(h["market_value"], 0)) for h in holdings))
 
     def _compute():

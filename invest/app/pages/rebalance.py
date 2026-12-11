@@ -164,6 +164,7 @@ def _generate_plan(*, extra_cash, **options):
     plan.update(resolved_source_mode=mode, resolved_source_id=source_id, manual_holdings_text=holdings_text,
                 manual_cash=manual_cash, used_demo_fallback=demo, account_sources=sources,
                 strategy_catalog=rd.list_strategy_catalog(), rotate_stocks=rot)
+    plan["settlement"] = rd.settlement_summary(plan)
     return plan
 
 

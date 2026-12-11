@@ -566,9 +566,18 @@
 <!-- 第二步 · 后买清单 -->
 <section class="rb-card" aria-label="第二步 后买清单">
   <div class="rb-order-head">
-    <h2>第二步 · 后买清单<span class="hint">按买入金额降序 · 严格由各账户“现有现金 + 新增转入 + 卖出净回笼”覆盖，绝不透支</span></h2>
+    <h2>第二步 · 后买清单<span class="hint">按买入金额降序，确认卖款到账后再核对买单</span></h2>
     <span class="rb-step-badge buy">共 {{ s.buy_count }} 笔 · 实付含佣 {{ "{:,.2f}".format(s.buy_total_cost) }} 元</span>
   </div>
+  {% if plan.settlement and plan.settlement.otc_net_expected > 0 %}
+  <div class="note">
+    账面现金 {{ "{:,.2f}".format(s.current_cash) }} 元。场外基金预计净回款 {{ "{:,.2f}".format(plan.settlement.otc_net_expected) }} 元，到账前不可用。
+    {% if plan.settlement.redemption_gap > 0 %}
+    <strong>即使其他卖款和新增资金均可用，买单仍缺 {{ "{:,.2f}".format(plan.settlement.redemption_gap) }} 元。</strong>
+    请核对赎回费、到账日期和各户余额，到账后重算。
+    {% endif %}
+  </div>
+  {% endif %}
   {% if plan.buy_orders %}
   <div class="tablewrap">
     <table>
@@ -635,8 +644,8 @@
 
   <div class="rb-conserve {% if not s.cash_conserved %}err{% endif %}">
     <div>
-      <strong>资金守恒核对（{{ '通过 · 绝不透支' if s.cash_conserved else '异常' }}）：</strong>
-      可用买单资金 <strong>{{ "{:,.2f}".format(s.available_cash_for_buy) }} 元</strong>（现现金 {{ "{:,.2f}".format(s.current_cash) }} {% if s.extra_cash < 0 %}− 提取 {{ "{:,.2f}".format(-s.extra_cash) }}{% else %}+ 新增 {{ "{:,.2f}".format(s.extra_cash) }}{% endif %} + 卖出净回笼 {{ "{:,.2f}".format(s.sell_net_proceeds) }}）
+      <strong>全部到账后资金核对（{{ '通过' if s.cash_conserved else '异常' }}）</strong>
+      预计可用 <strong>{{ "{:,.2f}".format(s.available_cash_for_buy) }} 元</strong>（现现金 {{ "{:,.2f}".format(s.current_cash) }} {% if s.extra_cash < 0 %}− 提取 {{ "{:,.2f}".format(-s.extra_cash) }}{% else %}+ 新增 {{ "{:,.2f}".format(s.extra_cash) }}{% endif %} + 卖出净回笼 {{ "{:,.2f}".format(s.sell_net_proceeds) }}）
       − 买单实付 <strong>{{ "{:,.2f}".format(s.buy_total_cost) }} 元</strong>
       = 留存现金 <strong>{{ "{:,.2f}".format(s.ending_cash) }} 元</strong>
     </div>

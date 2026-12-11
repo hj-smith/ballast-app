@@ -70,7 +70,7 @@ ALPHA_RULE_ORDER = (
     "vcp_breadth_breakout@1",
 )
 
-DEFAULT_STRATEGY = "alloc:p_vm30_allweather"
+DEFAULT_STRATEGY = f"alloc:{alloc_engine.DEFAULT_SCHEME}"
 DEFAULT_MANUAL_HOLDINGS = "518880 10000\n600036 2000"
 DEFAULT_MANUAL_CASH = 100_000.0
 DEFAULT_MIN_TRADE_PCT = 0.005  # 0.5% 权重偏差以内保留不动，避免折腾小零头
@@ -3009,7 +3009,21 @@ def _scale_order_qty(code: str, instrument_type: str, full_qty: Qty, scale: floa
     return (raw_int // 100) * 100
 
 
-def apply_tranche_pacing(plan: dict, tranches: int) -> dict:
+def settlement_summary(plan: dict) -> dict:
+    summary = plan["summary"]
+    before_sales = round(summary["current_cash"] + summary["extra_cash"], 2)
+    pending = round(sum(order["trade_amount"] - order["fee"] for order in plan["sell_orders"]
+                        if order["instrument_type"] == "OTC_FUND"), 2)
+    before_redemption = round(before_sales + summary["sell_net_proceeds"] - pending, 2)
+    return {
+        "cash_before_sales": before_sales,
+        "otc_net_expected": pending,
+        "cash_before_redemption": before_redemption,
+        "redemption_gap": round(max(0.0, summary["buy_total_cost"] - before_redemption), 2),
+    }
+
+
+def apply_tranche_pacing(plan: dict, tranches: int, *, accounts: list[dict] | None = None) -> dict:
     """分批过渡调仓控制：将全量调仓拆为分 N 批执行的「本期指令」，资金严格闭环且避免碎单与一次性择时冲击。"""
     n = max(1, min(12, int(tranches or 1)))
     full_sells = list(plan.get("sell_orders") or [])
@@ -3028,11 +3042,21 @@ def apply_tranche_pacing(plan: dict, tranches: int) -> dict:
     full_sell_gross = round(sum(float(o.get("trade_amount") or 0.0) for o in full_sells), 2)
     full_buy_gross = round(sum(float(o.get("trade_amount") or 0.0) for o in full_buys), 2)
 
+    lots = {(account["account_id"], code): items for account in accounts or []
+            for code, items in account.get("lots_by_code", {}).items()}
+
     def _rebuild_order(orig: dict, new_qty: Qty, side: str, note_prefix: str) -> dict:
         px = float(orig.get("price") or 0.0)
         itype = str(orig.get("instrument_type") or "STOCK")
         amt = round(position_value(new_qty, px), 2)
-        fd = calc_fee_detail(itype, side, amt)
+        short_fee = 0.0
+        if itype == "OTC_FUND" and side == "SELL":
+            key = (orig["account_id"], orig.get("position_key", orig["code"]))
+            if key in lots:
+                short_fee = _otc_short_fee(lots[key], new_qty, px, plan["exec_day"])
+            else:
+                short_fee = round(orig["fee"] * float(new_qty / orig["trade_qty"]), 2)
+        fd = calc_fee_detail(itype, side, amt, short_fee=short_fee)
         rec = dict(orig)
         rec["trade_qty"] = new_qty
         rec["trade_amount"] = amt
@@ -3203,6 +3227,8 @@ def apply_tranche_pacing(plan: dict, tranches: int) -> dict:
 
     new_summary = dict(summary)
     new_summary.update({
+        "current_cash": cur_cash,
+        "extra_cash": extra_cash,
         "sell_count": len(batch_sells),
         "sell_gross": sell_gross,
         "sell_commission": sell_comm,
@@ -3241,6 +3267,7 @@ def apply_tranche_pacing(plan: dict, tranches: int) -> dict:
     out["buy_orders"] = batch_buys
     out["class_compare"] = new_cc
     out["summary"] = new_summary
+    out["settlement"] = settlement_summary(out)
     out["tranche_info"] = {
         "tranches": n,
         "full_sell_count": len(full_sells),
@@ -3377,10 +3404,11 @@ def generate_rebalance_plan(
         max_stocks=max_stocks,
     )
     if int(tranches or 1) > 1:
-        plan = apply_tranche_pacing(plan, int(tranches))
+        plan = apply_tranche_pacing(plan, int(tranches), accounts=accounts_list)
     else:
         plan["tranche_info"] = None
     plan["resolved_source_mode"] = resolved_mode
+    plan["settlement"] = settlement_summary(plan)
     plan["resolved_source_id"] = resolved_id
     plan["manual_holdings_text"] = manual_holdings
     plan["manual_cash"] = accounts_list[0]["cash"] if (resolved_mode == "manual" and accounts_list) else float(manual_cash or 0.0)

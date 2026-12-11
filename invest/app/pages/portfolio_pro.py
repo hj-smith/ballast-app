@@ -20,7 +20,7 @@ from fastapi.responses import HTMLResponse
 from pydantic import FiniteFloat
 
 from invest.app import kit
-from invest.modules.allocation.engine import SCHEMES
+from invest.modules.allocation.engine import DEFAULT_SCHEME, SCHEMES
 from invest.modules.data.rates import treasury_yield
 from invest.modules.ledger import Account, AccountState, Fill, apply_fill
 from invest.modules.ledger.core import apply_cash_dividend
@@ -408,7 +408,7 @@ def _render(request, account, *, fragment=False, action=None, form=None, focus_b
         avail = {key: scheme for key, scheme in SCHEMES.items() if key in ready}
         default_scheme = (
             target_scheme if target_scheme in avail
-            else ("p_vm30_allweather" if "p_vm30_allweather" in avail else next(iter(avail), ""))
+            else (DEFAULT_SCHEME if DEFAULT_SCHEME in avail else next(iter(avail), ""))
         )
         scheme_metas = {
             key: {
@@ -473,7 +473,7 @@ def portfolio(request: Request, account: str = "", detail: bool = False):
 def portfolio_backtest(
     request: Request,
     account: str = "",
-    target_scheme: str = "p_vm30_allweather",
+    target_scheme: str = DEFAULT_SCHEME,
     years: Literal["1", "3", "5", "10", "11", "21"] = "21",
     rebal_freq: Literal["NONE", "Q", "BAND5"] = "Q",
     mc_years: Literal["5", "10"] = "5",
