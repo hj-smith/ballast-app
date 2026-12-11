@@ -294,6 +294,11 @@
   <div id="dt-location-tips" class="sub" style="margin-top:8px;padding-top:8px;border-top:1px solid var(--line-soft);font-size:12px;line-height:1.55;">
     <strong>实盘五账户资产摆放与零 QDII 替代（第 29 期前沿）</strong>：A/C 类分水岭 <strong>T*=175 天</strong>（长持必选 A 类）；个人养老金 Y 份额享 3% 低税盾；QDII 溢价 &gt;1.5% 可改用香港互认（968061/968050）与港股通 ETF（03033/02800）。
   </div>
+  <div style="display:flex;flex-wrap:wrap;gap:10px;margin-top:10px;padding-top:10px;border-top:1px solid var(--line-soft);">
+    <a id="dt-go-rebalance" class="primary" style="text-decoration:none;padding:7px 14px;border-radius:6px;font-size:12.5px;" href="/rebalance?strategy=alloc:dual_track_5050_v2">用此双轨去生成实盘调仓指令 →</a>
+    <a id="dt-go-backtest" class="btn" style="text-decoration:none;padding:7px 14px;border-radius:6px;font-size:12.5px;" href="/holdings-backtest?target_scheme=dual_track_5050_v2">拿此双轨对比我的持仓回测 →</a>
+    <a id="dt-go-alloc" class="btn" style="text-decoration:none;padding:7px 14px;border-radius:6px;font-size:12.5px;" href="/allocation?scheme=dual_track_5050_v2">切换到此双轨完整配置清单</a>
+  </div>
 </section>
 
 {% if data.vm_diag %}
@@ -351,23 +356,23 @@
   <form method="get" action="/allocation" class="alloc-controls">
     <label class="f" style="flex:1;min-width:260px;">选择配置方案（共 {{ schemes|length }} 套）
       <select name="scheme" onchange="this.form.submit()">
-        <optgroup label="实盘主锚推荐（1 套）">
-          {% for sid, s in schemes.items() if s.category == '实盘主锚' %}
+        <optgroup label="双轨确定性与进攻旗舰">
+          {% for sid, s in schemes.items() if s.category in ('双轨确定性', '进攻复利旗舰', '19年深度学习融合', '20.6年选股融合', '零QDII港股研究腿') %}
           <option value="{{ sid }}" {% if sid == data.scheme_id %}selected{% endif %}>{{ s.short }}（{{ s.style }}）</option>
           {% endfor %}
         </optgroup>
-        <optgroup label="估值重力可选增强（1 套）">
-          {% for sid, s in schemes.items() if s.category == '可选增强' %}
+        <optgroup label="实盘主锚推荐">
+          {% for sid, s in schemes.items() if s.category in ('实盘主锚', '20.8年双审主力') %}
           <option value="{{ sid }}" {% if sid == data.scheme_id %}selected{% endif %}>{{ s.short }}（{{ s.style }}）</option>
           {% endfor %}
         </optgroup>
-        <optgroup label="活态辅助与影子盘观察（3 套）">
-          {% for sid, s in schemes.items() if s.category in ('活态辅助', '影子盘观察') %}
+        <optgroup label="估值重力与时代自适应">
+          {% for sid, s in schemes.items() if s.category in ('可选增强', '时代自适应旗舰', '低利率增强', '前向对照', '盲审整改对照', 'AI前向实验') %}
           <option value="{{ sid }}" {% if sid == data.scheme_id %}selected{% endif %}>{{ s.short }}（{{ s.style }}）</option>
           {% endfor %}
         </optgroup>
-        <optgroup label="静态经典方案（5 套）">
-          {% for sid, s in schemes.items() if s.category == '静态经典' %}
+        <optgroup label="活态辅助、影子盘与静态经典">
+          {% for sid, s in schemes.items() if s.category not in ('双轨确定性', '进攻复利旗舰', '19年深度学习融合', '20.6年选股融合', '零QDII港股研究腿', '实盘主锚', '20.8年双审主力', '可选增强', '时代自适应旗舰', '低利率增强', '前向对照', '盲审整改对照', 'AI前向实验') %}
           <option value="{{ sid }}" {% if sid == data.scheme_id %}selected{% endif %}>{{ s.short }}（{{ s.style }}）</option>
           {% endfor %}
         </optgroup>
@@ -1198,6 +1203,16 @@
     document.querySelectorAll('[data-dt-def]').forEach(function (b) {
       b.classList.toggle('on', b.dataset.dtDef === curDefScheme);
     });
+    var mappedSid = 'dual_track_5050_v2';
+    if (curWDef <= 0.15) mappedSid = 'ballast_alpha_max';
+    else if (curWDef >= 0.85) mappedSid = 'p_vm30_dual_ai_v2';
+    else if (curDefScheme === 'p_vm30_valboom4') mappedSid = (curWDef >= 0.62 ? 'dual_track_7030_vb4' : 'dual_track_5050_vb4');
+    var gr = document.getElementById('dt-go-rebalance');
+    var gb = document.getElementById('dt-go-backtest');
+    var ga = document.getElementById('dt-go-alloc');
+    if (gr) gr.href = '/rebalance?strategy=alloc:' + mappedSid;
+    if (gb) gb.href = '/holdings-backtest?target_scheme=' + mappedSid;
+    if (ga) ga.href = '/allocation?scheme=' + mappedSid + '&capital=' + encodeURIComponent(capVal);
     fetch('/api/allocation/dual-track?w_def=' + encodeURIComponent(curWDef.toFixed(2)) + '&capital=' + encodeURIComponent(capVal) + '&def_scheme=' + encodeURIComponent(curDefScheme))
       .then(function (r) { return r.json(); })
       .then(function (d) {

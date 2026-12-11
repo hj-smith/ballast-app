@@ -371,6 +371,17 @@ def _scheme_display_meta(sid: str, sc: dict) -> tuple[str, str | None]:
             "10 年年化",
             "【双盲审定稿 · 进攻复利旗舰】0% 死债不装波管壳，56.5% A 股 ValBoom_Eq3 景气估值共振 20 股（单行业≤4 / 20% 硬顶、中位市值 477 亿零微盘）+ 20% 纳指 + 8.5% 标普 + 15% 黄金；建议用下方「双轨确定性分仓驾驶舱」与防御 P-VM30 按需配比控回撤。",
         )
+    if sid in ("dual_track_5050_vb4", "dual_track_7030_vb4"):
+        ratio_txt = "50% 防御 + 50% 进取" if sid == "dual_track_5050_vb4" else "70% 防御 + 30% 进取"
+        return (
+            "10 年年化",
+            f"【双长老放行 · 双轨 20 股全合单】{ratio_txt}（P-VM30[ValBoom4] × Alpha-Max），全账户自动跨轨轧差合并为 1 套 20 只大蓝筹 + 5 只 ETF（零对敲、免 100 万分篮碎股拖累），可直接用于「持仓回测对比」与「一键差额调仓」。",
+        )
+    if sid == "dual_track_5050_v2":
+        return (
+            "10 年年化",
+            "【双长老默认推荐 · 双轨 50/50】50% 低换手 P-VM30[Dual_v2] 防御腿 + 50% Alpha-Max 进取腿，自动跨轨净额轧差抵销重合 ETF 与重合蓝筹，可直接用于「持仓回测对比」与「一键差额调仓」。",
+        )
     if sid == "p_vm30_dual_ai_v2":
         return (
             "11.4 年年化",
@@ -1330,6 +1341,8 @@ def mobile_backtest_20y(device: dict = Depends(device_from_request)):
         kit.file_sig(multi_year.LONG_HORIZON_20Y_PATH),
         kit.file_sig(multi_year.LONG_HORIZON_20Y_RULES_PATH),
         kit.file_sig(multi_year.ROUND11B_AI_NAVS_PATH),
+        kit.file_sig(multi_year.ALPHA_MAX_19Y_NAVS_PATH),
+        kit.file_sig(multi_year.DUAL_TRACK_19Y_NAVS_PATH),
     )
     return kit.cached_sig("mobile-backtest-20y-v1", sig, _build)
 

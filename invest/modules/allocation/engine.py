@@ -103,6 +103,9 @@ _SCHEME_BASE_DESCS: dict[str, str] = {
     "p_vm30_dual_ai_v2": "16 年全样本外 RTX 3090 深度学习 × 跨资产波管外壳（持衡 + 明镜双长老独立复算放行上线前向模拟盘）：外壳沿用 P-VM30 极简波动率管理全天候（QDII ≤28.5% / 黄金 ≤25% / 国债短融动态防御 / 13% 波动封顶），A 股核心腿由 50% 六架构 AI 集成（ResGate+1D-CNN+GRU+MASTER+TabM+LightGBM，剔除后 40% 微盘、行业+市值联合 OLS 正交、零缺失标签偏差）+ 50% 全行业四维基本面等权融合（Top-30、单行业 ≤4、中位市值 329–344 亿、零 30 亿以下微盘）。三相位 11.4 年纯 PIT 年化 +11.88% / 回撤 −10.0% / 夏普 1.13（三相位全胜纯 ETF；装壳相对 Ridge+四支柱配对差 +1.45pp, t=2.83）；100 万三相位整手 +11.31% / −9.5%，300 万 +11.98% / −9.8%。双长老诚实预期：未来相对纯 ETF 约 +0.5～+1.0pp/年（组合最可能年化 6.5%–9.0%、回撤 −10%～−15%），已建 100 万前向模拟盘逐日对照验证，建议先观察前向对照后再逐步转真金白银。",
     "p_vm30_dual_ai_v4_km": "19 年真闭卷 RTX 3090 四代异构双核 + 单参数牛市上行 Beta（持衡+明镜双长老复核放行升级平行前向）：52 特征 Kronos-small K 线嵌入 + 6 行业龙头图特征 + 完整 MASTER 跨股注意力 + 3 种子确定性 TabICLv2 + 四支柱 50/50 融合，仅在沪深 300 处于明确牛市态时叠加 +5% 上行 Beta（防守态自动归零，全池 0 只 <30 亿微盘，中位市值 483 亿蓝筹）；统一 T-1 时钟 19 年 +10.52% / 夏普 0.94、11.4 年纯 PIT +12.32% / 回撤 −10.5% / 夏普 1.14（100 万三相位整百股 +11.13%、300 万 +11.58%，双长老诚实配对增量 +0.24~+0.38pp, t=1.8~2.0）；叠加每日 18:30 gemini-4-hydrogen 脱敏公告排雷闸，与现役二代双核平行赛马、不动二代主锚。",
     "ballast_alpha_max": "【进取复利旗舰 · 0% 死债不装波管壳 · 双盲审整改定稿（单行业≤4 / 浮点1e-9精确并列）】面向能承受权益波动、追求中长期跑赢优秀主动基金与高复利增长的进攻资金：彻底卸下 27% 1.5% 长期死债与 13% 低波刹车壳，采用「56.5% A 股景气估值共振 20 股（50% AI6+Strict_38F_6Kronos + 25% 四支柱 + 25% 零调参并列均秩 ValBoom_Eq3，单行业硬上限 4 只 / 20% 封顶、有效行业数 N_eff=6.25、中位市值 477 亿大盘蓝筹零微盘）+ 20.0% 纳指 ETF（513100）+ 8.5% 标普 500（513500，严守 QDII ≤28.5% 红线）+ 15.0% 黄金 ETF（518880）+ 0% 债券」。双盲审独立复算 100% 逐位确认（95 组配置复验）：19 年全周期（2008–2026）+13.46% / 夏普 0.76；近 10 年 +18.70%（−16.3%, 夏普 1.26；100 万真实整手 11.4Y +15.23% / 10Y +17.53%、300 万 11.4Y +15.74% / 10Y +18.10%）；近 5 年 +19.73%（100W 整手 +19.66%）/ 回撤 −11.8%；近 3 年 +23.23%（100W 整手 +22.98%）/ 回撤 −11.8%；行业 60D 真实预测 IC +0.058 (t=2.4)，剔除银行后超额反升、18/18 安慰剂全胜、反号差 +8.89pp/年。诚实风控与口径披露：① 不装波管壳在 2008 年级极端大熊市会真实承受 −55.6% 级回撤（需防 −10% 级回撤的压舱底仓请留给 P-VM30 防御主力，双轨分仓）；② 2011–2026 全样本及 Strict_38F_6Kronos 严格满足 end60 < t，2008–2009 早期回填按 t 日收盘评估、t+1 日开盘成交；未来 5–10 年实盘最可能预期：年化 11.0%–16.0%（范围 6.0%–20.0%）、最大回撤 −18% 至 −35%。",
+    "dual_track_5050_vb4": "【双长老一致放行 · 双轨 50/50 增强（20/20 蓝筹全合单 · 0% 择时气囊）】将 50% 收益增强防御轨（P-VM30 × ValBoom_Eq3 cap=4）与 50% 进取复利轨（Alpha-Max，0% 死债）直接跨轨净额轧差合单为一套可执行清单：全账户只买 1 篮子完全重合的 20 只中大盘蓝筹（中位市值 477 亿零微盘）+ 轧差后的 5 只 ETF，彻底消除 100 万账户分管两套股票名单的碎股余款拖累！真实预热同口径 19 年 +13.10% / −38.5% / 夏普 0.92（相对双轨默认 +0.83pp/年, t=2.66, p=0.028**）；近 10 年 +16.79% / −13.0% / 夏普 1.31；近 5 年 +18.05% / −9.9%；近 3 年 +21.09%；100 万合并账户真实整百股 10 年 +15.14%（2× 摩擦压测 +14.79%）、300 万 10 年 +15.77%（2× +15.38%）。风险提示：单边换手高于默认双轨（防御腿 240% vs 150%）、前三大行业更集中（48.5% vs 34.3%），可直接用于「持仓回测对比」与「一键差额调仓」。",
+    "dual_track_7030_vb4": "【双长老一致放行 · 双轨 70/30 稳健增强（20/20 蓝筹全合单 · 0% 择时气囊）】70% 防御轨（P-VM30 × ValBoom4）+ 30% 进取轨（Alpha-Max）跨轨净额轧差合单，把 2008 级历史极限回撤由 50/50 的 −38.5% 进一步压降至 −30.4%，同时近 10 年仍保持 +16.04% / 最大回撤 −11.7% / 夏普 1.33，近 5 年 +17.41% / −9.3%、近 3 年 +20.32%、19 年 +12.88% / 夏普 0.99；两轨同样 100% 共享同一套 20 只大蓝筹，适合既要稳压回撤又想显著跑赢常规稳健方案的个人实盘资金。",
+    "dual_track_5050_v2": "【双盲审默认双轨 · 50% P-VM30[Dual_v2] + 50% Alpha-Max（两套正交选股 · 0% 择时气囊）】持衡与明镜双长老推荐的默认双轨配置：防御腿保留低换手行业中性 Dual_v2（30 股、近 5 年整手回撤仅 −7.0%、年单边换手 150%），进攻腿采用 0% 死债 Alpha-Max（20 股），系统自动跨轨轧差抵销重合 ETF 与重合蓝筹，避免对敲印花税。19 年 +12.12% / −38.6% / 夏普 0.86；近 10 年 +15.42% / −12.9% / 夏普 1.23；近 5 年 +16.15% / −9.4%；近 3 年 +18.54%；可直接用于「持仓回测对比」与「一键差额调仓」。",
     "hk_connect_v2_lowbeta": "【零 QDII 研究可选腿 · 港股通 2.0 双桶低 Beta】针对已开通港股通（50 万验资、0 占用 30% QDII 红线、0 场内溢价）的跨市场分散需求：纯 PIT 规则双桶（9 只 0% 税注销式回购优质成长 + 6 只高 FCF 红利，单行业 ≤4）叠加 15% 低 Beta 护栏，按长老整改严格次日（+1 日）延迟执行与逐除净日实扣 H 股 20% / 红筹 28% 红利税 + 港元汇率 + 0.50% 双边摩擦，11.4 年税后人民币年化 +9.69% / 最大回撤 −13.6% / 夏普 0.63（2021–24 恒指腰斩熊市逆势 +5.59%/年；不含低 Beta 的激进 9G6V 档为 +11.15% / −21.8%）。重要披露：① 709 只历史池基于 2026 现存港股通名单（存在约 1.5–3.0pp 幸存偏差折价）；② 港股通 15 股等权每手实盘门槛约 35 万元；定位为独立可选的港币现金流研究配置腿，不强行稀释纯 A 主力。",
     "lvbap30_allsec30": "20.6 年低回撤自适应「ETF×个股融合旗舰」：将时代自适应 2.0（LVBAP-30，含双金丝雀预警 + Man AHL 饱和趋势 + 黄金/商品防御池）的 A 股核心腿升级为「全行业四维多因子 30 股（AllSec-Int30）」，兼顾个股四维基本面超额与 LVBAP-30 的非对称尾部危机保护。20.6 年最大回撤压控在 −14%～−15% 区间，支持按资金量一键浓缩为 8/10/15/30 股；未来 5–10 年实盘最可能预期：年化 7.0%–9.5%（范围 5.0%–11.5%）、最大回撤 −10% 至 −15%。",
     "lowrate_cb_reserve": "低利率破局增强版（80% P-VM30 主力底仓 + 20% 纯 PIT 可转债温度计休眠舱）：为应对国内 10Y 国债步入 1.5%–1.8% 低利率常态而设，严格采用零静态评级前视偏差的纯因果全市场转债双低扩张分位门控（≤75% 分位满额 20% 启动、75–85% 半额、>85% 自动休眠归零转回原生国债）。当市场像当前处于历史 >90% 极度拥挤区时，自动 0% 转债零高位接盘，静候熊市双击窗口；未来 5–10 年实盘最可能预期：年化 6.5%–8.5%（范围 4.5%–10.5%）、最大回撤 −9% 至 −14%。",
@@ -207,6 +210,48 @@ SCHEMES = {
         "metrics_11y": {
             "cagr": 0.1870, "sharpe": 1.26, "calmar": 1.15, "max_dd": -0.163,
             "win_years": "双审放行·18/18胜安慰剂", "roll_3y": None, "is_cagr": None, "oos_cagr": 0.1346, "oos_dd": -0.556,
+        },
+    },
+    "dual_track_5050_vb4": {
+        "name": "双轨 50/50 增强 · ValBoom4防 + Alpha-Max进（20/20蓝筹全合单 · 0%择时）",
+        "short": "双轨50/50增强(20股合单)",
+        "category": "双轨确定性",
+        "period_label": "19 年真预热（2008–2026 · 双长老放行）",
+        "style": "50%增强防御+50%进取 · 20/20全合单免碎股 · 0%择时气囊",
+        "desc": _SCHEME_BASE_DESCS["dual_track_5050_vb4"],
+        "forward_expect": "年化 10.0%–14.5%（100W合单10Y +15.14% / 300W +15.77%） / 常规回撤 −12%～−20%（08极端 −38.5%）",
+        "raw_note": "10Y +16.79% (-13.0%, Sh 1.31) | 5Y +18.05% (-9.9%) | 3Y +21.09% | 19Y +13.10% (-38.5%, Sh 0.92)；100W合单整手10Y +15.14% (2× +14.79%)",
+        "metrics_11y": {
+            "cagr": 0.1679, "sharpe": 1.31, "calmar": 1.29, "max_dd": -0.130,
+            "win_years": "双长老放行·t=2.66**", "roll_3y": None, "is_cagr": None, "oos_cagr": 0.1310, "oos_dd": -0.385,
+        },
+    },
+    "dual_track_7030_vb4": {
+        "name": "双轨 70/30 稳健增强 · 70% ValBoom4防 + 30% Alpha-Max（20股全合单）",
+        "short": "双轨70/30稳健(20股合单)",
+        "category": "双轨确定性",
+        "period_label": "19 年真预热（2008–2026 · 双长老放行）",
+        "style": "70%增强防御+30%进取 · 20/20全合单 · 极限回撤压至−30%",
+        "desc": _SCHEME_BASE_DESCS["dual_track_7030_vb4"],
+        "forward_expect": "年化 9.5%–13.5%（20股全合单免碎股） / 常规回撤 −10%～−16%（08极端 −30.4%）",
+        "raw_note": "10Y +16.04% (-11.7%, Sh 1.33) | 5Y +17.41% (-9.3%) | 3Y +20.32% | 19Y +12.88% (-30.4%, Sh 0.99)",
+        "metrics_11y": {
+            "cagr": 0.1604, "sharpe": 1.33, "calmar": 1.37, "max_dd": -0.117,
+            "win_years": "稳健高夏普1.33", "roll_3y": None, "is_cagr": None, "oos_cagr": 0.1288, "oos_dd": -0.304,
+        },
+    },
+    "dual_track_5050_v2": {
+        "name": "双轨 50/50 默认 · Dual_v2防 + Alpha-Max进（双长老默认 · 两套选股轧差）",
+        "short": "双轨50/50默认(双长老主推)",
+        "category": "双轨确定性",
+        "period_label": "19 年全周期（2008–2026 · 双长老默认）",
+        "style": "50%低换手Dual_v2防+50%进取 · 自动跨轨轧差零对敲",
+        "desc": _SCHEME_BASE_DESCS["dual_track_5050_v2"],
+        "forward_expect": "年化 9.0%–13.0%（防御腿低换手150%·5Y回撤−7%） / 常规回撤 −12%～−18%（08极端 −38.6%）",
+        "raw_note": "10Y +15.42% (-12.9%, Sh 1.23) | 5Y +16.15% (-9.4%) | 3Y +18.54% | 19Y +12.12% (-38.6%, Sh 0.86)",
+        "metrics_11y": {
+            "cagr": 0.1542, "sharpe": 1.23, "calmar": 1.20, "max_dd": -0.129,
+            "win_years": "双长老默认推荐", "roll_3y": None, "is_cagr": None, "oos_cagr": 0.1212, "oos_dd": -0.386,
         },
     },
     "hk_connect_v2_lowbeta": {
@@ -2135,6 +2180,91 @@ def compute_live_allocation(scheme_id: str, capital: float = 1_000_000.0, as_of_
         add_etf("513100", 0.200, "全球科技成长引擎（纳斯达克 100 · QDII 合计 28.5% ≤ 30% 红线）")
         add_etf("513500", 0.085, "美股宽基压舱（标普 500 · 与纳指合计 28.5%）")
         add_etf("518880", 0.150, "黄金宏观对冲腿（无信用风险 · 替代 1.5% 长期死债）")
+    elif scheme_id in ("dual_track_5050_vb4", "dual_track_7030_vb4", "dual_track_5050_v2"):
+        # 确定性双轨跨轨净额轧差合单（供 /allocation、/rebalance 单次与多期 cvxpy 调仓、手机端与模拟盘统一调用）
+        dt_cfg = {
+            "dual_track_5050_vb4": (0.50, 0.50, True, "双轨 50/50 增强（ValBoom4防+Alpha-Max进·20股全合单）"),
+            "dual_track_7030_vb4": (0.70, 0.30, True, "双轨 70/30 稳健（70% ValBoom4防+30% Alpha-Max·20股全合单）"),
+            "dual_track_5050_v2":  (0.50, 0.50, False, "双轨 50/50 默认（Dual_v2防+Alpha-Max进·两套选股轧差）"),
+        }[scheme_id]
+        wd_t, wa_t, use_vb4, dt_label = dt_cfg
+        d_sub = compute_live_allocation("p_vm30_dual_ai_v2", capital=capital, as_of_day=as_of_day)
+        a_sub = compute_live_allocation("ballast_alpha_max", capital=capital, as_of_day=as_of_day)
+
+        # 1) 跨双轨净额合并 ETF 权重（自动抵销重合纳指/标普/黄金，零对敲）
+        etf_merged: dict[str, float] = {}
+        etf_tracks: dict[str, set[str]] = {}
+        for tag_t, w_t, sub_obj in (("防御轨", wd_t, d_sub), ("进攻轨", wa_t, a_sub)):
+            for r_e in sub_obj.get("etf_rows") or []:
+                c_e = str(r_e["code"])
+                w_e = float(r_e.get("weight") or 0.0) * w_t
+                if w_e <= 0:
+                    continue
+                etf_merged[c_e] = etf_merged.get(c_e, 0.0) + w_e
+                etf_tracks.setdefault(c_e, set()).add(tag_t)
+        for c_e, w_e in sorted(etf_merged.items(), key=lambda kv: -kv[1]):
+            trk_str = "双轨重合自动轧差" if len(etf_tracks.get(c_e, set())) > 1 else next(iter(etf_tracks.get(c_e, {"双轨"})), "双轨")
+            add_etf(c_e, w_e, f"{dt_label} · {trk_str}")
+
+        # 2) 跨双轨合并 A 股个股篮子（ValBoom4 模式 20/20 全合单；Dual_v2 模式按真实权重合并重合蓝筹）
+        merged_stk_w = float(d_sub.get("stock_weight") or 0.0) * wd_t + float(a_sub.get("stock_weight") or 0.0) * wa_t
+        merged_picks: list[dict] = []
+        if use_vb4:
+            a_pks = a_sub.get("stock_picks") or []
+            a_wsum = sum(float(x.get("total_weight") or x.get("weight") or 0.0) for x in a_pks) or 1.0
+            for pk in a_pks:
+                w_in = float(pk.get("total_weight") or pk.get("weight") or 0.0) / a_wsum
+                merged_picks.append({
+                    "code": str(pk["code"]),
+                    "name": str(pk["name"]),
+                    "industry": str(pk.get("industry") or "未知"),
+                    "weight": w_in,
+                    "weight_in_a": w_in,
+                    "sources": ["双轨20/20全合单", str(pk.get("industry") or "")],
+                    "reason": f"{dt_label} · 两轨共用同源 ValBoom_Eq3 蓝筹（单行业≤4，省碎股拖累）",
+                })
+        else:
+            s_acc: dict[str, dict] = {}
+            for tag_t, w_t, sub_obj in (("防御Dual_v2", wd_t, d_sub), ("进攻Alpha-Max", wa_t, a_sub)):
+                for pk in sub_obj.get("stock_picks") or []:
+                    c_s = str(pk["code"])
+                    w_tot = float(pk.get("total_weight") or 0.0) * w_t
+                    if w_tot <= 0:
+                        continue
+                    rec = s_acc.setdefault(c_s, {
+                        "code": c_s,
+                        "name": str(pk["name"]),
+                        "industry": str(pk.get("industry") or "未知"),
+                        "w_tot": 0.0,
+                        "sources": [],
+                    })
+                    rec["w_tot"] += w_tot
+                    if tag_t not in rec["sources"]:
+                        rec["sources"].append(tag_t)
+            tot_s_w = sum(x["w_tot"] for x in s_acc.values()) or 1.0
+            for rec in sorted(s_acc.values(), key=lambda x: -x["w_tot"]):
+                w_in = rec["w_tot"] / tot_s_w
+                sh_txt = "双轨重合自动轧差" if len(rec["sources"]) > 1 else rec["sources"][0]
+                merged_picks.append({
+                    "code": rec["code"],
+                    "name": rec["name"],
+                    "industry": rec["industry"],
+                    "weight": w_in,
+                    "weight_in_a": w_in,
+                    "sources": rec["sources"],
+                    "reason": f"{dt_label} · {sh_txt}",
+                })
+        if merged_picks and merged_stk_w > 0:
+            explicit_picks = merged_picks
+            add_stock_sleeve(
+                merged_stk_w,
+                f"{dt_label}：防御 {int(round(wd_t*100))}% + 进攻 {int(round(wa_t*100))}% 跨轨净额合单，共 {len(merged_picks)} 只中大盘蓝筹（零对敲印花税）",
+                code="双轨合单蓝筹",
+                name=f"双轨跨轨合单 A 股核心（{len(merged_picks)} 股）",
+                ann_vol=0.175 if wd_t >= 0.5 else 0.195,
+                href="/backtest",
+                trend=f"防 {int(round(wd_t*100))}% / 进 {int(round(wa_t*100))}% · {'20/20全合单' if use_vb4 else '两套选股轧差'}",
+            )
     elif scheme_id == "hk_connect_v2_lowbeta":
         # 零 QDII 港股通 2.0 双桶低 Beta 研究可选腿（9 只 0% 税注销回购成长 + 6 只高 FCF 红利，每手约 35 万门槛）
         hk_picks: list[dict] = []

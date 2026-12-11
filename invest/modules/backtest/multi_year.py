@@ -42,6 +42,7 @@ ROUND11B_AI_19Y_NAVS_PATH = BACKTEST_DATA_DIR / "round11b_nn_v2_19y_navs.parquet
 ROUND16_V4_KM_19Y_NAVS_PATH = BACKTEST_DATA_DIR / "round16_v4_km_3seed_navs.parquet"
 ROUND21_V4_BULL05_19Y_NAVS_PATH = BACKTEST_DATA_DIR / "round21_v4_bullonly05_19y_navs.parquet"
 ALPHA_MAX_19Y_NAVS_PATH = BACKTEST_DATA_DIR / "alpha_max_valboom_eq3_19y_navs.parquet"
+DUAL_TRACK_19Y_NAVS_PATH = BACKTEST_DATA_DIR / "pvm30_valboom4_trueprewarm_19y_navs.parquet"
 ROUND19_HK_V2_DELAYED1D_11Y_NAVS_PATH = BACKTEST_DATA_DIR / "round19_hk_v2_delayed1d_11y_navs.parquet"
 
 RESEARCH_11Y_OUT = PROJECT_ROOT / "scratch" / "research_11y" / "out"
@@ -3412,6 +3413,56 @@ def _augment_with_long_horizon_20y(data: dict) -> dict:
         except Exception:
             pass
 
+    if DUAL_TRACK_19Y_NAVS_PATH.exists():
+        try:
+            dt_df = pd.read_parquet(DUAL_TRACK_19Y_NAVS_PATH)
+            dt_dates = [pd.Timestamp(d).strftime("%Y-%m-%d") for d in dt_df.index]
+            dt_specs = [
+                (
+                    "DualTrack_50VB4_50AM_TruePrewarm",
+                    "dual_track_5050_vb4",
+                    "双轨 50/50 增强 · ValBoom4防 + Alpha-Max进（20股全合单 · 19年）",
+                    "双轨50/50增强(20股合单)",
+                    "long_20y",
+                    "20年双审主力",
+                    "#e11d48",
+                    True,
+                    "/allocation?scheme=dual_track_5050_vb4",
+                    "双长老一致放行 50/50 确定性双轨（0% 择时气囊 · 20/20 蓝筹全合单）：50% P-VM30[ValBoom4] + 50% Alpha-Max，真实预热 19Y +13.10% (-38.5%, Sh 0.92) / 10Y +16.79% (-13.0%, Sh 1.31) / 5Y +18.05% / 3Y +21.09%；100万合并整手10Y +15.14% (2× +14.79%)。",
+                ),
+                (
+                    "DualTrack_70VB4_30AM_TruePrewarm",
+                    "dual_track_7030_vb4",
+                    "双轨 70/30 稳健增强 · 70% ValBoom4防 + 30% Alpha-Max（20股合单 · 19年）",
+                    "双轨70/30稳健(20股合单)",
+                    "long_20y",
+                    "20年双审主力",
+                    "#be123c",
+                    False,
+                    "/allocation?scheme=dual_track_7030_vb4",
+                    "70% P-VM30[ValBoom4] + 30% Alpha-Max 跨轨合单（20/20 同源蓝筹）：将 2008 极限回撤压至 −30.4%，19Y +12.88% (Sh 0.99) / 10Y +16.04% (-11.7%, Sh 1.33) / 5Y +17.41% / 3Y +20.32%。",
+                ),
+                (
+                    "DualTrack_50V2_50AM_Ref",
+                    "dual_track_5050_v2",
+                    "双轨 50/50 默认 · Dual_v2防 + Alpha-Max进（双长老默认 · 19年）",
+                    "双轨50/50默认(双长老主推)",
+                    "long_20y",
+                    "20年双审主力",
+                    "#9f1239",
+                    False,
+                    "/allocation?scheme=dual_track_5050_v2",
+                    "持衡与明镜双长老默认推荐双轨：50% 低换手行业中性 P-VM30[Dual_v2] + 50% Alpha-Max，19Y +12.12% (-38.6%, Sh 0.86) / 10Y +15.42% (-12.9%, Sh 1.23) / 5Y +16.15% / 3Y +18.54%。",
+                ),
+            ]
+            for col_name, sid, name, short, grp, glbl, color, dvis, link, desc in dt_specs:
+                if col_name in dt_df.columns and sid not in added_ids:
+                    nav_al = align_series(dt_dates, [None if pd.isna(v) else float(v) for v in dt_df[col_name].to_numpy()])
+                    merged_strategies.append(make_strategy_record(sid, name, short, grp, glbl, color, dvis, link, desc, nav_al))
+                    added_ids.add(sid)
+        except Exception:
+            pass
+
     if ROUND19_HK_V2_DELAYED1D_11Y_NAVS_PATH.exists():
         try:
             hk_df = pd.read_parquet(ROUND19_HK_V2_DELAYED1D_11Y_NAVS_PATH)
@@ -3518,6 +3569,8 @@ def load_multi_year_data(rebuild_if_missing: bool = True) -> dict:
             ROUND11B_AI_NAVS_PATH.stat().st_mtime if ROUND11B_AI_NAVS_PATH.exists() else 0,
             ROUND11B_AI_19Y_NAVS_PATH.stat().st_mtime if ROUND11B_AI_19Y_NAVS_PATH.exists() else 0,
             ROUND16_V4_KM_19Y_NAVS_PATH.stat().st_mtime if ROUND16_V4_KM_19Y_NAVS_PATH.exists() else 0,
+            ALPHA_MAX_19Y_NAVS_PATH.stat().st_mtime if ALPHA_MAX_19Y_NAVS_PATH.exists() else 0,
+            DUAL_TRACK_19Y_NAVS_PATH.stat().st_mtime if DUAL_TRACK_19Y_NAVS_PATH.exists() else 0,
         )
         if _CACHE["mtime"] == sig and _CACHE["payload"] is not None:
             return _CACHE["payload"]  # type: ignore[return-value]
