@@ -128,6 +128,16 @@ DEFAULT_PORTFOLIOS: tuple[dict, ...] = (
         "band_threshold": None,
     },
     {
+        "account_id": "PORT:ballast_alpha_max",
+        "name": "进取复利旗舰 · Alpha-Max（0%死债 · ValBoom等权20股前向）",
+        "category": "进攻复利旗舰",
+        "strategy_kind": "allocation",
+        "strategy_ref": "ballast_alpha_max",
+        "opening_cash": DEFAULT_OPENING_CASH,
+        "rebalance_days": 20,
+        "band_threshold": None,
+    },
+    {
         "account_id": "PORT:lvbap30_allsec30",
         "name": "时代自适应 2.0 × 全行业四维30股（低回撤选股融合）",
         "category": "20.6年选股融合",

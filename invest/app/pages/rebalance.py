@@ -64,6 +64,7 @@ STOCK_ROTATE_DEFAULT_SCHEMES = frozenset({
     "alloc:p_vm30_allsec30",
     "alloc:p_vm30_dual_ai_v2",
     "alloc:p_vm30_dual_ai_v4_km",
+    "alloc:ballast_alpha_max",
     "alloc:lvbap30_allsec30",
     "alloc:online_adaptive_allweather",
     "alloc:dividend_global_fortress",

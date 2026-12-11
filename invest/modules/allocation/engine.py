@@ -22,6 +22,7 @@ ROUND11B_RESULTS_PATH = paths.DATA_ROOT / "回测" / "round11b_nn_v2_20y_results
 NN_V4_KM_LIVE_SNAPSHOT_PATH = paths.DATA_ROOT / "回测" / "nn_v4_km_live_snapshot.json"
 ROUND16_V4_KM_RESULTS_PATH = paths.DATA_ROOT / "回测" / "round16_v4_km_3seed_results.json"
 ROUND21_V4_BULL05_RESULTS_PATH = paths.DATA_ROOT / "回测" / "round21_v4_bullonly05_results.json"
+ALPHA_MAX_LIVE_SNAPSHOT_PATH = paths.DATA_ROOT / "回测" / "alpha_max_valboom_live_snapshot.json"
 HK_V2_LOWBETA_LIVE_SNAPSHOT_PATH = paths.DATA_ROOT / "回测" / "hk_v2_lowbeta_live_snapshot.json"
 ROUND19_HK_V2_DELAYED1D_RESULTS_PATH = paths.DATA_ROOT / "回测" / "round19_hk_v2_delayed1d_results.json"
 
@@ -101,6 +102,7 @@ _SCHEME_BASE_DESCS: dict[str, str] = {
     "p_vm30_allsec30": "20.6 年双盲审「ETF×个股双轨融合主力」：外壳完全沿用 P-VM30 极简波动率管理全天候（美股 QDII ≤28.5% + 黄金 ≤25% + 30Y/10Y/5Y 国债与短融动态防御 + 13% 组合波动封顶），将 A 股核心腿由红利低波 ETF 升级为经 5,564 股 20.6 年实证与持衡+明镜双盲审通过的「全行业四维多因子 30 股（AllSec-Int30，剔除后30%小市值壳股、申万行业内中性化、季频财报对齐低换手）」。20.6 年全周期年化 +11.85%、夏普 1.05；100 万整百股实盘模拟 +10.37%（+0.27pp 超 ETF），300 万整百股 +10.67%（+0.57pp 超 ETF）。支持在配置页一键切精选 8/10/15/30 股或退回极简 ETF；未来 5–10 年实盘最可能预期：年化 7.0%–9.5%（范围 5.0%–11.5%）、最大回撤 −11% 至 −16%。",
     "p_vm30_dual_ai_v2": "16 年全样本外 RTX 3090 深度学习 × 跨资产波管外壳（持衡 + 明镜双长老独立复算放行上线前向模拟盘）：外壳沿用 P-VM30 极简波动率管理全天候（QDII ≤28.5% / 黄金 ≤25% / 国债短融动态防御 / 13% 波动封顶），A 股核心腿由 50% 六架构 AI 集成（ResGate+1D-CNN+GRU+MASTER+TabM+LightGBM，剔除后 40% 微盘、行业+市值联合 OLS 正交、零缺失标签偏差）+ 50% 全行业四维基本面等权融合（Top-30、单行业 ≤4、中位市值 329–344 亿、零 30 亿以下微盘）。三相位 11.4 年纯 PIT 年化 +11.88% / 回撤 −10.0% / 夏普 1.13（三相位全胜纯 ETF；装壳相对 Ridge+四支柱配对差 +1.45pp, t=2.83）；100 万三相位整手 +11.31% / −9.5%，300 万 +11.98% / −9.8%。双长老诚实预期：未来相对纯 ETF 约 +0.5～+1.0pp/年（组合最可能年化 6.5%–9.0%、回撤 −10%～−15%），已建 100 万前向模拟盘逐日对照验证，建议先观察前向对照后再逐步转真金白银。",
     "p_vm30_dual_ai_v4_km": "19 年真闭卷 RTX 3090 四代异构双核 + 单参数牛市上行 Beta（持衡+明镜双长老复核放行升级平行前向）：52 特征 Kronos-small K 线嵌入 + 6 行业龙头图特征 + 完整 MASTER 跨股注意力 + 3 种子确定性 TabICLv2 + 四支柱 50/50 融合，仅在沪深 300 处于明确牛市态时叠加 +5% 上行 Beta（防守态自动归零，全池 0 只 <30 亿微盘，中位市值 483 亿蓝筹）；统一 T-1 时钟 19 年 +10.52% / 夏普 0.94、11.4 年纯 PIT +12.32% / 回撤 −10.5% / 夏普 1.14（100 万三相位整百股 +11.13%、300 万 +11.58%，双长老诚实配对增量 +0.24~+0.38pp, t=1.8~2.0）；叠加每日 18:30 gemini-4-hydrogen 脱敏公告排雷闸，与现役二代双核平行赛马、不动二代主锚。",
+    "ballast_alpha_max": "【进取复利旗舰 · 0% 死债不装波管壳 · ValBoom 等权 20 股】面向能承受权益波动、追求中长期跑赢优秀主动基金与高复利增长的进攻资金：彻底卸下 27% 1.5% 长期死债与 13% 低波刹车壳，采用「56.5% A 股景气估值共振 20 股（50% AI6+Strict_38F_6Kronos + 25% 四支柱 + 25% 零调参并列均秩 ValBoom_Eq3，单行业上限 8 只，中位市值 862 亿大盘蓝筹零微盘）+ 20.0% 纳指 ETF（513100）+ 8.5% 标普 500（513500，严守 QDII ≤28.5% 红线）+ 15.0% 黄金 ETF（518880）+ 0% 债券」。19 年全周期（2008–2026）+13.28% / 夏普 0.76；近 10 年 +18.16%（100 万真实整手 +16.96% / 300 万 +17.45%）/ 回撤 −17.6% / 夏普 1.24；近 5 年 +20.20%（100 万整手 +19.98%）/ 回撤 −12.2%；近 3 年 +23.37%（100 万整手 +23.07%）/ 回撤 −12.2%；反号检验（+Eq3 vs −Eq3）19 年差值高达 +8.98pp/年。诚实风控与口径披露：① 不装波管壳意味着 2008 年级极端大熊市会真实承受 −55.7% 级回撤（需防 −10% 级波动的底仓请留给 P-VM30 防御旗舰，双轨分仓）；② 2011–2026 全样本及 Strict_38F_6Kronos 严格遵守 end60 < t 因果边界，2008–2009 早期回填段按 t 日收盘后评估、t+1 日开盘成交；未来 5–10 年实盘最可能预期：年化 11.0%–16.0%（范围 6.0%–20.0%）、最大回撤 −18% 至 −35%。",
     "hk_connect_v2_lowbeta": "【零 QDII 研究可选腿 · 港股通 2.0 双桶低 Beta】针对已开通港股通（50 万验资、0 占用 30% QDII 红线、0 场内溢价）的跨市场分散需求：纯 PIT 规则双桶（9 只 0% 税注销式回购优质成长 + 6 只高 FCF 红利，单行业 ≤4）叠加 15% 低 Beta 护栏，按长老整改严格次日（+1 日）延迟执行与逐除净日实扣 H 股 20% / 红筹 28% 红利税 + 港元汇率 + 0.50% 双边摩擦，11.4 年税后人民币年化 +9.69% / 最大回撤 −13.6% / 夏普 0.63（2021–24 恒指腰斩熊市逆势 +5.59%/年；不含低 Beta 的激进 9G6V 档为 +11.15% / −21.8%）。重要披露：① 709 只历史池基于 2026 现存港股通名单（存在约 1.5–3.0pp 幸存偏差折价）；② 港股通 15 股等权每手实盘门槛约 35 万元；定位为独立可选的港币现金流研究配置腿，不强行稀释纯 A 主力。",
     "lvbap30_allsec30": "20.6 年低回撤自适应「ETF×个股融合旗舰」：将时代自适应 2.0（LVBAP-30，含双金丝雀预警 + Man AHL 饱和趋势 + 黄金/商品防御池）的 A 股核心腿升级为「全行业四维多因子 30 股（AllSec-Int30）」，兼顾个股四维基本面超额与 LVBAP-30 的非对称尾部危机保护。20.6 年最大回撤压控在 −14%～−15% 区间，支持按资金量一键浓缩为 8/10/15/30 股；未来 5–10 年实盘最可能预期：年化 7.0%–9.5%（范围 5.0%–11.5%）、最大回撤 −10% 至 −15%。",
     "lowrate_cb_reserve": "低利率破局增强版（80% P-VM30 主力底仓 + 20% 纯 PIT 可转债温度计休眠舱）：为应对国内 10Y 国债步入 1.5%–1.8% 低利率常态而设，严格采用零静态评级前视偏差的纯因果全市场转债双低扩张分位门控（≤75% 分位满额 20% 启动、75–85% 半额、>85% 自动休眠归零转回原生国债）。当市场像当前处于历史 >90% 极度拥挤区时，自动 0% 转债零高位接盘，静候熊市双击窗口；未来 5–10 年实盘最可能预期：年化 6.5%–8.5%（范围 4.5%–10.5%）、最大回撤 −9% 至 −14%。",
@@ -191,6 +193,20 @@ SCHEMES = {
         "metrics_11y": {
             "cagr": 0.1232, "sharpe": 1.141, "calmar": 1.17, "max_dd": -0.105,
             "win_years": "双审单参数升级", "roll_3y": None, "is_cagr": None, "oos_cagr": 0.1052, "oos_dd": -0.147,
+        },
+    },
+    "ballast_alpha_max": {
+        "name": "进取复利旗舰 · Alpha-Max（0% 死债不装壳 · ValBoom等权20股+纳指20%+标普8.5%+黄金15%）",
+        "short": "进取复利旗舰(Alpha-Max)",
+        "category": "进攻复利旗舰",
+        "period_label": "19 年全周期（2008–2026 · 0% 死债无刹车）",
+        "style": "进攻复利旗舰 · 0%死债 · ValBoom共振20蓝筹+纳指+黄金",
+        "desc": _SCHEME_BASE_DESCS["ballast_alpha_max"],
+        "forward_expect": "年化 11.0%–16.0%（范围 6%–20% · 中位市值862亿） / 常规回撤 −18%～−35%（08极端 −55.7%）",
+        "raw_note": "10Y +18.16% (-17.6%, Sh 1.24) | 5Y +20.20% (-12.2%) | 3Y +23.37% (-12.2%) | 19Y +13.28% (-55.7%)；100万整手10Y +16.96% / 300万 +17.45%",
+        "metrics_11y": {
+            "cagr": 0.1816, "sharpe": 1.24, "calmar": 1.03, "max_dd": -0.176,
+            "win_years": "三时代全胜基准", "roll_3y": None, "is_cagr": None, "oos_cagr": 0.1328, "oos_dd": -0.557,
         },
     },
     "hk_connect_v2_lowbeta": {
@@ -652,6 +668,31 @@ def _sync_schemes_from_clean_metrics() -> dict[str, str]:
                 sc["raw_note"] = (
                     f"统一T-1时钟：19年 {c19:+.2%} / 夏普 {sh19:.2f}；"
                     f"11.4年纯PIT {c11:+.2%} / 夏普 {sh11:.2f} / 回撤 {_fmt_dd(dd11)}（纯股 +{m.get('stk_11y', 0):.2f}%，中位市值 {m.get('median_mcap_yi', 662):.0f} 亿）"
+                )
+        except Exception:
+            pass
+    if ALPHA_MAX_LIVE_SNAPSHOT_PATH.is_file() and "ballast_alpha_max" in SCHEMES:
+        try:
+            am = json.loads(ALPHA_MAX_LIVE_SNAPSHOT_PATH.read_text(encoding="utf-8"))
+            mm = am.get("metrics") or {}
+            if mm.get("cagr_10y") is not None:
+                sc = SCHEMES["ballast_alpha_max"]
+                c10 = float(mm["cagr_10y"]) / 100.0
+                dd10 = float(mm["mdd_10y"]) / 100.0
+                sh10 = float(mm.get("sh_10y") or 1.24)
+                c19 = float(mm.get("cagr_19y") or 13.28) / 100.0
+                dd19 = float(mm.get("mdd_19y") or -55.7) / 100.0
+                sc["metrics_11y"] = {
+                    "cagr": c10, "sharpe": sh10, "calmar": (c10 / abs(dd10)) if dd10 < 0 else None,
+                    "max_dd": dd10, "win_years": "三时代全胜基准", "roll_3y": None,
+                    "is_cagr": None, "oos_cagr": c19, "oos_dd": dd19,
+                }
+                sc["raw_note"] = (
+                    f"10Y +{mm['cagr_10y']:.2f}% ({mm['mdd_10y']:.1f}%, Sh {sh10:.2f}) | "
+                    f"5Y +{mm.get('cagr_5y', 20.2):.2f}% ({mm.get('mdd_5y', -12.2):.1f}%) | "
+                    f"3Y +{mm.get('cagr_3y', 23.37):.2f}% ({mm.get('mdd_3y', -12.2):.1f}%) | "
+                    f"19Y +{mm.get('cagr_19y', 13.28):.2f}% ({mm.get('mdd_19y', -55.7):.1f}%)；"
+                    f"100W整手10Y +{mm.get('lot100w_10y', 16.96):.2f}% / 300W +{mm.get('lot300w_10y', 17.45):.2f}%"
                 )
         except Exception:
             pass
@@ -2043,6 +2084,57 @@ def compute_live_allocation(scheme_id: str, capital: float = 1_000_000.0, as_of_
         add_etf("511010", float(w[2]), "逆波风险平价（严格迭代上限40%）")
         add_etf("513100", float(w[3]), "逆波风险平价")
         add_etf("513030", float(w[4]), "逆波风险平价")
+    elif scheme_id == "ballast_alpha_max":
+        # 进取复利旗舰 · Alpha-Max（0% 死债不装波管壳）：56.5% ValBoom_TieFix_Eq3 Top-20 + 20% 纳指 + 8.5% 标普 + 15% 黄金
+        am_picks: list[dict] = []
+        am_rebal = market["as_of"]
+        am_med_mc = 862.0
+        am_top_inds = ""
+        if ALPHA_MAX_LIVE_SNAPSHOT_PATH.is_file():
+            try:
+                am_doc = json.loads(ALPHA_MAX_LIVE_SNAPSHOT_PATH.read_text(encoding="utf-8"))
+                am_rebal = str(am_doc.get("as_of_rebal_date") or am_rebal)
+                raw_picks = am_doc.get("picks") or []
+                mcs = [float(x.get("mcap_yi") or 0) for x in raw_picks if float(x.get("mcap_yi") or 0) > 0]
+                if mcs:
+                    am_med_mc = float(np.median(mcs))
+                ti = [str(x.get("industry") or "") for x in (am_doc.get("top_industries_now") or [])[:5] if x.get("industry")]
+                if ti:
+                    am_top_inds = "、".join(ti)
+                for it in raw_picks:
+                    w_s = float(it.get("weight_in_sleeve") or (1.0 / max(len(raw_picks), 1)))
+                    am_picks.append({
+                        "code": str(it.get("code") or ""),
+                        "name": str(it.get("name") or ""),
+                        "industry": str(it.get("industry") or "未知"),
+                        "weight": w_s,
+                        "weight_in_a": w_s,
+                        "sources": ["Alpha-Max·ValBoom_Eq3", str(it.get("industry") or "")],
+                        "reason": (
+                            f"ValBoom_Eq3 景气估值共振 Top-20 · 行业 {it.get('industry', '')} · "
+                            f"总市值 {float(it.get('mcap_yi') or 0):.0f} 亿 · 综合分 {float(it.get('score') or 0):+.2f}"
+                        ),
+                    })
+            except Exception:
+                am_picks = []
+        if am_picks:
+            explicit_picks = am_picks
+            add_stock_sleeve(
+                0.565,
+                f"进取复利旗舰 A 股核（0% 死债不装波管壳）：50% AI6+Strict_38F_6Kronos + 25% 四支柱 + 25% 并列均秩 ValBoom_Eq3 Top-20（单行业≤8、中位市值 {am_med_mc:.0f} 亿零微盘；当期领衔行业：{am_top_inds or '大盘蓝筹'}）",
+                code="Alpha-Max景气20股",
+                name="A股景气估值共振 20 股（ValBoom_Eq3）",
+                ann_vol=0.215,
+                href="/backtest",
+                trend=f"冻结篮子 {am_rebal} · 中位市值 {am_med_mc:.0f} 亿 · 0% 死债",
+            )
+        else:
+            custom_rules = ALLSEC30_RULES
+            custom_basket_key = "allsec30"
+            add_stock_sleeve(0.565, "Alpha-Max 快照未就绪，暂回退全行业四维多因子 30 股", ann_vol=0.200)
+        add_etf("513100", 0.200, "全球科技成长引擎（纳斯达克 100 · QDII 合计 28.5% ≤ 30% 红线）")
+        add_etf("513500", 0.085, "美股宽基压舱（标普 500 · 与纳指合计 28.5%）")
+        add_etf("518880", 0.150, "黄金宏观对冲腿（无信用风险 · 替代 1.5% 长期死债）")
     elif scheme_id == "hk_connect_v2_lowbeta":
         # 零 QDII 港股通 2.0 双桶低 Beta 研究可选腿（9 只 0% 税注销回购成长 + 6 只高 FCF 红利，每手约 35 万门槛）
         hk_picks: list[dict] = []

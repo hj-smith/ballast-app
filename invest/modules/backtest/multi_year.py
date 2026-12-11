@@ -41,6 +41,7 @@ ROUND11B_AI_NAVS_PATH = BACKTEST_DATA_DIR / "round11b_nn_v2_navs.parquet"
 ROUND11B_AI_19Y_NAVS_PATH = BACKTEST_DATA_DIR / "round11b_nn_v2_19y_navs.parquet"
 ROUND16_V4_KM_19Y_NAVS_PATH = BACKTEST_DATA_DIR / "round16_v4_km_3seed_navs.parquet"
 ROUND21_V4_BULL05_19Y_NAVS_PATH = BACKTEST_DATA_DIR / "round21_v4_bullonly05_19y_navs.parquet"
+ALPHA_MAX_19Y_NAVS_PATH = BACKTEST_DATA_DIR / "alpha_max_valboom_eq3_19y_navs.parquet"
 ROUND19_HK_V2_DELAYED1D_11Y_NAVS_PATH = BACKTEST_DATA_DIR / "round19_hk_v2_delayed1d_11y_navs.parquet"
 
 RESEARCH_11Y_OUT = PROJECT_ROOT / "scratch" / "research_11y" / "out"
@@ -3368,6 +3369,44 @@ def _augment_with_long_horizon_20y(data: dict) -> dict:
             for col_name, sid, name, short, grp, glbl, color, dvis, link, desc in v4_specs:
                 if col_name in v4_df.columns and sid not in added_ids:
                     nav_al = align_series(v4_dates, [None if pd.isna(v) else float(v) for v in v4_df[col_name].to_numpy()])
+                    merged_strategies.append(make_strategy_record(sid, name, short, grp, glbl, color, dvis, link, desc, nav_al))
+                    added_ids.add(sid)
+        except Exception:
+            pass
+
+    if ALPHA_MAX_19Y_NAVS_PATH.exists():
+        try:
+            am_df = pd.read_parquet(ALPHA_MAX_19Y_NAVS_PATH)
+            am_dates = [pd.Timestamp(d).strftime("%Y-%m-%d") for d in am_df.index]
+            am_specs = [
+                (
+                    "AlphaMax_19Y_NAV",
+                    "ballast_alpha_max",
+                    "进取复利旗舰 · Alpha-Max（0% 死债不装壳 · ValBoom等权20股 · 19年）",
+                    "进取复利旗舰(Alpha-Max)",
+                    "long_20y",
+                    "20年双审主力",
+                    "#dc2626",
+                    True,
+                    "/allocation?scheme=ballast_alpha_max",
+                    "0% 死债不装波管壳进攻旗舰：56.5% A股 ValBoom_TieFix_Eq3 Top-20（50% AI6+Strict_38F_6Kronos + 25% 四支柱 + 25% 零调参并列均秩三元行业共振，单行业≤8、中位市值862亿零微盘）+ 20% 纳指 + 8.5% 标普 + 15% 黄金。10Y +18.16% (-17.6%, Sh 1.24) / 5Y +20.20% (-12.2%) / 3Y +23.37% (-12.2%) / 19Y +13.28% (-55.7%)；100万整手10Y +16.96% / 300万 +17.45%。",
+                ),
+                (
+                    "AlphaMax_STK19_NAV",
+                    "alpha_max_valboom_stock",
+                    "ValBoom_Eq3 景气估值共振纯股 20 股（862亿蓝筹 · 19年 · 影子观察）",
+                    "ValBoom_Eq3纯股20(19Y)",
+                    "ai_shadow",
+                    "AI 影子盘观察",
+                    "#ea580c",
+                    False,
+                    "/allocation?scheme=ballast_alpha_max",
+                    "50% AI6+Strict_38F_6Kronos + 25% 四支柱 + 25% 并列均秩 ValBoom_Eq3 纯股 20 股（单行业≤8），19Y +13.61%（vs 基准 +10.85%，反号差 +8.98pp/年），三时代（08–14 / 15–20 / 21–26）全胜基准。",
+                ),
+            ]
+            for col_name, sid, name, short, grp, glbl, color, dvis, link, desc in am_specs:
+                if col_name in am_df.columns and sid not in added_ids:
+                    nav_al = align_series(am_dates, [None if pd.isna(v) else float(v) for v in am_df[col_name].to_numpy()])
                     merged_strategies.append(make_strategy_record(sid, name, short, grp, glbl, color, dvis, link, desc, nav_al))
                     added_ids.add(sid)
         except Exception:

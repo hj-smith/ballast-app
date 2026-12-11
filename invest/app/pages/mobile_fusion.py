@@ -363,6 +363,7 @@ MOBILE_SCHEMES = (
     "p_vm30_allsec30",
     "p_vm30_dual_ai_v2",
     "p_vm30_dual_ai_v4_km",
+    "ballast_alpha_max",
     "hk_connect_v2_lowbeta",
     "lvbap30_allsec30",
     "lowrate_cb_reserve",
