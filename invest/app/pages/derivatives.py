@@ -450,6 +450,13 @@ def derivatives_option_shield_api(
     )
 
 
+@router.get("/api/derivatives/option-carry-history")
+@router.get("/api/m/derivatives/option-carry-history")
+def derivatives_option_carry_history_api():
+    from invest.modules.data import strategy_sources as ss
+    return kit.clean_json(ss.load_retail_option_carry_summary())
+
+
 @router.post("/api/derivatives/option-overlay")
 def derivatives_option_overlay_api(req: OptionOverlayRequest):
     if req.days <= 0:

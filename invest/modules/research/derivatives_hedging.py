@@ -1769,17 +1769,32 @@ def _build_option_term_structure(
         dte = int((exp_dt - as_of_date).days)
         f_mid = c_mid - p_mid + float(k)
         f_exec = c_ask - p_bid + float(k)
+        f_short_exec = c_bid - p_ask + float(k)
         mid_disc = ((spot - f_mid) / spot) * (365.0 / max(1, dte))
         exec_disc = ((spot - f_exec) / spot) * (365.0 / max(1, dte))
+        short_exec_disc = ((spot - f_short_exec) / spot) * (365.0 / max(1, dte))
         half_spread_bps = (0.5 * ((c_ask - c_bid) + (p_ask - p_bid)) / spot) * 10000.0
         exp_str = str(exp_dt)
+        c_vol = float(pd.to_numeric(c_row.get("volume", np.nan), errors="coerce"))
+        p_vol = float(pd.to_numeric(p_row.get("volume", np.nan), errors="coerce"))
+        c_oi = float(pd.to_numeric(c_row.get("open_interest", np.nan), errors="coerce"))
+        p_oi = float(pd.to_numeric(p_row.get("open_interest", np.nan), errors="coerce"))
         rows.append({
             "expiry_date": exp_str,
             "dte": dte,
             "atm_strike": round(float(k), 4),
             "mid_ann_discount": round(mid_disc, 4),
             "exec_ann_discount": round(exec_disc, 4),
+            "short_exec_ann_discount": round(short_exec_disc, 4),
             "half_spread_bps": round(half_spread_bps, 1),
+            "call_bid": round(c_bid, 4),
+            "call_ask": round(c_ask, 4),
+            "put_bid": round(p_bid, 4),
+            "put_ask": round(p_ask, 4),
+            "call_volume": int(c_vol) if math.isfinite(c_vol) else 0,
+            "put_volume": int(p_vol) if math.isfinite(p_vol) else 0,
+            "call_oi": int(c_oi) if math.isfinite(c_oi) else 0,
+            "put_oi": int(p_oi) if math.isfinite(p_oi) else 0,
             "call_name": str(c_row["contract_name"]),
             "put_name": str(p_row["contract_name"]),
             "is_selected": bool(selected_expiry and exp_str == selected_expiry),

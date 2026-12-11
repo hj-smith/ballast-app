@@ -37,6 +37,7 @@ CFFEX_PATH = DERIV_STD_DIR / "cffex_futures_daily.parquet"
 TRI_PATH = DERIV_STD_DIR / "index_total_return.parquet"
 PIT_VOL_PATH = DERIV_STD_DIR / "pit_vol_vrp_curve.parquet"
 LIVE_OPTION_CHAIN_PATH = DERIV_STD_DIR / "etf_option_chain_snapshot.parquet"
+OPTION_CHAIN_DAILY_HISTORY_PATH = DERIV_STD_DIR / "option_chain_daily_history.parquet"
 OPTION_BASIS_HISTORY_PATH = DERIV_STD_DIR / "option_basis_history.parquet"
 DERIV_MANIFEST_PATH = DERIV_STD_DIR / "manifest.json"
 DIVIDEND_TRI_PATH = STD_ROOT / "other_assets" / "dividend_tri_indices.parquet"
@@ -579,34 +580,60 @@ def _update_etf_option_chain_snapshot() -> dict[str, Any]:
 
     _atomic_write_parquet(out, LIVE_OPTION_CHAIN_PATH)
     snap_max = str(new_sse["snapshot_time_bj"].max()) if not new_sse.empty else now_bj
+    chain_hist_n = append_option_chain_daily_history(new_sse, snap_max[:10])
     hist_n = append_option_basis_history(new_sse, snap_max[:10])
     return {
         "updated": True,
         "sse_contracts": len(new_sse),
         "total_contracts": len(out),
+        "chain_history_rows": chain_hist_n,
         "basis_history_rows": hist_n,
         "snapshot_time_bj": snap_max,
     }
 
 
+def append_option_chain_daily_history(chain_df: pd.DataFrame, trading_day: str | date) -> int:
+    """每日幂等归档上交所 510050 / 510300 / 510500 全行权价盘口与希腊字母至 option_chain_daily_history.parquet。"""
+    td = _to_date(trading_day)
+    if chain_df is None or chain_df.empty:
+        return 0
+    sse = chain_df[chain_df["exchange"].astype(str) == "SSE"].copy() if "exchange" in chain_df.columns else chain_df.copy()
+    if sse.empty:
+        return 0
+    sse["trading_date"] = td.isoformat()
+    if OPTION_CHAIN_DAILY_HISTORY_PATH.exists():
+        old_df = pd.read_parquet(OPTION_CHAIN_DAILY_HISTORY_PATH)
+        merged = pd.concat([old_df, sse], ignore_index=True)
+    else:
+        merged = sse
+    merged = (
+        merged.drop_duplicates(subset=["trading_date", "contract_id"], keep="last")
+        .sort_values(["trading_date", "underlying_code", "expiry_date", "strike", "option_type"])
+        .reset_index(drop=True)
+    )
+    _atomic_write_parquet(merged, OPTION_CHAIN_DAILY_HISTORY_PATH)
+    return len(merged)
+
+
 def append_option_basis_history(chain_df: pd.DataFrame, trading_day: str | date) -> int:
-    """每日幂等归档上交所 510300 / 510500 标准合约（剔除 A/B/C 非标）全期限隐含贴水与半价差至 option_basis_history.parquet。"""
+    """每日幂等归档上交所 510050 / 510300 / 510500 标准合约（剔除 A/B/C 非标）全期限隐含贴水、多空实盘盘口价与成交量/持仓量至 option_basis_history.parquet。"""
     from invest.modules.research import derivatives_hedging as dh
 
     td = _to_date(trading_day)
     if chain_df is None or chain_df.empty:
         return 0
+    underlyings = ("510050", "510300", "510500")
     spot_map: dict[str, float] = {}
     if PIT_VOL_PATH.exists():
         pvrp = pd.read_parquet(PIT_VOL_PATH, columns=["underlying_code", "trading_date", "close"])
-        for ucode in ("510300", "510500"):
+        for ucode in underlyings:
             sub = pvrp[pvrp["underlying_code"].astype(str) == ucode].sort_values("trading_date")
             if not sub.empty:
                 spot_map[ucode] = float(sub["close"].iloc[-1])
 
     snap_t = str(chain_df["snapshot_time_bj"].max()) if "snapshot_time_bj" in chain_df.columns else td.isoformat()
     new_rows: list[dict[str, Any]] = []
-    for ucode in ("510300", "510500"):
+    for ucode in underlyings:
         sp = spot_map.get(ucode, 0.0)
         if sp <= 0:
             continue
@@ -621,7 +648,16 @@ def append_option_basis_history(chain_df: pd.DataFrame, trading_day: str | date)
                 "atm_strike": tr["atm_strike"],
                 "mid_ann_discount": tr["mid_ann_discount"],
                 "exec_ann_discount": tr["exec_ann_discount"],
+                "short_exec_ann_discount": tr.get("short_exec_ann_discount"),
                 "half_spread_bps": tr["half_spread_bps"],
+                "call_bid": tr.get("call_bid"),
+                "call_ask": tr.get("call_ask"),
+                "put_bid": tr.get("put_bid"),
+                "put_ask": tr.get("put_ask"),
+                "call_volume": tr.get("call_volume"),
+                "put_volume": tr.get("put_volume"),
+                "call_oi": tr.get("call_oi"),
+                "put_oi": tr.get("put_oi"),
                 "call_name": tr["call_name"],
                 "put_name": tr["put_name"],
                 "snapshot_time_bj": snap_t,
@@ -641,6 +677,63 @@ def append_option_basis_history(chain_df: pd.DataFrame, trading_day: str | date)
     )
     _atomic_write_parquet(merged, OPTION_BASIS_HISTORY_PATH)
     return len(merged)
+
+
+def load_retail_option_carry_summary() -> dict[str, Any]:
+    """读取每日归档的真实上交所期权盘口历史，计算散户 100万-500万可落地的『多 510500 合成 − 空 510050 合成』盘口可执行年化贴水差。"""
+    if not OPTION_BASIS_HISTORY_PATH.exists():
+        return {"available": False, "trading_days": 0, "latest_date": None, "pairs": [], "history_rows": 0}
+    df = pd.read_parquet(OPTION_BASIS_HISTORY_PATH)
+    if df.empty:
+        return {"available": False, "trading_days": 0, "latest_date": None, "pairs": [], "history_rows": 0}
+    days = sorted(df["trading_date"].astype(str).unique().tolist())
+    latest = days[-1]
+    cur = df[df["trading_date"].astype(str) == latest].copy()
+    sub500 = cur[cur["underlying_code"].astype(str) == "510500"].set_index("expiry_date")
+    sub50 = cur[cur["underlying_code"].astype(str) == "510050"].set_index("expiry_date")
+    pairs: list[dict[str, Any]] = []
+    for exp in sorted(set(sub500.index).intersection(set(sub50.index))):
+        r500 = sub500.loc[exp]
+        r50 = sub50.loc[exp]
+        mid_spread = float(r500["mid_ann_discount"]) - float(r50["mid_ann_discount"])
+        # 多 510500 合成（吃 exec_ann_discount）配 空 510050 合成（按卖认购/买认沽承担 short_exec_ann_discount）
+        short50 = r50.get("short_exec_ann_discount")
+        short50_val = float(short50) if short50 is not None and pd.notna(short50) else float(r50["mid_ann_discount"])
+        exec_spread = float(r500["exec_ann_discount"]) - short50_val
+        total_half_bps = float(r500["half_spread_bps"]) + float(r50["half_spread_bps"])
+        pairs.append({
+            "expiry_date": str(exp),
+            "dte": int(r500["dte"]),
+            "long_510500_mid_disc": round(float(r500["mid_ann_discount"]), 4),
+            "long_510500_exec_disc": round(float(r500["exec_ann_discount"]), 4),
+            "short_510050_mid_disc": round(float(r50["mid_ann_discount"]), 4),
+            "short_510050_exec_disc": round(short50_val, 4),
+            "net_mid_carry_spread": round(mid_spread, 4),
+            "net_exec_carry_spread": round(exec_spread, 4),
+            "combined_half_spread_bps": round(total_half_bps, 1),
+            "min_leg_volume": int(min(
+                r500.get("call_volume") or 0, r500.get("put_volume") or 0,
+                r50.get("call_volume") or 0, r50.get("put_volume") or 0,
+            )),
+            "min_leg_oi": int(min(
+                r500.get("call_oi") or 0, r500.get("put_oi") or 0,
+                r50.get("call_oi") or 0, r50.get("put_oi") or 0,
+            )),
+        })
+    chain_days = 0
+    if OPTION_CHAIN_DAILY_HISTORY_PATH.exists():
+        ch = pd.read_parquet(OPTION_CHAIN_DAILY_HISTORY_PATH, columns=["trading_date"])
+        chain_days = int(ch["trading_date"].nunique())
+    return {
+        "available": True,
+        "trading_days": len(days),
+        "chain_archive_days": chain_days,
+        "latest_date": latest,
+        "underlyings": sorted(cur["underlying_code"].astype(str).unique().tolist()),
+        "pairs_510500_vs_510050": pairs,
+        "latest_rows": cur.to_dict(orient="records"),
+        "history_rows": len(df),
+    }
 
 
 def update_derivatives_sources(target_day: date | str) -> dict[str, Any]:
