@@ -2278,3 +2278,328 @@ def portfolio_detail(account_id: str, db_path: Path | str | None = None) -> dict
         "corp_actions": corp_actions,
         "nav_series": nav_series,
     }
+
+
+def _qt_symbol(code: str) -> str:
+    c = str(code).strip()
+    if c.startswith(("5", "6", "9")):
+        return f"sh{c}"
+    if c.startswith(("4", "8")):
+        return f"bj{c}"
+    return f"sz{c}"
+
+
+def fetch_live_morning_open_bars(codes: list[str], day: date) -> dict[str, dict]:
+    """盘中 09:35 批量从腾讯实时行情抓取当日真实开盘价与现价（严格校对当日日期防陈旧快照）。"""
+    import requests
+
+    target_ymd = day.strftime("%Y%m%d")
+    uniq = sorted({str(c).strip() for c in codes if str(c).strip()})
+    out: dict[str, dict] = {}
+    if not uniq:
+        return out
+
+    for i in range(0, len(uniq), 50):
+        batch = uniq[i:i + 50]
+        q_str = ",".join(_qt_symbol(c) for c in batch)
+        try:
+            resp = requests.get(f"https://qt.gtimg.cn/q={q_str}", timeout=10)
+            resp.encoding = "gbk"
+        except Exception:
+            continue
+        for line in resp.text.strip().splitlines():
+            if "~" not in line:
+                continue
+            parts = line.split("~")
+            if len(parts) < 35:
+                continue
+            code = str(parts[2]).strip()
+            ts = str(parts[30]).strip()
+            if not ts.startswith(target_ymd):
+                continue
+            try:
+                now_px = float(parts[3])
+                prev_px = float(parts[4])
+                open_px = float(parts[5])
+                vol = float(parts[6])
+            except (TypeError, ValueError):
+                continue
+            if open_px <= 0 or prev_px <= 0:
+                continue
+            inst_type = _instrument_type_of(code)
+            out[code] = {
+                "code": code,
+                "name": str(parts[1]).strip(),
+                "instrument_type": inst_type,
+                "open": open_px,
+                "close": now_px if now_px > 0 else open_px,
+                "prev_close": prev_px,
+                "volume": vol,
+                "ts": ts,
+            }
+    return out
+
+
+def fill_pending_orders_at_morning_open(day: date | None = None) -> dict:
+    """交易日 09:35 开盘后按真实开盘价先行撮合当日待执行模拟委托（幂等、绝不提前推进 current_day 与官方收盘净值）。
+
+    盘后 16:10 官方 `step_all_portfolios(day)` 会自动跳过已成交委托，仅按交易所正式收盘价重估持仓、写入当日官方净值并推进 `current_day`。
+    """
+    from datetime import datetime, timezone, timedelta
+
+    bj_now = datetime.now(timezone(timedelta(hours=8)))
+    day = day or bj_now.date()
+    day_str = day.isoformat()
+    if not is_trading_day("SSE", day):
+        return {"day": day_str, "skipped": True, "reason": "非交易日"}
+
+    with closing(_connect()) as conn:
+        init_schema(conn)
+        acct_rows = conn.execute(
+            """SELECT DISTINCT a.account_id
+               FROM port_paper_account a
+               JOIN port_paper_order o ON o.account_id = a.account_id
+               WHERE a.status = 'RUNNING' AND o.status = 'PENDING' AND o.exec_day <= ?
+               ORDER BY a.account_id""",
+            (day_str,),
+        ).fetchall()
+        acct_ids = [r["account_id"] for r in acct_rows]
+        if not acct_ids:
+            return {"day": day_str, "accounts": 0, "filled_buys": 0, "filled_sells": 0, "note": "今日无待撮合开盘委托"}
+
+        # 一次性拉齐所有涉及标的（待买/待卖 + 现有持仓）的实时开盘价
+        all_codes: set[str] = set()
+        for aid in acct_ids:
+            for r in conn.execute(
+                "SELECT code FROM port_paper_order WHERE account_id = ? AND status = 'PENDING' AND exec_day <= ?",
+                (aid, day_str),
+            ).fetchall():
+                all_codes.add(r["code"])
+            for r in conn.execute(
+                "SELECT code FROM port_paper_position WHERE account_id = ? AND qty > 0",
+                (aid,),
+            ).fetchall():
+                all_codes.add(r["code"])
+
+        bars_all = fetch_live_morning_open_bars(sorted(all_codes), day)
+        if not bars_all:
+            return {"day": day_str, "accounts": len(acct_ids), "filled_buys": 0, "filled_sells": 0, "error": "实时开盘行情暂未获取到当日数据，保持PENDING等盘后撮合"}
+
+        next_day_str = next_trading_day("SSE", day).isoformat()
+        tot_buys = tot_sells = tot_deferred = tot_cancelled = tot_partial = 0
+        details: list[dict] = []
+
+        for account_id in acct_ids:
+            acct = conn.execute("SELECT * FROM port_paper_account WHERE account_id = ?", (account_id,)).fetchone()
+            pending_rows = conn.execute(
+                """SELECT * FROM port_paper_order
+                   WHERE account_id = ? AND status = 'PENDING' AND exec_day <= ?
+                   ORDER BY CASE side WHEN 'SELL' THEN 0 ELSE 1 END, order_id""",
+                (account_id, day_str),
+            ).fetchall()
+            if not pending_rows:
+                continue
+            positions: dict[str, dict] = {
+                r["code"]: {
+                    "code": r["code"],
+                    "name": r["name"],
+                    "instrument_type": r["instrument_type"],
+                    "qty": int(r["qty"]),
+                    "avg_cost": float(r["avg_cost"]),
+                    "last_price": float(r["last_price"]),
+                    "market_value": float(r["market_value"]),
+                    "updated_day": r["updated_day"],
+                }
+                for r in conn.execute("SELECT * FROM port_paper_position WHERE account_id = ?", (account_id,)).fetchall()
+                if int(r["qty"]) > 0
+            }
+            needed = sorted({r["code"] for r in pending_rows} | set(positions.keys()))
+            bars = {c: dict(bars_all[c]) for c in needed if c in bars_all}
+            events = load_corporate_actions_for_day(needed, day) if needed else {}
+            for code, event in events.items():
+                bar = bars.get(code)
+                if bar and bar.get("prev_close"):
+                    bar["prev_close_raw"] = bar["prev_close"]
+                    bar["prev_close"] = _ex_reference_close(bar, event)
+
+            cash = float(acct["cash"])
+            receivable_cash = float(acct["receivable_cash"] if "receivable_cash" in acct.keys() else 0.0)
+            a_buys = a_sells = a_def = a_can = a_part = 0
+            blocked_sells: list[str] = []
+
+            with conn:
+                # 幂等除权除息检查（与盘后共用同一唯一记录，不重复入账）
+                due_rows = conn.execute(
+                    """SELECT code, ex_date, cash_amount FROM port_paper_corp_action
+                       WHERE account_id = ? AND settled = 0 AND cash_amount > 0
+                         AND COALESCE(pay_date, ex_date) <= ?""",
+                    (account_id, day_str),
+                ).fetchall()
+                for due in due_rows:
+                    amt = float(due["cash_amount"])
+                    cash = round(cash + amt, 2)
+                    receivable_cash = round(max(0.0, receivable_cash - amt), 2)
+                    conn.execute(
+                        "UPDATE port_paper_corp_action SET settled = 1 WHERE account_id = ? AND code = ? AND ex_date = ?",
+                        (account_id, due["code"], due["ex_date"]),
+                    )
+
+                for order in pending_rows:
+                    code = order["code"]
+                    side = order["side"]
+                    req_qty = int(order["qty"])
+                    bar = bars.get(code)
+                    if bar is None:
+                        # 实时行情暂缺该标的，留 PENDING 交给 16:10 官方盘后撮合，绝不误取消
+                        a_def += 1
+                        continue
+                    block_reason = _check_limit_blocked(side, bar)
+                    if block_reason:
+                        a_def += 1
+                        if side == "SELL":
+                            blocked_sells.append(code)
+                        conn.execute(
+                            "UPDATE port_paper_order SET exec_day = ?, reason = ? WHERE order_id = ?",
+                            (next_day_str, f"{day_str} 09:35 {block_reason}，顺延次日", order["order_id"]),
+                        )
+                        continue
+
+                    open_px = float(bar["open"])
+                    inst_type = bar.get("instrument_type") or _instrument_type_of(code)
+                    sec_name = bar.get("name") or order["name"]
+
+                    if side == "SELL":
+                        pos = positions.get(code)
+                        if not pos or pos["qty"] <= 0:
+                            conn.execute(
+                                "UPDATE port_paper_order SET status = 'CANCELLED', reason = ? WHERE order_id = ?",
+                                (f"{day_str} 09:35 无可卖持仓", order["order_id"]),
+                            )
+                            a_can += 1
+                            continue
+                        exec_qty = min(req_qty, pos["qty"])
+                        gross = exec_qty * open_px
+                        fee = calc_fee(inst_type, "SELL", gross)
+                        cash = round(cash + gross - fee, 2)
+                        remain = pos["qty"] - exec_qty
+                        if remain <= 0:
+                            positions.pop(code, None)
+                        else:
+                            pos["qty"] = remain
+                            pos["last_price"] = float(bar["close"])
+                            pos["market_value"] = round(remain * float(bar["close"]), 2)
+                            pos["updated_day"] = day_str
+                        conn.execute(
+                            """INSERT OR REPLACE INTO port_paper_fill
+                               (fill_id, account_id, trading_date, code, name, side, qty, price, fee, reason)
+                               VALUES (?, ?, ?, ?, ?, 'SELL', ?, ?, ?, ?)""",
+                            (f"FILL:{order['order_id']}:{day_str}", account_id, day_str, code, sec_name,
+                             exec_qty, open_px, fee, f"{order['reason']} [09:35开盘实时撮合]"),
+                        )
+                        st_o = "FILLED" if exec_qty >= req_qty else "PARTIAL"
+                        if st_o == "PARTIAL":
+                            a_part += 1
+                        conn.execute(
+                            "UPDATE port_paper_order SET status = ?, filled_qty = ?, reason = ? WHERE order_id = ?",
+                            (st_o, exec_qty, f"{order['reason']} [09:35开盘实时撮合]", order["order_id"]),
+                        )
+                        a_sells += 1
+                    else:
+                        exec_qty = _affordable_buy_qty(code, inst_type, open_px, req_qty, cash)
+                        if exec_qty < req_qty and blocked_sells:
+                            a_def += 1
+                            continue
+                        if exec_qty <= 0:
+                            conn.execute(
+                                "UPDATE port_paper_order SET status = 'CANCELLED', reason = ? WHERE order_id = ?",
+                                (f"{day_str} 09:35 可用现金不足1手", order["order_id"]),
+                            )
+                            a_can += 1
+                            continue
+                        gross = exec_qty * open_px
+                        fee = calc_fee(inst_type, "BUY", gross)
+                        cash = round(cash - gross - fee, 2)
+                        pos = positions.get(code)
+                        mark_px = float(bar["close"])
+                        if pos:
+                            new_qty = pos["qty"] + exec_qty
+                            total_cost = pos["qty"] * pos["avg_cost"] + gross + fee
+                            pos["qty"] = new_qty
+                            pos["avg_cost"] = round(total_cost / new_qty, 4)
+                            pos["last_price"] = mark_px
+                            pos["market_value"] = round(new_qty * mark_px, 2)
+                            pos["updated_day"] = day_str
+                        else:
+                            positions[code] = {
+                                "code": code,
+                                "name": sec_name,
+                                "instrument_type": inst_type,
+                                "qty": exec_qty,
+                                "avg_cost": round((gross + fee) / exec_qty, 4),
+                                "last_price": mark_px,
+                                "market_value": round(exec_qty * mark_px, 2),
+                                "updated_day": day_str,
+                            }
+                        conn.execute(
+                            """INSERT OR REPLACE INTO port_paper_fill
+                               (fill_id, account_id, trading_date, code, name, side, qty, price, fee, reason)
+                               VALUES (?, ?, ?, ?, ?, 'BUY', ?, ?, ?, ?)""",
+                            (f"FILL:{order['order_id']}:{day_str}", account_id, day_str, code, sec_name,
+                             exec_qty, open_px, fee, f"{order['reason']} [09:35开盘实时撮合]"),
+                        )
+                        st_o = "FILLED" if exec_qty >= req_qty else "PARTIAL"
+                        if st_o == "PARTIAL":
+                            a_part += 1
+                        conn.execute(
+                            "UPDATE port_paper_order SET status = ?, filled_qty = ?, reason = ? WHERE order_id = ?",
+                            (st_o, exec_qty, f"{order['reason']} [09:35开盘实时撮合]", order["order_id"]),
+                        )
+                        a_buys += 1
+
+                # 更新盘中持仓表与现金（绝不提前改 current_day 或写 port_paper_nav，留待 16:10 正式收盘定盘）
+                if a_buys > 0 or a_sells > 0:
+                    conn.execute("DELETE FROM port_paper_position WHERE account_id = ?", (account_id,))
+                    for code, pos in sorted(positions.items()):
+                        b = bars.get(code)
+                        if b and b.get("close"):
+                            pos["last_price"] = float(b["close"])
+                            pos["market_value"] = round(pos["qty"] * pos["last_price"], 2)
+                            pos["updated_day"] = day_str
+                        conn.execute(
+                            """INSERT INTO port_paper_position
+                               (account_id, code, name, instrument_type, qty, avg_cost, last_price, market_value, updated_day)
+                               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                            (account_id, pos["code"], pos["name"], pos["instrument_type"], pos["qty"],
+                             pos["avg_cost"], pos["last_price"], pos["market_value"], pos["updated_day"]),
+                        )
+                    conn.execute(
+                        "UPDATE port_paper_account SET cash = ?, receivable_cash = ? WHERE account_id = ?",
+                        (cash, receivable_cash, account_id),
+                    )
+
+            tot_buys += a_buys
+            tot_sells += a_sells
+            tot_deferred += a_def
+            tot_cancelled += a_can
+            tot_partial += a_part
+            details.append({
+                "account_id": account_id,
+                "filled_buys": a_buys,
+                "filled_sells": a_sells,
+                "deferred": a_def,
+                "cancelled": a_can,
+                "partial": a_part,
+                "cash_after": cash,
+            })
+
+        return {
+            "day": day_str,
+            "accounts": len(acct_ids),
+            "quotes_fetched": len(bars_all),
+            "filled_buys": tot_buys,
+            "filled_sells": tot_sells,
+            "deferred": tot_deferred,
+            "cancelled": tot_cancelled,
+            "partial": tot_partial,
+            "details": details,
+        }
