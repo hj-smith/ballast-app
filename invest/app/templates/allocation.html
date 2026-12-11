@@ -1004,6 +1004,77 @@
   </section>
 </div>
 
+{% if live_radars %}
+<div class="grid2" style="margin-bottom:16px;">
+  {% set sfc = live_radars.hk_sfc %}
+  <section class="alloc-card" style="margin-bottom:0;" aria-label="香港证监会SFC官方周频淡仓拥挤预警雷达">
+    <h3>
+      <span>香港证监会 SFC 官方周频淡仓拥挤雷达</span>
+      {% if sfc.available %}
+      <span class="alloc-badge {{ 'warn' if sfc.candidate_alerts else 'ok' }}">{{ '命中 ' ~ (sfc.candidate_alerts|length) ~ ' 只候选警示' if sfc.candidate_alerts else '候选池无极端淡仓拥挤' }}</span>
+      {% endif %}
+    </h3>
+    {% if sfc.available %}
+    <div class="sub" style="margin-bottom:8px;">
+      官源快照日 <strong>{{ sfc.snapshot_date }}</strong>（严守 T+6 可用日 {{ sfc.available_date }}）· 已归档 {{ sfc.total_weeks }} 周 / {{ "{:,}".format(sfc.total_rows) }} 行 · 本期达申报线 {{ sfc.active_shorted_count }} 只
+    </div>
+    <div class="tablewrap">
+      <table>
+        <thead><tr><th class="l">代码/名称</th><th>淡仓市值(亿HKD)</th><th>近4周变动</th></tr></thead>
+        <tbody>
+          {% for r in sfc.top_crowded[:6] %}
+          <tr>
+            <td class="l"><strong>{{ r.hk_code }}</strong> {{ r.name }}</td>
+            <td class="num">{{ "%.2f"|format(r.short_yi_hkd) }}</td>
+            <td class="num" style="color:{{ 'var(--down,#b91c1c)' if r.d4w_yi_hkd > 0 else 'var(--up,#15803d)' }};">{{ "%+.2f"|format(r.d4w_yi_hkd) }}</td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    <p class="sub" style="margin:8px 0 0;">{{ sfc.policy_note }}</p>
+    {% else %}
+    <p class="sub">{{ sfc.note }}</p>
+    {% endif %}
+  </section>
+
+  {% set vrp = live_radars.etf_option_vrp %}
+  <section class="alloc-card" style="margin-bottom:0;" aria-label="场内ETF期权VRP闲置现金卖沽雷达">
+    <h3>
+      <span>场内 ETF 期权 VRP 闲置现金卖沽雷达</span>
+      {% if vrp.available %}
+      <span class="alloc-badge {{ 'live' if vrp.any_active else 'ok' }}">{{ '存在激活标的' if vrp.any_active else '全部休眠留守货基' }}</span>
+      {% endif %}
+    </h3>
+    {% if vrp.available %}
+    <div class="sub" style="margin-bottom:8px;">
+      真实官方 QVIX 截至 <strong>{{ vrp.as_of }}</strong> · 激活闸门：VRP(QVIX−HV20) &gt; +3.0% 且 1Y IV Rank &gt; 35%
+    </div>
+    <div class="tablewrap">
+      <table>
+        <thead><tr><th class="l">标的</th><th>QVIX</th><th>HV20</th><th>VRP</th><th>IV分位</th><th class="l">状态（1.0×零杠杆）</th></tr></thead>
+        <tbody>
+          {% for r in vrp.rows %}
+          <tr>
+            <td class="l"><strong>{{ r.code }}</strong> {{ r.name }}</td>
+            <td class="num">{{ "%.1f%%"|format(r.qvix_pct) }}</td>
+            <td class="num">{{ "%.1f%%"|format(r.hv20_pct) }}</td>
+            <td class="num" style="font-weight:600;color:{{ 'var(--up,#15803d)' if r.vrp_pct > 3.0 else 'var(--muted,#64748b)' }};">{{ "%+.1f%%"|format(r.vrp_pct) }}</td>
+            <td class="num">{{ "%.0f%%"|format(r.iv_rank_pct) }}</td>
+            <td class="l"><span class="alloc-tag {{ 'enhance' if r.active else '' }}">{{ r.status_label }}</span></td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    <p class="sub" style="margin:8px 0 0;">{{ vrp.cc_warning }}</p>
+    {% else %}
+    <p class="sub">{{ vrp.note }}</p>
+    {% endif %}
+  </section>
+</div>
+{% endif %}
+
 <div class="alloc-card">
   <h2>{{ schemes|length }} 大跨资产配置方案实证横向对照（全表统一夏普 rf=2.0%，含未来 5–10 年实盘预期）</h2>
   <p class="sub">全部跨资产配置方案按统一 rf=2.0% 口径由本地 11 年全周期数据实算（静活双核为 9 年观察盘口径）；未来 5–10 年实盘预期已扣除过去十一年黄金与美股超额顺风贝塔。</p>

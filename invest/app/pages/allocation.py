@@ -14,7 +14,7 @@ from pydantic import BaseModel, Field
 from invest.app import kit
 from invest.app.kit import page
 from invest.modules.allocation import engine as alloc, stock_concise
-from invest.modules.data import otc_funds
+from invest.modules.data import live_risk_radars, otc_funds
 from invest.modules.data.multi_asset_nav import FUND_CATALOG
 from invest.modules.industry import store as ind_store
 from invest.modules.research import dca_kelly, erp_allocation
@@ -397,6 +397,11 @@ def allocation_page(
         target_weights=scheme_4class,
         min_trade=100.0,
     )
+    live_radars = kit.cached_sig(
+        'alloc-live-radars',
+        kit.files_sig([live_risk_radars.SFC_PARQUET, live_risk_radars.VRP_PARQUET, live_risk_radars.HK_LIVE_JSON]),
+        live_risk_radars.build_all_live_radars,
+    )
     return page(
         request,
         'allocation.html',
@@ -410,6 +415,7 @@ def allocation_page(
         stock_notes=stock_notes,
         bench_metrics=bench_metrics,
         insights=insights,
+        live_radars=live_radars,
         scheme_4class=scheme_4class,
         erp_4class=erp_4class,
         default_dca_new_cash=DEFAULT_DCA_NEW_CASH,
@@ -872,3 +878,13 @@ def api_allocation_dual_track(
     def_scheme: str = 'p_vm30_dual_ai_v2',
 ):
     return kit.clean_json(compute_dual_track_cockpit(w_def=w_def, capital=capital, def_scheme=def_scheme))
+
+
+@router.get('/api/allocation/live-radars')
+def api_allocation_live_radars():
+    data = kit.cached_sig(
+        'alloc-live-radars',
+        kit.files_sig([live_risk_radars.SFC_PARQUET, live_risk_radars.VRP_PARQUET, live_risk_radars.HK_LIVE_JSON]),
+        live_risk_radars.build_all_live_radars,
+    )
+    return kit.clean_json(data)
