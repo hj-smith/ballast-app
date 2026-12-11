@@ -633,7 +633,16 @@ def allocation_export_csv(
     )
 
 
-def _load_dual_track_navs() -> pd.DataFrame | None:
+def _load_dual_track_navs(def_scheme: str = 'p_vm30_dual_ai_v2') -> pd.DataFrame | None:
+    if def_scheme == 'p_vm30_valboom4':
+        p_tp = paths.DATA_ROOT / '回测' / 'pvm30_valboom4_trueprewarm_19y_navs.parquet'
+        if p_tp.is_file():
+            dtp = pd.read_parquet(p_tp)
+            if 'PVM30_ValBoom4_TruePrewarm_19Y' in dtp.columns and 'AlphaMax_19Y' in dtp.columns:
+                return pd.concat(
+                    [dtp['PVM30_ValBoom4_TruePrewarm_19Y'].rename('def'), dtp['AlphaMax_19Y'].rename('agg')],
+                    axis=1,
+                ).dropna().sort_index()
     p_def = paths.DATA_ROOT / '回测' / 'round11b_nn_v2_19y_navs.parquet'
     p_agg = paths.DATA_ROOT / '回测' / 'alpha_max_valboom_eq3_19y_navs.parquet'
     if not p_def.is_file() or not p_agg.is_file():
@@ -669,7 +678,7 @@ def compute_dual_track_cockpit(
     def_scheme: str = 'p_vm30_dual_ai_v2',
 ) -> dict:
     """确定性双轨分仓（防御 P-VM30 × 进取 Alpha-Max，0% 择时气囊）与跨轨净额轧差试算。"""
-    if def_scheme not in ('p_vm30_dual_ai_v2', 'p_vm30_dual_ai_v4_km', 'p_vm30_allweather'):
+    if def_scheme not in ('p_vm30_dual_ai_v2', 'p_vm30_valboom4', 'p_vm30_dual_ai_v4_km', 'p_vm30_allweather'):
         def_scheme = 'p_vm30_dual_ai_v2'
     wd = max(0.0, min(1.0, float(w_def)))
     wa = round(1.0 - wd, 4)
@@ -678,7 +687,13 @@ def compute_dual_track_cockpit(
     # 1) 19Y 实数净值月频再平衡合成 + 四大历史危机压力测试
     p_def = paths.DATA_ROOT / '回测' / 'round11b_nn_v2_19y_navs.parquet'
     p_agg = paths.DATA_ROOT / '回测' / 'alpha_max_valboom_eq3_19y_navs.parquet'
-    df = kit.cached_sig('dual-track-19y-navs', kit.files_sig([p_def, p_agg]), _load_dual_track_navs)
+    p_tp = paths.DATA_ROOT / '回测' / 'pvm30_valboom4_trueprewarm_19y_navs.parquet'
+    sig_files = [p_tp] if (def_scheme == 'p_vm30_valboom4' and p_tp.is_file()) else [p_def, p_agg]
+    df = kit.cached_sig(
+        f'dual-track-19y-navs-{def_scheme}',
+        kit.files_sig(sig_files),
+        lambda: _load_dual_track_navs(def_scheme),
+    )
     metrics = {}
     crises = []
     if df is not None and len(df) > 60:
@@ -729,8 +744,22 @@ def compute_dual_track_cockpit(
                 })
 
     # 2) 跨双轨净额轧差（禁止分头对敲下单）
-    d_alloc = alloc.compute_live_allocation(def_scheme, capital=cap) if wd > 0 else None
-    a_alloc = alloc.compute_live_allocation('ballast_alpha_max', capital=cap) if wa > 0 else None
+    base_def_id = 'p_vm30_dual_ai_v2' if def_scheme == 'p_vm30_valboom4' else def_scheme
+    d_alloc = alloc.compute_live_allocation(base_def_id, capital=cap) if wd > 0 else None
+    a_alloc = alloc.compute_live_allocation('ballast_alpha_max', capital=cap) if (wa > 0 or def_scheme == 'p_vm30_valboom4') else None
+
+    if def_scheme == 'p_vm30_valboom4' and d_alloc and a_alloc:
+        # 双长老放行可选升级防御腿：复用 P-VM30 实时大类外壳权重，股票腿替换为与 Alpha-Max 20/20 同源的 ValBoom_Eq3 (cap=4) 蓝筹
+        def_stk_w = float(d_alloc.get('stock_weight') or 0.0)
+        a_picks = a_alloc.get('stock_picks') or []
+        a_sum = sum(float(pk.get('total_weight') or 0.0) for pk in a_picks) or 1.0
+        d_alloc = dict(d_alloc)
+        d_alloc['stock_picks'] = [
+            dict(pk, total_weight=def_stk_w * (float(pk.get('total_weight') or 0.0) / a_sum))
+            for pk in a_picks
+        ]
+    if wa <= 0:
+        a_alloc = None
 
     etf_map: dict[str, dict] = {}
     etf_def_codes, etf_agg_codes = set(), set()
@@ -790,10 +819,25 @@ def compute_dual_track_cockpit(
 
     etf_actual = sum(x['actual_amount'] for x in netted_etfs)
     stk_actual = sum(x['actual_amount'] for x in netted_stocks)
+    def_name = (
+        'P-VM30 × ValBoom4（收益增强防御腿 · 20股同源）'
+        if def_scheme == 'p_vm30_valboom4'
+        else alloc.SCHEMES[def_scheme]['short']
+    )
+    def_disclosure = (
+        '双长老一致放行可选收益增强防御腿（默认仍保留 Dual_v2）：19Y 同口径真预热 +12.46% / −17.0%（100W 真整手 +13.01% / 300W +13.42%），与进攻轨 20/20 蓝筹全合单消除 100W 分篮碎股拖累；须知悉其年单边换手高于 Dual_v2（240% vs 150%）、前三大行业更集中（48.5% vs 34.3%）且近 5 年整手最大回撤略深（−9.5% vs −7.0%）。'
+        if def_scheme == 'p_vm30_valboom4'
+        else '默认双轨防御腿：保留 Dual_v2 行业中性 30 股作为独立选股参考，近 5 年整手最大回撤更浅（−7.0%）、换手更低（150%）。若希望全账户只管 1 套 20 只大蓝筹并进一步抬升复利，可切换至「增强 ValBoom4」。'
+    )
     return {
-        'schema': 'ballast.gbwm.dual_cockpit.v1.0',
+        'schema': 'ballast.gbwm.dual_cockpit.v1.1',
         'def_scheme': def_scheme,
-        'def_name': alloc.SCHEMES[def_scheme]['short'],
+        'def_name': def_name,
+        'def_options': [
+            {'id': 'p_vm30_dual_ai_v2', 'label': '默认 Dual_v2（两套选股·低换手）'},
+            {'id': 'p_vm30_valboom4', 'label': '增强 ValBoom4（20股合单·高复利）'},
+        ],
+        'def_disclosure': def_disclosure,
         'agg_scheme': 'ballast_alpha_max',
         'agg_name': alloc.SCHEMES['ballast_alpha_max']['short'],
         'w_def': round(wd, 4),
@@ -813,6 +857,11 @@ def compute_dual_track_cockpit(
         'netted_etfs': netted_etfs,
         'netted_stocks': netted_stocks[:20],
         'airbag_policy': '双盲审一致定案：进攻轨保持 0% 择时气囊（规避 N=1 拟合与 2015 急跌打脸），以确定性双轨分仓控制总组合回撤。',
+        'asset_location_tips': [
+            'A/C 类分水岭 T*=175 天：持仓超半年选 A 类免 0.25%/年销售服务费；短期波段再选 C 类。',
+            '个人养老金 Y 份额税盾：每年 1.2 万抵扣个税、领取仅 3% 税率，优先放纳指/标普/红利联接 Y 份额。',
+            'QDII 溢价 >1.5% 零 QDII 替代：香港互认（968061/968050）+ 港股通 ETF（03033/02800）+ 境内黄金/豆粕（518880/159985）。',
+        ],
     }
 
 

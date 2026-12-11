@@ -253,6 +253,14 @@
       <button type="button" class="dca-btn-chip" data-dt-wdef="0.0">100% 进取</button>
     </div>
   </div>
+  <div style="display:flex;flex-wrap:wrap;gap:10px;align-items:center;justify-content:space-between;margin-bottom:8px;">
+    <div class="dca-presets" style="margin:0;">
+      <span style="font-size:12px;color:var(--ink-2);margin-right:4px;">防御腿引擎：</span>
+      <button type="button" class="dca-btn-chip on" data-dt-def="p_vm30_dual_ai_v2">默认 Dual_v2（两套选股·低换手）</button>
+      <button type="button" class="dca-btn-chip" data-dt-def="p_vm30_valboom4">增强 ValBoom4（20股合单·高复利）</button>
+    </div>
+    <span class="sub" id="dt-def-note" style="font-size:12px;">默认双轨防御腿：保留 Dual_v2 行业中性 30 股作为独立选股参考</span>
+  </div>
   <div style="display:flex;flex-wrap:wrap;gap:14px;align-items:center;margin-bottom:10px;font-size:13px;">
     <label style="display:flex;align-items:center;gap:8px;flex:1;min-width:260px;">
       <span>防御 P-VM30 <strong id="dt-def-pct">50%</strong></span>
@@ -282,6 +290,9 @@
         <tbody id="dt-etf-body"><tr><td colspan="4" class="sub">计算中…</td></tr></tbody>
       </table>
     </div>
+  </div>
+  <div id="dt-location-tips" class="sub" style="margin-top:8px;padding-top:8px;border-top:1px solid var(--line-soft);font-size:12px;line-height:1.55;">
+    <strong>实盘五账户资产摆放与零 QDII 替代（第 29 期前沿）</strong>：A/C 类分水岭 <strong>T*=175 天</strong>（长持必选 A 类）；个人养老金 Y 份额享 3% 低税盾；QDII 溢价 &gt;1.5% 可改用香港互认（968061/968050）与港股通 ETF（03033/02800）。
   </div>
 </section>
 
@@ -1169,21 +1180,30 @@
   };
   var pct1 = function (v) { return (v === null || v === undefined) ? '—' : (v * 100).toFixed(1) + '%'; };
   var reqSeq = 0;
+  var curWDef = 0.5;
+  var curDefScheme = 'p_vm30_dual_ai_v2';
 
-  function loadDualTrack(wDef) {
+  function loadDualTrack(wDef, defScheme) {
+    if (wDef !== undefined && wDef !== null) curWDef = wDef;
+    if (defScheme) curDefScheme = defScheme;
     var rid = ++reqSeq;
-    var pDef = Math.round(wDef * 100);
+    var pDef = Math.round(curWDef * 100);
     var pAgg = 100 - pDef;
     slider.value = String(pDef);
     defPct.textContent = pDef + '%';
     aggPct.textContent = pAgg + '%';
     document.querySelectorAll('[data-dt-wdef]').forEach(function (b) {
-      b.classList.toggle('on', Math.abs(parseFloat(b.dataset.dtWdef) - wDef) < 0.01);
+      b.classList.toggle('on', Math.abs(parseFloat(b.dataset.dtWdef) - curWDef) < 0.01);
     });
-    fetch('/api/allocation/dual-track?w_def=' + encodeURIComponent(wDef.toFixed(2)) + '&capital=' + encodeURIComponent(capVal))
+    document.querySelectorAll('[data-dt-def]').forEach(function (b) {
+      b.classList.toggle('on', b.dataset.dtDef === curDefScheme);
+    });
+    fetch('/api/allocation/dual-track?w_def=' + encodeURIComponent(curWDef.toFixed(2)) + '&capital=' + encodeURIComponent(capVal) + '&def_scheme=' + encodeURIComponent(curDefScheme))
       .then(function (r) { return r.json(); })
       .then(function (d) {
         if (rid !== reqSeq || !d || !d.metrics) return;
+        var dn = document.getElementById('dt-def-note');
+        if (dn && d.def_disclosure) dn.textContent = d.def_disclosure;
         var m10 = d.metrics['10y'] || {}, m5 = d.metrics['5y'] || {}, m3 = d.metrics['3y'] || {}, m19 = d.metrics['19y'] || {};
         document.getElementById('dt-10y').textContent = pctFmt(m10.cagr, true) + ' / ' + pct1(m10.mdd);
         document.getElementById('dt-10y-n').textContent = '夏普 ' + (m10.sharpe ?? '—') + ' · Omega(8%) ' + (m10.omega_8 ?? '—');
@@ -1215,12 +1235,15 @@
   }
 
   slider.addEventListener('input', function () {
-    loadDualTrack(parseInt(slider.value, 10) / 100.0);
+    loadDualTrack(parseInt(slider.value, 10) / 100.0, curDefScheme);
   });
   document.querySelectorAll('[data-dt-wdef]').forEach(function (b) {
-    b.addEventListener('click', function () { loadDualTrack(parseFloat(b.dataset.dtWdef)); });
+    b.addEventListener('click', function () { loadDualTrack(parseFloat(b.dataset.dtWdef), curDefScheme); });
   });
-  loadDualTrack(0.5);
+  document.querySelectorAll('[data-dt-def]').forEach(function (b) {
+    b.addEventListener('click', function () { loadDualTrack(curWDef, b.dataset.dtDef); });
+  });
+  loadDualTrack(0.5, 'p_vm30_dual_ai_v2');
 })();
 </script>
 {% endblock %}
