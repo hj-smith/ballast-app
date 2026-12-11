@@ -1356,3 +1356,16 @@ def mobile_allocation_dual_track(
 ):
     from invest.app.pages import allocation as alloc_page
     return _plain(alloc_page.compute_dual_track_cockpit(w_def=w_def, capital=capital, def_scheme=def_scheme))
+
+
+@router.get("/api/m/allocation/live-radars")
+def mobile_allocation_live_radars(
+    device: dict = Depends(device_from_request),
+):
+    from invest.modules.data import live_risk_radars
+    data = kit.cached_sig(
+        "alloc-live-radars",
+        kit.files_sig([live_risk_radars.SFC_PARQUET, live_risk_radars.VRP_PARQUET, live_risk_radars.HK_LIVE_JSON]),
+        live_risk_radars.build_all_live_radars,
+    )
+    return _plain(data)
