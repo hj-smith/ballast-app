@@ -631,3 +631,195 @@ def allocation_export_csv(
         media_type='text/csv; charset=utf-8',
         headers={'Content-Disposition': f'attachment; filename="{filename}"'},
     )
+
+
+def _load_dual_track_navs() -> pd.DataFrame | None:
+    p_def = paths.DATA_ROOT / '回测' / 'round11b_nn_v2_19y_navs.parquet'
+    p_agg = paths.DATA_ROOT / '回测' / 'alpha_max_valboom_eq3_19y_navs.parquet'
+    if not p_def.is_file() or not p_agg.is_file():
+        return None
+    d1 = pd.read_parquet(p_def)
+    d2 = pd.read_parquet(p_agg)
+    c1 = 'Dual_v2_Neut_in_PVM30_19Y' if 'Dual_v2_Neut_in_PVM30_19Y' in d1.columns else d1.columns[0]
+    c2 = 'AlphaMax_19Y_NAV' if 'AlphaMax_19Y_NAV' in d2.columns else d2.columns[0]
+    df = pd.concat([d1[c1].rename('def'), d2[c2].rename('agg')], axis=1).dropna().sort_index()
+    return df
+
+
+def _calc_nav_metrics(nav: pd.Series, rf: float = 0.02) -> dict:
+    s = nav.dropna()
+    if len(s) < 20:
+        return {'cagr': None, 'mdd': None, 'sharpe': None, 'omega_8': None}
+    yrs = max((s.index[-1] - s.index[0]).days / 365.25, 0.25)
+    cagr = float((s.iloc[-1] / s.iloc[0]) ** (1.0 / yrs) - 1.0)
+    dd = float((s / s.cummax() - 1.0).min())
+    dr = s.pct_change().dropna()
+    vol = float(dr.std() * math.sqrt(252.0)) if len(dr) > 5 else 0.0
+    sharpe = (cagr - rf) / vol if vol > 1e-9 else 0.0
+    thr = (1.0 + 0.08) ** (1.0 / 252.0) - 1.0
+    gains = float(dr[dr > thr].sub(thr).sum())
+    losses = float((thr - dr[dr < thr]).sum())
+    omega_8 = round(gains / losses, 2) if losses > 1e-9 else None
+    return {'cagr': round(cagr, 4), 'mdd': round(dd, 4), 'sharpe': round(sharpe, 2), 'omega_8': omega_8}
+
+
+def compute_dual_track_cockpit(
+    w_def: float = 0.5,
+    capital: float = 1_000_000.0,
+    def_scheme: str = 'p_vm30_dual_ai_v2',
+) -> dict:
+    """确定性双轨分仓（防御 P-VM30 × 进取 Alpha-Max，0% 择时气囊）与跨轨净额轧差试算。"""
+    if def_scheme not in ('p_vm30_dual_ai_v2', 'p_vm30_dual_ai_v4_km', 'p_vm30_allweather'):
+        def_scheme = 'p_vm30_dual_ai_v2'
+    wd = max(0.0, min(1.0, float(w_def)))
+    wa = round(1.0 - wd, 4)
+    cap = max(0.0, float(capital))
+
+    # 1) 19Y 实数净值月频再平衡合成 + 四大历史危机压力测试
+    p_def = paths.DATA_ROOT / '回测' / 'round11b_nn_v2_19y_navs.parquet'
+    p_agg = paths.DATA_ROOT / '回测' / 'alpha_max_valboom_eq3_19y_navs.parquet'
+    df = kit.cached_sig('dual-track-19y-navs', kit.files_sig([p_def, p_agg]), _load_dual_track_navs)
+    metrics = {}
+    crises = []
+    if df is not None and len(df) > 60:
+        r_d = df['def'].pct_change().fillna(0.0).to_numpy()
+        r_a = df['agg'].pct_change().fillna(0.0).to_numpy()
+        n = len(df)
+        nav = [1.0] * n
+        cd, ca = wd, wa
+        prev_ym = (df.index[0].year, df.index[0].month)
+        for i in range(1, n):
+            pr = cd * r_d[i] + ca * r_a[i]
+            cd *= (1.0 + r_d[i])
+            ca *= (1.0 + r_a[i])
+            tot = cd + ca
+            if tot > 0:
+                cd /= tot
+                ca /= tot
+            ym = (df.index[i].year, df.index[i].month)
+            tc = 0.0
+            if ym != prev_ym:
+                turn = 0.5 * (abs(wd - cd) + abs(wa - ca))
+                tc = turn * 0.0010
+                cd, ca = wd, wa
+                prev_ym = ym
+            nav[i] = nav[i - 1] * (1.0 + pr - tc)
+        s_nav = pd.Series(nav, index=df.index)
+        metrics = {
+            '19y': _calc_nav_metrics(s_nav),
+            '10y': _calc_nav_metrics(s_nav.loc['2016-12-12':]),
+            '5y': _calc_nav_metrics(s_nav.loc['2021-12-10':]),
+            '3y': _calc_nav_metrics(s_nav.loc['2023-12-10':]),
+        }
+        crisis_defs = [
+            ('2008 全球金融危机', '2008-01-02', '2009-01-05'),
+            ('2015 A股去杠杆股灾', '2015-06-01', '2016-03-01'),
+            ('2018 贸易战去杠杆熊市', '2018-01-25', '2019-01-04'),
+            ('2022 美联储急加息股债双杀', '2022-01-04', '2022-11-01'),
+        ]
+        for label, s_dt, e_dt in crisis_defs:
+            seg = s_nav.loc[s_dt:e_dt]
+            if len(seg) >= 10:
+                mdd = float((seg / seg.cummax() - 1.0).min())
+                crises.append({
+                    'label': label,
+                    'period': f'{s_dt[:7]} ~ {e_dt[:7]}',
+                    'mdd': round(mdd, 4),
+                    'loss_wan': round(cap * abs(mdd) / 10000.0, 2),
+                })
+
+    # 2) 跨双轨净额轧差（禁止分头对敲下单）
+    d_alloc = alloc.compute_live_allocation(def_scheme, capital=cap) if wd > 0 else None
+    a_alloc = alloc.compute_live_allocation('ballast_alpha_max', capital=cap) if wa > 0 else None
+
+    etf_map: dict[str, dict] = {}
+    etf_def_codes, etf_agg_codes = set(), set()
+    for src_tag, w_track, obj in (('def', wd, d_alloc), ('agg', wa, a_alloc)):
+        if not obj or w_track <= 0:
+            continue
+        for r in obj.get('etf_rows') or []:
+            c = str(r['code'])
+            (etf_def_codes if src_tag == 'def' else etf_agg_codes).add(c)
+            e = etf_map.setdefault(c, {
+                'code': c, 'name': r['name'], 'role': r.get('role') or '',
+                'weight': 0.0, 'close': float(r.get('close') or 0.0), 'tracks': [],
+            })
+            e['weight'] += w_track * float(r['weight'])
+            if src_tag not in e['tracks']:
+                e['tracks'].append(src_tag)
+
+    stock_map: dict[str, dict] = {}
+    stk_def_codes, stk_agg_codes = set(), set()
+    for src_tag, w_track, obj in (('def', wd, d_alloc), ('agg', wa, a_alloc)):
+        if not obj or w_track <= 0:
+            continue
+        for pk in obj.get('stock_picks') or []:
+            c = str(pk['code'])
+            (stk_def_codes if src_tag == 'def' else stk_agg_codes).add(c)
+            e = stock_map.setdefault(c, {
+                'code': c, 'name': pk['name'], 'industry': pk.get('industry') or '',
+                'weight': 0.0, 'close': float(pk.get('close') or 0.0), 'tracks': [],
+            })
+            e['weight'] += w_track * float(pk['total_weight'])
+            if src_tag not in e['tracks']:
+                e['tracks'].append(src_tag)
+
+    netted_etfs = []
+    for e in sorted(etf_map.values(), key=lambda x: -x['weight']):
+        amt = cap * e['weight']
+        px = e['close']
+        shares = int(amt // (px * 100.0)) * 100 if px > 0 else 0
+        netted_etfs.append({
+            'code': e['code'], 'name': e['name'], 'role': e['role'],
+            'weight': round(e['weight'], 4), 'target_amount': round(amt, 2),
+            'close': px, 'shares': shares, 'actual_amount': round(shares * px, 2),
+            'shared': len(e['tracks']) > 1,
+        })
+
+    netted_stocks = []
+    for s in sorted(stock_map.values(), key=lambda x: -x['weight']):
+        amt = cap * s['weight']
+        px = s['close']
+        shares = int(amt // (px * 100.0)) * 100 if px > 0 else 0
+        netted_stocks.append({
+            'code': s['code'], 'name': s['name'], 'industry': s['industry'],
+            'weight': round(s['weight'], 4), 'target_amount': round(amt, 2),
+            'close': px, 'shares': shares, 'actual_amount': round(shares * px, 2),
+            'shared': len(s['tracks']) > 1,
+        })
+
+    etf_actual = sum(x['actual_amount'] for x in netted_etfs)
+    stk_actual = sum(x['actual_amount'] for x in netted_stocks)
+    return {
+        'schema': 'ballast.gbwm.dual_cockpit.v1.0',
+        'def_scheme': def_scheme,
+        'def_name': alloc.SCHEMES[def_scheme]['short'],
+        'agg_scheme': 'ballast_alpha_max',
+        'agg_name': alloc.SCHEMES['ballast_alpha_max']['short'],
+        'w_def': round(wd, 4),
+        'w_agg': round(wa, 4),
+        'capital': cap,
+        'metrics': metrics,
+        'four_crisis_stress': crises,
+        'netting_summary': {
+            'overlap_etfs': len(etf_def_codes & etf_agg_codes),
+            'overlap_stocks': len(stk_def_codes & stk_agg_codes),
+            'total_etfs': len(netted_etfs),
+            'total_stocks': len(netted_stocks),
+            'stocks_buyable_100sh': sum(1 for x in netted_stocks if x['shares'] > 0),
+            'total_actual_amount': round(etf_actual + stk_actual, 2),
+            'cash_residual': round(max(0.0, cap - etf_actual - stk_actual), 2),
+        },
+        'netted_etfs': netted_etfs,
+        'netted_stocks': netted_stocks[:20],
+        'airbag_policy': '双盲审一致定案：进攻轨保持 0% 择时气囊（规避 N=1 拟合与 2015 急跌打脸），以确定性双轨分仓控制总组合回撤。',
+    }
+
+
+@router.get('/api/allocation/dual-track')
+def api_allocation_dual_track(
+    w_def: float = 0.5,
+    capital: float = 1_000_000.0,
+    def_scheme: str = 'p_vm30_dual_ai_v2',
+):
+    return kit.clean_json(compute_dual_track_cockpit(w_def=w_def, capital=capital, def_scheme=def_scheme))

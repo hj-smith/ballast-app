@@ -239,6 +239,52 @@
 </section>
 {% endif %}
 
+<section class="alloc-card" id="dual-track-cockpit" style="border-left:4px solid #dc2626;" aria-label="双轨确定性分仓与跨轨净额轧差驾驶舱">
+  <div class="erp-head" style="margin-bottom:8px;">
+    <div class="erp-title">
+      <span>双轨确定性分仓与净额轧差驾驶舱（防御 P-VM30 × 进取 Alpha-Max）</span>
+      <span class="alloc-badge ok">双盲审定案 · 0% 择时气囊 · 零对敲省税</span>
+    </div>
+    <div class="dca-presets" style="margin:0;">
+      <button type="button" class="dca-btn-chip" data-dt-wdef="1.0">100% 防御</button>
+      <button type="button" class="dca-btn-chip" data-dt-wdef="0.7">70防 / 30进</button>
+      <button type="button" class="dca-btn-chip on" data-dt-wdef="0.5">50防 / 50进（推荐）</button>
+      <button type="button" class="dca-btn-chip" data-dt-wdef="0.3">30防 / 70进</button>
+      <button type="button" class="dca-btn-chip" data-dt-wdef="0.0">100% 进取</button>
+    </div>
+  </div>
+  <div style="display:flex;flex-wrap:wrap;gap:14px;align-items:center;margin-bottom:10px;font-size:13px;">
+    <label style="display:flex;align-items:center;gap:8px;flex:1;min-width:260px;">
+      <span>防御 P-VM30 <strong id="dt-def-pct">50%</strong></span>
+      <input id="dt-slider" type="range" min="0" max="100" step="5" value="50" style="flex:1;accent-color:#dc2626;">
+      <span>进取 Alpha-Max <strong id="dt-agg-pct">50%</strong></span>
+    </label>
+    <span class="sub" id="dt-cap-note">按当前本金 {{ "{:,.0f}".format(data.capital) }} 元实时合并双轨权重并消除重合标的反复买卖</span>
+  </div>
+  <div class="erp-kpis" id="dt-kpis">
+    <div class="erp-kpi"><div class="k">近 10 年年化 / 最大回撤</div><div class="v" id="dt-10y">加载中…</div><div class="n" id="dt-10y-n">夏普(rf=2%) &amp; Omega(8%)</div></div>
+    <div class="erp-kpi"><div class="k">近 5 年 / 近 3 年年化</div><div class="v" id="dt-53y">—</div><div class="n" id="dt-53y-n">近 5 年最大回撤</div></div>
+    <div class="erp-kpi"><div class="k">19 年全周期 / 08 极限回撤</div><div class="v" id="dt-19y">—</div><div class="n" id="dt-19y-n">确定性分仓控尾部</div></div>
+    <div class="erp-kpi"><div class="k">跨轨净额轧差汇总</div><div class="v" id="dt-net">—</div><div class="n" id="dt-net-n">自动合并两轨重合 ETF 与蓝筹</div></div>
+  </div>
+  <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));gap:12px;margin-top:8px;">
+    <div style="background:var(--page);border:1px solid var(--line-soft);border-radius:6px;padding:10px 12px;">
+      <div style="font-size:12.5px;font-weight:700;margin-bottom:6px;">四大历史极端危机混合回撤与本金浮亏估算</div>
+      <table class="tbl" style="margin:0;font-size:12px;">
+        <thead><tr><th>危机时期</th><th class="num">混合回撤</th><th class="num">估算浮亏(万)</th></tr></thead>
+        <tbody id="dt-crisis-body"><tr><td colspan="3" class="sub">计算中…</td></tr></tbody>
+      </table>
+    </div>
+    <div style="background:var(--page);border:1px solid var(--line-soft);border-radius:6px;padding:10px 12px;">
+      <div style="font-size:12.5px;font-weight:700;margin-bottom:6px;">跨轨轧差后合并 ETF 目标清单（重合自动抵销）</div>
+      <table class="tbl" style="margin:0;font-size:12px;">
+        <thead><tr><th>代码/名称</th><th class="num">合并权重</th><th class="num">整手份数</th><th class="num">金额(元)</th></tr></thead>
+        <tbody id="dt-etf-body"><tr><td colspan="4" class="sub">计算中…</td></tr></tbody>
+      </table>
+    </div>
+  </div>
+</section>
+
 {% if data.vm_diag %}
 {% set vd = data.vm_diag %}
 <section class="erp-card" style="margin-bottom:14px;border-left:4px solid var(--clay);">
@@ -1108,6 +1154,73 @@
     });
     runCalc();
   });
+})();
+
+(function () {
+  var slider = document.getElementById('dt-slider');
+  if (!slider) return;
+  var capVal = {{ data.capital|tojson }};
+  var defPct = document.getElementById('dt-def-pct');
+  var aggPct = document.getElementById('dt-agg-pct');
+  var pctFmt = function (v, sign) {
+    if (v === null || v === undefined) return '—';
+    var s = (v * 100).toFixed(2) + '%';
+    return (sign && v > 0) ? ('+' + s) : s;
+  };
+  var pct1 = function (v) { return (v === null || v === undefined) ? '—' : (v * 100).toFixed(1) + '%'; };
+  var reqSeq = 0;
+
+  function loadDualTrack(wDef) {
+    var rid = ++reqSeq;
+    var pDef = Math.round(wDef * 100);
+    var pAgg = 100 - pDef;
+    slider.value = String(pDef);
+    defPct.textContent = pDef + '%';
+    aggPct.textContent = pAgg + '%';
+    document.querySelectorAll('[data-dt-wdef]').forEach(function (b) {
+      b.classList.toggle('on', Math.abs(parseFloat(b.dataset.dtWdef) - wDef) < 0.01);
+    });
+    fetch('/api/allocation/dual-track?w_def=' + encodeURIComponent(wDef.toFixed(2)) + '&capital=' + encodeURIComponent(capVal))
+      .then(function (r) { return r.json(); })
+      .then(function (d) {
+        if (rid !== reqSeq || !d || !d.metrics) return;
+        var m10 = d.metrics['10y'] || {}, m5 = d.metrics['5y'] || {}, m3 = d.metrics['3y'] || {}, m19 = d.metrics['19y'] || {};
+        document.getElementById('dt-10y').textContent = pctFmt(m10.cagr, true) + ' / ' + pct1(m10.mdd);
+        document.getElementById('dt-10y-n').textContent = '夏普 ' + (m10.sharpe ?? '—') + ' · Omega(8%) ' + (m10.omega_8 ?? '—');
+        document.getElementById('dt-53y').textContent = pctFmt(m5.cagr, true) + ' / ' + pctFmt(m3.cagr, true);
+        document.getElementById('dt-53y-n').textContent = '近 5 年回撤 ' + pct1(m5.mdd) + ' · 近 3 年回撤 ' + pct1(m3.mdd);
+        document.getElementById('dt-19y').textContent = pctFmt(m19.cagr, true) + ' / ' + pct1(m19.mdd);
+        document.getElementById('dt-19y-n').textContent = '19 年夏普 ' + (m19.sharpe ?? '—') + '（含 2008 金融危机）';
+        var ns = d.netting_summary || {};
+        document.getElementById('dt-net').textContent = (ns.total_etfs || 0) + ' ETF + ' + (ns.total_stocks || 0) + ' 股';
+        document.getElementById('dt-net-n').textContent = '自动轧差重合 ' + (ns.overlap_etfs || 0) + ' ETF / ' + (ns.overlap_stocks || 0) + ' 蓝筹 · 可买 ' + (ns.stocks_buyable_100sh || 0) + ' 股';
+
+        var cb = document.getElementById('dt-crisis-body');
+        cb.innerHTML = (d.four_crisis_stress || []).map(function (c) {
+          return '<tr><td>' + c.label + ' <span class="sub">(' + c.period + ')</span></td>'
+            + '<td class="num" style="color:var(--down,#b91c1c);font-weight:600;">' + pct1(c.mdd) + '</td>'
+            + '<td class="num">−' + Number(c.loss_wan || 0).toFixed(1) + ' 万</td></tr>';
+        }).join('') || '<tr><td colspan="3" class="sub">暂无数据</td></tr>';
+
+        var eb = document.getElementById('dt-etf-body');
+        eb.innerHTML = (d.netted_etfs || []).map(function (e) {
+          var badge = e.shared ? ' <span class="alloc-tag multi">双轨重合轧差</span>' : '';
+          return '<tr><td><strong>' + e.code + '</strong> ' + e.name + badge + '</td>'
+            + '<td class="num">' + (e.weight * 100).toFixed(1) + '%</td>'
+            + '<td class="num">' + Number(e.shares || 0).toLocaleString() + '</td>'
+            + '<td class="num">' + Number(e.actual_amount || 0).toLocaleString('zh-CN', {maximumFractionDigits: 0}) + '</td></tr>';
+        }).join('') || '<tr><td colspan="4" class="sub">暂无数据</td></tr>';
+      })
+      .catch(function () {});
+  }
+
+  slider.addEventListener('input', function () {
+    loadDualTrack(parseInt(slider.value, 10) / 100.0);
+  });
+  document.querySelectorAll('[data-dt-wdef]').forEach(function (b) {
+    b.addEventListener('click', function () { loadDualTrack(parseFloat(b.dataset.dtWdef)); });
+  });
+  loadDualTrack(0.5);
 })();
 </script>
 {% endblock %}

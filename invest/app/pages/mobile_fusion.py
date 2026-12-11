@@ -1308,3 +1308,13 @@ def mobile_backtest_20y(device: dict = Depends(device_from_request)):
         kit.file_sig(multi_year.ROUND11B_AI_NAVS_PATH),
     )
     return kit.cached_sig("mobile-backtest-20y-v1", sig, _build)
+
+
+@router.get("/api/m/allocation/dual-track")
+def mobile_allocation_dual_track(
+    w_def: float = 0.5,
+    capital: float = 1_000_000.0,
+    def_scheme: str = "p_vm30_dual_ai_v2",
+):
+    from invest.app.pages import allocation as alloc_page
+    return _plain(alloc_page.compute_dual_track_cockpit(w_def=w_def, capital=capital, def_scheme=def_scheme))
