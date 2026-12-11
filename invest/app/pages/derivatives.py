@@ -457,6 +457,50 @@ def derivatives_option_carry_history_api():
     return kit.clean_json(ss.load_retail_option_carry_summary())
 
 
+@router.get("/api/derivatives/treasury-futures-summary")
+@router.get("/api/m/derivatives/treasury-futures-summary")
+def derivatives_treasury_futures_summary_api():
+    """中金所国债期货（T/TL/TF/TS 2015–2026 真合约库）动态久期实证摘要与 500W+ 门槛披露。"""
+    from invest.platform.runtime import paths
+    import pandas as pd
+
+    pq_path = paths.STD_ROOT / "derivatives" / "cffex_treasury_futures_daily.parquet"
+    res_path = paths.DATA_ROOT / "回测" / "round22_cffex_treasury_futures_11y.json"
+    out: dict[str, Any] = {
+        "status": "OK" if pq_path.is_file() else "MISSING",
+        "min_account_note": "1 手 10Y 国债期货 T 名义面值约 108–112 万元，适合 500–800 万以上且开通中金所期货账户参考；100–300 万个人户请继续用场内国债 ETF（511010/511260/511090）。",
+    }
+    if pq_path.is_file():
+        df = pd.read_parquet(pq_path, columns=["trading_date", "variety", "symbol", "close", "settle", "open_interest"])
+        latest_dt = pd.Timestamp(df["trading_date"].max())
+        out["as_of"] = latest_dt.strftime("%Y-%m-%d")
+        out["total_rows"] = int(len(df))
+        latest = df[df["trading_date"] == latest_dt.strftime("%Y-%m-%d")].sort_values("open_interest", ascending=False)
+        dom = {}
+        for prod in ("T", "TL", "TF", "TS"):
+            sub = latest[latest["variety"] == prod]
+            if len(sub) > 0:
+                r = sub.iloc[0]
+                dom[prod] = {
+                    "contract": str(r["symbol"]),
+                    "settle": float(r["settle"]),
+                    "close": float(r["close"]),
+                    "oi": float(r["open_interest"]),
+                }
+        out["dominant_contracts"] = dom
+    if res_path.is_file():
+        try:
+            doc = json.loads(res_path.read_text(encoding="utf-8"))
+            out["empirical_11y"] = {
+                "dyn_dur_1x": (doc.get("standalone") or {}).get("DynDur_TTL_1x"),
+                "dyn_dur_1_5x": (doc.get("standalone") or {}).get("DynDur_TTL_1.5x"),
+                "spot_10y": (doc.get("standalone") or {}).get("Spot_10Y_CGB"),
+            }
+        except Exception:
+            pass
+    return kit.clean_json(out)
+
+
 @router.post("/api/derivatives/option-overlay")
 def derivatives_option_overlay_api(req: OptionOverlayRequest):
     if req.days <= 0:

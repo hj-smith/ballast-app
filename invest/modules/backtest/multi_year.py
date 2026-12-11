@@ -40,6 +40,8 @@ LONG_HORIZON_20Y_RULES_PATH = BACKTEST_DATA_DIR / "long_horizon_20y_rules_navs.p
 ROUND11B_AI_NAVS_PATH = BACKTEST_DATA_DIR / "round11b_nn_v2_navs.parquet"
 ROUND11B_AI_19Y_NAVS_PATH = BACKTEST_DATA_DIR / "round11b_nn_v2_19y_navs.parquet"
 ROUND16_V4_KM_19Y_NAVS_PATH = BACKTEST_DATA_DIR / "round16_v4_km_3seed_navs.parquet"
+ROUND21_V4_BULL05_19Y_NAVS_PATH = BACKTEST_DATA_DIR / "round21_v4_bullonly05_19y_navs.parquet"
+ROUND19_HK_V2_DELAYED1D_11Y_NAVS_PATH = BACKTEST_DATA_DIR / "round19_hk_v2_delayed1d_11y_navs.parquet"
 
 RESEARCH_11Y_OUT = PROJECT_ROOT / "scratch" / "research_11y" / "out"
 RESEARCH_ADAPTIVE_OUT = PROJECT_ROOT / "scratch" / "research_adaptive" / "out"
@@ -3296,7 +3298,44 @@ def _augment_with_long_horizon_20y(data: dict) -> dict:
         except Exception:
             pass
 
-    if ROUND16_V4_KM_19Y_NAVS_PATH.exists():
+    if ROUND21_V4_BULL05_19Y_NAVS_PATH.exists():
+        try:
+            v4_df = pd.read_parquet(ROUND21_V4_BULL05_19Y_NAVS_PATH)
+            v4_dates = [pd.Timestamp(d).strftime("%Y-%m-%d") for d in v4_df.index]
+            v4_specs = [
+                (
+                    "PVM19_Dual_v4_KM_BullOnly05",
+                    "p_vm30_dual_ai_v4_km",
+                    "波管全天候 × 四代Kronos双核+牛市Beta（52F+Tab50+Bull05 · 19年OOS）",
+                    "波管×Kronos双核v4+Beta(19Y)",
+                    "long_20y",
+                    "20年双审主力",
+                    "#0f766e",
+                    True,
+                    "/allocation?scheme=p_vm30_dual_ai_v4_km",
+                    "双长老放行升级版：统一T-1海外时钟，52特征 Kronos-small + 完整 MASTER + 3种子 TabICLv2 + 四支柱 50/50 + 单参数牛市上行 Beta +5%（防守态自动归零，483亿中位市值零微盘），19Y +10.52% (Sh 0.94) / 11.4Y +12.32% (-10.5%, Sh 1.14) / 100W +11.13% / 300W +11.58%。",
+                ),
+                (
+                    "STK19_Dual_v4_KM_BullOnly05",
+                    "ai_v4_km_stock",
+                    "四代Kronos双核+牛市Beta纯股（483亿蓝筹 · 19年OOS · 影子观察）",
+                    "Kronos双核v4+Beta纯股(19Y)",
+                    "ai_shadow",
+                    "AI 影子盘观察",
+                    "#0d9488",
+                    False,
+                    "/allocation?scheme=p_vm30_dual_ai_v4_km",
+                    "52特征 Kronos-small + 完整 MASTER + 3种子 TabICLv2 + 四支柱 + 牛市上行 Beta 纯股腿（483亿中位市值零微盘），推荐装入 P-VM30 跨资产外壳控回撤。",
+                ),
+            ]
+            for col_name, sid, name, short, grp, glbl, color, dvis, link, desc in v4_specs:
+                if col_name in v4_df.columns and sid not in added_ids:
+                    nav_al = align_series(v4_dates, [None if pd.isna(v) else float(v) for v in v4_df[col_name].to_numpy()])
+                    merged_strategies.append(make_strategy_record(sid, name, short, grp, glbl, color, dvis, link, desc, nav_al))
+                    added_ids.add(sid)
+        except Exception:
+            pass
+    elif ROUND16_V4_KM_19Y_NAVS_PATH.exists():
         try:
             v4_df = pd.read_parquet(ROUND16_V4_KM_19Y_NAVS_PATH)
             v4_dates = [pd.Timestamp(d).strftime("%Y-%m-%d") for d in v4_df.index]
@@ -3331,6 +3370,28 @@ def _augment_with_long_horizon_20y(data: dict) -> dict:
                     nav_al = align_series(v4_dates, [None if pd.isna(v) else float(v) for v in v4_df[col_name].to_numpy()])
                     merged_strategies.append(make_strategy_record(sid, name, short, grp, glbl, color, dvis, link, desc, nav_al))
                     added_ids.add(sid)
+        except Exception:
+            pass
+
+    if ROUND19_HK_V2_DELAYED1D_11Y_NAVS_PATH.exists():
+        try:
+            hk_df = pd.read_parquet(ROUND19_HK_V2_DELAYED1D_11Y_NAVS_PATH)
+            hk_dates = [pd.Timestamp(d).strftime("%Y-%m-%d") for d in hk_df.index]
+            if "HK2_9G6V_BAB15_Delayed1d" in hk_df.columns and "hk_connect_v2_lowbeta" not in added_ids:
+                nav_hk = align_series(hk_dates, [None if pd.isna(v) else float(v) for v in hk_df["HK2_9G6V_BAB15_Delayed1d"].to_numpy()])
+                merged_strategies.append(make_strategy_record(
+                    "hk_connect_v2_lowbeta",
+                    "港股通 2.0 双桶低Beta·零QDII（研究可选腿 · 11.4年延迟+1日税后）",
+                    "港股通2.0低Beta(零QDII)",
+                    "cross_asset",
+                    "跨资产配置方案",
+                    "#7c3aed",
+                    False,
+                    "/allocation?scheme=hk_connect_v2_lowbeta",
+                    "零 QDII 港股通 2.0（9只0%税注销回购优质成长 + 6只高FCF红利 + 15%低Beta），严格延迟+1日与逐除净日实扣20%/28%红利税，11.4Y +9.69% / -13.6% / Sh 0.63（21-24熊市 +5.59%/年；15股每手门槛约35万，含现存名单幸存折价提示）。",
+                    nav_hk,
+                ))
+                added_ids.add("hk_connect_v2_lowbeta")
         except Exception:
             pass
 

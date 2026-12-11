@@ -21,6 +21,9 @@ NN_V2_LIVE_SNAPSHOT_PATH = paths.DATA_ROOT / "回测" / "nn_v2_live_snapshot.jso
 ROUND11B_RESULTS_PATH = paths.DATA_ROOT / "回测" / "round11b_nn_v2_20y_results.json"
 NN_V4_KM_LIVE_SNAPSHOT_PATH = paths.DATA_ROOT / "回测" / "nn_v4_km_live_snapshot.json"
 ROUND16_V4_KM_RESULTS_PATH = paths.DATA_ROOT / "回测" / "round16_v4_km_3seed_results.json"
+ROUND21_V4_BULL05_RESULTS_PATH = paths.DATA_ROOT / "回测" / "round21_v4_bullonly05_results.json"
+HK_V2_LOWBETA_LIVE_SNAPSHOT_PATH = paths.DATA_ROOT / "回测" / "hk_v2_lowbeta_live_snapshot.json"
+ROUND19_HK_V2_DELAYED1D_RESULTS_PATH = paths.DATA_ROOT / "回测" / "round19_hk_v2_delayed1d_results.json"
 
 FIVE_CORE_RULES = (
     ("lowvol_cash_large@1", "中大盘低波", 0.25),
@@ -97,7 +100,8 @@ _SCHEME_BASE_DESCS: dict[str, str] = {
     "lvbap30_adaptive": "20.8 年时代自适应全天候 2.0 旗舰（在 P-VM30 波动率底座上叠加美中双金丝雀预警、Man AHL 多尺度饱和趋势与黄金/商品防御池，严守黄金 ≤25%、QDII ≤28.5%、无杠杆与 4% 交易死区缓冲）：20.8 年将最大回撤由静态全天候 −43.4% 压缩 66% 至 −14.7%，卡玛比升至 0.815，7 因子跨越回归验证为「低成本非对称尾部危机保险」（下行 β 0.512 vs 上行 β 0.780）。未来 5–10 年个人实盘最可能预期：年化 6.5%–9.0%（范围 4.5%–11.0%）、最大回撤 −10% 至 −15%。",
     "p_vm30_allsec30": "20.6 年双盲审「ETF×个股双轨融合主力」：外壳完全沿用 P-VM30 极简波动率管理全天候（美股 QDII ≤28.5% + 黄金 ≤25% + 30Y/10Y/5Y 国债与短融动态防御 + 13% 组合波动封顶），将 A 股核心腿由红利低波 ETF 升级为经 5,564 股 20.6 年实证与持衡+明镜双盲审通过的「全行业四维多因子 30 股（AllSec-Int30，剔除后30%小市值壳股、申万行业内中性化、季频财报对齐低换手）」。20.6 年全周期年化 +11.85%、夏普 1.05；100 万整百股实盘模拟 +10.37%（+0.27pp 超 ETF），300 万整百股 +10.67%（+0.57pp 超 ETF）。支持在配置页一键切精选 8/10/15/30 股或退回极简 ETF；未来 5–10 年实盘最可能预期：年化 7.0%–9.5%（范围 5.0%–11.5%）、最大回撤 −11% 至 −16%。",
     "p_vm30_dual_ai_v2": "16 年全样本外 RTX 3090 深度学习 × 跨资产波管外壳（持衡 + 明镜双长老独立复算放行上线前向模拟盘）：外壳沿用 P-VM30 极简波动率管理全天候（QDII ≤28.5% / 黄金 ≤25% / 国债短融动态防御 / 13% 波动封顶），A 股核心腿由 50% 六架构 AI 集成（ResGate+1D-CNN+GRU+MASTER+TabM+LightGBM，剔除后 40% 微盘、行业+市值联合 OLS 正交、零缺失标签偏差）+ 50% 全行业四维基本面等权融合（Top-30、单行业 ≤4、中位市值 329–344 亿、零 30 亿以下微盘）。三相位 11.4 年纯 PIT 年化 +11.88% / 回撤 −10.0% / 夏普 1.13（三相位全胜纯 ETF；装壳相对 Ridge+四支柱配对差 +1.45pp, t=2.83）；100 万三相位整手 +11.31% / −9.5%，300 万 +11.98% / −9.8%。双长老诚实预期：未来相对纯 ETF 约 +0.5～+1.0pp/年（组合最可能年化 6.5%–9.0%、回撤 −10%～−15%），已建 100 万前向模拟盘逐日对照验证，建议先观察前向对照后再逐步转真金白银。",
-    "p_vm30_dual_ai_v4_km": "19 年真闭卷 RTX 3090 四代异构双核（52 特征 Kronos-small K 线嵌入 + 6 行业龙头图特征 + 完整 MASTER BF16+SDPA 跨股注意力 + 3 种子确定性 SHA-256 绑定 TabICLv2 + 四支柱 50/50 融合，双长老整改统一 T-1 海外时钟）：A 股核心腿中位市值达 662 亿大盘蓝筹（零 30 亿以下微盘），纯股票腿 19 年 +9.95%（超二代 +0.28pp）、11.4 年 +12.22%（超二代 +0.55pp）；装入统一时钟 P-VM30 外壳 19 年 +10.02% / 夏普 0.90、11.4 年 +11.53%（100 万三相位整百股 +10.85% 持平二代）；叠加每日 18:30 gemini-4-hydrogen 五层脱敏公告排雷闸。与线上二代双核平行建 100 万同日起跑前向模拟盘公开赛马，不替代二代主力。",
+    "p_vm30_dual_ai_v4_km": "19 年真闭卷 RTX 3090 四代异构双核 + 单参数牛市上行 Beta（持衡+明镜双长老复核放行升级平行前向）：52 特征 Kronos-small K 线嵌入 + 6 行业龙头图特征 + 完整 MASTER 跨股注意力 + 3 种子确定性 TabICLv2 + 四支柱 50/50 融合，仅在沪深 300 处于明确牛市态时叠加 +5% 上行 Beta（防守态自动归零，全池 0 只 <30 亿微盘，中位市值 483 亿蓝筹）；统一 T-1 时钟 19 年 +10.52% / 夏普 0.94、11.4 年纯 PIT +12.32% / 回撤 −10.5% / 夏普 1.14（100 万三相位整百股 +11.13%、300 万 +11.58%，双长老诚实配对增量 +0.24~+0.38pp, t=1.8~2.0）；叠加每日 18:30 gemini-4-hydrogen 脱敏公告排雷闸，与现役二代双核平行赛马、不动二代主锚。",
+    "hk_connect_v2_lowbeta": "【零 QDII 研究可选腿 · 港股通 2.0 双桶低 Beta】针对已开通港股通（50 万验资、0 占用 30% QDII 红线、0 场内溢价）的跨市场分散需求：纯 PIT 规则双桶（9 只 0% 税注销式回购优质成长 + 6 只高 FCF 红利，单行业 ≤4）叠加 15% 低 Beta 护栏，按长老整改严格次日（+1 日）延迟执行与逐除净日实扣 H 股 20% / 红筹 28% 红利税 + 港元汇率 + 0.50% 双边摩擦，11.4 年税后人民币年化 +9.69% / 最大回撤 −13.6% / 夏普 0.63（2021–24 恒指腰斩熊市逆势 +5.59%/年；不含低 Beta 的激进 9G6V 档为 +11.15% / −21.8%）。重要披露：① 709 只历史池基于 2026 现存港股通名单（存在约 1.5–3.0pp 幸存偏差折价）；② 港股通 15 股等权每手实盘门槛约 35 万元；定位为独立可选的港币现金流研究配置腿，不强行稀释纯 A 主力。",
     "lvbap30_allsec30": "20.6 年低回撤自适应「ETF×个股融合旗舰」：将时代自适应 2.0（LVBAP-30，含双金丝雀预警 + Man AHL 饱和趋势 + 黄金/商品防御池）的 A 股核心腿升级为「全行业四维多因子 30 股（AllSec-Int30）」，兼顾个股四维基本面超额与 LVBAP-30 的非对称尾部危机保护。20.6 年最大回撤压控在 −14%～−15% 区间，支持按资金量一键浓缩为 8/10/15/30 股；未来 5–10 年实盘最可能预期：年化 7.0%–9.5%（范围 5.0%–11.5%）、最大回撤 −10% 至 −15%。",
     "lowrate_cb_reserve": "低利率破局增强版（80% P-VM30 主力底仓 + 20% 纯 PIT 可转债温度计休眠舱）：为应对国内 10Y 国债步入 1.5%–1.8% 低利率常态而设，严格采用零静态评级前视偏差的纯因果全市场转债双低扩张分位门控（≤75% 分位满额 20% 启动、75–85% 半额、>85% 自动休眠归零转回原生国债）。当市场像当前处于历史 >90% 极度拥挤区时，自动 0% 转债零高位接盘，静候熊市双击窗口；未来 5–10 年实盘最可能预期：年化 6.5%–8.5%（范围 4.5%–10.5%）、最大回撤 −9% 至 −14%。",
     "online_adaptive_allweather": "时代自适应旗舰（不写死单一风格、零事后挑冠、已剔除美股 QDII 溢价扩张虚增）：45% A 股「五引擎在线竞争核」（将全部 5 条冻结基本面规则平等入池，每月严格按 <=T-1 滚动 2 年风险调整表现与 60 日逆波风险预算动态竞争配权，单引擎上限 44%，并辅以 200D 温和趋势缩放和平滑阻尼，2017–2020 自动重仓质量成长、2022–2026 自动切向红利低波，未来风格切换可自动跟随）+ 18% 去溢价美股（11.7% 纳指 + 6.3% 标普，场内高溢价自动提醒切场外联接）+ 17% 黄金（518880）+ 20% 十年/五年国债，±5% 偏离带低换手。未来 5–10 年个人实盘最可能预期：年化 6.0%–8.0%（范围 4.5%–10.0%）、最大回撤 −10% 至 −14%。",
@@ -176,17 +180,31 @@ SCHEMES = {
         },
     },
     "p_vm30_dual_ai_v4_km": {
-        "name": "波管全天候 × 四代Kronos-MASTER双核（P-VM30 × Dual-AI v4-KM · 52特征+3种子TabICLv2）",
-        "short": "波管×Kronos双核v4",
+        "name": "波管全天候 × 四代Kronos双核+牛市Beta（P-VM30 × Dual-AI v4-KM+Bull05 · 19年OOS）",
+        "short": "波管×Kronos双核v4+Beta",
         "category": "19年AI平行前向",
-        "period_label": "19 年全样本外（2008–2026 · 3种子确定性）",
-        "style": "平行前向赛马 · Kronos+MASTER+TabICLv2 662亿蓝筹",
+        "period_label": "19 年全样本外（2008–2026 · 双审升级版）",
+        "style": "双审放行升级 · 52F+3种子TabICLv2+单参数牛市Beta",
         "desc": _SCHEME_BASE_DESCS["p_vm30_dual_ai_v4_km"],
-        "forward_expect": "年化 6.5%–9.0%（纯股票腿较二代 +0.55pp · 662亿蓝筹） / 回撤 −10%～−15%",
-        "raw_note": "统一T-1时钟：19年 +10.02% / 夏普 0.90；11.4年纯PIT +11.53%（纯股 +12.22% 超二代 +0.55pp，100万整手 +10.85%）",
+        "forward_expect": "年化 7.0%–9.5%（较原v4 +0.24~+0.38pp · 483亿蓝筹） / 回撤 −10%～−15%",
+        "raw_note": "统一T-1时钟：19年 +10.52% / 夏普 0.94；11.4年纯PIT +12.32% / 回撤 −10.5% / 夏普 1.14（100万整手 +11.13% / 300万 +11.58%）",
         "metrics_11y": {
-            "cagr": 0.1153, "sharpe": 1.074, "calmar": 1.14, "max_dd": -0.101,
-            "win_years": "3种子确定性", "roll_3y": None, "is_cagr": None, "oos_cagr": 0.1002, "oos_dd": -0.146,
+            "cagr": 0.1232, "sharpe": 1.141, "calmar": 1.17, "max_dd": -0.105,
+            "win_years": "双审单参数升级", "roll_3y": None, "is_cagr": None, "oos_cagr": 0.1052, "oos_dd": -0.147,
+        },
+    },
+    "hk_connect_v2_lowbeta": {
+        "name": "港股通 2.0 双桶低Beta·零QDII（9免税回购+6高FCF红利 · 研究可选腿）",
+        "short": "港股通2.0低Beta(零QDII)",
+        "category": "零QDII港股研究腿",
+        "period_label": "11.4 年延迟+1日税后净值（2015–2026）",
+        "style": "零QDII港股分散 · 0%税回购+20%/28%税后+低Beta",
+        "desc": _SCHEME_BASE_DESCS["hk_connect_v2_lowbeta"],
+        "forward_expect": "扣幸存折价后预期 6.0%–8.5%（零QDII额度 · 15股门槛约35万） / 回撤 −14%～−22%",
+        "raw_note": "长老延迟+1日税后实测：11.4年 +9.69% / 回撤 −13.6% / 夏普 0.63（21–24熊市 +5.59%/年；不含低Beta 9G6V档 +11.15% / −21.8%）",
+        "metrics_11y": {
+            "cagr": 0.0969, "sharpe": 0.629, "calmar": 0.71, "max_dd": -0.136,
+            "win_years": "21–24熊市+5.6%", "roll_3y": None, "is_cagr": None, "oos_cagr": 0.0559, "oos_dd": -0.136,
         },
     },
     "lvbap30_allsec30": {
@@ -599,7 +617,26 @@ def _sync_schemes_from_clean_metrics() -> dict[str, str]:
                 )
         except Exception:
             pass
-    if ROUND16_V4_KM_RESULTS_PATH.is_file() and "p_vm30_dual_ai_v4_km" in SCHEMES:
+    if ROUND21_V4_BULL05_RESULTS_PATH.is_file() and "p_vm30_dual_ai_v4_km" in SCHEMES:
+        try:
+            r21 = json.loads(ROUND21_V4_BULL05_RESULTS_PATH.read_text(encoding="utf-8"))
+            if r21.get("pvm_11y") is not None:
+                sc = SCHEMES["p_vm30_dual_ai_v4_km"]
+                c11, dd11, sh11 = float(r21["pvm_11y"]) / 100.0, float(r21["pvm_11y_mdd"]) / 100.0, float(r21["pvm_11y_sh"])
+                c19, dd19, sh19 = float(r21["pvm_19y"]) / 100.0, float(r21["pvm_19y_mdd"]) / 100.0, float(r21["pvm_19y_sh"])
+                sc["metrics_11y"] = {
+                    "cagr": c11, "sharpe": sh11, "calmar": (c11 / abs(dd11)) if dd11 < 0 else None,
+                    "max_dd": dd11, "win_years": "双审单参数升级", "roll_3y": None,
+                    "is_cagr": None, "oos_cagr": c19, "oos_dd": dd19,
+                }
+                sc["raw_note"] = (
+                    f"统一T-1时钟（双审升级+BullOnly05）：19年 {c19:+.2%} / 夏普 {sh19:.2f}；"
+                    f"11.4年纯PIT {c11:+.2%} / 夏普 {sh11:.2f} / 回撤 {_fmt_dd(dd11)}"
+                    f"（100万整手 +{r21.get('lot_100w', 11.13):.2f}% / 300万 +{r21.get('lot_300w', 11.58):.2f}%，中位市值 {r21.get('median_mcap_yi', 483):.0f} 亿）"
+                )
+        except Exception:
+            pass
+    elif ROUND16_V4_KM_RESULTS_PATH.is_file() and "p_vm30_dual_ai_v4_km" in SCHEMES:
         try:
             r16 = json.loads(ROUND16_V4_KM_RESULTS_PATH.read_text(encoding="utf-8"))
             m = (r16.get("models") or {}).get("Dual_v4_KM_3SeedDet") or {}
@@ -615,6 +652,26 @@ def _sync_schemes_from_clean_metrics() -> dict[str, str]:
                 sc["raw_note"] = (
                     f"统一T-1时钟：19年 {c19:+.2%} / 夏普 {sh19:.2f}；"
                     f"11.4年纯PIT {c11:+.2%} / 夏普 {sh11:.2f} / 回撤 {_fmt_dd(dd11)}（纯股 +{m.get('stk_11y', 0):.2f}%，中位市值 {m.get('median_mcap_yi', 662):.0f} 亿）"
+                )
+        except Exception:
+            pass
+    if ROUND19_HK_V2_DELAYED1D_RESULTS_PATH.is_file() and "hk_connect_v2_lowbeta" in SCHEMES:
+        try:
+            rhk = json.loads(ROUND19_HK_V2_DELAYED1D_RESULTS_PATH.read_text(encoding="utf-8"))
+            mb = rhk.get("HK2_9G6V_BAB15_Delayed1d") or {}
+            mg = rhk.get("HK2_9G6V_Delayed1d") or {}
+            if mb.get("cagr") is not None:
+                sc = SCHEMES["hk_connect_v2_lowbeta"]
+                c11, dd11, sh11 = float(mb["cagr"]) / 100.0, float(mb["mdd"]) / 100.0, float(mb["sharpe"])
+                bear = float(mb.get("bear_21_24_cagr") or 0.0) / 100.0
+                sc["metrics_11y"] = {
+                    "cagr": c11, "sharpe": sh11, "calmar": (c11 / abs(dd11)) if dd11 < 0 else None,
+                    "max_dd": dd11, "win_years": f"21–24熊市{bear:+.1%}", "roll_3y": None,
+                    "is_cagr": None, "oos_cagr": bear, "oos_dd": dd11,
+                }
+                sc["raw_note"] = (
+                    f"长老延迟+1日税后实测：11.4年 {c11:+.2%} / 回撤 {_fmt_dd(dd11)} / 夏普 {sh11:.2f}"
+                    f"（21–24熊市 {bear:+.2%}/年；激进9G6V档 +{mg.get('cagr', 11.15):.2f}% / {mg.get('mdd', -21.75):.1f}%）"
                 )
         except Exception:
             pass
@@ -648,7 +705,7 @@ def _load_nn_v2_live_picks(
         if as_of_day is not None and rebal_dt and as_of_day.isoformat() < rebal_dt:
             return [], {"stale_or_early": True, "rebal_date": rebal_dt}
         m = (doc.get("models") or {}).get(model_key) or {}
-        rows = m.get("top30") or []
+        rows = m.get("top30") or m.get("picks") or []
 
         # Strictly live-only semantic gate overlay (never applied to historical dates before gate timestamp!)
         gate_doc = None
@@ -1370,6 +1427,8 @@ def _calc_stock_lots(code: str, close: float, target_amount: float) -> tuple[int
             )
         return raw_shares, round(raw_shares * close, 2), "科创板 200 股起（1 股递增）"
 
+    if close is None or close <= 0:
+        return 0, 0.0, "暂无有效收盘价"
     shares = int((target_amount / close) // 100) * 100
     if shares <= 0:
         return (
@@ -1398,20 +1457,54 @@ def _penetrate_stock_picks(
         day_eff = as_of_day or date.today()
         px_map = _lookup_asof_close(codes, day_eff)
         valid = []
+        hk_px_map: dict[str, float] = {}
+        if any(it.get("is_hk") for it in explicit_picks):
+            hk_bar_path = paths.STD_ROOT / "hk_connect" / "hk_daily_raw.parquet"
+            fx_path = paths.STD_ROOT / "hk_connect" / "sgt_fx.parquet"
+            hkd_cny = 0.92
+            if fx_path.is_file():
+                try:
+                    fx_df = pd.read_parquet(fx_path)
+                    if len(fx_df) > 0 and "mid_fx" in fx_df.columns:
+                        v_fx = float(fx_df.sort_values("trading_date")["mid_fx"].dropna().iloc[-1])
+                        if 0.5 < v_fx < 1.5:
+                            hkd_cny = v_fx
+                except Exception:
+                    pass
+            if hk_bar_path.is_file():
+                try:
+                    hk_codes_need = [str(it["code"]).zfill(5) for it in explicit_picks if it.get("is_hk")]
+                    with closing(duckdb.connect()) as con:
+                        rows_hk = con.execute(
+                            "SELECT code, close FROM read_parquet(?) WHERE code IN (SELECT UNNEST(?)) QUALIFY ROW_NUMBER() OVER (PARTITION BY code ORDER BY date DESC) = 1",
+                            [str(hk_bar_path), hk_codes_need],
+                        ).fetchall()
+                    for hc, hp in rows_hk:
+                        if hp and float(hp) > 0:
+                            hk_px_map[str(hc).zfill(5)] = round(float(hp) * hkd_cny, 2)
+                except Exception:
+                    hk_px_map = {}
         for it in explicit_picks:
             code = str(it["code"])
-            px = px_map.get(code)
-            if px and px > 0:
+            if it.get("is_hk"):
+                px = hk_px_map.get(code.zfill(5)) or float(it.get("close") or 0.0)
                 valid.append((it, float(px)))
+            else:
+                px = px_map.get(code)
+                if px and px > 0:
+                    valid.append((it, float(px)))
         if not valid:
             return [], day_eff.isoformat(), True, None
-        w_sum = sum(float(it.get("weight_in_a") or 0.1) for it, _ in valid) or 1.0
+        w_sum = sum(float(it.get("weight_in_a") or it.get("weight") or 0.1) for it, _ in valid) or 1.0
         picks = []
         for it, px in valid:
-            sleeve_w = float(it.get("weight_in_a") or 0.1) / w_sum
+            sleeve_w = float(it.get("weight_in_a") or it.get("weight") or 0.1) / w_sum
             total_w = sleeve_w * five_weight
             target_amt = capital * total_w
-            shares, actual_amt, note = _calc_stock_lots(str(it["code"]), px, target_amt)
+            if it.get("is_hk"):
+                shares, actual_amt, note = 0, target_amt, str(it.get("reason") or "港股通按每手买入（15股等权门槛约35万）")
+            else:
+                shares, actual_amt, note = _calc_stock_lots(str(it["code"]), px, target_amt)
             picks.append({
                 "code": str(it["code"]),
                 "name": str(it.get("name") or it["code"]),
@@ -1420,7 +1513,7 @@ def _penetrate_stock_picks(
                 "sleeve_weight": sleeve_w,
                 "total_weight": total_w,
                 "target_amount": target_amt,
-                "close": px,
+                "close": px if px > 0 else None,
                 "shares": shares,
                 "actual_amount": actual_amt,
                 "note": note or str(it.get("reason") or ""),
@@ -1618,24 +1711,24 @@ def compute_live_allocation(scheme_id: str, capital: float = 1_000_000.0, as_of_
         for code, wt in sorted(vm["etf_weights"].items(), key=lambda kv: -kv[1]):
             if use_dual_ai_v4_leg and code == "512890" and float(wt) > 0:
                 ai_picks, ai_meta = _load_nn_v2_live_picks(
-                    "Dual_v4_KM_3SeedDet",
+                    "Dual_v4_KM_BullOnly05",
                     as_of_day=as_of_day,
                     snap_path=NN_V4_KM_LIVE_SNAPSHOT_PATH,
-                    source_label="四代Kronos-MASTER双核(52F+3种子TabICLv2+四支柱)",
-                    reason_prefix="RTX 3090 52F Kronos-MASTER+3种子TabICLv2+四支柱融合",
+                    source_label="四代Kronos双核+牛市Beta(52F+Tab50+Bull05)",
+                    reason_prefix="RTX 3090 52F Kronos-MASTER+3种子TabICLv2+单参数牛市Beta",
                 )
                 if ai_picks:
                     explicit_picks = ai_picks
-                    med_mc = ai_meta.get("top30_median_mcap_yi") or 662
+                    med_mc = ai_meta.get("top30_median_mcap_yi") or 483
                     g_note = ""
                     if ai_meta.get("semantic_gate_status") == "OK":
                         v_cnt = len(ai_meta.get("semantic_gate_vetoed") or [])
                         g_note = f"；Hydrogen公告排雷已审 {ai_meta.get('semantic_gate_scored', 0)} 只（否决 {v_cnt} 只）"
                     add_stock_sleeve(
                         float(wt),
-                        f"19年OOS四代异构双核 Top-30（52特征 Kronos-small K线嵌入 + 完整 MASTER + 3种子确定性 TabICLv2 + 四支柱 50/50 融合，单行业≤4、中位市值 {med_mc:.0f} 亿蓝筹零微盘{g_note}；按 P-VM30 外壳核定动态仓位）",
-                        code="四代Kronos双核30股",
-                        name="A股四代Kronos-MASTER双核",
+                        f"19年OOS双审升级四代双核 Top-30（52特征 Kronos-small + 完整 MASTER + 3种子 TabICLv2 + 四支柱 50/50 + 单参数牛市上行 Beta +5%，单行业≤4、中位市值 {med_mc:.0f} 亿蓝筹零微盘{g_note}；按 P-VM30 外壳核定动态仓位）",
+                        code="四代Kronos双核+Beta30股",
+                        name="A股四代Kronos双核+牛市Beta",
                         ann_vol=0.145,
                         href="/backtest",
                         trend=f"冻结篮子 {ai_meta.get('rebal_date', '')} · 中位市值 {med_mc:.0f} 亿" + (" · Hydrogen闸已审" if g_note else ""),
@@ -1950,6 +2043,48 @@ def compute_live_allocation(scheme_id: str, capital: float = 1_000_000.0, as_of_
         add_etf("511010", float(w[2]), "逆波风险平价（严格迭代上限40%）")
         add_etf("513100", float(w[3]), "逆波风险平价")
         add_etf("513030", float(w[4]), "逆波风险平价")
+    elif scheme_id == "hk_connect_v2_lowbeta":
+        # 零 QDII 港股通 2.0 双桶低 Beta 研究可选腿（9 只 0% 税注销回购成长 + 6 只高 FCF 红利，每手约 35 万门槛）
+        hk_picks: list[dict] = []
+        hk_as_of = market["as_of"]
+        if HK_V2_LOWBETA_LIVE_SNAPSHOT_PATH.is_file():
+            try:
+                hk_doc = json.loads(HK_V2_LOWBETA_LIVE_SNAPSHOT_PATH.read_text(encoding="utf-8"))
+                hk_as_of = str(hk_doc.get("as_of") or hk_as_of)
+                raw_top15 = hk_doc.get("top15") or []
+                w_each = 1.0 / max(len(raw_top15), 1)
+                for it in raw_top15:
+                    tax_pct = int(round(float(it.get("div_tax_rate") or 0.2) * 100))
+                    hk_picks.append({
+                        "code": str(it.get("code") or ""),
+                        "name": str(it.get("name") or ""),
+                        "industry": str(it.get("industry") or "港股通"),
+                        "weight": w_each,
+                        "weight_in_a": w_each,
+                        "is_hk": True,
+                        "target_amount": round(capital * w_each, 2),
+                        "close": None,
+                        "shares": None,
+                        "actual_amount": 0.0,
+                        "rule_label": str(it.get("bucket") or "港股通2.0双桶"),
+                        "sources": [str(it.get("bucket") or "港股通2.0双桶"), f"红利税{tax_pct}%"],
+                        "reason": (
+                            f"港股通2.0 {it.get('bucket', '')} · 税后ATSY {float(it.get('atsy_net_pct') or 0):.2f}% · "
+                            f"Beta {float(it.get('beta_sym') or 0):.2f} · 市值 {float(it.get('mcap_hkd_yi') or 0):.0f}亿港元（零QDII额度）"
+                        ),
+                    })
+            except Exception:
+                hk_picks = []
+        add_stock_sleeve(
+            1.0,
+            f"零 QDII 港股通 2.0 双桶低 Beta 15 股（{hk_as_of}：9 免税注销回购成长 + 6 高 FCF 红利 + 15% 低 Beta；15 股每手实盘门槛约 35 万元，建议作跨市场分散腿）",
+            code="港股通2.0低Beta15股",
+            name="港股通 2.0 双桶低 Beta（零 QDII 研究腿）",
+            ann_vol=0.140,
+            href="/backtest",
+            trend=f"冻结篮子 {hk_as_of} · 零 QDII · 门槛约 35 万",
+        )
+        explicit_picks = hk_picks
     elif scheme_id == "global_rp_trend":
         grp_order = ("CN_EQ", "GL_EQ", "GOLD", "COMM", "BOND", "CB")
         grp_vols, grp_members = {}, {}
@@ -2035,6 +2170,13 @@ def compute_live_allocation(scheme_id: str, capital: float = 1_000_000.0, as_of_
         "stock_as_of": stock_as_of,
     }
 
+    tax_cliff_advisory = {
+        "policy_ref": "财税〔2015〕101号（个人差异化红利税 FIFO）",
+        "bracket_30d": "持股 ≤30 天卖出补扣 20% 红利税（Ballast 季频三相位实盘实测 11.4 年 20% 罚税为 0 元）",
+        "bracket_365d": "持股 31–365 天扣 10%，满 366 天全免 0%；对持仓满 290–365 天且当年累收股息 ≥1.5% 的蓝筹，延后越过第 366 天再卖可全额追回税损（300W 账户 11.4 年实测追回 100% 税损至 0.00pp）",
+        "hk_tax_note": "港股通收息扣 20%（H股）/ 28%（红筹），但注销式回购为 0% 税，故港股通 2.0 优先选 0% 税回购成长龙头",
+    }
+
     return {
         "scheme_id": scheme_id,
         "scheme": SCHEMES[scheme_id],
@@ -2048,6 +2190,7 @@ def compute_live_allocation(scheme_id: str, capital: float = 1_000_000.0, as_of_
         "nn_available": nn_available,
         "nn_unavailable_reason": nn_unavailable_reason,
         "execution_summary": execution_summary,
+        "tax_cliff_advisory": tax_cliff_advisory,
         "all_schemes": SCHEMES,
         "clean_metrics_meta": clean_meta,
         "etf_count": len(etfs),
