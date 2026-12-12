@@ -71,6 +71,10 @@ ALPHA_RULE_ORDER = (
 )
 
 DEFAULT_STRATEGY = f"alloc:{alloc_engine.DEFAULT_SCHEME}"
+DEFAULT_ROTATE_STOCKS = True
+DEFAULT_TRANCHES = 1
+DEFAULT_KEEP_CAP = 0.0
+DEFAULT_MAX_STOCKS = 0
 DEFAULT_MANUAL_HOLDINGS = "518880 10000\n600036 2000"
 DEFAULT_MANUAL_CASH = 100_000.0
 DEFAULT_MIN_TRADE_PCT = 0.005  # 0.5% 权重偏差以内保留不动，避免折腾小零头
@@ -599,6 +603,7 @@ def list_account_sources(db_path: Path | str | None = None) -> dict:
                     real_accounts.append({
                         "source_id": f"ledger:{aid}",
                         "account_id": aid,
+                        "name": row["name"],
                         "label": f"{row['name']}（持仓 {pos_cnt} 只 · 现金 {cash_val:,.0f} 元）",
                         "cash": cash_val,
                         "position_count": pos_cnt,
@@ -1571,6 +1576,32 @@ def _attach_risk_flags(order: dict, snap: dict | None, side: str) -> list[str]:
     return risk_notes
 
 
+def _account_sales(order, holders, exec_day):
+    code = order["position_key"]
+    kind = order["instrument_type"]
+    price = order["price"]
+    remaining = order["trade_qty"]
+    for account, held, available, lots in sorted(holders, key=lambda item: -item[2]):
+        if remaining <= 0:
+            break
+        quantity = min(remaining, available)
+        if quantity < available:
+            quantity = min(quantity, calc_sell_qty(code, kind, available, available - quantity))
+        if quantity <= 0:
+            continue
+        remaining -= quantity
+        gross = round(position_value(quantity, price), 2)
+        short_fee = _otc_short_fee(lots, quantity, price, exec_day) if kind == "OTC_FUND" else 0.0
+        fee = calc_fee_detail(kind, "SELL", gross, short_fee=short_fee)
+        tags = list(order["risk_tags"])
+        if kind == "OTC_FUND":
+            tags.append(f"7天内赎回费预计 {short_fee:,.2f} 元" if short_fee else "请核对各笔持有天数与赎回费")
+        yield dict(order, account_id=account, held_qty=held, sellable_qty=available, target_qty=held-quantity,
+                   trade_qty=quantity, after_qty=held-quantity, trade_amount=gross, commission=fee.commission,
+                   stamp_duty=fee.stamp_duty, fee=fee.total, fee_min5=fee.min5_total,
+                   fee_min5_diff=fee.min5_diff, cash_impact=round(gross-fee.total, 2), risk_tags=tags)
+
+
 def compute_rebalance_plan(
     *,
     holdings: dict[str, Qty],
@@ -1584,6 +1615,7 @@ def compute_rebalance_plan(
     restricted_reasons: dict[str, str] | None = None,
     unmatched_items: list[dict] | None = None,
     lots_by_code: dict[str, list[dict]] | None = None,
+    sale_accounts: dict[str, list[tuple[str, Qty, Qty, list[dict]]]] | None = None,
     sleeve_budgets: dict[str, float] | None = None,
     price_map: dict[str, float | None] | None = None,
     market_snapshots: dict[str, dict] | None = None,
@@ -1906,13 +1938,17 @@ def compute_rebalance_plan(
             f"已自动浓缩至高权重可买前 {kept_stock_cnt} 只并重新归一，保持股票大类配置比例不漂移。"
         )
         strategy_note = f"{strategy_note} {consolidation_msg}".strip()
+        warn_list.append(consolidation_msg)
 
     sell_orders: list[dict] = []
     buy_orders: list[dict] = []
     hold_items: list[dict] = []
     skipped_targets: list[dict] = list(consolidated_skipped)
 
-    allocate_by_sleeve = strategy_key.startswith("alloc:") and (bool(clean_holdings) or sleeve_budgets is not None)
+    allocate_by_sleeve = strategy_key.startswith("alloc:") and (
+        bool(clean_holdings) or sleeve_budgets is not None or (rotate_stocks and max_stocks > 0)
+        or any(code in CROSS_BORDER_ETFS for code in eff_targets)
+    )
     use_sleeves = allocate_by_sleeve or any(get_meta(c)["instrument_type"] in FRACTIONAL_TYPES for c in clean_holdings)
     blocked_cash_total = 0.0
     if use_sleeves:
@@ -2195,7 +2231,7 @@ def compute_rebalance_plan(
 
             gross = round(position_value(sell_qty, row["price"]), 2)
             short_fee = (_otc_short_fee((lots_by_code or {}).get(code, []), sell_qty, row["price"], exec_day)
-                         if inst == "OTC_FUND" else 0.0)
+                         if inst == "OTC_FUND" and sale_accounts is None else 0.0)
             fee = calc_fee_detail(inst, "SELL", gross, short_fee=short_fee)
             net_proceeds = round(gross - fee.total, 2)
             final_qty[code] = row["held"] - sell_qty
@@ -2244,6 +2280,14 @@ def compute_rebalance_plan(
                 "source": row["source"],
             }
             warn_list.extend(_attach_risk_flags(order_obj, snaps.get(code), "SELL"))
+            if sale_accounts is not None:
+                parts = list(_account_sales(order_obj, sale_accounts[code], exec_day))
+                executed = sum(part["trade_qty"] for part in parts)
+                final_qty[code] = row["held"] - executed
+                if executed != sell_qty:
+                    warn_list.append(f"{code} 分户可卖数量和整手限制使本次少卖 {sell_qty-executed}，已按实际可卖量计算买入预算。")
+                sell_orders.extend(parts)
+                continue
             if inst == "OTC_FUND":
                 order_obj["risk_tags"].append(f"7天内赎回费预计 {short_fee:,.2f} 元" if short_fee
                                               else "持有不足7天赎回费较高，请核对各笔持有天数")
@@ -2639,6 +2683,7 @@ def compute_rebalance_plan(
 def compute_multi_account_rebalance_plan(
     *,
     accounts: list[dict],
+    separate_accounts: bool = False,
     target_items: dict[str, dict],
     extra_cash: float = 0.0,
     incremental_only: bool = False,
@@ -2717,13 +2762,13 @@ def compute_multi_account_rebalance_plan(
 
     explicit_adds = [a.get("extra_cash") for a in accounts]
     has_explicit_adds = any(v is not None for v in explicit_adds)
-    if rotate_stocks or not has_explicit_adds:
+    if not separate_accounts and (rotate_stocks or not has_explicit_adds):
         # 多账户跨户统筹（用户拍板：账户间资金可划转）：合并持仓与现金算出零重复的目标买单，卖单按实际持仓账户逐户拆分
         merged_h: dict[str, Qty] = {}
         merged_s: dict[str, Qty] = {}
         merged_lots: dict[str, list[dict]] = {}
         merged_unmatched: list[dict] = []
-        acct_held_by_code: dict[str, list[tuple[str, Qty]]] = {}
+        acct_held_by_code: dict[str, list[tuple[str, Qty, Qty, list[dict]]]] = {}
         total_cash = 0.0
         for a in accounts:
             total_cash += float(a["cash"])
@@ -2735,7 +2780,7 @@ def compute_multi_account_rebalance_plan(
                     merged_h[c] = merged_h.get(c, 0) + qv
                     sq = qv if s_map is None else min(qv, max(0, qty_of(s_map.get(c, 0))))
                     merged_s[c] = merged_s.get(c, 0) + sq
-                    acct_held_by_code.setdefault(c, []).append((a["account_id"], sq))
+                    acct_held_by_code.setdefault(c, []).append((a["account_id"], qv, sq, (a.get("lots_by_code") or {}).get(c, [])))
             for c, ls in (a.get("lots_by_code") or {}).items():
                 merged_lots.setdefault(c, []).extend(ls)
         mode_tip = (
@@ -2754,6 +2799,7 @@ def compute_multi_account_rebalance_plan(
             sellable_holdings=merged_s,
             unmatched_items=merged_unmatched,
             lots_by_code=merged_lots,
+            sale_accounts=acct_held_by_code,
             price_map=price_map,
             market_snapshots=market_snapshots,
             meta_map=meta_map,
@@ -2770,33 +2816,7 @@ def compute_multi_account_rebalance_plan(
             keep_cap=keep_cap,
             max_stocks=max_stocks,
         )
-        # 将卖单还原拆分至各实际持有账户，方便逐账户操作
-        split_sells: list[dict] = []
-        for o in plan["sell_orders"]:
-            key = o.get("position_key", o["code"])
-            holders = acct_held_by_code.get(key) or []
-            if len(holders) <= 1:
-                if holders:
-                    o["account_id"] = holders[0][0]
-                split_sells.append(o)
-                continue
-            rem = o["trade_qty"]
-            tot_q = float(o["trade_qty"]) or 1.0
-            orig_fee = float(o.get("fee") or 0.0)
-            px = float(o["price"])
-            for acct_name, avail_q in sorted(holders, key=lambda x: -float(x[1])):
-                if rem <= 0 or avail_q <= 0:
-                    continue
-                take = min(rem, avail_q)
-                rem = rem - take
-                part = dict(o)
-                part["account_id"] = acct_name
-                part["trade_qty"] = take
-                part["trade_amount"] = round(position_value(take, px), 2)
-                part["fee"] = round(orig_fee * (float(take) / tot_q), 2)
-                split_sells.append(part)
-        plan["sell_orders"] = sorted(split_sells, key=lambda x: (-x["trade_amount"], x["account_id"], x["code"]))
-        plan["summary"]["sell_count"] = len(plan["sell_orders"])
+        plan["pooled_accounts"] = True
         plan["account_plans"] = [{"account_id": "跨户统筹", **plan["summary"]}]
         return plan
 
@@ -2877,6 +2897,9 @@ def compute_multi_account_rebalance_plan(
             as_of=as_of,
             source_label=a["account_id"],
             account_id=a["account_id"],
+            rotate_stocks=rotate_stocks,
+            keep_cap=keep_cap,
+            max_stocks=max_stocks,
             is_band_scheme=is_band_scheme,
             band_pct=band_pct,
             warnings=[],
@@ -3016,13 +3039,45 @@ def settlement_summary(plan: dict) -> dict:
     before_sales = round(summary["current_cash"] + summary["extra_cash"], 2)
     pending = round(sum(order["trade_amount"] - order["fee"] for order in plan["sell_orders"]
                         if order["instrument_type"] == "OTC_FUND"), 2)
-    before_redemption = round(before_sales + summary["sell_net_proceeds"] - pending, 2)
+    gold = round(sum(order["trade_amount"] - order["fee"] for order in plan["sell_orders"]
+                     if order["instrument_type"] == "GOLD_ACCUM"), 2)
+    before_redemption = round(before_sales + summary["sell_net_proceeds"] - pending - gold, 2)
     return {
         "cash_before_sales": before_sales,
         "otc_net_expected": pending,
+        "gold_net_expected": gold,
         "cash_before_redemption": before_redemption,
         "redemption_gap": round(max(0.0, summary["buy_total_cost"] - before_redemption), 2),
     }
+
+
+def mark_buy_funding(plan: dict, accounts: list[dict]) -> None:
+    settlement = settlement_summary(plan)
+    available = {item["account_id"]: round(float(item["cash"]), 2) for item in accounts}
+    opening = available.copy()
+    pending = 0
+    for order in plan["buy_orders"]:
+        account = order["account_id"]
+        cost = round(order["trade_amount"] + order["fee"], 2)
+        if plan.get("pooled_accounts"):
+            account = max(available, key=available.get)
+        funded = cost <= available.get(account, 0)
+        if not funded:
+            status = "待确认跨户划转及到账后重算" if plan.get("pooled_accounts") else "待确认到账后重算"
+        else:
+            status = "账面现款覆盖，请核对交易权限"
+            order["account_id"] = account
+            available[account] = round(available[account] - cost, 2)
+        order["funding_status"] = status
+        order["pending_funding"] = not funded
+        pending += int(order["pending_funding"])
+    settlement["pending_buy_count"] = pending
+    settlement["account_cash"] = [
+        {"account_id": name, "opening_cash": amount, "allocated_cash": round(amount-available[name], 2),
+         "remaining_cash": available[name]}
+        for name, amount in opening.items()
+    ]
+    plan["settlement"] = settlement
 
 
 def apply_tranche_pacing(plan: dict, tranches: int, *, accounts: list[dict] | None = None) -> dict:
@@ -3067,7 +3122,9 @@ def apply_tranche_pacing(plan: dict, tranches: int, *, accounts: list[dict] | No
         rec["fee"] = fd.total
         rec["fee_min5"] = fd.min5_total
         rec["fee_min5_diff"] = fd.min5_diff
-        rec["cash_impact"] = round(amt - fd.total, 2) if side == "SELL" else round(-(amt + fd.total), 2)
+        rec["cash_impact"] = round(amt - fd.total if side == "SELL" else amt + fd.total, 2)
+        if "held_qty" in orig:
+            rec["after_qty"] = orig["held_qty"] + (new_qty if side == "BUY" else -new_qty)
         base_reason = str(orig.get("reason") or orig.get("source") or "").strip()
         rec["reason"] = f"{note_prefix} · {base_reason}" if base_reason else note_prefix
         return rec
@@ -3261,7 +3318,7 @@ def apply_tranche_pacing(plan: dict, tranches: int, *, accounts: list[dict] | No
         f"当前按「分 {n} 批过渡」仅生成第 1 批指令（单次换手 {turnover_one_way * 100:.1f}%）："
         f"本批卖 {len(batch_sells)} 笔（约 {sell_gross / 10000:.2f} 万，全量 {full_sell_gross / 10000:.2f} 万）、"
         f"买 {len(batch_buys)} 笔（约 {buy_gross / 10000:.2f} 万）。"
-        f"建议每 1–2 周执行 1 批；场外基金赎回资金到账（T+2~T+3）后再集中买入，完成后截图同步持仓即自动算出下一批。"
+        "请按实际成交和到账情况同步持仓，再重算剩余差额。"
     )
 
     out = dict(plan)
@@ -3290,6 +3347,7 @@ def generate_rebalance_plan(
     *,
     source_mode: str = "auto",
     source_id: str = "",
+    separate_accounts: bool = False,
     manual_holdings: str = "",
     manual_cash: float = DEFAULT_MANUAL_CASH,
     strategy_key: str = DEFAULT_STRATEGY,
@@ -3298,10 +3356,10 @@ def generate_rebalance_plan(
     min_trade_pct: float = DEFAULT_MIN_TRADE_PCT,
     cash_policy: str = "auto",
     db_path: Path | str | None = None,
-    rotate_stocks: bool = False,
-    tranches: int = 1,
-    keep_cap: float = 0.0,
-    max_stocks: int = 0,
+    rotate_stocks: bool = DEFAULT_ROTATE_STOCKS,
+    tranches: int = DEFAULT_TRANCHES,
+    keep_cap: float = DEFAULT_KEEP_CAP,
+    max_stocks: int = DEFAULT_MAX_STOCKS,
 ) -> dict:
     """端到端入口：解析分户持仓来源 → 拉取目标策略权重与逐券行情 → 生成完整《明日开盘调仓指令单》。"""
     sources = list_account_sources(db_path=db_path)
@@ -3387,6 +3445,7 @@ def generate_rebalance_plan(
 
     plan = compute_multi_account_rebalance_plan(
         accounts=accounts_list,
+        separate_accounts=separate_accounts,
         target_items=target_pack["targets"],
         extra_cash=extra_cash,
         incremental_only=incremental_only,
@@ -3405,12 +3464,15 @@ def generate_rebalance_plan(
         keep_cap=keep_cap,
         max_stocks=max_stocks,
     )
-    if int(tranches or 1) > 1:
-        plan = apply_tranche_pacing(plan, int(tranches), accounts=accounts_list)
+    tranches = 1 if incremental_only else max(1, min(12, int(tranches)))
+    if tranches > 1:
+        plan = apply_tranche_pacing(plan, tranches, accounts=accounts_list)
     else:
         plan["tranche_info"] = None
     plan["resolved_source_mode"] = resolved_mode
-    plan["settlement"] = settlement_summary(plan)
+    plan.update(rotate_stocks=rotate_stocks, tranches=tranches,
+                keep_cap=keep_cap if rotate_stocks else 0.0, max_stocks=max_stocks if rotate_stocks else 0)
+    mark_buy_funding(plan, accounts_list)
     plan["resolved_source_id"] = resolved_id
     plan["manual_holdings_text"] = manual_holdings
     plan["manual_cash"] = accounts_list[0]["cash"] if (resolved_mode == "manual" and accounts_list) else float(manual_cash or 0.0)

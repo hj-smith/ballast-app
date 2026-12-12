@@ -11,7 +11,7 @@ from contextlib import closing
 from datetime import datetime, timedelta
 from decimal import Decimal
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel
 
 from invest.app import kit
@@ -19,6 +19,7 @@ from invest.app.pages.mobile import _plain, device_from_request
 from invest.app.pages.mobile_portfolio import _real_accounts
 from invest.modules.allocation.engine import DEFAULT_SCHEME
 from invest.modules.allocation.signal_history import SignalUnavailable
+from invest.modules.portfolio import rebalance_diff as rd
 from invest.platform.runtime.paths import BUSINESS_DB
 
 router = APIRouter()
@@ -753,26 +754,45 @@ def _mobile_schemes_meta(only_ids: set[str] | None = None) -> list[dict]:
     return out
 
 
+def _rebalance_source(accounts: list[dict], account: str, scheme: str) -> str:
+    if scheme not in _all_scheme_ids():
+        raise HTTPException(422, "所选方案不可用，请重新选择。")
+    if not account or account == "ALL":
+        return "ALL"
+    matches = [item["account_id"] for item in accounts if account in (item["account_id"], item["name"])]
+    if len(matches) != 1:
+        raise HTTPException(422, "无法唯一确定所选账户，请刷新持仓后重新选择。")
+    return matches[0]
+
+
 @router.get("/api/m/portfolio/rebalance")
 def mobile_rebalance(
     account: str = "",
     extra_cash: float = 0.0,
     scheme: str = DEFAULT_SCHEME,
     incremental_only: bool = False,
-    rotate_stocks: bool = False,
-    tranches: int = 1,
-    keep_cap: float = 0.0,
-    max_stocks: int = 15,
+    rotate_stocks: bool = rd.DEFAULT_ROTATE_STOCKS,
+    tranches: int = rd.DEFAULT_TRANCHES,
+    keep_cap: float = rd.DEFAULT_KEEP_CAP,
+    max_stocks: int = rd.DEFAULT_MAX_STOCKS,
+    explicit_choices: bool | None = None,
     device: dict = Depends(device_from_request),
+    request: Request = None,
 ):
-    from invest.modules.portfolio import rebalance_diff as rd
-
+    legacy_bundle = request is not None and {"rotate_stocks", "tranches", "keep_cap", "max_stocks",
+                                              "account", "scheme", "extra_cash", "incremental_only"} <= request.query_params.keys()
+    if (explicit_choices is None and legacy_bundle and rotate_stocks
+            and (keep_cap == .4 or max_stocks == 15 or tranches == 4)):
+        raise HTTPException(422, "旧版调仓页无法区分预填和手选。请在更新记录检查更新，重启后再生成调仓单。")
+    if explicit_choices is False:
+        rotate_stocks, tranches = rd.DEFAULT_ROTATE_STOCKS, rd.DEFAULT_TRANCHES
+        keep_cap, max_stocks = rd.DEFAULT_KEEP_CAP, rd.DEFAULT_MAX_STOCKS
     accts = _real_accounts()
     if not accts:
         return _plain({"has_real_account": False, "message": "电脑账本里还没有实盘持仓，先在「持仓」页导入后再生成调仓单。"})
-    source_id = account if account and any(a["account_id"] == account for a in accts) else "ALL"
-    eff_keep = max(0.0, min(0.80, float(keep_cap or 0.0)))
-    eff_max_stocks = max(0, min(50, int(max_stocks or 0)))
+    source_id = _rebalance_source(accts, account, scheme)
+    eff_keep = max(0.0, min(0.80, float(keep_cap))) if rotate_stocks else 0.0
+    eff_max_stocks = max(0, min(50, int(max_stocks))) if rotate_stocks else 0
     try:
         plan = rd.generate_rebalance_plan(
             source_mode="real",
@@ -810,6 +830,8 @@ def mobile_rebalance(
             "amount": round(float(o["trade_amount"]), 2) if o.get("trade_amount") is not None else None,
             "price": o.get("price"),
             "fee": o.get("fee"),
+            "pending_funding": o.get("pending_funding", False),
+            "funding_status": o.get("funding_status"),
             "current_weight": o.get("current_weight"),
             "target_weight": o.get("target_weight"),
             "reason": o.get("reason") or o.get("source") or "",
@@ -817,7 +839,7 @@ def mobile_rebalance(
 
     sells = [_norm_order("SELL", o) for o in (plan.get("sell_orders") or [])]
     buys = [_norm_order("BUY", o) for o in (plan.get("buy_orders") or [])]
-    orders = (sells + buys)[:160]
+    orders = sells + buys
 
     totals = plan.get("summary") or plan.get("totals") or {}
     cur_cash = float(totals.get("current_cash") or 0.0)
@@ -826,13 +848,15 @@ def mobile_rebalance(
     settlement = plan["settlement"]
     buy_amt = totals["buy_total_cost"]
     settlement_guide = None
-    if otc_sells and settlement["redemption_gap"] > 0:
+    if otc_sells or settlement["gold_net_expected"] or settlement["pending_buy_count"]:
         settlement_guide = {
             "current_cash": round(cur_cash, 2),
             "in_transit_otc_sell": otc_sell_amt,
             **settlement,
-            "step1": f"账面现金 {cur_cash:,.2f} 元。场外赎回预计净回款 {settlement['otc_net_expected']:,.2f} 元，到账前不可用。请核对各笔赎回费和到账日。",
-            "step2": f"本批买入含费 {buy_amt:,.2f} 元。即使其他卖款和新增资金均可用，仍缺 {settlement['redemption_gap']:,.2f} 元。到账后请按实际余额重算。",
+            "step1": (f"账面现金 {cur_cash:,.2f} 元。场外预计净回款 {settlement['otc_net_expected']:,.2f} 元，积存金预计回款 {settlement['gold_net_expected']:,.2f} 元。"
+                      "到账前不可用。常规赎回费未核实，请以实际净到账为准。"),
+            "step2": (f"计划买入含费 {buy_amt:,.2f} 元，{settlement['pending_buy_count']} 笔待确认。"
+                      f"假设场内卖款和新增资金均已可用，合计仍缺 {settlement['redemption_gap']:,.2f} 元。请逐户确认划转和到账后重算。"),
             "watch_alert": None,
         }
 
@@ -847,7 +871,7 @@ def mobile_rebalance(
         "schemes": _mobile_schemes_meta(),
         "incremental_only": bool(plan.get("incremental_only")),
         "rotate_stocks": bool(rotate_stocks),
-        "tranches": max(1, min(12, int(tranches or 1))),
+        "tranches": plan["tranches"],
         "keep_cap": eff_keep,
         "max_stocks": eff_max_stocks,
         "tranche_info": plan.get("tranche_info"),
@@ -857,10 +881,10 @@ def mobile_rebalance(
         "totals": totals,
         "band_status": plan.get("band_status"),
         "bucket_diffs": plan.get("class_compare") or [],
-        "sell_orders": sells[:80],
-        "buy_orders": buys[:80],
+        "sell_orders": sells,
+        "buy_orders": buys,
         "orders": orders,
-        "notes": (plan.get("warnings") or [])[:10],
+        "notes": plan.get("warnings") or [],
     })
 
 
@@ -875,33 +899,24 @@ def mobile_staged_rebalance(
     optimizer: str = "convex",
     device: dict = Depends(device_from_request),
 ):
-    from invest.modules.portfolio import rebalance_diff as rd
-    from invest.modules.portfolio.staged_rebalance import build_staged_rebalance_plan
+    from invest.app.pages.rebalance import _staged_results
 
     accts = _real_accounts()
     if not accts:
         return _plain({"has_real_account": False, "message": "电脑账本里还没有实盘持仓，先在「持仓」页导入后再生成分期调仓计划。"})
-    source_id = account if account and any(a["account_id"] == account for a in accts) else "ALL"
+    source_id = _rebalance_source(accts, account, scheme)
     try:
         plan = rd.generate_rebalance_plan(
             source_mode="real",
             source_id=source_id,
             strategy_key=f"alloc:{scheme}",
             extra_cash=0.0,
+            separate_accounts=True,
             incremental_only=bool(incremental_only),
         )
-        holdings = [h for h in plan["current_holdings"] if h.get("market_value") is not None]
-        cash = float(plan["summary"]["current_cash"] or 0.0)
-        staged = build_staged_rebalance_plan(
-            holdings,
-            cash,
-            target_scheme=plan["strategy_key"],
-            stages=max(1, min(12, int(stages or 6))),
-            monthly_cash=max(0.0, float(monthly_cash or 0.0)),
-            max_turnover_per_stage=max(0.05, min(1.0, float(max_turnover_per_stage or 0.125))),
-            incremental_only=bool(incremental_only),
-            target_assets=plan["target_assets"],
-            optimizer="linear" if str(optimizer or "convex").lower() == "linear" else "convex",
+        results = _staged_results(
+            plan, max(1, min(12, int(stages))), max(0.0, monthly_cash), incremental_only,
+            max_turnover_per_stage=max_turnover_per_stage, optimizer=optimizer,
         )
     except SignalUnavailable as exc:
         raise HTTPException(422, str(exc)) from exc
@@ -915,10 +930,13 @@ def mobile_staged_rebalance(
         "scheme": scheme,
         "scheme_name": meta.get("name") or scheme,
         "schemes": _mobile_schemes_meta(),
-        "as_of": staged["as_of"],
-        "optimizer": staged.get("optimizer"),
-        "sleeve_summary": staged.get("sleeve_summary"),
-        "stages": staged.get("stages"),
+        "as_of": plan["as_of"],
+        "optimizer": results[0]["optimizer"] if len(results) == 1 else {"mode":"分户计算"},
+        "sleeve_summary": results[0]["sleeve_summary"] if len(results) == 1 else None,
+        "stages": sorted([dict(row, account=item["account"]) for item in results for row in item["stages"]],
+                         key=lambda row: row["stage"]),
+        "stage_count": stages,
+        "max_turnover_per_stage": max_turnover_per_stage,
     })
 
 
