@@ -83,6 +83,12 @@ def _apply_concise(data: dict, concise: str) -> dict:
     return stock_concise.apply_concise_mode_to_allocation(data, concise)
 
 
+def _default_concise(scheme: str) -> str:
+    if scheme.startswith('dual_track_') or scheme in alloc.fund_portfolios.CATALOG:
+        return 'full'
+    return 'etf' if scheme in stock_concise.ETF_TO_STOCK_TOGGLE_SCHEMES else 'top8'
+
+
 def _etf_feeders(etf_rows: list[dict], share_class: str) -> dict[str, dict]:
     """场外基金名称使用本地全市场名录，申购状态由场外清单提供。"""
     def load_names():
@@ -98,11 +104,15 @@ def _etf_feeders(etf_rows: list[dict], share_class: str) -> dict[str, dict]:
         etf_code = row['code']
         feeder = row.get('otc_feeder') or {}
         code = otc_funds.allocation_otc_code(row, share_class)
+        if not code:
+            feeders[etf_code] = dict(code="", name="", label="暂无对应场外基金")
+            continue
         name = names.get(code) or (feeder.get('name') if code == feeder.get('code') else None)
         feeders[etf_code] = {
             'code': code,
             'name': name,
-            'label': '场外联接' if fund_specs[code]['contract_etf'] == etf_code else '场外替代',
+            'label': ('同一 LOF 场外申购' if code == etf_code else
+                      '场外联接' if fund_specs.get(code, {}).get('contract_etf') == etf_code else '场外替代'),
         }
     return feeders
 
@@ -375,10 +385,7 @@ def allocation_page(
 ):
     m = _norm_mode(channel or mode)
     sc = _norm_share_class(share_class)
-    if not concise and (scheme.startswith('dual_track_') or scheme in alloc.fund_portfolios.CATALOG):
-        concise = 'full'
-    elif not concise:
-        concise = 'etf' if scheme in stock_concise.ETF_TO_STOCK_TOGGLE_SCHEMES else 'top8'
+    concise = concise or _default_concise(scheme)
     sources = _allocation_sources()
     full_data = _allocation(scheme, capital, sources, account)
     data = _apply_concise(full_data, concise)
@@ -442,10 +449,14 @@ def allocation_api(
     mode: str = 'etf',
     channel: str = '',
     share_class: str = 'A',
+    concise: str = '',
+    account: str = '',
 ):
     m = _norm_mode(channel or mode)
     sc = _norm_share_class(share_class)
-    data = _allocation(scheme, capital)
+    data = _allocation(scheme, capital, account=account)
+    if concise or m == 'otc':
+        data = _apply_concise(data, concise or _default_concise(scheme))
     if m == 'otc':
         return {
             **data,
@@ -508,12 +519,13 @@ def allocation_export_csv(
     channel: str = '',
     share_class: str = 'A',
     concise: str = '',
+    account: str = '',
 ):
     m = _norm_mode(channel or mode)
     sc = _norm_share_class(share_class)
-    data = _allocation(scheme, capital)
-    if concise:
-        data = _apply_concise(data, concise)
+    data = _allocation(scheme, capital, account=account)
+    if concise or m == 'otc':
+        data = _apply_concise(data, concise or _default_concise(scheme))
     cap = data['capital']
 
     buf = io.StringIO()
@@ -523,15 +535,15 @@ def allocation_export_csv(
         plan = otc_funds.build_otc_allocation_plan(data, share_class=sc)
         writer.writerow([
             '资产大类', '场外基金代码', '基金名称', '份额类别', '对应原配置', '合同联接标的', '同指数场内替代',
-            '目标权重(%)', '目标金额(元)', '今日可申购额(元)', '暂停/限额未安排余款(元)',
-            '最新净值/万份收益', '净值日期', '申购状态', '单日限额', '优惠申购费率(%)', '预计申购费(元)',
+            '目标权重(%)', '目标金额(元)', '单日参考申购额(元)', '渠道未安排(元)',
+            '最新净值/万份收益', '净值日期', '申购状态', '单日限额', '申购费率或固定费用', '预计申购费(元)',
             '年运作费率(%)', '赎回费率说明', '限购与执行提醒',
         ])
         for r in plan['rows']:
             nav_str = '' if r['unit_nav'] is None else f"{r['unit_nav']:.4f}"
             if nav_str and r['is_money']:
                 nav_str += '(万份)'
-            buy_fee_str = f"{r['buy_fee'] * 100:.2f}" if r['buy_fee'] is not None else '未知'
+            buy_fee_str = r['fee_label']
             est_fee_str = f"{r['est_buy_fee']:.2f}" if r['est_buy_fee'] is not None else '未知'
             hold_fee_str = f"{r['annual_hold_fee'] * 100:.2f}" if r['annual_hold_fee'] is not None else '未知'
             writer.writerow([
@@ -554,8 +566,16 @@ def allocation_export_csv(
                 est_fee_str,
                 hold_fee_str,
                 r['redeem_fee_desc'],
-                r['limit_warning'] or r['note'],
+                ' '.join(filter(None, [r['limit_warning'], r['note'], '申购资料 ' + (r['purchase_updated_at'] or '日期未知')])),
             ])
+        for row in plan['unmapped']:
+            writer.writerow(['待匹配', '', row['name'], '', row['code'], '', '',
+                             f"{row['weight']*100:.2f}", f"{row['target_amount']:.2f}", '0.00', '',
+                             *([''] * 8), '保留原资产目标，尚无对应场外基金'])
+        if plan['reserved_cash']:
+            writer.writerow(['策略留现', '', '现金', '', '', '', '',
+                             f"{plan['reserved_weight']*100:.2f}", f"{plan['reserved_cash']:.2f}", '0.00', '',
+                             *([''] * 8), '方案目标现金，不参与申购'])
         writer.writerow([
             '合计',
             'TOTAL',
@@ -565,7 +585,7 @@ def allocation_export_csv(
             '',
             '',
             '100.00',
-            f"{plan['total_target_amount']:.2f}",
+            f"{plan['total_capital']:.2f}",
             f"{plan['total_order_amount']:.2f}",
             f"{plan['total_unallocated_amount']:.2f}",
             '',
@@ -573,10 +593,11 @@ def allocation_export_csv(
             '',
             '',
             '',
-            f"{plan['est_buy_fee_total']:.2f}",
+            f"{plan['est_buy_fee_total']:.2f}" if not plan['unknown_fee_count'] else '未齐',
             '',
             '',
-            f"目标总资金 {plan['total_capital']:,.2f} 元 = 今日可申购 {plan['total_order_amount']:,.2f} 元 + 暂停/限额未安排 {plan['total_unallocated_amount']:,.2f} 元",
+            f"本金 {plan['total_capital']:,.2f} 元 = 参考申购 {plan['total_order_amount']:,.2f} 元 + 渠道未安排 {plan['total_unallocated_amount']:,.2f} 元 + 策略留现 {plan['reserved_cash']:,.2f} 元 + 待匹配 {plan['unmapped_amount']:,.2f} 元。"
+            f"申购资料 {plan['updated_at']}，未扣除已用额度。{plan['description']}",
         ])
         filename = f"allocation_otc_{sc}_{data['scheme_id']}_{int(cap)}_{plan['as_of'] or data['as_of']}.csv"
         return Response(

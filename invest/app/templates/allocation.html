@@ -145,7 +145,7 @@
 {% macro allocation_link(scheme=data.scheme_id, capital=data.capital, mode=mode, share_class=share_class, selected=concise) -%}
 {{ url('/allocation', scheme=scheme, capital=capital, mode=mode, share_class=share_class, account=account, concise=selected) }}
 {%- endmacro %}
-{% set export_url = url('/allocation/export.csv', scheme=data.scheme_id, capital=data.capital, mode=mode, share_class=share_class, concise=concise) %}
+{% set export_url = url('/allocation/export.csv', scheme=data.scheme_id, capital=data.capital, mode=mode, share_class=share_class, concise=concise, account=account) %}
 {% set rg = data.risk_gauge %}
 {% set hm = data.hmm_regime %}
 {% set erp = insights.erp_state if insights is defined else none %}
@@ -164,13 +164,15 @@
     <p class="sub">
       当前方案：<strong>{{ data.scheme.short }}</strong>（{{ data.scheme.category }}） ·
       {% if mode == 'otc' %}
-      <strong>场外按金额申购模式（{{ share_class }}类优先）</strong> · 场外净值截至 {{ otc_plan.as_of }}
+      <strong>场外按金额申购（{{ share_class }} 类优先）</strong> · 净值日期 {{ otc_plan.nav_range }} · 原方案截至 {{ data.as_of }}
       {% else %}
       行情截至 {{ data.as_of }}（覆盖 {{ data.etf_count }} 只 ETF{% if es.stock_as_of %}，个股穿透截至 {{ es.stock_as_of }}{% endif %}）
       {% endif %}
       · 全页夏普统一按 <strong>rf = 2.0%</strong>
     </p>
-    {% if data.equity_note %}
+    {% if mode == 'otc' %}
+    <p class="sub">{{ otc_plan.description }}</p>
+    {% elif data.equity_note %}
     <p class="sub">{{ data.equity_note }} {{ data.scheme.desc }}
       <a href="{{ url('/backtest', account=account, focus='fund_core') }}#bt-main-chart">对比双轨与风险预算的收益和回撤</a>
     </p>
@@ -178,7 +180,7 @@
     <p><a href="{{ url('/backtest', account=account, focus=data.scheme_id) }}#bt-main-chart">区间曲线</a> ·
       <a href="{{ url('/holdings-backtest', account=account, target_scheme=data.scheme_id) }}">持仓回测</a> ·
       <a href="{{ url('/rebalance', account=account, strategy='alloc:' ~ data.scheme_id) }}">调仓建议</a></p>
-    {% if data.scheme.category == '双轨与风险预算' %}
+    {% if mode != 'otc' and data.scheme.category == '双轨与风险预算' %}
     <p class="sub">{{ data.scheme.desc }}</p>
     {% for item in data.fund_choices if item.choices|length > 1 %}
       <details><summary>{{ item.exposure }} · {{ item.code }} · {{ item.reason }}</summary>
@@ -187,13 +189,13 @@
       </details>
     {% endfor %}
     {% endif %}
-    {% if data.gate_note %}<p class="sub">当前预览{{ data.gate_note }}。模拟盘按信号日北京时间 15:00 截止，盘后公告不计入当日收盘信号。</p>{% endif %}
+    {% if mode != 'otc' and data.gate_note %}<p class="sub">当前预览{{ data.gate_note }}。模拟盘按信号日北京时间 15:00 截止，盘后公告不计入当日收盘信号。</p>{% endif %}
   </div>
   <div class="actions">
     {% if data.scheme_id != default_scheme %}
     <a class="btn" href="{{ allocation_link(scheme=default_scheme, selected='full') }}">返回默认双轨 50/50</a>
     {% endif %}
-    <a class="btn" download href="{{ export_url }}">导出今日{{ '场外' if mode == 'otc' else '场内' }}清单 CSV</a>
+    <a class="btn" download href="{{ export_url }}">导出{{ '场外参考' if mode == 'otc' else '今日场内' }}清单 CSV</a>
   </div>
 </div>
 
@@ -258,7 +260,7 @@
 {% endif %}
 
 {% set dual_presets = {'dual_track_5050_v2': [50, 'p_vm30_dual_ai_v2'], 'dual_track_5050_vb4': [50, 'p_vm30_valboom4'], 'dual_track_7030_vb4': [70, 'p_vm30_valboom4']} %}
-{% if data.scheme_id in dual_presets %}
+{% if data.scheme_id in dual_presets and mode != 'otc' %}
 {% set split, defense = dual_presets[data.scheme_id] %}
 <details class="alloc-card" id="dual-track-cockpit">
   <summary style="cursor:pointer;font-weight:600;">双轨驾驶舱 · 试算其他比例</summary>
@@ -313,7 +315,7 @@
     </div>
   </div>
   <div id="dt-location-tips" class="sub" style="margin-top:8px;padding-top:8px;border-top:1px solid var(--line-soft);font-size:12px;line-height:1.55;">
-    <strong>实盘五账户资产摆放与零 QDII 替代（第 29 期前沿）</strong>：A/C 类分水岭 <strong>T*=175 天</strong>（长持必选 A 类）；个人养老金 Y 份额享 3% 低税盾；QDII 溢价 &gt;1.5% 可改用香港互认（968061/968050）与港股通 ETF（03033/02800）。
+    <strong>比较场内与场外成本</strong>　切换到场外清单可查看 A、C 类各自的申购费、年运作费和赎回费。跨境基金还需结合场内溢价、场外限额和预计持有期比较。
   </div>
     <div id="dt-switch" hidden><a id="dt-go-alloc" class="btn"></a></div>
   </div>
@@ -409,7 +411,7 @@
     <input type="hidden" name="share_class" value="{{ share_class }}">
     <input type="hidden" name="account" value="{{ account or '' }}">
     <input type="hidden" name="concise" value="{{ concise }}">
-    <button class="primary" type="submit">重算今日清单</button>
+    <button class="primary" type="submit">重算清单</button>
     <a class="btn" download href="{{ export_url }}">导出 CSV</a>
   </form>
   <div class="alloc-quick">
@@ -426,8 +428,8 @@
 </div>
 {% endif %}
 
-<section class="alloc-card" id="allocation-holdings" aria-label="今日配置清单">
-  <h2>今日配置清单
+<section class="alloc-card" id="allocation-holdings" aria-label="配置清单">
+  <h2>{{ '场外配置清单' if mode == 'otc' else '今日配置清单' }}
     <span class="hint">总资金 {{ "{:,.2f}".format(data.capital) }} 元 · {% if mode == 'otc' %}场外精确到分，暂停/限额分列可买额{% else %}整手股数已自动穿透{% endif %}</span>
   </h2>
 
@@ -441,65 +443,74 @@
       </a>
       <a class="mode-btn {% if mode == 'otc' %}on{% endif %}"
          href="{{ allocation_link(mode='otc') }}">
-        <span class="mt">场外按金额申购/定投（支付宝/天天基金等，0 碎股浪费）</span>
-        <span class="ms">精确拆分到每一分钱，无需证券账户</span>
+        <span class="mt">场外按金额申购或定投</span>
+        <span class="ms">查看目标、单日限额与费用</span>
       </a>
     </div>
     {% if mode == 'otc' %}
     <div class="sc-switch">
       <span>份额偏好：</span>
       <a class="alloc-pill {% if share_class == 'A' %}on{% endif %}"
-         href="{{ allocation_link(share_class='A') }}">A 类（长持省年费）</a>
+         href="{{ allocation_link(share_class='A') }}">A 类优先</a>
       <a class="alloc-pill {% if share_class == 'C' %}on{% endif %}"
-         href="{{ allocation_link(share_class='C') }}">C 类（0 申购费）</a>
+         href="{{ allocation_link(share_class='C') }}">C 类优先</a>
     </div>
+    {% if data.supports_stock_toggle %}
+    <div class="sc-switch">
+      <span>A 股替代依据</span>
+      <a class="alloc-pill {% if concise != 'etf' %}on{% endif %}" href="{{ allocation_link(selected='full') }}">个股方案</a>
+      <a class="alloc-pill {% if concise == 'etf' %}on{% endif %}" href="{{ allocation_link(selected='etf') }}">ETF 方案</a>
+    </div>
+    {% endif %}
     {% endif %}
   </div>
 
   {% if mode == 'otc' and otc_plan %}
   <!-- ==================== 场外按金额申购模式 ==================== -->
   <div class="alloc-warn-box" style="margin-bottom:14px;">
-    场外清单通过基金配置各资产，费用按申购和持有计。下方历史业绩对应原全量方案。
+    按天天基金公布的单日限额估算，未扣除当日已用额度。资料更新于 {{ otc_plan.updated_at or '未注明日期' }}。以渠道开放日和确认净值为准。
+    <p>计划投入 {{ "{:,.2f}".format(otc_plan.total_capital) }} 元，其中基金目标 {{ "{:,.2f}".format(otc_plan.total_target_amount) }} 元，策略留现 <strong>{{ "{:,.2f}".format(otc_plan.reserved_cash) }} 元</strong>。{% if otc_plan.unmapped %}另有 {{ "{:,.2f}".format(otc_plan.unmapped_amount) }} 元尚未匹配场外基金。{% endif %}</p>
+    {% for item in otc_plan.unmapped %}<p>{{ item.name }}（{{ item.code }}）保留原目标 {{ "{:,.2f}".format(item.target_amount) }} 元。</p>{% endfor %}
   </div>
 
   <div class="kpis" style="grid-template-columns:repeat(auto-fit,minmax(200px,1fr));margin-bottom:14px;">
     <div class="kpi lead">
-      <div class="k">今日可申购金额（场外模式）</div>
+      <div class="k">单日参考申购金额</div>
       <div class="v">{{ "{:,.2f}".format(otc_plan.total_order_amount) }} 元</div>
-      <div class="n">目标总资金 {{ "{:,.2f}".format(otc_plan.total_capital) }} 元 · 今日可执行 {{ "%.1f%%"|format(otc_plan.total_order_amount / otc_plan.total_capital * 100) if otc_plan.total_capital else '—' }}</div>
+      <div class="n">目标总资金 {{ "{:,.2f}".format(otc_plan.total_capital) }} 元 · 单日参考比例 {{ "%.1f%%"|format(otc_plan.total_order_amount / otc_plan.total_capital * 100) if otc_plan.total_capital else '—' }}</div>
     </div>
     <div class="kpi">
-      <div class="k">暂停 / 限额未安排余款</div>
+      <div class="k">渠道未安排金额（不含策略留现）</div>
       <div class="v {% if otc_plan.total_unallocated_amount > 0 %}up{% else %}down{% endif %}">{{ "{:,.2f}".format(otc_plan.total_unallocated_amount) }} 元</div>
-      <div class="n">{% if otc_plan.total_unallocated_amount > 0 %}建议分批定投或改投同指数场内 ETF{% else %}全部畅通，无滞留余款（0 碎股浪费）{% endif %}</div>
+      <div class="n">未进入场外申购合计 {{ "{:,.2f}".format(otc_plan.cash_residual) }} 元，含策略留现和待匹配金额</div>
     </div>
     <div class="kpi">
-      <div class="k">预计今日申购费</div>
-      <div class="v">{{ "{:,.2f}".format(otc_plan.est_buy_fee_total) }} 元</div>
-      <div class="n">按 1 折优惠费率与今日可申购额估算 · {{ share_class }}类优先</div>
+      <div class="k">单日申购费估算</div>
+      <div class="v">{{ "{:,.2f}".format(otc_plan.est_buy_fee_total) }} 元{% if otc_plan.unknown_fee_count %}起{% endif %}</div>
+      <div class="n">已含在参考金额内{% if otc_plan.unknown_fee_count %} · 另有 {{ otc_plan.unknown_fee_count }} 只费率未知{% endif %} · {{ share_class }} 类优先</div>
     </div>
     <div class="kpi">
       <div class="k">QDII / 限购状态分布</div>
-      <div class="v {% if otc_plan.limited_count + otc_plan.paused_count + otc_plan.unknown_count|default(0) > 0 %}up{% else %}down{% endif %}">
-        {% if otc_plan.limited_count + otc_plan.paused_count + otc_plan.unknown_count|default(0) > 0 %}
-        {{ otc_plan.limited_count }} 限 / {{ otc_plan.paused_count }} 停{% if otc_plan.unknown_count|default(0) %} / {{ otc_plan.unknown_count }} 未知{% endif %}
+      <div class="v {% if otc_plan.total_unallocated_amount %}up{% else %}down{% endif %}">
+        {% if otc_plan.total_unallocated_amount %}
+        {{ otc_plan.limited_count }} 限 / {{ otc_plan.paused_count }} 停{% if otc_plan.unknown_count %} / {{ otc_plan.unknown_count }} 未知{% endif %}{% if otc_plan.below_minimum_count %} / {{ otc_plan.below_minimum_count }} 不足{% endif %}
         {% else %}
-        全部畅通
+        达到目标
         {% endif %}
       </div>
-      <div class="n">共 {{ otc_plan.fund_count }} 只 · 净值截至 {{ otc_plan.as_of }}</div>
+      <div class="n">共 {{ otc_plan.fund_count }} 只{% if otc_plan.below_minimum_count %} · {{ otc_plan.below_minimum_count }} 只未达起购额{% endif %}</div>
     </div>
   </div>
 
   {% if otc_plan.limited_count > 0 or otc_plan.paused_count > 0 %}
   <div class="alloc-warn-box">
-    <strong>场外限购实操提示</strong>：当前方案中有 <strong>{{ otc_plan.limited_count }}</strong> 只基金超过单日限额、<strong>{{ otc_plan.paused_count }}</strong> 只基金处于暂停申购状态。今日可申购额已按单日上限截断（暂停申购记 <code>0.00</code> 元），未安排余款 {{ "{:,.2f}".format(otc_plan.total_unallocated_amount) }} 元可分日定投或改投对应场内 ETF。
+    本次有 <strong>{{ otc_plan.limited_count }}</strong> 只超过单日限额，<strong>{{ otc_plan.paused_count }}</strong> 只暂停或限额为零。未安排的 {{ "{:,.2f}".format(otc_plan.total_unallocated_amount) }} 元仍保留原资产目标。
   </div>
   {% endif %}
 
   <div class="alloc-subhead" style="margin-top:4px;">
-    <h3>场外开放式基金今日申购清单（共 {{ otc_plan.fund_count }} 只 · 目标金额 / 今日可申购 / 未安排余款）</h3>
-    <span class="sub">净值截至 {{ otc_plan.as_of }}</span>
+    <h3>场外申购清单（共 {{ otc_plan.fund_count }} 只 · 目标金额 / 单日参考申购 / 渠道未安排）</h3>
+    <span class="sub">净值日期 {{ otc_plan.nav_range }}</span>
   </div>
   <div class="tablewrap">
     <table>
@@ -510,7 +521,7 @@
           <th class="l">对应配置 / 场内替代</th>
           <th>目标权重</th>
           <th>目标金额（元）</th>
-          <th>今日可申购额（元）</th>
+          <th>单日参考申购额（元）</th>
           <th>未安排余款（元）</th>
           <th>最新净值</th>
           <th>近1年收益</th>
@@ -522,12 +533,12 @@
       <tbody>
         {% for r in otc_plan.rows %}
         <tr {% if r.limit_warning %}class="alloc-short-row"{% endif %}>
-          <td class="l"><strong>{{ r.code|stock(none, 'OTC_FUND') }}</strong><span class="s">{{ r.category_label }} · {{ r.share_class }}类</span></td>
+          <td class="l"><strong>{{ r.code|stock(none, 'OTC_FUND') }}</strong><span class="s">{{ r.category_label }} · {{ r.share_class }}类{% if r.share_class in ('A','C') and r.share_class != share_class %}（替代份额）{% endif %}</span></td>
           <td class="l"><strong>{{ r.code|stock(r.name, 'OTC_FUND') }}</strong><span class="s">{{ r.role }}</span></td>
           <td class="l wrap tiny">
             {{ r.source_label }}
             {% if r.contract_etf %}<span class="s">合同联接：{{ r.contract_etf|stock(r.contract_etf_name|default(r.contract_etf)) }}</span>{% endif %}
-            {% if r.index_substitute_etf and r.index_substitute_etf != r.contract_etf %}<span class="s">同指数替代：{{ r.index_substitute_etf|stock(r.index_substitute_name|default(r.index_substitute_etf)) }}</span>{% endif %}
+            {% if r.index_substitute_etf and r.index_substitute_etf != r.contract_etf %}<span class="s">场内参考 {{ r.index_substitute_etf|stock(r.index_substitute_name|default(r.index_substitute_etf)) }}</span>{% endif %}
           </td>
           <td class="num"><strong>{{ "%.2f%%"|format(r.weight * 100) }}</strong></td>
           <td class="num">{{ "{:,.2f}".format(r.target_amount) }}</td>
@@ -546,8 +557,8 @@
           <td class="l">
             {% if r.purchase_status == '暂停申购' %}
             <span class="lim-stop">暂停申购</span>
-            {% elif r.purchase_status == '未知' %}
-            <span class="lim-stop">未知</span>
+            {% elif r.purchase_status == '未知' or (r.purchase_status != '开放申购' and not r.daily_limit) %}
+            <span class="lim-stop">{{ r.purchase_status }} · 限额待确认</span>
             {% elif r.daily_limit is not none %}
             <span class="lim-warn">{{ r.daily_limit_text }}</span>
             {% else %}
@@ -555,30 +566,30 @@
             {% endif %}
           </td>
           <td class="l wrap tiny">
-            申购 <strong>{{ "%.2f%%"|format(r.buy_fee * 100) if r.buy_fee is not none else '未知' }}</strong>（约 {{ "%.2f"|format(r.est_buy_fee) if r.est_buy_fee is not none else '未知' }} 元） · 年运作 {{ "%.2f%%"|format(r.annual_hold_fee * 100) if r.annual_hold_fee is not none else '未知' }}
+            申购 <strong>{{ r.fee_label }}</strong>{% if r.est_buy_fee is not none %}（约 {{ "%.2f"|format(r.est_buy_fee) }} 元）{% endif %} · 年运作 {{ "%.2f%%"|format(r.annual_hold_fee * 100) if r.annual_hold_fee is not none else '未知' }}
             <span class="s">赎回：{{ r.redeem_fee_desc }}</span>
           </td>
           <td class="l wrap tiny">
-            {% if r.limit_warning %}<strong style="color:var(--clay-deep);">{{ r.limit_warning }}</strong>{% else %}{{ r.note or '可直接按金额申购或设置自动定投' }}{% endif %}
+            {% if r.limit_warning %}<strong style="color:var(--clay-deep);">{{ r.limit_warning }}</strong>{% endif %}{{ r.note }}
           </td>
         </tr>
         {% endfor %}
         <tr class="alloc-foot-row">
-          <td class="l" colspan="3">场外申购合计（{{ otc_plan.fund_count }} 只 · 资金守恒）</td>
-          <td class="num">100.00%</td>
+          <td class="l" colspan="3">场外基金合计（{{ otc_plan.fund_count }} 只）</td>
+          <td class="num">{{ "%.2f%%"|format(otc_plan.total_target_amount / otc_plan.total_capital * 100) if otc_plan.total_capital else '—' }}</td>
           <td class="num">{{ "{:,.2f}".format(otc_plan.total_target_amount) }}</td>
           <td class="num">{{ "{:,.2f}".format(otc_plan.total_order_amount) }}</td>
           <td class="num">{{ "{:,.2f}".format(otc_plan.total_unallocated_amount) }}</td>
           <td class="num">—</td>
           <td class="num">—</td>
-          <td class="l">可买 + 未安排 = {{ "{:,.2f}".format(otc_plan.total_capital) }} 元</td>
-          <td class="l" colspan="2">预计今日申购费合计 {{ "{:,.2f}".format(otc_plan.est_buy_fee_total) }} 元</td>
+          <td class="l">申购 + 渠道未安排 = {{ "{:,.2f}".format(otc_plan.total_target_amount) }} 元</td>
+          <td class="l" colspan="2">已知申购费合计 {{ "{:,.2f}".format(otc_plan.est_buy_fee_total) }} 元{% if otc_plan.unknown_fee_count %}，另有 {{ otc_plan.unknown_fee_count }} 只费率未知{% endif %}</td>
         </tr>
       </tbody>
     </table>
   </div>
   <div class="alloc-aux-link">
-    想看全部 36 只场外基金走势与费率？前往 <a href="/etf?tab=otc&account={{ account or '' }}">场外开放式与联接基金库</a> · <a href="/etf?tab=compare&account={{ account or '' }}">场内 vs 场外实操对照</a>
+    查看 <a href="/etf?tab=otc&account={{ account or '' }}">场外基金走势与费率</a> · <a href="/etf?tab=compare&account={{ account or '' }}">场内与场外对照</a>
   </div>
 
   {% else %}

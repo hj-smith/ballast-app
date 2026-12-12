@@ -632,43 +632,61 @@ def mobile_allocation(
     mode: str = "etf",
     concise: str = "",
     device: dict = Depends(device_from_request),
+    share_class: str = "A",
+    account: str = "",
 ):
     from invest.app.pages import allocation as alloc_page
     from invest.modules.allocation import engine as alloc
 
     scheme_id = scheme if scheme in alloc.SCHEMES else DEFAULT_SCHEME
-    cap = max(1000.0, float(capital or 500000.0))
-    data = alloc_page._allocation(scheme_id, cap)
-    default_mode = "full" if scheme_id.startswith("dual_track_") or scheme_id in alloc.fund_portfolios.CATALOG else "top5"
+    cap = float(capital)
+    if account and scheme_id in alloc.fund_portfolios.CATALOG:
+        account = _rebalance_source(_real_accounts(), account, scheme_id)
+    data = alloc_page._allocation(scheme_id, cap, account=account)
+    default_mode = alloc_page._default_concise(scheme_id)
     concise_key = concise if concise in alloc_page.CONCISE_MODES else default_mode
     if scheme_id == "hk_connect_v2_lowbeta":
         concise_key = "full"
     data = alloc_page._apply_concise(data, concise_key)
-    feeders = alloc_page._etf_feeders(data.get("etf_rows") or [], "A") if mode == "otc" else {}
+    plan = alloc_page.otc_funds.build_otc_allocation_plan(data, share_class) if mode == "otc" else None
 
     schemes_list = _mobile_schemes_meta(only_ids=set(_all_scheme_ids()))
 
     etf_items = []
-    for row in data.get("etf_rows") or []:
-        f = feeders.get(row.get("code"))
-        item_code = f["code"] if f else row.get("code")
-        item_type = "OTC_FUND" if f else ("GOLD_ACCUM" if str(item_code or "").upper().startswith("AU") else "ETF")
+    for row in plan["rows"] if plan else data.get("etf_rows") or []:
+        item_code = row.get("code")
+        item_type = "OTC_FUND" if plan else ("GOLD_ACCUM" if str(item_code or "").upper().startswith("AU") else "ETF")
         etf_items.append({
             "code": item_code,
-            "name": (f["name"] if f else None) or row.get("name"),
+            "name": row.get("name"),
             "instrument_type": item_type,
             "role": row.get("role") or row.get("bucket") or row.get("category"),
             "weight": row.get("weight"),
             "amount": row.get("target_amount") if row.get("target_amount") is not None else (
                 cap * float(row.get("weight") or 0)
             ),
-            "price": row.get("price") or row.get("close"),
-            "shares": row.get("shares"),
-            "feeder_label": f["label"] if f else None,
+            "price": row.get("unit_nav") if plan else row.get("price") or row.get("close"),
+            "shares": None if plan else row.get("shares"),
+            "feeder_label": row.get("source_label") if plan else None,
+            "nav_date": row.get("nav_date"),
+            "order_amount": row.get("order_amount"),
+            "unallocated_amount": row.get("unallocated_amount"),
+            "purchase_status": row.get("purchase_status"),
+            "daily_limit_text": row.get("daily_limit_text"),
+            "share_class": row.get("share_class"),
+            "days_needed": row.get("days_needed"),
+            "limit_warning": row.get("limit_warning"),
+            "note": row.get("note") if plan else None,
+            "purchase_updated_at": row.get("purchase_updated_at"),
+            "fee_label": row.get("fee_label"),
+            "redeem_fee_desc": row.get("redeem_fee_desc"),
+            "annual_hold_fee": row.get("annual_hold_fee"),
+            "est_buy_fee": row.get("est_buy_fee"),
+            "is_money": row.get("is_money"),
         })
 
     stock_items = []
-    for row in data.get("stock_picks") or []:
+    for row in [] if plan else data.get("stock_picks") or []:
         w_val = row.get("total_weight") if row.get("total_weight") is not None else row.get("weight")
         stock_items.append({
             "code": row.get("code"),
@@ -691,6 +709,18 @@ def mobile_allocation(
         banner_text = data["equity_note"]
     if scheme_id in alloc.fund_portfolios.CATALOG:
         banner_text = data["gate_note"] + "。" + sc["raw_note"]
+    buckets = [
+        {"name": row.get("name"), "role": row.get("role"), "weight": row["weight"],
+         "amount": cap * row["weight"], "note": row.get("note")}
+        for row in (data.get("rows") or [])
+    ]
+    if plan:
+        banner_text = plan["description"]
+        buckets = [{"name": row["name"], "weight": row["weight"], "amount": row["target_amount"]}
+                   for row in plan["rows"] + plan["unmapped"]]
+    reserve = plan["reserved_cash"] if plan else round(max(0., cap - sum(row["amount"] for row in buckets)), 2)
+    if reserve:
+        buckets.append({"name": "策略留现", "weight": reserve / cap, "amount": reserve})
     bt_pack, scheme_compare_11y, scheme_compare_20y = _allocation_backtest_pack(scheme_id, cap)
     return _plain({
         "scheme_id": scheme_id,
@@ -711,24 +741,21 @@ def mobile_allocation(
         "capital": cap,
         "mode": "otc" if mode == "otc" else "etf",
         "concise": concise_key,
-        "gate_note": data.get("gate_note"),
+        "gate_note": None if plan else data.get("gate_note"),
         "stock_as_of": (data.get("execution_summary") or {}).get("stock_as_of"),
-        "a_share_leg_mode": data.get("a_share_leg_mode") or ("stocks" if stock_items else "etf"),
+        "a_share_leg_mode": "otc" if plan else data.get("a_share_leg_mode") or ("stocks" if stock_items else "etf"),
         "supports_stock_toggle": bool(data.get("supports_stock_toggle")),
-        "full_stock_count": int(data.get("full_stock_count") or 0),
-        "stock_weight": data.get("stock_weight"),
+        "full_stock_count": 0 if plan else int(data.get("full_stock_count") or 0),
+        "stock_weight": 0 if plan else data.get("stock_weight"),
+        "otc_plan": {key: value for key, value in plan.items() if key != "rows"} if plan else None,
         "schemes": schemes_list,
-        "buckets": [
-            {"name": r.get("name"), "role": r.get("role"), "weight": r.get("weight"),
-             "amount": cap * float(r.get("weight") or 0), "note": r.get("note")}
-            for r in (data.get("rows") or [])
-        ],
+        "buckets": buckets,
         "etf_rows": etf_items,
         "stock_picks": stock_items,
         "erp_gravity": data.get("erp_gravity"),
         "vm_diag": data.get("vm_diag"),
         "risk_gauge": data.get("risk_gauge"),
-        "tax_cliff_advisory": data.get("tax_cliff_advisory"),
+        "tax_cliff_advisory": None if plan else data.get("tax_cliff_advisory"),
         "backtest": bt_pack,
         "scheme_compare": scheme_compare_11y,
         "scheme_compare_20y": scheme_compare_20y,
