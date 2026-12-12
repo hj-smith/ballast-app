@@ -14,7 +14,7 @@ from fastapi.responses import JSONResponse
 
 from invest.app import kit
 
-from invest.modules.backtest import multi_year
+from invest.modules.backtest import fund_study, multi_year
 
 router = APIRouter()
 NAV: list[dict] = []
@@ -26,7 +26,7 @@ def _backtest_sig():
 
 def build_backtest_context() -> dict:
     """构建 `/backtest` 服务端首屏渲染所需的轻量摘要上下文（日频曲线由前端异步拉取 `/api/backtest/multi-year`）。"""
-    sig = _backtest_sig()
+    sig = (*_backtest_sig(), kit.file_sig(fund_study.SUMMARY))
     return kit.cached_sig("backtest-context-20y", sig, _build_context) if sig[0] else _build_context()
 
 
@@ -53,6 +53,7 @@ def _build_context() -> dict:
         "groups": payload["meta"]["groups"],
         "strategies": summary_rows,
         "classic_cost_rows": classic_cost_rows,
+        "fund_study": fund_study.load(),
     }
 
 

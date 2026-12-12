@@ -300,7 +300,7 @@
     {% if sm.desc %}<p style="margin:6px 0 4px;font-size:12.8px;line-height:1.65;color:var(--ink-2);">{{ sm.desc }}</p>{% endif %}
     {% if sm.forward_expect or sm.raw_note %}
     <div class="muted" style="font-size:12px;display:flex;flex-wrap:wrap;gap:12px;">
-      {% if sm.forward_expect %}<span>未来 5–10 年实盘预期：<strong>{{ sm.forward_expect }}</strong></span>{% endif %}
+      {% if sm.forward_expect %}<span>5–10 年收益与风险估计　<strong>{{ sm.forward_expect }}</strong></span>{% endif %}
       {% if sm.raw_note %}<span>实测口径：{{ sm.raw_note }}</span>{% endif %}
     </div>
     {% endif %}

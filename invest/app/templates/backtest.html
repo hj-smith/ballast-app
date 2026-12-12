@@ -20,6 +20,18 @@ const __btDataPromise = fetch(btApi('multi-year'), { cache: 'no-cache' })
   padding: 14px 16px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px;
 }
 .bt-toolbar > * { min-width: 0; }
+.fund-study summary { cursor:pointer; font-weight:600; }
+.fund-study summary span { font-weight:400; margin-left:6px; }
+.fund-study select { width:auto; font-size:14px; }
+.fund-study table { width:100%; table-layout:fixed; font-variant-numeric:tabular-nums; }
+.fund-study th,.fund-study td { text-align:right; white-space:normal; padding:8px 4px; }
+.fund-study th:first-child,.fund-study td:first-child { width:26%; text-align:left; }
+.fund-study .bt-row { justify-content:flex-start; margin:12px 0; }
+.fund-study .sub { line-height:1.65; }
+@media(max-width:590px) {
+  .fund-study th,.fund-study td { font-size:11px; padding:8px 1px; overflow-wrap:anywhere; }
+  .fund-study select { font-size:13px; padding:5px; }
+}
 .bt-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 12px; min-width: 0; }
 .bt-seg {
   display: inline-flex; flex-wrap: wrap; gap: 3px; background: var(--card);
@@ -136,6 +148,54 @@ const __btDataPromise = fetch(btApi('multi-year'), { cache: 'no-cache' })
 </div>
 
 <div class="bt-shell">
+  {% if my.fund_study %}
+  <details class="bt-toolbar fund-study" id="fund-study">
+    <summary>双轨与风险预算对比 <span class="sub">三类分调 · 场内基金历史模拟</span></summary>
+    <div class="bt-row">
+      <select id="fund-capital" aria-label="模拟本金">
+        {% for value in my.fund_study.groups|map(attribute='capital')|unique %}<option>{{ value }}</option>{% endfor %}
+      </select>
+      <select id="fund-case" aria-label="回测条件">
+        {% for label in my.fund_study.groups|map(attribute='case')|unique %}<option>{{ label }}</option>{% endfor %}
+      </select>
+      <select id="fund-view" aria-label="比较指标"><option>持有风险</option><option>近期收益</option></select>
+    </div>
+    <div class="sub" id="fund-period" aria-live="polite"></div>
+    <table aria-label="场内基金扣费后风险收益对比"><thead></thead><tbody></tbody></table>
+    <p class="sub">{{ my.fund_study.basis }}{{ my.fund_study.risk }}</p>
+  </details>
+  <script>
+    (() => {
+      const section = document.getElementById('fund-study');
+      const groups = {{ my.fund_study.groups|tojson }};
+      const [capital, scenario, view] = section.querySelectorAll('select');
+      function drawStudy() {
+        const group = groups.find(item => item.capital === capital.value && item.case === scenario.value);
+        section.querySelector('#fund-period').textContent = `${group.period} · ${group.note}`;
+        const columns = view.selectedIndex === 0
+          ? {name:'方案',annual:'年化',drawdown:'最大回撤',worst_year:'最差一年',below_peak:'未回前高'}
+          : {name:'方案',annual:'年化',vol:'年化波动',quarter:'近三月',year:'近一年'};
+        for (const [part, records] of [['thead', [columns]], ['tbody', group.rows]]) {
+          const target = section.querySelector(part);
+          target.replaceChildren();
+          for (const record of records) {
+            const line = target.insertRow();
+            for (const field of Object.keys(columns)) {
+              const cell = document.createElement(part === 'thead' ? 'th' : 'td');
+              cell.textContent = record[field];
+              line.appendChild(cell);
+            }
+          }
+        }
+      }
+      section.addEventListener('change', drawStudy);
+      if (location.hash === '#fund-study') section.open = true;
+      drawStudy();
+    })();
+  </script>
+  {% else %}
+  <div class="sub" id="fund-study">双轨与风险预算对比暂不可用，缺少已核验的基金回测数据。</div>
+  {% endif %}
   <!-- 1. 时间窗口 + 策略分组控制栏 -->
   <section class="bt-toolbar" aria-label="回测区间与策略选择">
     <div class="bt-row">

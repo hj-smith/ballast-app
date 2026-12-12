@@ -3439,14 +3439,14 @@ def _augment_with_long_horizon_20y(data: dict) -> dict:
                 (
                     "DualTrack_50V2_50AM_Ref",
                     "dual_track_5050_v2",
-                    "双轨 50/50 默认 · Dual_v2防 + Alpha-Max进（双长老默认 · 19年）",
-                    "双轨50/50默认(双长老主推)",
+                    "双轨 50/50 默认 · Dual_v2 防御与 Alpha-Max 进攻各半",
+                    "双轨 50/50 默认",
                     "long_20y",
                     "20年双审主力",
                     "#9f1239",
                     False,
                     "/allocation?scheme=dual_track_5050_v2",
-                    "持衡与明镜双长老默认推荐双轨：50% 低换手行业中性 P-VM30[Dual_v2] + 50% Alpha-Max，19Y +12.12% (-38.6%, Sh 0.86) / 10Y +15.42% (-12.9%, Sh 1.23) / 5Y +16.15% / 3Y +18.54%。",
+                    "Dual_v2 和 Alpha-Max 各半，两边都能持有股票。历史回撤不构成未来亏损上限。",
                 ),
             ]
             for col_name, sid, name, short, grp, glbl, color, dvis, link, desc in dt_specs:

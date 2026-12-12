@@ -170,6 +170,11 @@
       {% endif %}
       · 全页夏普统一按 <strong>rf = 2.0%</strong>
     </p>
+    {% if data.equity_note %}
+    <p class="sub">{{ data.equity_note }} {{ data.scheme.desc }}
+      <a href="{{ url('/backtest', account=account) }}#fund-study">对比双轨与风险预算的收益和回撤</a>
+    </p>
+    {% endif %}
     {% if data.gate_note %}<p class="sub">当前预览{{ data.gate_note }}。模拟盘按信号日北京时间 15:00 截止，盘后公告不计入当日收盘信号。</p>{% endif %}
   </div>
   <div class="actions">
@@ -358,7 +363,7 @@
     <label class="f" style="flex:1;min-width:260px;">选择配置方案（共 {{ schemes|length }} 套）
       <select name="scheme" onchange="this.form.submit()">
         <optgroup label="双轨确定性与进攻旗舰">
-          {% for sid, s in schemes.items() if s.category in ('双轨确定性', '进攻复利旗舰', '19年深度学习融合', '20.6年选股融合', '零QDII港股研究腿') %}
+          {% for sid, s in schemes.items() if s.category in ('双轨配置', '双轨确定性', '进攻复利旗舰', '19年深度学习融合', '20.6年选股融合', '零QDII港股研究腿') %}
           <option value="{{ sid }}" {% if sid == data.scheme_id %}selected{% endif %}>{{ s.short }}（{{ s.style }}）</option>
           {% endfor %}
         </optgroup>
@@ -373,7 +378,7 @@
           {% endfor %}
         </optgroup>
         <optgroup label="活态辅助、影子盘与静态经典">
-          {% for sid, s in schemes.items() if s.category not in ('双轨确定性', '进攻复利旗舰', '19年深度学习融合', '20.6年选股融合', '零QDII港股研究腿', '实盘主锚', '20.8年双审主力', '可选增强', '时代自适应旗舰', '低利率增强', '前向对照', '盲审整改对照', 'AI前向实验') %}
+          {% for sid, s in schemes.items() if s.category not in ('双轨配置', '双轨确定性', '进攻复利旗舰', '19年深度学习融合', '20.6年选股融合', '零QDII港股研究腿', '实盘主锚', '20.8年双审主力', '可选增强', '时代自适应旗舰', '低利率增强', '前向对照', '盲审整改对照', 'AI前向实验') %}
           <option value="{{ sid }}" {% if sid == data.scheme_id %}selected{% endif %}>{{ s.short }}（{{ s.style }}）</option>
           {% endfor %}
         </optgroup>
@@ -764,9 +769,14 @@
     <div class="kpi"><div class="k">{{ pl }}年化收益</div><div class="v">{{ "%+.2f%%"|format(m.cagr * 100) if m.cagr is not none else "前向验证" }}</div></div>
     <div class="kpi"><div class="k">{{ pl }}夏普(rf=2%)</div><div class="v">{{ "%.2f"|format(m.sharpe) if m.sharpe is not none else "—" }}</div></div>
     <div class="kpi"><div class="k">{{ pl }}最大回撤</div><div class="v">{{ "%.2f%%"|format(m.max_dd * 100) if m.max_dd is not none else "—" }}</div></div>
+    {% if data.scheme_id == 'dual_track_5050_v2' %}
+    <div class="kpi"><div class="k">19 年归档年化收益</div><div class="v">+12.12%</div></div>
+    <div class="kpi"><div class="k">19 年归档最大回撤</div><div class="v">−38.6%</div></div>
+    {% else %}
     <div class="kpi"><div class="k">年度正收益</div><div class="v">{{ m.win_years }}{% if m.cagr is not none %} 年{% endif %}</div></div>
     <div class="kpi"><div class="k">近 6 年年化(21–26)</div><div class="v">{{ "%+.2f%%"|format(m.oos_cagr * 100) if m.oos_cagr is not none else "—" }}</div></div>
-    <div class="kpi"><div class="k">未来 5–10 年实盘预期</div><div class="v" style="font-size:13.5px;line-height:1.35;">{{ data.scheme.forward_expect }}</div></div>
+    {% endif %}
+    <div class="kpi"><div class="k">5–10 年收益与风险估计</div><div class="v" style="font-size:13.5px;line-height:1.35;">{{ data.scheme.forward_expect }}</div></div>
   </div>
   <p class="sub">原全量方案业绩 · {{ data.scheme.raw_note }}。{% if bench_metrics %}对照基准（{{ bench_metrics.start_date }} 至 {{ bench_metrics.end_date or data.as_of }}）：沪深 300 价格指数（不含分红）11 年年化 {{ "%+.2f%%"|format(bench_metrics.cagr * 100) }}（夏普(rf=2%) {{ "%.2f"|format(bench_metrics.sharpe) }}）、最大回撤 {{ "%.2f%%"|format(bench_metrics.max_dd * 100) }}。{% else %}沪深 300 对照基准 —{% endif %}</p>
 </div>
@@ -1089,14 +1099,14 @@
 {% endif %}
 
 <div class="alloc-card">
-  <h2>{{ schemes|length }} 大跨资产配置方案实证横向对照（全表统一夏普 rf=2.0%，含未来 5–10 年实盘预期）</h2>
-  <p class="sub">全部跨资产配置方案按统一 rf=2.0% 口径由本地 11 年全周期数据实算（静活双核为 9 年观察盘口径）；未来 5–10 年实盘预期已扣除过去十一年黄金与美股超额顺风贝塔。</p>
+  <h2>{{ schemes|length }} 个跨资产配置方案对照（夏普按无风险利率 2% 计算）</h2>
+  <p class="sub">各方案的回测期限见检验口径。长期估计考虑了黄金与美股的历史涨幅，缺少同期数据的项目显示为横线。</p>
   <div class="tablewrap">
     <table>
       <thead>
         <tr>
           <th class="l">方案名称</th><th class="l">检验口径</th><th class="l">定位</th><th>区间年化</th><th>夏普(rf=2%)</th><th>卡玛</th><th>最大回撤</th>
-          <th>近6年(21–26)</th><th>近6年回撤</th><th>盈利年份</th><th class="l">未来 5–10 年实盘最可能预期</th><th>操作</th>
+          <th>近6年(21–26)</th><th>近6年回撤</th><th>盈利年份</th><th class="l">5–10 年收益与风险估计</th><th>操作</th>
         </tr>
       </thead>
       <tbody>

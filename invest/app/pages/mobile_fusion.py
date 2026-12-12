@@ -382,10 +382,7 @@ def _scheme_display_meta(sid: str, sc: dict) -> tuple[str, str | None]:
             f"【双长老放行 · 双轨 20 股全合单】{ratio_txt}（P-VM30[ValBoom4] × Alpha-Max），全账户自动跨轨轧差合并为 1 套 20 只大蓝筹 + 5 只 ETF（零对敲、免 100 万分篮碎股拖累），可直接用于「持仓回测对比」与「一键差额调仓」。",
         )
     if sid == "dual_track_5050_v2":
-        return (
-            "10 年年化",
-            "【双长老默认推荐 · 双轨 50/50】50% 低换手 P-VM30[Dual_v2] 防御腿 + 50% Alpha-Max 进取腿，自动跨轨净额轧差抵销重合 ETF 与重合蓝筹，可直接用于「持仓回测对比」与「一键差额调仓」。",
-        )
+        return "10 年年化", sc["desc"]
     if sid == "p_vm30_dual_ai_v2":
         return (
             "11.4 年年化",
@@ -685,6 +682,8 @@ def mobile_allocation(
 
     sc = data.get("scheme") or {}
     cagr_label, banner_text = _scheme_display_meta(scheme_id, sc)
+    if data.get("equity_note"):
+        banner_text = data["equity_note"]
     bt_pack, scheme_compare_11y, scheme_compare_20y = _allocation_backtest_pack(scheme_id)
     return _plain({
         "scheme_id": scheme_id,
@@ -1345,7 +1344,7 @@ def mobile_asset_detail(
 @router.get("/api/m/backtest-20y")
 def mobile_backtest_20y(device: dict = Depends(device_from_request)):
     """手机端 20.8 年全规则滚动回测接口（35 条策略，涵盖 2006–2026 全部新旧跨资产、选股、经典短线与沪深300基准）。"""
-    from invest.modules.backtest import multi_year
+    from invest.modules.backtest import fund_study, multi_year
 
     def _build():
         data = multi_year.load_multi_year_data()
@@ -1402,9 +1401,10 @@ def mobile_backtest_20y(device: dict = Depends(device_from_request)):
             },
             "dates": s_dates,
             "strategies": items,
+            "fund_study": fund_study.load(),
         })
 
-    sig = tuple(kit.file_sig(path) for path in multi_year.multi_year_sources())
+    sig = tuple(kit.file_sig(path) for path in (*multi_year.multi_year_sources(), fund_study.SUMMARY))
     return kit.cached_sig("mobile-backtest-20y-v1", sig, _build)
 
 
