@@ -27,8 +27,8 @@ CATALOG = {
     "fund_blend": ("各半组合", "只调 A 股与商品留现金各占一半，合并后调仓。", "#ad487e"),
     "fund_side": ("保股重配", "沿用只调 A 股的股票目标，其余按商品留现金方案分配。", "#217149"),
     "fund_relay": ("三类分调", "分别调整 A 股、美股和黄金，余量配国债。", "#bc7019"),
-    "fund_full": ("完整风险预算", "按波动、相关性和风险状态分配 A 股、美股、黄金、商品及国债。", "#1c879e"),
-    "fund_reserve": ("商品留现金", "沿用完整预算信号，将商品基金份额留作现金。", "#73519a"),
+    "fund_full": ("完整风险预算", "根据各类资产的波动、相关性和近期走势，每月分配 A 股、美股、黄金、广义商品和国债。与商品留现金使用相同的股票目标。", "#1c879e"),
+    "fund_reserve": ("商品留现金", "先算完整风险预算，再把广义商品基金的资金留作现金。仍持有黄金，A 股、美股和国债目标不变。现金比例每月变化。", "#73519a"),
     "fund_diagonal": ("简化风险预算", "按各类资产自身波动分配，去除资产间相关性。", "#7d8836"),
     "fund_static": ("固定低股", "股票 20%，美股和黄金各 15%，商品 10%，国债 40%。", "#8c684e"),
     "fund_stockbond": ("A 股与十年国债", "按股票波动调节 A 股仓位，剩余资金投向十年国债。", "#436bad"),
@@ -36,8 +36,8 @@ CATALOG = {
     "fund_price": ("价格自适应", "用价格和波动的历史变化，估计 A 股相对债券的表现及风险。", "#577c98"),
     "fund_adaptive": ("期指信息自适应", "2017 年起加入期指基差、成交量与持仓分布，按已到期预测误差调节学习速度。只持有现货。", "#8058ac"),
     "fund_reference": ("原双轨重建", "原双轨各半的统一账户回放，按两侧当月股票目标合并。", "#767c8c"),
-    "fund_merged": ("增强双轨重建", "沿用双轨大类权重，A 股统一用增强股票名单。", "#318397"),
-    "fund_vm": ("防御版重建", "用防御组合管理各类资产，股票使用增强名单。", "#957143"),
+    "fund_merged": ("增强双轨重建", "沿用双轨大类权重，两部分的 A 股都按 Alpha-Max 评分选取。", "#318397"),
+    "fund_vm": ("防御版重建", "用防御组合管理各类资产，按 Alpha-Max 评分选取 A 股。", "#957143"),
     "fund_attack": ("进攻版重建", "股票 56.5%，纳指 20%，标普 8.5%，黄金 15%。", "#be414e"),
 }
 
@@ -98,8 +98,11 @@ def history():
 
 
 def schemes():
+    stock_rule = ("A 股沿用 Alpha-Max 评分，模型预测占 50%，公司与交易特征占 25%，行业景气与估值占 25%。"
+                  "股票资金分三组，每组 20 只，每月轮换一组。同一只股票入选几组，就占 60 个名额中的几份。")
     return {key: dict(short=name, name=name, category="双轨与风险预算", style="月度调仓 · 场内基金与个股",
-                      period_label="2017 年起" if key in LEARNED else "2008–2026 拼接", desc=description, raw_note=basis(key),
+                      period_label="2017 年起" if key in LEARNED else "2008–2026 拼接",
+                      desc=description if key == "fund_reference" else description + stock_rule, raw_note=basis(key),
                       metrics_11y=dict(cagr=None, sharpe=None, calmar=None, max_dd=None,
                                        win_years="—", oos_cagr=None, oos_dd=None),
                       forward_expect="见历史区间与持有风险")

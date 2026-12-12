@@ -2127,6 +2127,7 @@ def batch_page(request: Request, batch_id: str, account: str, done: str = "", er
                 security = get_security(item["security_id"], _today())
                 item.update(name=security["name"], code=security["code"])
             item["droppable"] = item["broker_qty"] is None and item["security_id"] not in fills
+            item["has_trades"] = item["security_id"] in fills
     counts = {}
     for row in rows:
         counts[row["row_status"]] = counts.get(row["row_status"], 0) + 1

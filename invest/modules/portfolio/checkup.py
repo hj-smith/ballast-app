@@ -174,7 +174,7 @@ def checkup(account_id: str, on_date: date) -> dict:
             pnl_reason = "成本待确认"
         else:
             pnl = market_value - cost
-            pnl_pct = _q(pnl / cost, 5)
+            pnl_pct = _q(pnl / cost, 5) if cost > 0 else None
         holdings.append(Holding(
             security_id=security_id,
             code=security["code"],

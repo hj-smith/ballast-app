@@ -127,6 +127,10 @@
     <td class="num">{% if d.difference %}<span class="pend">{{ d.difference }}</span>{% else %}{{ d.difference if d.difference is not none else '—' }}{% endif %}</td>
     <td class="num">{{ d.broker_sellable_qty|qty }}</td>
     <td class="l">
+      {% if d.security_id and d.ledger_qty and is_real %}
+      <button type="button" class="small" data-adjust-id="{{ d.security_id }}" data-qty="{{ d.ledger_qty }}"
+              data-name="{{ d.name }}" data-trades="{{ 'yes' if d.has_trades else 'no' }}" data-broker="{{ d.broker_qty if d.broker_qty is not none else '' }}">加减仓 · 编辑</button>
+      {% endif %}
       {% if d.droppable %}
       <form method="post" action="/positions/drop" style="margin:0">
         <input type="hidden" name="account" value="{{ account }}"><input type="hidden" name="security_id" value="{{ d.security_id }}">
@@ -140,6 +144,7 @@
   </tbody>
 </table>
 </div>
-<p class="muted">只靠快照记的证券，以最新一次快照为准；有成交记录的证券由成交驱动，快照只拿来对账，差额不会自动抹平。</p>
+{% if is_real %}{% include "_position_edit.html" %}{% endif %}
+<p class="muted">用「修正持仓」核对快照数量和成本。已有成交明细的证券，请用「记录成交」补录买卖。</p>
 {% endif %}
 {% endblock %}

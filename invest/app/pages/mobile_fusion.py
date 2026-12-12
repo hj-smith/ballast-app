@@ -375,7 +375,7 @@ def _scheme_display_meta(sid: str, sc: dict) -> tuple[str, str | None]:
     if sid == "ballast_alpha_max":
         return (
             "10 年年化",
-            "【双盲审定稿 · 进攻复利旗舰】0% 死债不装波管壳，56.5% A 股 ValBoom_Eq3 景气估值共振 20 股（单行业≤4 / 20% 硬顶、中位市值 477 亿零微盘）+ 20% 纳指 + 8.5% 标普 + 15% 黄金；建议用下方「双轨确定性分仓驾驶舱」与防御 P-VM30 按需配比控回撤。",
+            "Alpha-Max 单独配置 A 股 56.5%、纳指 20%、标普 8.5%、黄金 15%。当前 A 股目标为一组 20 只，每个行业最多 4 只。",
         )
     if sid in ("dual_track_5050_vb4", "dual_track_7030_vb4"):
         ratio_txt = "50% 防御 + 50% 进取" if sid == "dual_track_5050_vb4" else "70% 防御 + 30% 进取"
@@ -639,7 +639,7 @@ def mobile_allocation(
     scheme_id = scheme if scheme in alloc.SCHEMES else DEFAULT_SCHEME
     cap = max(1000.0, float(capital or 500000.0))
     data = alloc_page._allocation(scheme_id, cap)
-    default_mode = "full" if scheme_id == DEFAULT_SCHEME or scheme_id in alloc.fund_portfolios.CATALOG else "top5"
+    default_mode = "full" if scheme_id.startswith("dual_track_") or scheme_id in alloc.fund_portfolios.CATALOG else "top5"
     concise_key = concise if concise in alloc_page.CONCISE_MODES else default_mode
     if scheme_id == "hk_connect_v2_lowbeta":
         concise_key = "full"

@@ -375,7 +375,7 @@ def allocation_page(
 ):
     m = _norm_mode(channel or mode)
     sc = _norm_share_class(share_class)
-    if not concise and (scheme == alloc.DEFAULT_SCHEME or scheme in alloc.fund_portfolios.CATALOG):
+    if not concise and (scheme.startswith('dual_track_') or scheme in alloc.fund_portfolios.CATALOG):
         concise = 'full'
     elif not concise:
         concise = 'etf' if scheme in stock_concise.ETF_TO_STOCK_TOGGLE_SCHEMES else 'top8'

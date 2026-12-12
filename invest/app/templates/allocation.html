@@ -175,11 +175,11 @@
       <a href="{{ url('/backtest', account=account, focus='fund_core') }}#bt-main-chart">对比双轨与风险预算的收益和回撤</a>
     </p>
     {% endif %}
-    {% if data.scheme.category == '双轨与风险预算' %}
-    <p class="sub">{{ data.gate_note }}</p>
     <p><a href="{{ url('/backtest', account=account, focus=data.scheme_id) }}#bt-main-chart">区间曲线</a> ·
       <a href="{{ url('/holdings-backtest', account=account, target_scheme=data.scheme_id) }}">持仓回测</a> ·
       <a href="{{ url('/rebalance', account=account, strategy='alloc:' ~ data.scheme_id) }}">调仓建议</a></p>
+    {% if data.scheme.category == '双轨与风险预算' %}
+    <p class="sub">{{ data.scheme.desc }}</p>
     {% for item in data.fund_choices if item.choices|length > 1 %}
       <details><summary>{{ item.exposure }} · {{ item.code }} · {{ item.reason }}</summary>
       {% for choice in item.choices %}<p class="sub">{{ choice.code }} · 近 20 日日均成交 {{ "%.0f"|format(choice.amount/10000) }} 万元
@@ -257,16 +257,17 @@
 </section>
 {% endif %}
 
-<section class="alloc-card" id="dual-track-cockpit" style="border-left:4px solid #dc2626;" aria-label="双轨确定性分仓与跨轨净额轧差驾驶舱">
+{% set dual_presets = {'dual_track_5050_v2': [50, 'p_vm30_dual_ai_v2'], 'dual_track_5050_vb4': [50, 'p_vm30_valboom4'], 'dual_track_7030_vb4': [70, 'p_vm30_valboom4']} %}
+{% if data.scheme_id in dual_presets %}
+{% set split, defense = dual_presets[data.scheme_id] %}
+<details class="alloc-card" id="dual-track-cockpit">
+  <summary style="cursor:pointer;font-weight:600;">双轨驾驶舱 · 试算其他比例</summary>
   <div class="erp-head" style="margin-bottom:8px;">
-    <div class="erp-title">
-      <span>双轨确定性分仓与净额轧差驾驶舱（防御 P-VM30 × 进取 Alpha-Max）</span>
-      <span class="alloc-badge ok">双盲审定案 · 0% 择时气囊 · 零对敲省税</span>
-    </div>
+    <p class="sub">这里单独试算两条轨道的配比。调整比例不会改变当前配置、持仓回测或调仓建议。</p>
     <div class="dca-presets" style="margin:0;">
       <button type="button" class="dca-btn-chip" data-dt-wdef="1.0">100% 防御</button>
       <button type="button" class="dca-btn-chip" data-dt-wdef="0.7">70防 / 30进</button>
-      <button type="button" class="dca-btn-chip on" data-dt-wdef="0.5">50防 / 50进（推荐）</button>
+      <button type="button" class="dca-btn-chip" data-dt-wdef="0.5">50防 / 50进</button>
       <button type="button" class="dca-btn-chip" data-dt-wdef="0.3">30防 / 70进</button>
       <button type="button" class="dca-btn-chip" data-dt-wdef="0.0">100% 进取</button>
     </div>
@@ -274,19 +275,21 @@
   <div style="display:flex;flex-wrap:wrap;gap:10px;align-items:center;justify-content:space-between;margin-bottom:8px;">
     <div class="dca-presets" style="margin:0;">
       <span style="font-size:12px;color:var(--ink-2);margin-right:4px;">防御腿引擎：</span>
-      <button type="button" class="dca-btn-chip on" data-dt-def="p_vm30_dual_ai_v2">默认 Dual_v2（两套选股·低换手）</button>
-      <button type="button" class="dca-btn-chip" data-dt-def="p_vm30_valboom4">增强 ValBoom4（20股合单·高复利）</button>
+      <button type="button" class="dca-btn-chip" data-dt-def="p_vm30_dual_ai_v2">Dual_v2（两套选股）</button>
+      <button type="button" class="dca-btn-chip" data-dt-def="p_vm30_valboom4">ValBoom4（20 股合单）</button>
     </div>
-    <span class="sub" id="dt-def-note" style="font-size:12px;">默认双轨防御腿：保留 Dual_v2 行业中性 30 股作为独立选股参考</span>
+    <span class="sub" id="dt-def-note" style="font-size:12px;"></span>
   </div>
   <div style="display:flex;flex-wrap:wrap;gap:14px;align-items:center;margin-bottom:10px;font-size:13px;">
     <label style="display:flex;align-items:center;gap:8px;flex:1;min-width:260px;">
-      <span>防御 P-VM30 <strong id="dt-def-pct">50%</strong></span>
-      <input id="dt-slider" type="range" min="0" max="100" step="5" value="50" style="flex:1;accent-color:#dc2626;">
-      <span>进取 Alpha-Max <strong id="dt-agg-pct">50%</strong></span>
+      <span>防御 P-VM30 <strong id="dt-def-pct">{{ split }}%</strong></span>
+      <input id="dt-slider" type="range" min="0" max="100" step="5" value="{{ split }}" style="flex:1;accent-color:var(--clay);">
+      <span>进取 Alpha-Max <strong id="dt-agg-pct">{{ 100 - split }}%</strong></span>
     </label>
     <span class="sub" id="dt-cap-note">按当前本金 {{ "{:,.0f}".format(data.capital) }} 元实时合并双轨权重并消除重合标的反复买卖</span>
   </div>
+  <p class="sub" id="dt-status" role="status"></p>
+  <div id="dt-results" hidden>
   <div class="erp-kpis" id="dt-kpis">
     <div class="erp-kpi"><div class="k">近 10 年年化 / 最大回撤</div><div class="v" id="dt-10y">加载中…</div><div class="n" id="dt-10y-n">夏普(rf=2%) &amp; Omega(8%)</div></div>
     <div class="erp-kpi"><div class="k">近 5 年 / 近 3 年年化</div><div class="v" id="dt-53y">—</div><div class="n" id="dt-53y-n">近 5 年最大回撤</div></div>
@@ -312,12 +315,10 @@
   <div id="dt-location-tips" class="sub" style="margin-top:8px;padding-top:8px;border-top:1px solid var(--line-soft);font-size:12px;line-height:1.55;">
     <strong>实盘五账户资产摆放与零 QDII 替代（第 29 期前沿）</strong>：A/C 类分水岭 <strong>T*=175 天</strong>（长持必选 A 类）；个人养老金 Y 份额享 3% 低税盾；QDII 溢价 &gt;1.5% 可改用香港互认（968061/968050）与港股通 ETF（03033/02800）。
   </div>
-  <div style="display:flex;flex-wrap:wrap;gap:10px;margin-top:10px;padding-top:10px;border-top:1px solid var(--line-soft);">
-    <a id="dt-go-rebalance" class="primary" style="text-decoration:none;padding:7px 14px;border-radius:6px;font-size:12.5px;" href="/rebalance?strategy=alloc:dual_track_5050_v2">用此双轨去生成实盘调仓指令 →</a>
-    <a id="dt-go-backtest" class="btn" style="text-decoration:none;padding:7px 14px;border-radius:6px;font-size:12.5px;" href="/holdings-backtest?target_scheme=dual_track_5050_v2">拿此双轨对比我的持仓回测 →</a>
-    <a id="dt-go-alloc" class="btn" style="text-decoration:none;padding:7px 14px;border-radius:6px;font-size:12.5px;" href="/allocation?scheme=dual_track_5050_v2">切换到此双轨完整配置清单</a>
+    <div id="dt-switch" hidden><a id="dt-go-alloc" class="btn"></a></div>
   </div>
-</section>
+</details>
+{% endif %}
 
 {% if data.vm_diag %}
 {% set vd = data.vm_diag %}
@@ -373,7 +374,7 @@
 <div class="alloc-card" style="padding:14px 18px;">
   <form method="get" action="/allocation" class="alloc-controls">
     <label class="f" style="flex:1;min-width:260px;">选择配置方案（共 {{ schemes|length }} 套）
-      <select name="scheme" onchange="this.form.submit()">
+      <select name="scheme" onchange="this.form.elements.concise.disabled=true;this.form.submit()">
         <optgroup label="双轨与风险预算">
           {% for sid, s in schemes.items() if s.category == '双轨与风险预算' %}
           <option value="{{ sid }}" {% if sid == data.scheme_id %}selected{% endif %}>{{ s.short }}</option>
@@ -1296,8 +1297,12 @@
   };
   var pct1 = function (v) { return (v === null || v === undefined) ? '—' : (v * 100).toFixed(1) + '%'; };
   var reqSeq = 0;
-  var curWDef = 0.5;
-  var curDefScheme = 'p_vm30_dual_ai_v2';
+  var presets = {{ dual_presets|tojson }};
+  var active = {{ data.scheme_id|tojson }};
+  var curWDef = presets[active][0] / 100;
+  var curDefScheme = presets[active][1];
+  var results = document.getElementById('dt-results');
+  var statusLine = document.getElementById('dt-status');
 
   function loadDualTrack(wDef, defScheme) {
     if (wDef !== undefined && wDef !== null) curWDef = wDef;
@@ -1314,20 +1319,28 @@
     document.querySelectorAll('[data-dt-def]').forEach(function (b) {
       b.classList.toggle('on', b.dataset.dtDef === curDefScheme);
     });
-    var mappedSid = 'dual_track_5050_v2';
-    if (curWDef <= 0.15) mappedSid = 'ballast_alpha_max';
-    else if (curWDef >= 0.85) mappedSid = 'p_vm30_dual_ai_v2';
-    else if (curDefScheme === 'p_vm30_valboom4') mappedSid = (curWDef >= 0.62 ? 'dual_track_7030_vb4' : 'dual_track_5050_vb4');
-    var gr = document.getElementById('dt-go-rebalance');
-    var gb = document.getElementById('dt-go-backtest');
+    var mappedSid = Object.keys(presets).find(key => presets[key][0] === pDef && presets[key][1] === curDefScheme);
+    if (pDef === 0) mappedSid = 'ballast_alpha_max';
+    if (pDef === 100 && curDefScheme === 'p_vm30_dual_ai_v2') mappedSid = curDefScheme;
     var ga = document.getElementById('dt-go-alloc');
-    if (gr) gr.href = '/rebalance?strategy=alloc:' + mappedSid;
-    if (gb) gb.href = '/holdings-backtest?target_scheme=' + mappedSid;
-    if (ga) ga.href = '/allocation?scheme=' + mappedSid + '&capital=' + encodeURIComponent(capVal);
+    ga.parentElement.hidden = !mappedSid || mappedSid === active;
+    ga.removeAttribute('href');
+    if (!ga.parentElement.hidden) {
+      var dest = new URL(location.href);
+      dest.searchParams.set('scheme', mappedSid);
+      dest.searchParams.set('capital', capVal);
+      dest.searchParams.delete('concise');
+      ga.href = dest.toString();
+      ga.textContent = '切换到' + document.querySelector('select[name=scheme] option[value="' + mappedSid + '"]').textContent;
+    }
+    results.hidden = true;
+    document.getElementById('dt-def-note').textContent = '';
+    statusLine.textContent = '正在试算…';
     fetch('/api/allocation/dual-track?w_def=' + encodeURIComponent(curWDef.toFixed(2)) + '&capital=' + encodeURIComponent(capVal) + '&def_scheme=' + encodeURIComponent(curDefScheme))
       .then(function (r) { return r.json(); })
       .then(function (d) {
-        if (rid !== reqSeq || !d || !d.metrics) return;
+        if (rid !== reqSeq) return;
+        if (!d || !d.metrics) throw new Error();
         var dn = document.getElementById('dt-def-note');
         if (dn && d.def_disclosure) dn.textContent = d.def_disclosure;
         var m10 = d.metrics['10y'] || {}, m5 = d.metrics['5y'] || {}, m3 = d.metrics['3y'] || {}, m19 = d.metrics['19y'] || {};
@@ -1356,8 +1369,12 @@
             + '<td class="num">' + Number(e.shares || 0).toLocaleString() + '</td>'
             + '<td class="num">' + Number(e.actual_amount || 0).toLocaleString('zh-CN', {maximumFractionDigits: 0}) + '</td></tr>';
         }).join('') || '<tr><td colspan="4" class="sub">暂无数据</td></tr>';
+        statusLine.textContent = '';
+        results.hidden = false;
       })
-      .catch(function () {});
+      .catch(function () {
+        if (rid === reqSeq) statusLine.textContent = '试算暂未返回，重新展开即可重试。';
+      });
   }
 
   slider.addEventListener('input', function () {
@@ -1369,7 +1386,9 @@
   document.querySelectorAll('[data-dt-def]').forEach(function (b) {
     b.addEventListener('click', function () { loadDualTrack(curWDef, b.dataset.dtDef); });
   });
-  loadDualTrack(0.5, 'p_vm30_dual_ai_v2');
+  document.getElementById('dual-track-cockpit').addEventListener('toggle', function () {
+    if (this.open) loadDualTrack(presets[active][0] / 100, presets[active][1]);
+  });
 })();
 </script>
 {% endblock %}

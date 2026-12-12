@@ -48,6 +48,7 @@ def _read(accounts, end):
         conn.execute("BEGIN")
         states = [load_state(conn, identity, advanced._rules()) for identity in accounts]
         imports = {}
+        corrections = []
         if conn.execute("SELECT 1 FROM sqlite_master WHERE name='imports_row'").fetchone():
             for identity in accounts:
                 for ref, raw, received in conn.execute(
@@ -59,6 +60,8 @@ def _read(accounts, end):
                     day = fields.get("statement_as_of") or fields.get("trading_date")
                     if day:
                         imports[ref] = date.fromisoformat(day)
+                        if fields.get("position_edit"):
+                            corrections.append(imports[ref])
                     else:
                         stamp = datetime.fromisoformat(received)
                         if stamp.tzinfo is None:
@@ -67,7 +70,7 @@ def _read(accounts, end):
     snapshot_dates = [_start(state, imports) for state in states if any(lot.origin == "OPENING" for lot in state.lots)]
     active_dates = [state.account.opening_as_of for state in states
                     if state.account.opening_cash or state.fills or state.cash_movements or state.lots]
-    start = max(snapshot_dates) if snapshot_dates else min(active_dates, default=end)
+    start = max(snapshot_dates + corrections) if snapshot_dates or corrections else min(active_dates, default=end)
     first = min(start, end) - timedelta(days=35)
     sessions = list(calendar.trading_days_between("SSE", first, end))
     ids = {lot.security_id for state in states for lot in state.lots}
@@ -223,7 +226,8 @@ def _ledger(states):
 
 def calculate(states, start, sessions, securities, quotes, bench, names, period="all"):
     end = sessions[-1]
-    snapshot = any(lot.origin == "OPENING" for state in states for lot in state.lots)
+    snapshot = any(lot.origin == "OPENING" for state in states for lot in state.lots) or any(
+        start > state.account.opening_as_of for state in states if state.lots or state.fills)
     initial = sessions[bisect_right(sessions, start) - 1] if sessions[0] <= start <= end else None
     if initial is None:
         return {"reason": "最新持仓快照尚无对应收盘日，请在收盘后查看。", "end": end}

@@ -17,6 +17,7 @@ from pydantic import BaseModel
 
 from invest.app import kit
 from invest.app.pages.mobile import _plain, device_from_request
+from invest.modules.imports.position_edit import PositionEdit, adjust_position
 
 router = APIRouter()
 
@@ -241,15 +242,20 @@ def _commit_rows_to_account(account_name: str, rows: list[CommitRow], mode: str 
                 conn.close()
 
     # 若是 add 模式，先查当前账本里已有的同证券持仓，把数量与加权成本合并后再走标准快照确认
-    existing_by_sid: dict[str, tuple[Decimal, Decimal]] = {}
+    existing_by_sid: dict[str, tuple[Decimal, Decimal | None, Decimal | None]] = {}
     if mode == "add":
         conn = server._conn()
         try:
             state = load_state(conn, account_id, load_seed(SEED_ROOT / "A股交易规则种子.csv"))
             for lot in state.lots:
                 if lot.qty_remaining and lot.qty_remaining > 0:
-                    q0, c0 = existing_by_sid.get(lot.security_id, (Decimal(0), Decimal(0)))
-                    existing_by_sid[lot.security_id] = (q0 + Decimal(lot.qty_remaining), c0 + (lot.cost_total or Decimal(0)))
+                    quantity, basis, available = existing_by_sid.get(lot.security_id, (Decimal(0), Decimal(0), Decimal(0)))
+                    basis = None if basis is None or lot.cost_basis is None else basis + lot.cost_basis
+                    if lot.sellable_from is None:
+                        available = None
+                    elif available is not None and lot.sellable_from <= today:
+                        available += lot.qty_remaining
+                    existing_by_sid[lot.security_id] = quantity + lot.qty_remaining, basis, available
         finally:
             conn.close()
 
@@ -269,13 +275,18 @@ def _commit_rows_to_account(account_name: str, rows: list[CommitRow], mode: str 
         mv_dec = _to_decimal(item.market_value)
         pnl_dec = _to_decimal(item.unrealized_pnl)
 
-        if mode == "add" and sid in existing_by_sid and q_dec is not None and q_dec > 0:
-            old_q, old_cost_total = existing_by_sid[sid]
-            new_q = old_q + q_dec
-            if cost_dec is not None:
-                new_cost_total = old_cost_total + cost_dec * q_dec
-                cost_dec = (new_cost_total / new_q).quantize(Decimal("0.0001"))
-            q_dec = new_q
+        available = _to_decimal(item.sellable_qty, q_dec)
+        if mode == "add" and q_dec is not None and q_dec > 0:
+            previous, basis, usable = existing_by_sid.get(sid, (Decimal(0), Decimal(0), Decimal(0)))
+            if cost_dec is None and mv_dec is not None and pnl_dec is not None:
+                cost_dec = (mv_dec - pnl_dec) / q_dec
+            basis = None if basis is None or cost_dec is None else basis + cost_dec * q_dec
+            available = None if usable is None or available is None else usable + available
+            q_dec += previous
+            cost_dec = basis / q_dec if basis is not None else None
+            existing_by_sid[sid] = q_dec, basis, available
+            if previous:
+                mv_dec = pnl_dec = None
 
         row_dict: dict[str, object] = {
             "code": sec["code"],
@@ -295,13 +306,8 @@ def _commit_rows_to_account(account_name: str, rows: list[CommitRow], mode: str 
         if q_dec is not None:
             q_str = str(int(q_dec) if sec.get("exchange") in ("SSE", "SZSE", "BSE") else q_dec)
             row_dict["qty"] = q_str
-            # 截图未单独标明可用数量时，既有持仓快照默认全部可卖，避免调仓引擎全部误判为受限不可卖
-            if item.sellable_qty is None:
-                row_dict["sellable_qty"] = q_str
-        if item.sellable_qty is not None:
-            sq = _to_decimal(item.sellable_qty)
-            if sq is not None:
-                row_dict["sellable_qty"] = str(int(sq) if sec.get("exchange") in ("SSE", "SZSE", "BSE") else sq)
+        if available is not None:
+            row_dict["sellable_qty"] = str(int(available) if sec.get("exchange") in ("SSE", "SZSE", "BSE") else available)
         if cost_dec is not None:
             row_dict["cost_price"] = str(cost_dec)
         if item.price is not None:
@@ -426,9 +432,26 @@ def holding_upsert(body: UpsertHoldingBody, device: dict = Depends(device_from_r
         qty=body.qty, sellable_qty=body.sellable_qty, cost_price=body.cost_price,
     )
     out = _commit_rows_to_account(body.account, [row], mode="replace")
-    if out.get("applied", 0) == 0 and out.get("error"):
-        raise HTTPException(400, out["error"])
+    if not out.get("applied"):
+        if out.get("observed"):
+            raise HTTPException(400, "这只证券已有成交记录，本次只做了对账。请用「记录成交」增减仓。")
+        raise HTTPException(400, out.get("error") or "这次修改尚未入账，请检查待确认的持仓。")
     return _plain(out)
+
+
+@router.post("/positions/adjust")
+def position_adjust(body: PositionEdit):
+    from invest.app import server
+
+    try:
+        return _plain(adjust_position(body, server._today()))
+    except (ValueError, LookupError, InvalidOperation) as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
+@router.post("/api/m/holdings/adjust")
+def holding_adjust(body: PositionEdit, device: dict = Depends(device_from_request)):
+    return position_adjust(body)
 
 
 class DeleteHoldingBody(BaseModel):

@@ -1,0 +1,142 @@
+<dialog id="position-edit" aria-labelledby="position-heading">
+  <form>
+    <div class="head"><h2 id="position-heading" style="margin:0"></h2><button type="button" data-close>关闭</button></div>
+    <p class="sub" data-current></p>
+    <div class="pe-grid">
+      <label>记账方式<select name="mode"><option value="snapshot">修正持仓</option><option value="trade">记录成交</option></select></label>
+      <label>操作<select name="action"><option value="add">加仓</option><option value="reduce">减仓</option><option value="set">改总量</option><option value="clear">清仓</option></select></label>
+    </div>
+    <p class="sub" data-hint></p>
+    <div data-quantity>
+      <div class="pe-grid">
+        <label>输入方式<select name="unit"><option value="qty">按数量</option><option value="amount">按金额（不含费用）</option><option value="percent">按原持仓比例</option></select></label>
+        <label><span data-amount></span><input type="number" min="0" step="any" name="value"></label>
+      </div>
+      <div class="actions">
+        {% for part in [10,25,50,100] %}<button type="button" class="small" data-pct="{{ part }}">{{ part }}%</button>{% endfor %}
+        <button type="button" class="small" data-copy>填入快照总量</button>
+      </div>
+    </div>
+    <div class="pe-grid">
+      <label><span data-price-label>单价</span><input type="number" min="0" step="any" name="price"></label>
+      <label>费用合计（元）<input type="number" min="0" step="any" name="fee" placeholder="0"></label>
+      <label>调整后均价（选填）<input type="number" step="any" name="cost" placeholder="沿用原均价"></label>
+      <label>调整后可用数（选填）<input type="number" min="0" step="any" name="sellable" placeholder="保留受限数量"></label>
+      <label>成交日（北京时间）<input type="date" name="traded_on"></label>
+      <label>备注（选填）<input name="note" placeholder="如 券商对账"></label>
+    </div>
+    <button type="button" data-quote class="small"></button>
+    <p data-preview aria-live="polite"></p>
+    <button class="primary" type="submit">核对调整</button>
+  </form>
+</dialog>
+<style>
+  #position-edit { color:var(--ink); background:var(--page); width:min(480px,94vw); border:1px solid var(--line); border-radius:16px; padding:20px; max-height:90vh; overflow:auto; box-sizing:border-box }
+  #position-edit::backdrop { background:rgba(22,28,38,.4) }
+  #position-edit .pe-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px; margin:12px 0 }
+  #position-edit label { font-size:13px }
+  #position-edit :is(input,select) { display:block; width:100%; box-sizing:border-box; margin-top:6px; min-height:36px }
+  #position-edit [hidden] { display:none }
+  #position-edit [data-preview] { white-space:pre-line; line-height:1.7; font-variant-numeric:tabular-nums }
+  #position-edit .primary { width:100% }
+</style>
+<script>
+(() => {
+  const dialog = document.getElementById('position-edit');
+  const form = dialog.querySelector('form');
+  const fields = form.elements;
+  const button = form.querySelector('[type=submit]');
+  const preview = form.querySelector('[data-preview]');
+  const quote = form.querySelector('[data-quote]');
+  const copy = form.querySelector('[data-copy]');
+  let position;
+  let checked = null;
+  let revision = 0;
+  function display() {
+    revision++;
+    checked = null;
+    button.textContent = '核对调整';
+    preview.textContent = '';
+    const action = fields.action.value;
+    const trade = fields.mode.value === 'trade';
+    const amount = fields.unit.value === 'amount' && action !== 'clear';
+    form.querySelector('[data-quantity]').hidden = action === 'clear';
+    form.querySelector('[data-amount]').textContent = (action === 'set' ? '调整后' : '本次') + ({qty:'数量',amount:'金额（元）',percent:'比例（%）'})[fields.unit.value];
+    form.querySelector('[data-hint]').textContent = trade ? '补录已成交的买卖，按成交价和费用更新现金，卖出按先买先卖结转成本。' : '按今天的快照更新数量和成本，保留以往成交，从本次快照续算收益。现金不动。加仓单价留空时沿用原均价。';
+    form.querySelector('[data-price-label]').textContent = trade ? '实际成交单价' : amount ? '换算单价' : '加仓单价（选填）';
+    const visible = {price:trade || amount || action === 'add',fee:trade || action === 'add',
+      cost:!trade && action === 'set',sellable:!trade && action !== 'clear',traded_on:trade};
+    for (const [name, show] of Object.entries(visible)) {
+      fields[name].disabled = !show;
+      fields[name].parentElement.hidden = !show;
+    }
+    quote.hidden = !position.price || !visible.price;
+    copy.hidden = !(Number(position.broker) > 0);
+    fields.value.disabled = action === 'clear';
+    fields.value.required = action !== 'clear';
+    fields.price.required = trade || amount;
+    fields.traded_on.required = trade;
+  }
+  document.querySelectorAll('[data-adjust-id]').forEach(trigger => trigger.addEventListener('click', () => {
+    position = trigger.dataset;
+    form.reset();
+    if (position.trades === 'yes') fields.mode.value = 'trade';
+    form.querySelector('h2').textContent = position.name + ' · 调整持仓';
+    form.querySelector('[data-current]').textContent = {{ account|tojson }} + '　当前数量 ' + position.qty;
+    fields.traded_on.value = new Date(Date.now() + 28800000).toISOString().slice(0,10);
+    quote.textContent = '填入参考价 ' + position.price;
+    display();
+    dialog.showModal();
+  }));
+  form.querySelector('[data-close]').onclick = () => dialog.close();
+  form.addEventListener('input', display);
+  fields.mode.onchange = () => {
+    fields.price.value = fields.fee.value = fields.cost.value = fields.sellable.value = '';
+    display();
+  };
+  fields.unit.onchange = () => { fields.value.value = ''; display(); };
+  fields.action.onchange = () => {
+    fields.unit.value = 'qty';
+    fields.value.value = fields.action.value === 'set' ? position.qty : '';
+    fields.sellable.value = fields.fee.value = fields.cost.value = fields.price.value = '';
+    display();
+  };
+  form.querySelectorAll('[data-pct]').forEach(item => item.onclick = () => {
+    fields.unit.value = 'percent';
+    fields.value.value = item.dataset.pct;
+    display();
+  });
+  copy.onclick = () => {
+    fields.action.value = 'set';
+    fields.unit.value = 'qty';
+    fields.value.value = position.broker;
+    display();
+  };
+  quote.onclick = () => { fields.price.value = position.price; display(); };
+  form.onsubmit = async event => {
+    event.preventDefault();
+    const version = revision;
+    const values = Object.fromEntries([...new FormData(form)].filter(([,value]) => value !== ''));
+    const body = { ...values, account:{{ account|tojson }}, security_id:position.adjustId, expected_qty:position.qty };
+    const saving = checked?.body === JSON.stringify(body);
+    button.disabled = true;
+    try {
+      const response = await fetch('/positions/adjust', {method:'POST', headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({...body,preview:!saving,revision:saving ? checked.revision : null})});
+      const data = await response.json();
+      if (!response.ok) throw new Error(typeof data.detail === 'string' ? data.detail : '请核对数量、日期和价格。');
+      if (saving) { location.reload(); return; }
+      if (version !== revision) return;
+      const lines = [`数量  ${data.before} → ${data.after}`];
+      if (data.after) lines.push('调整后均价  ' + (data.cost == null ? '未填' : data.cost.toFixed(4)));
+      if (body.mode === 'trade') lines.push(`现金  ${data.cash_before.toFixed(2)} → ${data.cash_after.toFixed(2)} 元`);
+      if (data.realized != null) lines.push(`本次已实现盈亏  ${data.realized.toFixed(2)} 元`);
+      preview.textContent = lines.join('\n');
+      checked = {body:JSON.stringify(body),revision:data.revision};
+      button.textContent = body.mode === 'trade' ? '确认记录成交' : '确认修改持仓';
+    } catch (error) {
+      if (version === revision) { display(); preview.textContent = error.message; }
+    } finally { button.disabled = false; }
+  };
+})();
+</script>
