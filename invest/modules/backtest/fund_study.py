@@ -8,6 +8,27 @@ from invest.platform.runtime.paths import DATA_ROOT
 
 SUMMARY = DATA_ROOT / "回测" / "round60_summary.parquet"
 VERIFIED = "8f1e857a9af9b86caec5b98be9a1d1f679aaaa6c8efc84854d77132d4781411e"
+INTRADAY = DATA_ROOT / "回测" / "round61_all_summary.parquet"
+INTRADAY_VERIFIED = "f71c15b2b4a7fad9a150e834c56f6072478c7265ec7a8b5b9a2ec895a848a3a3"
+INTRADAY_METHODS = {
+    "reference": "原双轨重建",
+    "merged": "增强双轨重建",
+    "attack": "进攻版重建",
+    "core": "只调 A 股",
+    "three": "三比一组合",
+    "blend": "各半组合",
+    "side": "保股重配",
+    "full": "完整风险预算",
+    "vm": "防御版重建",
+}
+INTRADAY_CASES = {
+    "normal": ("盘中抽样", "保留各方案原有风险设置。另列三类分调和商品留现金。"),
+    "risk10": ("盘中抽样 · 目标 10%", "按历史波动降仓后重新下单，目标波动 10%，实际波动仍有差异。"),
+    "risk85": ("盘中抽样 · 目标 8.5%", "按历史波动降仓后重新下单，目标波动 8.5%，实际波动仍有差异。"),
+    "double": ("盘中抽样 · 双倍冲击", "将冲击与滑点成本加倍。"),
+    "restart": ("盘中抽样 · 2021 年重启", "从 2021 年 12 月开始重新建仓。"),
+    "daily": ("全日均价", "全部交易日按全日均价模拟，作为分时成交的对照。"),
+}
 METHODS = {
     "reference": "原双轨重建",
     "relay": "三类分调",
@@ -27,19 +48,29 @@ CASES = {
 }
 
 
-def load():
+def _load_table(path, fingerprint):
     try:
-        content = SUMMARY.read_bytes()
+        content = path.read_bytes()
     except FileNotFoundError:
         return None
-    if sha256(content).hexdigest() != VERIFIED:
+    if sha256(content).hexdigest() != fingerprint:
         return None
-    frame = pd.read_parquet(BytesIO(content)).set_index("book")
+    return pd.read_parquet(BytesIO(content)).set_index("book")
+
+
+def _groups(frame, cases, methods, *, intraday=False):
     groups = []
     for capital in (1000000, 3000000):
-        for case, (label, note) in CASES.items():
+        for case, (label, note) in cases.items():
+            selected = methods
+            if intraday:
+                if case == "normal":
+                    selected = {**methods, "relay": "三类分调", "reserve": "商品留现金"}
+                if case != "daily":
+                    note += "股票仅 2026 年 14 日有分时抽样，其余及缺失记录按全日均价模拟。"
+                note += "三比一和各半按只调 A 股与完整预算商品留现金的目标合并。保股重配沿用前者的 A 股目标，剩余资金按后者分配。"
             rows = []
-            for method, name in METHODS.items():
+            for method, name in selected.items():
                 row = frame.loc[f"{capital}_{case}_{method}"]
                 rows.append({
                     "name": name,
@@ -58,8 +89,21 @@ def load():
                 "period": f"{row.start.date()} 至 {row.end.date()}",
                 "rows": rows,
             })
+    return groups
+
+
+def load():
+    frame = _load_table(SUMMARY, VERIFIED)
+    if frame is None:
+        return None
+    groups = _groups(frame, CASES, METHODS)
+    study = _load_table(INTRADAY, INTRADAY_VERIFIED)
+    evidence = "首组 354 项比较校正后均未达 5% 显著水平。"
+    if study is not None:
+        groups.extend(_groups(study, INTRADAY_CASES, INTRADAY_METHODS, intraday=True))
+        evidence += "盘中抽样及全日均价另组检验，新组合未显著胜过增强双轨。"
     return {
         "groups": groups,
         "basis": "独立扣费模拟，最早从 2015 年 6 月起，不含 2008 年。原双轨按两侧各半重建，原 19 年曲线最大回撤约 38.6%。下方时间滑块不改变本表。",
-        "risk": "最差一年按滚动十二个月计算。未回前高为连续低于此前最高净值的最长交易日数。简化预算不估计资产间相关性。股票按整手、基金按日均价模拟，含跨境基金折溢价，未核实全期竞价容量。354 项比较经多重校正后均未达到 5% 显著水平。",
+        "risk": "最差一年按滚动十二个月计算。未回前高为连续低于此前最高净值的最长交易日数。简化预算不估计资产间相关性。基金按日均价模拟，含跨境折溢价。股票按整手，首组六项条件按开盘价模拟。" + evidence,
     }

@@ -50,3 +50,21 @@ class FundStudyTest(TestCase):
         self.assertIsNone(scheme["metrics_11y"]["oos_dd"])
         self.assertIn("38.6%", scheme["desc"])
         self.assertTrue(set(fund_study.METHODS).isdisjoint(SCHEMES))
+
+    def test_intraday_baselines_only_appear_when_replayed(self):
+        rows = []
+        for capital in (1000000, 3000000):
+            for case in fund_study.INTRADAY_CASES:
+                methods = list(fund_study.INTRADAY_METHODS)
+                if case == "normal":
+                    methods.extend(["relay", "reserve"])
+                for method in methods:
+                    rows.append(dict(book=f"{capital}_{case}_{method}", cagr=.1, drawdown=-.12,
+                                     worst12=-.05, longest=57, recent3=-.01, recent12=.08, vol=.1,
+                                     start=pd.Timestamp("2015-06-01"), end=pd.Timestamp("2026-12-09")))
+        groups = fund_study._groups(pd.DataFrame(rows).set_index("book"), fund_study.INTRADAY_CASES,
+                                    fund_study.INTRADAY_METHODS, intraday=True)
+        self.assertEqual(len(groups), 12)
+        for group in groups:
+            self.assertEqual(len(group["rows"]), 11 if group["case"] == "盘中抽样" else 9)
+            self.assertEqual("14 日" in group["note"], group["case"] != "全日均价")
