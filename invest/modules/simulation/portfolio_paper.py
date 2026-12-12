@@ -2248,7 +2248,11 @@ def _performance(conn, account_id=None):
     return histories
 
 
-def _return_summary(history):
+def _return_summary(history, start_day=None):
+    if not history:
+        return dict(valuation_day=None, previous_day=None, daily_pnl=None, daily_return=None,
+                    total_pnl=0., total_fees=0., replay_count=0, observation_start=start_day,
+                    observation_pnl=None, observation_return=None, observation_days=0)
     latest = history[-1]
     anchor = next((row for row in reversed(history) if row["replay"]), history[0])
     previous = history[-2] if len(history) > 1 else None
@@ -2324,10 +2328,10 @@ def list_portfolios(db_path: Path | str | None = None) -> list[dict]:
         opening = float(a["opening_cash"])
         history = histories.get(aid, [])
         nav_row = history[-1] if history else None
-        ending_nav = float(nav_row["nav"]) if nav_row else float(a["cash"])
+        ending_nav = float(nav_row["nav"]) if nav_row else opening
         mv = float(nav_row["market_value"]) if nav_row else 0.0
-        cash = float(nav_row["cash"]) if nav_row else float(a["cash"])
-        receivable = float(nav_row["receivable_cash"]) if nav_row else float(a["receivable_cash"] if "receivable_cash" in a.keys() else 0.0)
+        cash = float(nav_row["cash"]) if nav_row else opening
+        receivable = float(nav_row["receivable_cash"]) if nav_row else 0.
         total_return = (ending_nav / opening - 1.0) if opening > 0 else 0.0
         is_default = aid in DEFAULT_ORDER_INDEX
         items.append({
@@ -2343,7 +2347,7 @@ def list_portfolios(db_path: Path | str | None = None) -> list[dict]:
             "ending_nav": ending_nav,
             "unit_nav": float(nav_row["unit_nav"]) if nav_row else 1.0,
             "total_return": total_return,
-            **(_return_summary(history) if history else {}),
+            **_return_summary(history, a["start_day"]),
             "position_ratio": (mv / ending_nav) if ending_nav > 0 else 0.0,
             "rebalance_days": int(a["rebalance_days"]),
             "band_threshold": a["band_threshold"],
@@ -2397,6 +2401,34 @@ def _opening_auction_warning(fills) -> str:
             f"{result}显示量不代表可买量。仅核首日，模拟收益按原账计算。")
 
 
+def _pnl_by_security(positions, fills, dividends, account_pnl):
+    rows = {}
+
+    def entry(code, name):
+        return rows.setdefault(code, dict(code=code, name=name, qty=0, market_value=0., bought=0.,
+                                          sold=0., fees=0., dividend=0., trades=0))
+
+    for position in positions:
+        entry(position["code"], position["name"]).update(qty=position["qty"], market_value=position["market_value"])
+    for trade in fills:
+        row = entry(trade["code"], trade["name"])
+        field = "bought" if trade["side"] == "BUY" else "sold"
+        row[field] += round(trade["price"] * trade["qty"], 2)
+        row["fees"] += trade["fee"]
+        row["trades"] += 1
+    for event in dividends:
+        entry(event["code"], event["code"])["dividend"] += event["cash_amount"]
+    for row in rows.values():
+        for field in ("bought", "sold", "fees", "dividend"):
+            row[field] = round(row[field], 2)
+        row["pnl"] = round(row["market_value"] + row["sold"] - row["bought"] + row["dividend"] - row["fees"], 2)
+    ordered = sorted(rows.values(), key=lambda row: (-row["pnl"], row["code"]))
+    total = round(sum(row["pnl"] for row in ordered), 2)
+    closed = [row for row in ordered if not row["qty"]]
+    return dict(rows=ordered, total=total, closed_count=len(closed),
+                closed_pnl=round(sum(row["pnl"] for row in closed), 2), difference=round(account_pnl - total, 2))
+
+
 def portfolio_detail(account_id: str, db_path: Path | str | None = None) -> dict | None:
     """读取单个组合模拟盘完整详情：账户、净值序列（含沪深300对照）、持仓、明日挂单、历史成交。"""
     with closing(_connect(db_path)) as conn:
@@ -2437,11 +2469,12 @@ def portfolio_detail(account_id: str, db_path: Path | str | None = None) -> dict
             ).fetchall()
         ]
         nav_rows = _performance(conn, account_id).get(account_id, [])
-        fills = conn.execute(
-            """SELECT trading_date, code, side, qty, price, fee FROM port_paper_fill
-               WHERE account_id = ? AND trading_date <= ?""",
-            (account_id, nav_rows[-1]["trading_date"] if nav_rows else ""),
+        all_fills = conn.execute(
+            """SELECT trading_date, code, name, side, qty, price, fee FROM port_paper_fill
+               WHERE account_id = ? ORDER BY trading_date DESC, rowid DESC""",
+            (account_id,),
         ).fetchall()
+        fills = [row for row in all_fills if nav_rows and row["trading_date"] <= nav_rows[-1]["trading_date"]]
         partial_orders = [
             dict(r)
             for r in conn.execute(
@@ -2459,24 +2492,25 @@ def portfolio_detail(account_id: str, db_path: Path | str | None = None) -> dict
                 (account_id,),
             ).fetchall()
         ]
-        dividends = [dict(row) for row in conn.execute(
+        close_day = nav_rows[-1]["trading_date"] if nav_rows else ""
+        trade_day = recent_fills[0]["trading_date"] if recent_fills else ""
+        intraday = trade_day > close_day
+        booked_dividends = [dict(row) for row in conn.execute(
             """SELECT code,ex_date,pay_date,qty_before,cash_per_share,cash_amount,corrected_through
                FROM port_paper_corp_action WHERE account_id=? AND cash_amount>0 AND ex_date<=?
-               ORDER BY ex_date DESC,code""", (account_id, nav_rows[-1]["trading_date"] if nav_rows else ""))]
+               ORDER BY ex_date DESC,code""", (account_id, max(trade_day, close_day)))]
+        dividends = [entry for entry in booked_dividends if entry["ex_date"] <= close_day]
         for entry in dividends:
-            entry["paid"] = (entry["pay_date"] or entry["ex_date"]) <= nav_rows[-1]["trading_date"]
+            entry["paid"] = (entry["pay_date"] or entry["ex_date"]) <= close_day
 
     opening = float(acct["opening_cash"])
     last_nav = nav_rows[-1] if nav_rows else None
-    ending_nav = float(last_nav["nav"]) if last_nav else float(acct["cash"])
-    cash = float(last_nav["cash"]) if last_nav else float(acct["cash"])
-    receivable = float(last_nav["receivable_cash"]) if last_nav and "receivable_cash" in last_nav else float(
-        acct["receivable_cash"] if "receivable_cash" in acct.keys() else 0.0
-    )
+    ending_nav = float(last_nav["nav"]) if last_nav else opening
+    cash = float(last_nav["cash"]) if last_nav else opening
+    receivable = float(last_nav["receivable_cash"]) if last_nav else 0.
     mv = float(last_nav["market_value"]) if last_nav else 0.0
     total_return = (ending_nav / opening - 1.0) if opening > 0 else 0.0
-    summary = _return_summary(nav_rows) if nav_rows else {}
-    intraday = bool(recent_fills and last_nav and recent_fills[0]["trading_date"] > last_nav["trading_date"])
+    summary = _return_summary(nav_rows, acct["start_day"])
     holdings_nav = (sum(pos["market_value"] for pos in positions) + acct["cash"] + acct["receivable_cash"]
                     if intraday else ending_nav)
 
@@ -2549,7 +2583,8 @@ def portfolio_detail(account_id: str, db_path: Path | str | None = None) -> dict
     return {
         "account": dict(acct),
         **summary,
-        "intraday_day": recent_fills[0]["trading_date"] if intraday else None,
+        "pnl_by_security": _pnl_by_security(positions, all_fills, booked_dividends, holdings_nav - opening),
+        "intraday_day": trade_day if intraday else None,
         "observation_series": observed_series,
         "observation_benchmark_return": benchmark_return,
         "benchmark_start": benchmark_start,

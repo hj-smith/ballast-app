@@ -52,6 +52,10 @@ class PaperPerformanceTest(TestCase):
             detail = paper.portfolio_detail("test", self.path)
         self.assertEqual(detail["floating_pnl"], 608.09)
         self.assertEqual(detail["total_pnl"], 608.09)
+        attribution = detail["pnl_by_security"]
+        self.assertEqual(attribution["total"], detail["total_pnl"])
+        self.assertEqual(attribution["difference"], 0.)
+        self.assertEqual(attribution["rows"][0]["fees"], detail["total_fees"])
         self.assertAlmostEqual(detail["observation_benchmark_return"], 0.01)
         self.assertEqual(detail["daily_pnl"], paper.list_portfolios(self.path)[0]["daily_pnl"])
         with closing(paper._connect(self.path)) as conn, conn:
@@ -94,6 +98,8 @@ class PaperPerformanceTest(TestCase):
         self.assertAlmostEqual(detail["daily_pnl"] - before["daily_pnl"], 3472.)
         self.assertEqual(detail["dividend_income"], 3472.)
         self.assertFalse(detail["dividends"][0]["paid"])
+        self.assertEqual(detail["pnl_by_security"]["rows"][0]["dividend"], 3472.)
+        self.assertEqual(detail["pnl_by_security"]["difference"], 0.)
         self.assertEqual(paper.list_portfolios(self.path)[0]["total_pnl"], detail["total_pnl"])
         self.assertEqual(paper.step_portfolio("test", self.day, db_path=self.path)["nav"], detail["ending_nav"])
         self.day = date(2026, 12, 15)
@@ -103,6 +109,47 @@ class PaperPerformanceTest(TestCase):
         self.assertAlmostEqual(settled["cash"] - before["cash"], 3472.)
         self.assertEqual(settled["ending_nav"], detail["ending_nav"])
         self.assertTrue(settled["dividends"][0]["paid"])
+        self.assertEqual(settled["pnl_by_security"], detail["pnl_by_security"])
+
+    def test_security_results_include_earlier_fills_and_reopened_positions(self):
+        fills = [dict(code="600000", name="样例", side="BUY", qty=100, price=8., fee=.24) for _ in range(31)]
+        fills.extend([dict(code="600000", name="样例", side="SELL", qty=3100, price=9., fee=22.32),
+                      dict(code="600000", name="样例", side="BUY", qty=100, price=10., fee=.30),
+                      dict(code="512890", name="样例基金", side="BUY", qty=100, price=2., fee=.04),
+                      dict(code="512890", name="样例基金", side="SELL", qty=100, price=1.5, fee=.03)])
+        positions = [dict(code="600000", name="样例", qty=100, market_value=950.)]
+        dividends = [dict(code="512890", cash_amount=12.)]
+        result = paper._pnl_by_security(positions, fills, dividends, 2981.87)
+        self.assertEqual(result["closed_count"], 1)
+        self.assertEqual(result["closed_pnl"], -38.07)
+        self.assertEqual(result["rows"][0]["trades"], 33)
+        self.assertEqual(result["rows"][0]["pnl"], 3019.94)
+        self.assertEqual(result["difference"], 0.)
+
+    def test_morning_trade_before_first_close_with_and_without_initial_snapshot(self):
+        self.create()
+        with patch.object(paper.paths, "BUSINESS_DB", self.path), \
+                patch.object(paper, "fetch_live_morning_open_bars", return_value={"512890": self.bar}), \
+                patch.object(paper, "load_corporate_actions_for_day", return_value={}):
+            self.assertEqual(paper.fill_pending_orders_at_morning_open(self.day)["filled_buys"], 1)
+        for valuation in ("2026-12-10", None):
+            if valuation is None:
+                with closing(paper._connect(self.path)) as conn, conn:
+                    conn.execute("DELETE FROM port_paper_nav WHERE account_id='test'")
+            detail = paper.portfolio_detail("test", self.path)
+            card = paper.list_portfolios(self.path)[0]
+            self.assertEqual(detail["valuation_day"], valuation)
+            self.assertEqual(detail["intraday_day"], "2026-12-11")
+            self.assertEqual(detail["pnl_by_security"]["total"], 608.09)
+            self.assertEqual(detail["pnl_by_security"]["difference"], 0.)
+            self.assertEqual(detail["ending_nav"], 1000000.)
+            for field in ("valuation_day", "ending_nav", "cash", "total_pnl", "daily_pnl", "total_fees"):
+                self.assertEqual(detail[field], card[field])
+        self.close_day()
+        closed = paper.portfolio_detail("test", self.path)
+        self.assertIsNone(closed["intraday_day"])
+        self.assertEqual(closed["total_pnl"], 608.09)
+        self.assertEqual(closed["pnl_by_security"]["total"], closed["total_pnl"])
 
     def test_publication_after_morning_sale_uses_previous_close(self):
         self.create()
@@ -116,12 +163,21 @@ class PaperPerformanceTest(TestCase):
                 patch.object(paper, "fetch_live_morning_open_bars", return_value={"512890": self.bar}), \
                 patch.object(paper, "load_corporate_actions_for_day", return_value={}):
             self.assertEqual(paper.fill_pending_orders_at_morning_open(self.day)["filled_sells"], 1)
+        intraday = paper.portfolio_detail("test", self.path)
+        self.assertEqual(intraday["intraday_day"], "2026-12-14")
+        self.assertEqual(intraday["total_pnl"], 608.09)
+        self.assertEqual(intraday["pnl_by_security"]["closed_count"], 1)
+        self.assertEqual(intraday["pnl_by_security"]["difference"], 0.)
+        self.assertNotEqual(intraday["pnl_by_security"]["total"], intraday["total_pnl"])
         self.close_day({"512890": {"cash_per_share": .01, "share_ratio": 0., "pay_date": "2026-12-14"}})
         detail = paper.portfolio_detail("test", self.path)
         self.assertFalse(detail["holdings"])
         self.assertEqual(detail["dividend_income"], 3472.)
         self.assertEqual(detail["dividends"][0]["qty_before"], 347200)
         self.assertTrue(detail["dividends"][0]["paid"])
+        self.assertEqual(detail["pnl_by_security"]["closed_pnl"], detail["total_pnl"])
+        self.assertEqual(detail["pnl_by_security"]["rows"][0]["trades"], 2)
+        self.assertEqual(detail["pnl_by_security"]["rows"][0]["dividend"], 3472.)
 
     def test_paper_candidates_use_implemented_distributions_only(self):
         self.create()

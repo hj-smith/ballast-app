@@ -136,12 +136,12 @@ svg.chart { max-width: 100%; height: auto; display: block; }
       <div class="k">{{ p.name }}</div>
       <span class="pp-pill {{ 'running' if p.status == 'RUNNING' else 'paused' }}">{{ '运行中' if p.status == 'RUNNING' else '已暂停' }}</span>
     </div>
-    <div class="pp-result"><span>{{ p.valuation_day }} 收盘</span>
-      <strong class="{{ p.daily_return|signed }}">{% if p.previous_day %}{{ p.daily_pnl|money }} 元 · {{ p.daily_return|pct }}{% else %}仅有起始净值{% endif %}</strong></div>
+    <div class="pp-result"><span>{{ p.valuation_day ~ ' 收盘' if p.valuation_day else '待首次收盘' }}</span>
+      <strong class="{{ p.daily_return|signed }}">{% if p.previous_day %}{{ p.daily_pnl|money }} 元 · {{ p.daily_return|pct }}{% elif p.valuation_day %}仅有起始净值{% else %}待结算{% endif %}</strong></div>
     <div class="pp-result"><span>观察期 {{ p.observation_days }} 日</span>
       <strong class="{{ p.observation_return|signed }}">{{ p.observation_return|pct if p.observation_days else '待下一次收盘' }}</strong></div>
     <div class="n">
-      {{ p.observation_start }} 起 · 总资产 {{ p.ending_nav|money }} 元
+      {{ p.observation_start }} 起 · {{ '总资产' if p.valuation_day else '初始本金' }} {{ p.ending_nav|money }} 元
       <br>{{ p.rebal_label }} · 持仓 {{ p.position_count }} 只 · 待执行 {{ p.pending_count }} 笔
       {% if p.replay_count %}<br>原账含 {{ p.replay_count }} 笔开盘补算，观察期已扣除该段{% endif %}
     </div>
@@ -189,7 +189,8 @@ svg.chart { max-width: 100%; height: auto; display: block; }
   {% if d.replay_count %}
   <div class="note warn">原账含 {{ d.replay_count }} 笔无法核实为开盘前提交的成交。观察期从 {{ d.observation_start }} 收盘重新计起，沿用当时持仓。原账累计仅供对账。</div>
   {% endif %}
-  {% if d.intraday_day %}<div class="note warn">{{ d.intraday_day }} 已有盘中成交。持仓明细按盘中快照展示，资产和收益仍截至 {{ d.valuation_day }} 收盘。</div>{% endif %}
+  {% if d.intraday_day %}<div class="note warn">{{ d.intraday_day }} 已有盘中成交。持仓明细按盘中快照展示。{% if d.valuation_day %}资产和收益仍截至 {{ d.valuation_day }} 收盘。{% endif %}</div>{% endif %}
+  {% if d.valuation_day %}
   <div class="kpis" style="margin-bottom: 14px;">
     <div class="kpi">
       <div class="k">{{ d.valuation_day }} 账面涨跌</div>
@@ -223,7 +224,37 @@ svg.chart { max-width: 100%; height: auto; display: block; }
     </div>
   </div>
 
+  {% else %}
+  <p>初始本金 {{ a.opening_cash|money }} 元，待首次收盘结算。</p>
+  {% endif %}
   <p class="sub">持仓浮动盈亏 {{ d.floating_pnl|money }} 元{% if d.other_pnl is not none %} · 卖出结转、分红和尾差合计 {{ d.other_pnl|money }} 元{% endif %}。持仓浮盈不含已卖出的盈亏与分红。</p>
+  {% set pnl = d.pnl_by_security %}
+  {% if pnl and pnl.rows %}
+  <details class="panel" style="margin-bottom:14px">
+    <summary>盈亏来源 · {{ pnl.rows|length }} 只证券{% if pnl.closed_count %}，已清仓 {{ pnl.closed_count }} 只{% endif %} · {% if d.intraday_day %}盘中估算{% else %}累计{% endif %} {{ "{:+,.2f}".format(pnl.total) }} 元</summary>
+    <p class="sub">{% if d.intraday_day %}{{ d.intraday_day }} 已含盘中成交，按各持仓最近记录的价格估算，未交易的证券可能沿用昨收。{% elif d.valuation_day %}截至 {{ d.valuation_day }} 收盘。{% endif %}按建仓以来全部成交计算。每只证券的盈亏等于持仓市值加卖出金额和税前分红，再减买入金额和费用。{% if d.replay_count %}包含 {{ d.replay_count }} 笔历史补算。{% endif %}</p>
+    {% if pnl.closed_count %}<p>已清仓证券合计 {{ "{:+,.2f}".format(pnl.closed_pnl) }} 元，已计入上方合计。</p>{% endif %}
+    {% if pnl.difference %}<p class="sub">账户还有 {{ "{:+,.2f}".format(pnl.difference) }} 元差额未归到具体证券。</p>{% endif %}
+    <div class="tablewrap">
+      <table data-pnl="security">
+        <thead><tr><th class="l">证券</th><th>累计盈亏（元）</th><th>持有数量</th><th>市值</th><th>买入金额</th><th>卖出金额</th><th>分红</th><th>费用</th><th>成交笔数</th></tr></thead>
+        <tbody>
+        {% for item in pnl.rows %}
+          <tr data-code="{{ item.code }}">
+            <td class="l">{{ item.code|stock(item.name) }}</td>
+            <td class="num"><strong>{{ "{:+,.2f}".format(item.pnl) }}</strong></td>
+            <td class="num">{{ item.qty|qty if item.qty else '已清仓' }}</td>
+            {% for amount in (item.market_value,item.bought,item.sold,item.dividend,item.fees) %}
+            <td class="num">{{ "{:,.2f}".format(amount) }}</td>
+            {% endfor %}
+            <td class="num">{{ item.trades }}</td>
+          </tr>
+        {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </details>
+  {% endif %}
   {% if d.dividends %}
   <details class="panel" style="margin-bottom:14px" open>
     <summary>现金分红 {{ "{:,.2f}".format(d.dividend_income) }} 元 · 税前金额已计入收盘净值</summary>
