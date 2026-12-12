@@ -570,9 +570,10 @@ def other_assets_job(ctx):
 def etf_nav_job(ctx):
     """核心场内 ETF 与跨境 QDII ETF 单位净值每日增量（`etf_nav` 表），供折溢价监控使用。"""
     from invest.modules.allocation import engine as alloc_engine
+    from invest.modules.data.etf_premium import MONITOR_ETF_CODES
     from invest.modules.industry import etf
 
-    codes = sorted(set(etf.ETF_UNIVERSE) | {c for c, *_ in alloc_engine.GLOBAL_ETFS})
+    codes = sorted(set(MONITOR_ETF_CODES) | set(etf.ETF_UNIVERSE) | {c for c, *_ in alloc_engine.GLOBAL_ETFS})
     if ctx.sample is not None:
         codes = codes[:ctx.sample]
     ctx.detail["etf_count"] = len(codes)

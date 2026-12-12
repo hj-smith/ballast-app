@@ -256,14 +256,19 @@ def _build_csv_response(plan: dict) -> Response:
         unit = rd.HOLDING_UNITS[o["instrument_type"]]
         otc = o["instrument_type"] == "OTC_FUND"
         writer.writerow([
-            o["funding_status"], o.get("account_id", ""), "待重算" if o["pending_funding"] else "买入", o["code"], o["name"], o["board_label"],
-            o["held_qty"], o["target_qty"], o["trade_amount"] if otc else o["trade_qty"], str(o["price"]), o.get("price_date", ""),
+            o["funding_status"], o.get("account_id", ""), "待核价" if o.get("pending_quote") else "待重算" if o["pending_funding"] else "买入", o["code"], o["name"], o["board_label"],
+            o["held_qty"], o["target_qty"], "" if o["pending_funding"] else o["trade_amount"] if otc else o["trade_qty"], str(o["price"]), o.get("price_date", ""),
             f"{o['trade_amount']:.2f}", f"{o['commission']:.2f}", "0.00",
-            f"{o['fee_min5']:.2f}", f"-{o['cash_impact']:.2f}",
+            f"{o['fee_min5']:.2f}", "" if o["pending_funding"] else f"-{o['cash_impact']:.2f}",
             f"{o['current_weight'] * 100:.2f}", f"{o['target_weight'] * 100:.2f}",
             "、".join(o.get("risk_tags") or []), o["reason"], unit, "元" if otc else unit,
         ])
 
+    for item in plan.get("quote_previews", []):
+        writer.writerow([
+            "目标缺口·不下单", item["account_id"], "待核价", item["code"], item["name"], "ETF",
+            *[""] * 12, item["reason"], f"缺口 {item['target_gap']:.2f} 元，未计入买单与资金需求", "", "",
+        ])
     for h in plan["hold_items"]:
         writer.writerow([
             "第三步·保留不动", h.get("account_id", ""), "保留", h["code"], h["name"], h["board_label"],

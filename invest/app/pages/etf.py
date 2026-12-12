@@ -22,6 +22,7 @@ from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Resp
 
 from invest.app import kit
 from invest.modules.data import otc_funds
+from invest.modules.data.etf_premium import MONITOR_ETF_CODES, last_closed_session
 from invest.modules.industry import analytics, etf, store
 from invest.modules.research import cb_strategy
 from invest.platform.runtime.paths import BUSINESS_DB, STD_ROOT
@@ -31,12 +32,6 @@ NAV = [dict(group="行情", title="场内外基金", path="/etf", section="etf",
             icon='<rect x="2" y="3" width="12" height="10" rx="1.5"/><path d="M2 6h12M5 10l2-3 2 2 2-4"/>')]
 
 DEFAULT_CODES = ["510300", "510500", "512890"]
-CROSS_BORDER_ETFS = {"513100", "513500", "513030", "513520", "159920"}
-MONITOR_ETF_CODES = [
-    "510300", "510310", "510500", "512890", "510050", "159915", "588000", "159919",
-    "513100", "513500", "513030", "513520", "159920",
-    "518880", "511010", "510880", "511260", "511220", "511380", "511880",
-]
 
 
 def _redirect(path: str = "/etf", **params) -> RedirectResponse:
@@ -72,48 +67,6 @@ def _clean_rows_pct(rows: list[dict], keys: tuple[str, ...]) -> list[dict]:
                 patched[k] = _zero_pct(patched[k])
         out.append(patched)
     return out
-
-
-def _reconcile_premium(raw_premium: dict) -> dict:
-    """严格用各 ETF 本地最新交易日收盘价核对净值日：落后于最新收盘日一律标红『净值滞后』，不再拿旧净值自比。"""
-    end = datetime.now(kit.BJ).date()
-    start = end - timedelta(days=20)
-    rows = []
-    for row in raw_premium.get("rows", []):
-        patched = dict(row)
-        code = patched["code"]
-        sec = kit.find_security(code)
-        bars = kit.daily_bars(sec["security_id"], start, end, adjust="none") if sec else None
-        if bars is not None and not bars.empty:
-            bar = bars.iloc[-1]
-            latest_close = float(bar["close"])
-            latest_close_date = str(bar["trading_date"])
-            nav = patched.get("nav")
-            iopv = patched.get("iopv")
-            prem = (latest_close / float(nav) - 1.0) if nav else None
-            iopv_prem = (latest_close / float(iopv) - 1.0) if iopv else None
-            patched["close"] = latest_close
-            patched["close_date"] = latest_close_date
-            patched["premium"] = _zero_pct(prem)
-            patched["iopv_premium"] = _zero_pct(iopv_prem)
-            patched["stale"] = str(patched["nav_date"]) < latest_close_date
-            flags = [v for v in (prem, iopv_prem) if v is not None]
-            thresh = 0.02 if code in CROSS_BORDER_ETFS else 0.01
-            patched["warning"] = any(v >= thresh or v <= -thresh for v in flags)
-        else:
-            patched["premium"] = _zero_pct(patched.get("premium"))
-            patched["iopv_premium"] = _zero_pct(patched.get("iopv_premium"))
-        patched["is_cross_border"] = code in CROSS_BORDER_ETFS
-        rows.append(patched)
-
-    rows.sort(key=lambda r: (r.get("premium") is None, -(r.get("premium") or 0)))
-    present = {r["code"] for r in rows}
-    return {
-        **raw_premium,
-        "rows": rows,
-        "missing": [c for c in MONITOR_ETF_CODES if c not in present],
-        "rules": "A股ETF溢价 ≥ +1% 或跨境ETF溢价 ≥ +2% 标红预警；净值日期落后于最新交易日收盘日一律标红『净值滞后』",
-    }
 
 
 def _fetch_lsjz_pages(code: str, pages: int = 2) -> dict:
@@ -265,7 +218,7 @@ def _etf_market_data() -> tuple:
     start = min(date(day.year - 3, 1, 1), day - timedelta(days=750))
     files = kit.daily_partitions(start, day)
     sig = (
-        day, kit.files_sig(files), kit.file_sig(kit.STD_SECURITIES_PATH), kit.db_sig(BUSINESS_DB),
+        day, last_closed_session(), kit.files_sig(files), kit.file_sig(kit.STD_SECURITIES_PATH), kit.db_sig(BUSINESS_DB),
         kit.files_sig(kit._partition_paths(analytics.INDEX_ROOT, start, day)),
         kit.file_sig(STD_ROOT / "corporate_actions" / "corporate_actions.parquet"),
     )
@@ -278,7 +231,7 @@ def _etf_market_data() -> tuple:
         with kit.prefetch_daily(filter(None, ids), start, day), kit.fresh_cache_scope():
             valuation = etf.valuation_temperature()
             tracking = etf.tracking_error(pairs)
-            premium = _reconcile_premium(etf.premium_monitor(codes))
+            premium = etf.premium_monitor(codes)
         tracking = {**tracking, "rows": _clean_rows_pct(
             tracking["rows"], ("tracking_diff", "cum_deviation", "cum_etf", "cum_idx"),
         )}
@@ -514,7 +467,7 @@ def etf_page(
         trend_json=_json(valuation["trend"]),
         te_json=_json(tracking_chart),
         premium_json=_json([{k: row[k] for k in ("code", "name", "premium", "nav", "close")}
-                            for row in premium["rows"]]),
+                            for row in premium["rows"] if row["premium"] is not None]),
         otc=otc_catalog,
         otc_cat_counts=cat_counts,
         otc_open_count=open_count,

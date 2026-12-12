@@ -640,13 +640,17 @@
           <td class="num">{{ "{:,.2f}".format(r.amount) }}</td>
           <td class="num">{{ "%.3f"|format(r.close) }}</td>
           <td class="num">
-            {% if prem_info %}
-              {% if prem_info.is_high %}
+            {% if prem_info and prem_info.premium is not none %}
+              {% if prem_info.warning %}
               <span class="lim-stop">{{ "%+.2f%%"|format(prem_info.premium * 100) }}</span>
               {% else %}
               <span class="{{ 'up' if prem_info.premium > 0 else 'down' if prem_info.premium < 0 else '' }}">{{ "%+.2f%%"|format(prem_info.premium * 100) }}</span>
               {% endif %}
               <span class="s">净值日 {{ prem_info.nav_date[5:] }}</span>
+            {% elif prem_info %}待核价
+              {% if prem_info.historical_premium is not none %}
+              <span class="s {{ 'lim-stop' if prem_info.historical_warning else '' }}">历史参考 · {{ prem_info.nav_date }} {{ "%+.2f%%"|format(prem_info.historical_premium * 100) }}</span>
+              {% else %}<span class="s">净值日 {{ prem_info.nav_date or '暂无' }}</span>{% endif %}
             {% else %}—{% endif %}
           </td>
           <td class="num"><span class="alloc-shares {% if r.shares == 0 %}zero{% endif %}">{{ "{:,}".format(r.shares) }}</span></td>

@@ -19,6 +19,7 @@ from invest.app.pages.mobile import _plain, device_from_request
 from invest.app.pages.mobile_portfolio import _real_accounts
 from invest.modules.allocation.engine import DEFAULT_SCHEME
 from invest.modules.allocation.signal_history import SignalUnavailable
+from invest.modules.data.etf_premium import etf_quote, last_closed_session
 from invest.modules.portfolio import rebalance_diff as rd
 from invest.platform.runtime.paths import BUSINESS_DB
 
@@ -814,7 +815,10 @@ def mobile_rebalance(
         itype = str(o.get("instrument_type") or "")
         unit = "克" if itype == "GOLD_ACCUM" else ("份" if itype in ("ETF", "OTC_FUND") else "股")
         raw_qty = o.get("trade_qty")
-        if raw_qty is not None:
+        if itype == "OTC_FUND" and side == "BUY":
+            unit = "元"
+            qty_out = round(float(o["trade_amount"]), 2)
+        elif raw_qty is not None:
             fq = float(raw_qty)
             qty_out = round(fq, 4) if itype == "GOLD_ACCUM" else (round(fq, 2) if itype == "OTC_FUND" else int(round(fq)))
         else:
@@ -831,6 +835,12 @@ def mobile_rebalance(
             "price": o.get("price"),
             "fee": o.get("fee"),
             "pending_funding": o.get("pending_funding", False),
+            "pending_quote": o.get("pending_quote", False),
+            "cash_covered": o.get("cash_covered"),
+            "premium": o.get("premium"),
+            "premium_basis": o.get("premium_basis"),
+            "historical_premium": o.get("historical_premium"),
+            "nav_date": o.get("nav_date"),
             "funding_status": o.get("funding_status"),
             "current_weight": o.get("current_weight"),
             "target_weight": o.get("target_weight"),
@@ -883,6 +893,7 @@ def mobile_rebalance(
         "bucket_diffs": plan.get("class_compare") or [],
         "sell_orders": sells,
         "buy_orders": buys,
+        "quote_previews": plan.get("quote_previews", []),
         "orders": orders,
         "notes": plan.get("warnings") or [],
     })
@@ -1220,7 +1231,7 @@ def mobile_asset_detail(
     prev_close = closes[-2] if len(closes) >= 2 else price
     price_date = dates[-1] if dates else ""
 
-    if itype in ("OTC_FUND", "ETF", "LOF") and sec_code.isdigit() and len(sec_code) == 6:
+    if itype == "OTC_FUND" and sec_code.isdigit() and len(sec_code) == 6:
         try:
             lim_map = rd.fetch_fund_realtime_limits([sec_code])
             info = lim_map.get(sec_code)
@@ -1252,17 +1263,41 @@ def mobile_asset_detail(
                         "buy_fee_rate": info.get("rate") or "",
                         "nav_date": rt_date or price_date,
                     }
-                elif itype == "ETF" and info.get("unit_nav") and price:
-                    nav = float(info["unit_nav"])
-                    prem = round(price / nav - 1.0, 4) if nav > 0 else None
-                    etf_meta = {
-                        "unit_nav": round(nav, 4),
-                        "nav_date": info.get("nav_date") or "",
-                        "premium_pct": prem,
-                        "is_high_premium": bool(prem is not None and prem >= 0.05),
-                    }
         except Exception:
             pass
+
+    if itype == "ETF" and price:
+        session = last_closed_session()
+        try:
+            snapshot = rd.fetch_market_snapshots([sec_code])[0].get(sec_code, {})
+        except (OSError, rd.duckdb.Error, rd.sqlite3.Error):
+            snapshot = {}
+        quote = etf_quote(dict(snapshot, code=sec_code), session)
+        aligned = price_date == quote.get("price_date") and price == round(quote.get("close") or 0., 4)
+        premium = quote["premium"] if aligned else None
+        pending_reason = None
+        if premium is None:
+            if not session:
+                pending_reason = "交易日历需更新"
+            elif snapshot.get("is_suspended"):
+                pending_reason = "停牌或当日无有效成交"
+            elif not aligned:
+                pending_reason = "收盘价与详情页尚未同步"
+            else:
+                pending_reason = "缺少同日收盘价或单位净值"
+        etf_meta = {
+            "unit_nav": quote.get("unit_nav"),
+            "nav_date": quote.get("nav_date") or "",
+            "premium_pct": premium,
+            "premium_session": session, "premium_pending": premium is None,
+            "pending_reason": pending_reason,
+            "buy_blocked": quote["is_cross_border"] and (premium is None or premium > rd.CROSS_BORDER_PREMIUM_BLOCK),
+            "premium_basis": quote.get("premium_basis") if aligned else None,
+            "historical_premium": quote.get("historical_premium"),
+            "historical_warning": quote["historical_warning"],
+            "premium_warning": aligned and quote["premium_warning"],
+            "is_high_premium": aligned and quote["premium_alert"],
+        }
 
     change = round(price - prev_close, 4) if (price is not None and prev_close is not None) else None
     pct = round(price / prev_close - 1.0, 4) if (price is not None and prev_close and prev_close > 0) else None

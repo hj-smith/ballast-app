@@ -351,7 +351,7 @@
     <h2>分期调仓计划 · {{ sm.name }}</h2>
     <a class="btn rb-no-print" download href="{{ export_csv_url }}">下载 CSV</a>
   </div>
-  <p class="muted">每月一期，后续各期沿用当前估值。卖出回款到账后再买入。场外基金申购按金额，赎回按份额，持有不足 7 天通常收取至少 1.5% 的赎回费。积存金按克下单。</p>
+  <p class="muted">每月一期，各期按当前估值推演。待核价项目不计买单、费用和现金流。跨境 ETF 后续各期需重新核价。场外基金申购按金额，赎回按份额，持有不足 7 天通常收取至少 1.5% 的赎回费。积存金按克下单。</p>
   {% for result in staged_results %}
   {% if show_acct_col %}<h3>{{ result.account }}</h3>{% endif %}
   {% if result.optimizer %}
@@ -372,7 +372,8 @@
   </p>
   {% for stage in result.stages %}
   <article class="rb-stage-result" data-stage="{{ stage.stage }}">
-    <h3>第 {{ stage.stage }} 期 · {{ stage.date }}</h3>
+    <h3>第 {{ stage.stage }} 期 · {{ stage.date }}{% if not stage.date_confirmed %}（计划日期，交易日历尚未覆盖）{% endif %}</h3>
+    {% for item in stage.quote_previews %}<p class="note">{{ item.code }} {{ item.name }} · {{ item.reason }}，本期未计入买单。</p>{% endfor %}
     <p>新增 {{ "{:,.2f}".format(stage.cash_added) }} 元 · 预计费用 {{ "{:,.2f}".format(stage.est_fee) }} 元 · 换手 {{ "%.2f%%"|format(stage.turnover * 100) }} · 期后现金 {{ "{:,.2f}".format(stage.cash_end) }} 元</p>
     {% if stage.sells or stage.buys %}
     <div class="tablewrap">
@@ -578,9 +579,17 @@
     <h2>第二步 · 后买清单<span class="hint">按买入金额降序，确认卖款到账后再核对买单</span></h2>
     <span class="rb-step-badge buy">共 {{ s.buy_count }} 笔 · 实付含佣 {{ "{:,.2f}".format(s.buy_total_cost) }} 元</span>
   </div>
+  {% if plan.quote_previews %}
+  <div class="note">
+    <strong>有 {{ plan.quote_previews|length }} 项跨境 ETF 目标待核价，未计入买单或筹款金额。</strong>
+    {% for item in plan.quote_previews %}
+    <div>{% if show_acct_col %}{{ item.account_id }} · {% endif %}{{ item.code }} {{ item.name }} · 目标缺口 {{ "{:,.2f}".format(item.target_gap) }} 元 · {{ item.reason }}</div>
+    {% endfor %}
+  </div>
+  {% endif %}
   {% if plan.settlement.pending_buy_count or plan.settlement.otc_net_expected or plan.settlement.gold_net_expected %}
   <div class="note">
-    <strong>{{ plan.settlement.pending_buy_count }} 笔待重算，确认资金可用前请勿下单。</strong>
+    <strong>{{ plan.settlement.pending_buy_count }} 笔仅供预览，资金或报价待确认。</strong>
     账面现金 {{ "{:,.2f}".format(s.current_cash) }} 元。场外基金预计净回款 {{ "{:,.2f}".format(plan.settlement.otc_net_expected) }} 元，积存金预计回款 {{ "{:,.2f}".format(plan.settlement.gold_net_expected) }} 元，到账前不可用。常规赎回费未核实，请按实际到账金额重算。
     {% if plan.settlement.redemption_gap > 0 %}
     <strong>假设场内卖款和新增资金均已可用，合计仍缺 {{ "{:,.2f}".format(plan.settlement.redemption_gap) }} 元。</strong>
@@ -619,9 +628,9 @@
       <tbody>
         {% for o in plan.buy_orders %}
         <tr>
-          <td class="rb-check-cell">{% if o.pending_funding %}待重算{% else %}<input type="checkbox" aria-label="标记已下单" onchange="this.closest('tr').classList.toggle('rb-row-done', this.checked)">{% endif %}</td>
+          <td class="rb-check-cell">{% if o.pending_quote %}待核价{% elif o.pending_funding %}待重算{% else %}<input type="checkbox" aria-label="标记已下单" onchange="this.closest('tr').classList.toggle('rb-row-done', this.checked)">{% endif %}</td>
           {% if show_acct_col %}<td class="l">{{ o.account_id }}</td>{% endif %}
-          <td class="l"><span class="rb-side-buy">买入</span></td>
+          <td class="l"><span class="rb-side-buy">{{ '待核价' if o.pending_quote else '买入' }}</span></td>
           <td class="l">{{ code_link(o.code, o.instrument_type) }}</td>
           <td class="l"><strong>{{ o.name }}</strong></td>
           <td class="l"><span class="chip">{{ o.board_label }}</span></td>
@@ -636,7 +645,7 @@
             <strong>{{ o.funding_status }}</strong>
             {{ o.reason }}
             {% if o.is_cross_border and o.premium is not none %}
-            <span class="rb-prem-pill {{ 'red' if o.premium_alert else '' }}">溢价 {{ "%+.2f%%"|format(o.premium * 100) }}（{{ o.nav_date or '—' }}）</span>
+            <span class="rb-prem-pill {{ 'red' if o.premium_alert else '' }}">收盘折溢价 {{ "%+.2f%%"|format(o.premium * 100) }}（{{ o.nav_date or '—' }}）</span>
             {% endif %}
             {% for rt in o.risk_tags %}
             <span class="rb-risk-pill {{ 'red' if '涨停' in rt or '溢价' in rt else '' }}">{{ rt }}</span>
@@ -656,7 +665,7 @@
   </div>
   {% else %}
   <div class="rb-empty-box">
-    当前无需新增买入（目标仓位已对齐，或可用现金不足买 1 手）。
+    {{ '请在同日收盘价和单位净值更新后重新计算。' if plan.quote_previews else '当前无需新增买入（目标仓位已对齐，或可用现金不足买 1 手）。' }}
   </div>
   {% endif %}
 

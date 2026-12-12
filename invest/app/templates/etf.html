@@ -398,16 +398,16 @@
 
   <!-- 折溢价 -->
   <div class="sect" id="premium">
-  <h2>ETF 折溢价与 IOPV 监控<span class="tag">最新交易日收盘价 ÷ 最新单位净值 − 1；覆盖国内宽基与配置跨境 QDII</span></h2>
+  <h2>ETF 折溢价与 IOPV 监控<span class="tag">收盘价与净值同日比较 · {{ premium.session or '交易日历待更新' }}</span></h2>
   <div class="actions" style="margin-bottom:10px">
     <form method="post" action="/etf/nav/fetch">
       <input type="hidden" name="codes" value="">
       <button class="primary">一键刷新全部场内/跨境 ETF 净值（含配置清单）</button>
     </form>
-    <span class="tiny">抓取会联网（天天基金，每只最多 6 页），首屏不联网；跨境 QDII 因时差净值通常晚 1 个交易日公布，落后最新收盘日将标红『净值滞后』。</span>
+    <span class="tiny">刷新时从天天基金取数。跨境基金的境内收盘与海外估值时间不同，同日差值也可能包含时差影响。净值未更新时只列历史对照。</span>
   </div>
   <div class="tablewrap"><table>
-    <thead><tr><th class="l">ETF</th><th>最新收盘价</th><th>单位净值</th><th>IOPV</th><th>收盘日 / 净值日</th><th>溢价率</th><th>IOPV 溢价</th><th class="l">状态</th><th class="l">来源</th></tr></thead>
+    <thead><tr><th class="l">ETF</th><th>最新收盘价</th><th>单位净值</th><th>IOPV</th><th>收盘日 / 净值日</th><th>当日折溢价</th><th>IOPV 溢价</th><th class="l">状态与历史对照</th><th class="l">来源</th></tr></thead>
     <tbody>{% for row in premium.rows %}
       {% set prem_val = 0.0 if (row.premium is not none and row.premium|abs < 0.00005) else row.premium %}
       {% set iopv_prem_val = 0.0 if (row.iopv_premium is not none and row.iopv_premium|abs < 0.00005) else row.iopv_premium %}
@@ -421,7 +421,9 @@
         {{ prem_val|pct if prem_val is not none else '—' }}</td>
       <td class="num">{{ iopv_prem_val|pct if iopv_prem_val is not none else '—' }}</td>
       <td class="l">
-        {% if row.stale %}<span class="lim-stop">净值滞后（最新收盘 {{ row.close_date }}）</span>{% endif %}
+        {% if row.stale %}<span class="lim-stop">{{ '净值滞后' if row.nav_date < row.close_date else '同日数据待核' }}</span>
+          {% if row.historical_premium is not none %}<span class="s {{ 'lim-stop' if row.historical_warning else '' }}">历史参考 · {{ row.nav_date }} 收盘 {{ '%.3f'|format(row.historical_close) }}，折溢价 {{ row.historical_premium|pct }}</span>{% endif %}
+        {% endif %}
         {% if row.warning %}<span class="warn">折溢价预警</span>{% endif %}
         {% if not row.warning and not row.stale %}<span class="oknum">正常</span>{% endif %}
       </td>
@@ -431,7 +433,7 @@
   {% if premium.missing %}<p class="tiny">还没有净值数据的 ETF：{{ premium.missing|join('、') }}</p>{% endif %}
   <p class="tiny">{{ premium.rules }}{% if premium.gaps %}；{{ premium.gaps|join('；') }}{% endif %}</p>
 
-  <div class="chartbox" style="margin-top:12px"><p class="t">溢价率（%）</p><div id="premChart" style="height:220px"></div></div>
+  <div class="chartbox" style="margin-top:12px"><p class="t">当日折溢价（%）</p>{% if premium.rows|selectattr('premium','ne',none)|list %}<div id="premChart" style="height:220px"></div>{% else %}<p class="tiny">尚无当日收盘价与净值齐全的基金。</p>{% endif %}</div>
 
   <details class="fold-forms">
     <summary>展开手工录入净值 / IOPV 与 CSV 导入表单</summary>

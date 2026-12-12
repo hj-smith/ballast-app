@@ -15,8 +15,8 @@ from invest.app import kit
 from invest.app.kit import page
 from invest.modules.allocation import engine as alloc, stock_concise
 from invest.modules.data import live_risk_radars, otc_funds
+from invest.modules.data.etf_premium import CROSS_BORDER_ETFS, etf_quote, last_closed_session
 from invest.modules.data.multi_asset_nav import FUND_CATALOG
-from invest.modules.industry import store as ind_store
 from invest.modules.research import dca_kelly, erp_allocation
 from invest.modules.screening import alpha_rules
 from invest.platform.runtime import paths
@@ -107,8 +107,6 @@ def _load_main_anchor() -> dict:
         return alloc.compute_live_allocation('core_band_rebal')
 
 
-CROSS_BORDER_ETFS = {'513100', '513500', '513030', '513520', '159920'}
-CROSS_BORDER_HIGH_PREM = 0.02
 LOW_LIQUIDITY_YUAN = 50_000_000
 
 DEFAULT_DCA_NEW_CASH = 10_000.0
@@ -286,35 +284,31 @@ def _load_clean_bench() -> dict | None:
 
 
 def _etf_premiums(etf_rows: list[dict], as_of: str) -> dict[str, dict]:
-    """实时计算清单内各 ETF（含纳指/标普/德国/日经/恒生跨境 ETF）对最新单位净值的折溢价率。"""
+    """只展示在同一已收盘交易日可比较的 ETF 折溢价。"""
+    from invest.modules.portfolio import rebalance_diff
+
     codes = [r['code'] for r in etf_rows]
     if not codes:
         return {}
-    nav_rows = ind_store.navs(codes)
-    latest_nav: dict[str, dict] = {}
-    for row in nav_rows:
-        c = row['code']
-        if c not in latest_nav or row['as_of'] > latest_nav[c]['as_of']:
-            latest_nav[c] = row
-
+    snapshots, _ = rebalance_diff.fetch_market_snapshots(codes)
+    session = last_closed_session()
     out: dict[str, dict] = {}
     for r in etf_rows:
         c = r['code']
-        nav_row = latest_nav.get(c)
-        if not nav_row or not nav_row.get('unit_nav'):
-            continue
-        nav = float(nav_row['unit_nav'])
-        prem = float(r['close']) / nav - 1.0
-        if abs(prem) < 0.00005:
-            prem = 0.0
-        nav_date = str(nav_row['as_of'])
+        snap = dict(snapshots.get(c, {}), code=c, name=r.get('name', ''))
+        if snap.get('price_date') != as_of or round(float(r.get('close') or 0), 4) != round(snap.get('close') or 0, 4):
+            snap['is_missing_price'] = True
+        quote = etf_quote(snap, session)
         out[c] = {
-            'nav': nav,
-            'nav_date': nav_date,
-            'premium': prem,
-            'is_cross_border': c in CROSS_BORDER_ETFS,
-            'is_high': prem >= CROSS_BORDER_HIGH_PREM,
-            'stale': bool(as_of and nav_date < as_of),
+            'nav': quote.get('unit_nav'),
+            'nav_date': quote['nav_date'],
+            'premium': quote['premium'],
+            'historical_premium': quote['historical_premium'],
+            'historical_warning': quote['historical_warning'],
+            'is_cross_border': quote['is_cross_border'],
+            'is_high': quote['premium_alert'],
+            'warning': quote['premium_warning'],
+            'stale': not quote['premium_date_matched'],
         }
     return out
 
@@ -338,13 +332,17 @@ def _risk_notes(data: dict, etf_premiums: dict[str, dict], stock_codes: list[str
     etf_notes: dict[str, str] = {}
     for r in data['etf_rows']:
         c = r['code']
-        if c not in CROSS_BORDER_ETFS:
-            continue
         pinfo = etf_premiums.get(c)
-        if pinfo is not None:
+        if c not in CROSS_BORDER_ETFS and not (pinfo and pinfo['is_cross_border']):
+            continue
+        if pinfo and pinfo['premium'] is None:
+            etf_notes[c] = "同日折溢价待核，份额仅供预览。"
+        elif pinfo is not None:
             pct_str = f"{pinfo['premium'] * 100:+.2f}%"
             if pinfo['is_high']:
-                etf_notes[c] = f"高溢价警戒：当前溢价 {pct_str}（>2%，净值日 {pinfo['nav_date']}），暂缓追高或改场外联接"
+                etf_notes[c] = f"收盘溢价 {pct_str}，达到 2% 提醒线。超过 5% 时暂停新增买单。"
+            elif pinfo['warning']:
+                etf_notes[c] = f"收盘折价 {pct_str}，请核对两地交易时间和份额折算。"
             else:
                 etf_notes[c] = f"跨境 ETF 当日溢价 {pct_str}（净值日 {pinfo['nav_date']}），低于 2% 警戒线"
         else:

@@ -17,6 +17,7 @@ from datetime import date, datetime, timedelta, timezone
 import numpy as np
 import pandas as pd
 
+from invest.modules.data.etf_premium import closing_premium, etf_quote, last_closed_session
 from invest.modules.industry import analytics, store
 
 BJ = timezone(timedelta(hours=8))
@@ -259,40 +260,49 @@ def activity_ranking(limit: int = 20) -> dict:
 def premium_monitor(limit_codes: list[str] | None = None) -> dict:
     from invest.app import kit
     codes = limit_codes or [row["code"] for row in store.navs()]
+    session = last_closed_session()
+    end = kit.today()
 
     def build():
         latest: dict[str, dict] = {}
         for row in store.navs(codes):
+            if not row.get("unit_nav") or row["unit_nav"] <= 0:
+                continue
             if row["code"] not in latest or row["as_of"] > latest[row["code"]]["as_of"]:
                 latest[row["code"]] = row
         rows, gaps = [], []
         for code, nav_row in latest.items():
             sec = kit.find_security(code)
-            nav_date = date.fromisoformat(nav_row["as_of"])
-            bars = kit.daily_bars(sec["security_id"], nav_date - timedelta(days=15), nav_date, adjust="none") \
+            nav_date = str(nav_row["as_of"])[:10]
+            bars = kit.daily_bars(sec["security_id"], end - timedelta(days=45), end, adjust="none") \
                 if sec else pd.DataFrame()
+            if not bars.empty:
+                bars = bars[bars["close"].gt(0) & bars["volume"].gt(0)].sort_values("trading_date")
             if bars.empty:
-                gaps.append(f"{code} 没有净值日附近的收盘价")
+                gaps.append(f"{code} 近期缺少有效成交收盘价")
                 continue
             bar = bars.iloc[-1]
             nav = nav_row["unit_nav"]
             iopv = nav_row.get("iopv")
-            premium = None if not nav else float(bar["close"]) / float(nav) - 1
-            iopv_premium = None if not iopv else float(bar["close"]) / float(iopv) - 1
-            flags = [value for value in (premium, iopv_premium) if value is not None]
+            close_date = str(bar["trading_date"])[:10]
+            price = float(bar["close"])
+            iopv_premium = closing_premium(price, close_date, iopv, nav_date, session)
+            quote = etf_quote({**sec, "code": code, "price_date": close_date, "close": price,
+                               "nav_date": nav_date, "unit_nav": nav,
+                               "close_by_date": dict(zip(bars["trading_date"].astype(str).str[:10], bars["close"]))}, session)
             rows.append({"code": code, "name": sec["name"] if sec else code,
-                         "nav_date": nav_row["as_of"], "nav": nav, "iopv": iopv,
+                         "nav_date": nav_date, "nav": nav, "iopv": iopv, "is_cross_border": quote["is_cross_border"],
                          "iopv_premium": iopv_premium,
-                         "close_date": str(bar["trading_date"]), "close": float(bar["close"]),
-                         "premium": premium,
-                         "stale": str(bar["trading_date"]) != nav_row["as_of"],
-                         "warning": any(value >= 0.01 or value <= -0.01 for value in flags),
+                         "close_date": close_date, "close": price, "historical_close": quote["historical_close"],
+                         "historical_premium": quote["historical_premium"], "historical_warning": quote["historical_warning"],
+                         "premium": quote["premium"], "stale": not quote["premium_date_matched"],
+                         "warning": quote["premium_warning"],
                          "source": nav_row.get("source")})
         rows.sort(key=lambda r: (r["premium"] is None, -(r["premium"] or 0)))
-        return {"rows": rows, "gaps": gaps,
-                "missing": [code for code in ETF_UNIVERSE if code not in latest],
-                "rules": "溢价率 ≥ +1% 或折价率 ≤ -1% 标红提醒；净值日期与收盘日期不一致的标『净值过期』"}
-    return _cached(f"premium:{','.join(sorted(codes))}", 300, build)
+        return {"rows": rows, "gaps": gaps, "session": session,
+                "missing": [code for code in codes if code not in latest],
+                "rules": "只比较最近已收盘交易日的收盘价与同日单位净值。跨境折溢价绝对值达到 2%、其他 ETF 达到 1% 时提示。境内外收盘时间不同，历史值和 IOPV 只供参考。"}
+    return _cached(f"premium:{session}:{','.join(sorted(codes))}", 300, build)
 
 
 _LSJZ_DOWN = False  # lsjz 所在域名本进程内超时过一次，后面的基金直接走 pingzhongdata

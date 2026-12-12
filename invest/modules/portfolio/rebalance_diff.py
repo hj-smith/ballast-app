@@ -20,6 +20,7 @@ import pandas as pd
 from invest.app.kit import cached, cached_sig, file_sig
 from invest.modules.allocation import engine as alloc_engine
 from invest.modules.data import classify_asset_sleeve, latest_asset_price
+from invest.modules.data.etf_premium import CROSS_BORDER_ETFS, etf_quote, is_cross_border_etf, last_closed_session
 from invest.modules.imports.staging import qty_of
 from invest.modules.screening import alpha_rules
 from invest.platform.calendar.trading_calendar import next_trading_day
@@ -39,9 +40,6 @@ LOW_LIQUIDITY_AMT20 = 50_000_000.0   # 20 日均成交额低于 5,000 万元提�
 CROSS_BORDER_PREMIUM_ALERT = 0.02    # 跨境 ETF 实时溢价率 > 2% 标红提醒
 CROSS_BORDER_PREMIUM_BLOCK = 0.05    # 跨境 ETF 实时溢价率 > 5% 熔断暂停追高买入
 
-CROSS_BORDER_ETFS = frozenset({
-    "513100", "513500", "513650", "513300", "513110", "513030", "513520", "159920", "159941", "159655",
-})
 LOW_LOT_OTC_HINTS = {
     "BOND": "场外债券基金（如 001512 易方达中债3-5年国债联接）",
     "GOLD": "场外黄金联接（如 000216 华安黄金ETF联接A）",
@@ -357,6 +355,7 @@ def fetch_market_snapshots(
         return {}, ""
 
     valuation_day = datetime.now(BJ).date()
+    session = last_closed_session()
 
     def _query() -> tuple[dict[str, dict], str]:
         by_code, _, _ = _load_security_maps()
@@ -419,37 +418,14 @@ def fetch_market_snapshots(
 
                 close_by_date = {
                     str(pd.Timestamp(r_dt).date()): float(r_cl)
-                    for r_dt, r_cl in zip(grp["trading_date"].tail(25), grp["close"].tail(25))
-                    if pd.notna(r_cl) and float(r_cl) > 0
+                    for r_dt, r_cl, r_vol in zip(grp["trading_date"].tail(25), grp["close"].tail(25), grp["volume"].tail(25))
+                    if pd.notna(r_cl) and float(r_cl) > 0 and r_vol > 0
                 }
                 nav_info = nav_map.get(code)
-                premium = None
-                nav_date = None
-                unit_nav = None
-                premium_date_matched = False
-                premium_basis = None
-                if nav_info and close > 0:
-                    nav_date = nav_info["nav_date"]
-                    iopv_val = nav_info.get("iopv")
-                    if iopv_val and iopv_val > 0 and nav_date == bar_date:
-                        unit_nav = iopv_val
-                        premium = close / iopv_val - 1.0
-                        premium_date_matched = True
-                        premium_basis = "same_date_iopv"
-                    elif nav_info["unit_nav"] > 0:
-                        unit_nav = nav_info["unit_nav"]
-                        matched_close = close_by_date.get(nav_date)
-                        if matched_close and matched_close > 0:
-                            # 严格同日净值折溢价（彻底避免把 T-2 到 T 的隔夜涨跌误算成溢价！）
-                            premium = matched_close / unit_nav - 1.0
-                            premium_date_matched = True
-                            premium_basis = "same_date_nav" if nav_date == bar_date else "lagged_same_date_nav"
-                        else:
-                            premium = close / unit_nav - 1.0
-                            premium_date_matched = False
-                            premium_basis = "mismatched_date_fallback"
-
-                snaps[code] = {
+                nav_date = nav_info["nav_date"] if nav_info else None
+                unit_nav = nav_info["unit_nav"] if nav_info else None
+                iopv = nav_info.get("iopv") if nav_info else None
+                snaps[code] = etf_quote({
                     "code": code,
                     "close": close,
                     "price_date": bar_date,
@@ -463,18 +439,11 @@ def fetch_market_snapshots(
                     "near_limit_up": near_limit_up,
                     "near_limit_down": near_limit_down,
                     "low_liquidity": (0 < amt20 < LOW_LIQUIDITY_AMT20),
-                    "premium": premium,
+                    "iopv": iopv,
                     "nav_date": nav_date,
                     "unit_nav": unit_nav,
-                    "premium_date_matched": premium_date_matched,
-                    "premium_basis": premium_basis,
-                    "is_cross_border": code in CROSS_BORDER_ETFS,
-                    "premium_alert": bool(
-                        code in CROSS_BORDER_ETFS
-                        and premium is not None
-                        and premium > CROSS_BORDER_PREMIUM_ALERT
-                    ),
-                }
+                    "is_cross_border": meta["instrument_type"] == "ETF" and is_cross_border_etf(code, meta),
+                }, session)
         for code, security in special.items():
             price, price_day, note = latest_asset_price(security, valuation_day)
             snaps[code] = {"close": price, "price_date": price_day.isoformat() if price_day else "",
@@ -482,7 +451,7 @@ def fetch_market_snapshots(
         return snaps, market_latest_day
 
     db_key = str(Path(paths.BUSINESS_DB if db_path is None else db_path).resolve())
-    snaps, market_day = cached(("rb-mkt-snaps-v2", tuple(code_list), db_key, valuation_day, file_sig(SECURITIES_PATH)),
+    snaps, market_day = cached(("rb-mkt-snaps-v2", tuple(code_list), db_key, valuation_day, session, file_sig(SECURITIES_PATH)),
                               60, _query)
     return {k: dict(v) for k, v in snaps.items()}, market_day
 
@@ -1142,7 +1111,7 @@ def allocate_sleeve_budgets(portfolios: list[list[dict]], capitals: list[float],
 
 
 def fetch_fund_realtime_limits(codes: list[str] | set[str]) -> dict[str, dict]:
-    """实时查询场外基金申购/赎回状态、单日限购额度与最新净值（同时补全跨境 ETF 实时净值用于溢价熔断），30 分钟缓存。"""
+    """查询场外基金申购、赎回状态、单日限购额度与最新净值，缓存 30 分钟。"""
     clean = sorted({str(c).strip() for c in codes if str(c).strip().isdigit() and len(str(c).strip()) == 6})
     if not clean:
         return {}
@@ -1209,7 +1178,7 @@ def _is_hybrid_or_cb_bond_fund(meta: dict) -> bool:
 
 def _targets_by_sleeve(targets, tradable, held_values, sellable, prices, classes, get_meta, capital, allocate, budgets,
                        rotate_stocks: bool = False, fund_limits: dict[str, dict] | None = None,
-                       snaps: dict[str, dict] | None = None, warn_list: list[str] | None = None,
+                       warn_list: list[str] | None = None,
                        keep_cap: float = 0.0, max_stocks: int = 0):
     """以大类净差额控制配置方案的买卖，同类现仓先抵扣目标金额；支持场外限购/暂停申购拦截、跨境 ETF 高溢价熔断、核心基保留上限与非银行精选五核代表股。"""
     if budgets is None:
@@ -1228,22 +1197,7 @@ def _targets_by_sleeve(targets, tradable, held_values, sellable, prices, classes
             candidates.setdefault(classes[code], []).append(code)
 
     limits = fund_limits or {}
-    snap_map = snaps or {}
     blocked_cash_total = 0.0
-
-    def _etf_premium(code: str) -> float | None:
-        sp = snap_map.get(code) or {}
-        if sp.get("premium") is not None:
-            return float(sp["premium"])
-        lim = limits.get(code) or {}
-        nav = lim.get("unit_nav")
-        if nav and nav > 0:
-            nav_dt = str(lim.get("nav_date") or "")
-            matched_px = (sp.get("close_by_date") or {}).get(nav_dt) if nav_dt else None
-            px = matched_px or prices.get(code)
-            if px and px > 0:
-                return float(px) / float(nav) - 1.0
-        return None
 
     effective = {} if allocate else dict(tradable)
     for sleeve in dict.fromkeys([*budgets, *positions]):
@@ -1372,39 +1326,33 @@ def _targets_by_sleeve(targets, tradable, held_values, sellable, prices, classes
                     rem_delta = 0.0
                     break
 
-            # 剩余需补仓金额：走同类可买目标 ETF，并执行门禁 2（跨境 ETF 高溢价熔断）
             if rem_delta > 1e-2:
-                usable_targets: list[str] = []
-                blocked_etf_notes: list[str] = []
-                for code in target_codes:
-                    is_cb = code in CROSS_BORDER_ETFS or sleeve == "US_EQ"
-                    prem = _etf_premium(code) if is_cb else None
-                    if is_cb and prem is not None and prem > CROSS_BORDER_PREMIUM_BLOCK:
-                        blocked_etf_notes.append(
-                            f"场内 {code}（{get_meta(code).get('name', code)}）实时溢价 {prem * 100:+.1f}%（超 {CROSS_BORDER_PREMIUM_BLOCK * 100:.0f}% 熔断线）"
-                        )
-                        continue
-                    usable_targets.append(code)
-
-                if usable_targets:
-                    weight = sum(tradable[c]["weight"] for c in usable_targets)
-                    for code in usable_targets:
+                unavailable = [code for code in targets if classes[code] == sleeve and code not in tradable
+                               and get_meta(code)["instrument_type"] == "ETF"
+                               and is_cross_border_etf(code, dict(get_meta(code), sleeve=sleeve))]
+                if target_codes:
+                    shares = {code: tradable[code]["weight"] for code in target_codes}
+                    if allocate and (unavailable or any(is_cross_border_etf(code, get_meta(code)) for code in target_codes)):
+                        shares.update({code: targets[code]["weight"] for code in unavailable})
+                        weight = sum(shares.values())
+                        shares = {code: max(0., budget * part / weight - held_values.get(code, 0.))
+                                  for code, part in shares.items()}
+                    weight = sum(shares.values())
+                    if unavailable and weight:
+                        blocked_cash_total += rem_delta * sum(shares[code] for code in unavailable) / weight
+                    for code in target_codes:
                         base = values.get(code, 0.0) if allocate else 0.0
-                        values[code] = base + rem_delta * tradable[code]["weight"] / weight
-                    if warn_list is not None and (blocked_otc_notes or blocked_etf_notes):
+                        values[code] = base + (rem_delta * shares[code] / weight if weight else 0.)
+                    if warn_list is not None and blocked_otc_notes:
                         cls_lbl = CLASS_LABELS.get(sleeve, sleeve)
-                        reasons = "；".join(blocked_otc_notes + blocked_etf_notes)
-                        warn_list.append(f"[{cls_lbl}] {reasons}，已自动改由同大类可买低溢价标的承接。")
-                else:
-                    # 场外限购且场内跨境全线高溢价：熔断暂缓买入，保留资金不追高送溢价
+                        reasons = "；".join(blocked_otc_notes)
+                        warn_list.append(f"[{cls_lbl}] {reasons}。其余标的按清单所示。")
+                elif rem_delta > 1e-2:
                     blocked_cash_total += rem_delta
                     if warn_list is not None:
                         cls_lbl = CLASS_LABELS.get(sleeve, sleeve)
-                        reasons = "；".join(blocked_otc_notes + blocked_etf_notes) or "同大类暂无可买通道"
-                        warn_list.append(
-                            f"[{cls_lbl}] 暂缓补仓约 {rem_delta:,.0f} 元：{reasons}。"
-                            f"已预留该笔资金为待配余款避免追高送溢价，建议等场内溢价回落至 3% 以内再买，或用多只开放小额限购的 QDII 基金分日定投补齐。"
-                        )
+                        reasons = "；".join(blocked_otc_notes) or "同大类暂无可买通道"
+                        warn_list.append(f"[{cls_lbl}] {reasons}。暂缓补仓约 {rem_delta:,.0f} 元。")
         for code in target_codes:
             if not allocate and code not in values:
                 values[code] = 0.0
@@ -1558,7 +1506,19 @@ def _attach_risk_flags(order: dict, snap: dict | None, side: str) -> list[str]:
     order["amt20"] = snap.get("amt20") if snap else None
     order["premium"] = snap.get("premium") if snap else None
     order["nav_date"] = snap.get("nav_date") if snap else None
-    order["is_cross_border"] = bool(snap.get("is_cross_border")) if snap else (order["code"] in CROSS_BORDER_ETFS)
+    order["is_cross_border"] = order["code"] in CROSS_BORDER_ETFS or bool(snap and snap.get("is_cross_border"))
+    order["pending_quote"] = side == "BUY" and order["is_cross_border"] and (
+        not snap or not snap.get("premium_date_matched") or order["premium"] is None
+        or order["premium"] > CROSS_BORDER_PREMIUM_BLOCK
+    )
+    order["historical_premium"] = snap.get("historical_premium") if snap else None
+    order["premium_basis"] = snap.get("premium_basis") if snap else None
+    if order["pending_quote"]:
+        note = "折溢价待核，仅预览" if order["premium"] is None else "超过 5% 溢价上限，仅预览"
+        if order["historical_premium"] is not None:
+            note += f"（{order['nav_date']} 历史同日 {order['historical_premium']:+.2%}）"
+        tags.append(note)
+        risk_notes.append(f"{order['code']} {note}。执行前请核对成交时的价格和参考净值。")
     order["low_liquidity"] = False
     order["premium_alert"] = False
     order["limit_alert"] = False
@@ -1578,11 +1538,11 @@ def _attach_risk_flags(order: dict, snap: dict | None, side: str) -> list[str]:
             tags.append(f"低流动性(20日均额{amt20 / 1e4:,.0f}万)")
             risk_notes.append(f"{order['code']}({order['name']}) 近20日均成交额 {amt20 / 1e4:,.0f} 万元（< 5,000 万），注意冲击成本")
         prem = snap.get("premium")
-        if order["is_cross_border"] and prem is not None and prem > CROSS_BORDER_PREMIUM_ALERT:
+        if order["is_cross_border"] and prem is not None and prem >= CROSS_BORDER_PREMIUM_ALERT:
             order["premium_alert"] = True
             tags.append(f"跨境高溢价+{prem * 100:.2f}%")
             risk_notes.append(
-                f"{order['code']}({order['name']}) 溢价率 {prem * 100:+.2f}%（> 2%，净值日 {snap.get('nav_date') or '未知'}），谨防高溢价追高"
+                f"{order['code']}({order['name']}) 同日收盘溢价 {prem * 100:+.2f}%（净值日 {snap.get('nav_date') or '未知'}），请核对交易时的折溢价"
             )
 
     order["risk_tags"] = tags
@@ -1613,6 +1573,25 @@ def _account_sales(order, holders, exec_day):
                    trade_qty=quantity, after_qty=held-quantity, trade_amount=gross, commission=fee.commission,
                    stamp_duty=fee.stamp_duty, fee=fee.total, fee_min5=fee.min5_total,
                    fee_min5_diff=fee.min5_diff, cash_impact=round(gross-fee.total, 2), risk_tags=tags)
+
+
+def _sale_for_net(code, kind, price, maximum, required, holders, exec_day):
+    if required <= 0:
+        return 0
+    if kind in FRACTIONAL_TYPES:
+        step = Decimal("0.0001" if kind == "GOLD_ACCUM" else "0.01")
+    else:
+        step = 1 if is_star_stock(code, kind) else 100
+    low, high = 1, math.ceil(maximum / step)
+    while low < high:
+        middle = (low + high) // 2
+        order = dict(position_key=code, instrument_type=kind, price=price, trade_qty=middle * step, risk_tags=[])
+        net = sum(part["cash_impact"] for part in _account_sales(order, holders, exec_day))
+        if round(net, 2) >= required:
+            high = middle
+        else:
+            low = middle + 1
+    return min(maximum, low * step)
 
 
 def compute_rebalance_plan(
@@ -1860,7 +1839,7 @@ def compute_rebalance_plan(
         tradable_targets[code] = t
 
     target_assets = [
-        {**t, "sleeve": classes[code], "price": prices.get(code), "is_suspended": code not in tradable_targets}
+        {**t, "code": code, "sleeve": classes[code], "price": prices.get(code), "is_suspended": code not in tradable_targets}
         for code, t in target_items.items()
     ]
     portfolio_inputs = {"current_holdings": current_holdings, "target_assets": target_assets}
@@ -1964,30 +1943,70 @@ def compute_rebalance_plan(
     )
     use_sleeves = allocate_by_sleeve or any(get_meta(c)["instrument_type"] in FRACTIONAL_TYPES for c in clean_holdings)
     blocked_cash_total = 0.0
+    limit_query_codes = {code for code in set(clean_holdings) | set(eff_targets)
+                         if use_sleeves and get_meta(code)["instrument_type"] == "OTC_FUND"}
+    fund_limits = fetch_fund_realtime_limits(limit_query_codes) if limit_query_codes else {}
     if use_sleeves:
-        limit_query_codes = {
-            c for c in set(clean_holdings) | set(eff_targets)
-            if get_meta(c)["instrument_type"] == "OTC_FUND" or c in CROSS_BORDER_ETFS or classes.get(c) == "US_EQ"
-        }
-        fund_limits = fetch_fund_realtime_limits(limit_query_codes)
         eff_targets, blocked_cash_total = _targets_by_sleeve(
             target_items, eff_targets, held_values, sellable_map, prices,
             classes, get_meta, target_capital, allocate_by_sleeve, sleeve_budgets,
-            rotate_stocks=rotate_stocks, fund_limits=fund_limits, snaps=snaps, warn_list=warn_list,
+            rotate_stocks=rotate_stocks, fund_limits=fund_limits, warn_list=warn_list,
             keep_cap=keep_cap, max_stocks=max_stocks,
         )
 
     final_qty: dict[str, Qty] = dict(clean_holdings)
     handled_as_trade: set[str] = set()
-    cash_weights = target_items if use_sleeves else eff_targets
+    if not use_sleeves:
+        blocked_cash_total = sum(
+            max(0., target["weight"] * target_capital - held_values.get(code, 0.))
+            for code, target in target_items.items()
+            if code not in tradable_targets and target["instrument_type"] == "ETF"
+            and is_cross_border_etf(code, dict(target, sleeve=classes[code]))
+        )
+    cash_weights = target_items if use_sleeves or blocked_cash_total else eff_targets
     cash_target = max(0.0, 1.0 - sum(t["weight"] for t in cash_weights.values()))
     if use_sleeves:
         cash_target += sum(t["weight"] for c, t in target_items.items() if classes[c] == "CASH")
         if sleeve_budgets is not None:
             cash_target = sleeve_budgets.get("CASH", 0.0) / target_capital
         cash_target -= sum(t["weight"] for c, t in eff_targets.items() if classes[c] == "CASH")
-    cash_floor = round(max(0.0, cash_target * target_capital) + blocked_cash_total, 2)
+    cash_floor = round(max(0.0, cash_target * target_capital), 2)
     reserved_cash = cur_cash if (policy == "residual_keep" and current_market_value > 0 and cur_cash > 0) else 0.0
+    quote_previews = []
+    blocked_codes = set()
+    session = last_closed_session()
+    for asset in target_assets:
+        code = asset["code"]
+        meta = get_meta(code)
+        if meta["instrument_type"] != "ETF" or not is_cross_border_etf(code, {**snaps.get(code, {}), **meta, **asset}):
+            continue
+        asset["is_cross_border"] = True
+        snap = dict(snaps.get(code, {}), code=code, is_cross_border=True)
+        if (round(prices.get(code) or 0., 4) != round(snap.get("close") or 0., 4)
+                or price_dates.get(code) != snap.get("price_date") or (as_of and as_of < session)):
+            snap.update(close=prices.get(code), price_date=None)
+        quote = snaps[code] = etf_quote(snap, session)
+        premium = quote["premium"]
+        asset["quote_ready"] = premium is not None and premium <= CROSS_BORDER_PREMIUM_BLOCK
+        if asset["quote_ready"]:
+            continue
+        blocked_codes.add(code)
+        if code not in eff_targets:
+            continue
+        target = eff_targets[code]
+        held_value = held_values.get(code, 0.)
+        gap = round(target_capital * target["weight"] - held_value, 2)
+        if gap <= 0:
+            continue
+        reason = "同日折溢价待核" if premium is None else f"同日收盘溢价 {premium:+.2%}，超过 5% 上限"
+        if quote["historical_premium"] is not None:
+            reason += f"（{quote['nav_date']} 历史同日 {quote['historical_premium']:+.2%}）"
+        quote_previews.append(dict(account_id=acct_tag, code=code, name=meta["name"], target_gap=gap,
+                                   pending_quote=True, reason=reason, nav_date=quote["nav_date"],
+                                   historical_premium=quote["historical_premium"], premium=premium))
+        warn_list.append(f"[{acct_tag}] {code} {reason}。目标缺口 {gap:,.2f} 元暂不买入，不转配其他基金。")
+        blocked_cash_total += gap
+        eff_targets[code] = {**target, "weight": held_value / target_capital, "sleeve_target": True}
 
     # ------------------------------------------------------------
     # 模式 B：仅增量买入不卖出（定投无税再平衡模式）
@@ -1999,7 +2018,7 @@ def compute_rebalance_plan(
         deficits: list[dict] = []
 
         for code, t in eff_targets.items():
-            if code in suspended_codes or code in missing_price_codes:
+            if code in blocked_codes or code in suspended_codes or code in missing_price_codes:
                 continue
             px = prices.get(code, 0.0)
             if px <= 0:
@@ -2217,9 +2236,26 @@ def compute_rebalance_plan(
                 "source": t.get("source", "") if t else "",
             }
 
+        sale_budget = None
+        if blocked_cash_total > 0:
+            required = cash_floor + reserved_cash - cur_cash - add_cash
+            for code, row in plan_rows.items():
+                if code in blocked_codes or code in suspended_codes or code in missing_price_codes:
+                    continue
+                if row["held"] and abs(row["cur_w"] - row["tgt_w"]) < min_pct:
+                    continue
+                kind = row["meta"]["instrument_type"]
+                qty = _desired_buy_qty(code, kind, row["price"], row["tgt_amt"] - row["cur_val"])
+                if qty > 0:
+                    amount = position_value(qty, row["price"])
+                    required += amount + calc_fee_detail(kind, "BUY", amount).total
+            sale_budget = max(0., round(required, 2))
+
         # 第一步：先卖（严守可卖股数、跳过停牌与缺价）
         sold_codes: set[str] = set()
-        for code, row in plan_rows.items():
+        sell_priority = sorted(plan_rows, key=lambda code: plan_rows[code]["tgt_w"] > 0) if sale_budget is not None else plan_rows
+        for code in sell_priority:
+            row = plan_rows[code]
             if row["held"] <= 0 or row["price"] <= 0:
                 continue
             if code in suspended_codes or code in missing_price_codes:
@@ -2239,6 +2275,12 @@ def compute_rebalance_plan(
             sell_qty = calc_sell_qty(code, inst, row["sellable"], max(0, row["sellable"] - max_reduce))
             if row["tgt_w"] <= 0:
                 sell_qty = row["sellable"]
+            if sale_budget is not None and row["tgt_w"] > 0:
+                holders = sale_accounts[code] if sale_accounts is not None else [
+                    (acct_tag, row["held"], row["sellable"], (lots_by_code or {}).get(code, []))
+                ]
+                cap = _sale_for_net(code, inst, row["price"], sell_qty, sale_budget, holders, exec_day)
+                sell_qty = min(sell_qty, calc_sell_qty(code, inst, row["sellable"], max(0, row["sellable"] - cap)))
             if sell_qty <= 0 or sell_qty > row["sellable"]:
                 continue
 
@@ -2300,11 +2342,15 @@ def compute_rebalance_plan(
                 if executed != sell_qty:
                     warn_list.append(f"{code} 分户可卖数量和整手限制使本次少卖 {sell_qty-executed}，已按实际可卖量计算买入预算。")
                 sell_orders.extend(parts)
+                if sale_budget is not None:
+                    sale_budget = round(sale_budget - sum(part["cash_impact"] for part in parts), 2)
                 continue
             if inst == "OTC_FUND":
                 order_obj["risk_tags"].append(f"7天内赎回费预计 {short_fee:,.2f} 元" if short_fee
                                               else "持有不足7天赎回费较高，请核对各笔持有天数")
             sell_orders.append(order_obj)
+            if sale_budget is not None:
+                sale_budget = round(sale_budget - net_proceeds, 2)
 
         # 卖出净回笼 + 现有现金 + 新增转入 = 本户买单绝对现金上限
         total_sell_net = round(sum(o["cash_impact"] for o in sell_orders), 2)
@@ -2316,7 +2362,7 @@ def compute_rebalance_plan(
         for code, row in plan_rows.items():
             if row["tgt_w"] <= 0 or row["price"] <= 0 or code in sold_codes:
                 continue
-            if code in suspended_codes or code in missing_price_codes:
+            if code in blocked_codes or code in suspended_codes or code in missing_price_codes:
                 continue
             if row["held"] > 0 and abs(row["cur_w"] - row["tgt_w"]) < min_pct:
                 continue
@@ -2362,9 +2408,9 @@ def compute_rebalance_plan(
             if row["tgt_w"] > 0 and row["price"] > 0 and c not in sold_codes
             and row["meta"]["instrument_type"] not in FRACTIONAL_TYPES
             and (not use_sleeves or row["tgt_amt"] > row["cur_val"])
-            and c not in suspended_codes and c not in missing_price_codes
+            and c not in blocked_codes and c not in suspended_codes and c not in missing_price_codes
         ]
-        while remaining_cash > cash_floor + 1.0 and sweep_codes:
+        while not blocked_cash_total and remaining_cash > cash_floor + 1.0 and sweep_codes:
             sweepable = round(remaining_cash - cash_floor, 2)
             cur_cls_val: dict[str, float] = {}
             for c, q in final_qty.items():
@@ -2645,6 +2691,7 @@ def compute_rebalance_plan(
         **portfolio_inputs,
         "sell_orders": sell_orders,
         "buy_orders": buy_orders,
+        "quote_previews": quote_previews,
         "hold_items": hold_items,
         "unexecutable_items": unexecutable_items,
         "skipped_targets": skipped_targets,
@@ -3017,6 +3064,7 @@ def compute_multi_account_rebalance_plan(
         "target_assets": sub_plans[0]["target_assets"],
         "sell_orders": merged_sells,
         "buy_orders": merged_buys,
+        "quote_previews": [item for sub in sub_plans for item in sub.get("quote_previews", [])],
         "hold_items": merged_holds,
         "unexecutable_items": merged_unexec,
         "skipped_targets": merged_skipped,
@@ -3075,16 +3123,22 @@ def mark_buy_funding(plan: dict, accounts: list[dict]) -> None:
         if plan.get("pooled_accounts"):
             account = max(available, key=available.get)
         funded = cost <= available.get(account, 0)
+        if order.get("pending_quote"):
+            order.update(cash_covered=funded, funding_status="待核价，份额仅预览", pending_funding=True)
+            pending += 1
+            continue
         if not funded:
             status = "待确认跨户划转及到账后重算" if plan.get("pooled_accounts") else "待确认到账后重算"
         else:
             status = "账面现款覆盖，请核对交易权限"
             order["account_id"] = account
             available[account] = round(available[account] - cost, 2)
+        order["cash_covered"] = funded
         order["funding_status"] = status
         order["pending_funding"] = not funded
         pending += int(order["pending_funding"])
     settlement["pending_buy_count"] = pending
+    settlement["pending_quote_count"] = len(plan.get("quote_previews", [])) + sum(bool(order.get("pending_quote")) for order in plan["buy_orders"])
     settlement["account_cash"] = [
         {"account_id": name, "opening_cash": amount, "allocated_cash": round(amount-available[name], 2),
          "remaining_cash": available[name]}
