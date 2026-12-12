@@ -1,6 +1,7 @@
 """各类采集作业。请求、原始层、逐项成败由 runner 的 Context 统一处理。"""
 from __future__ import annotations
 
+from contextlib import closing
 import json
 import re
 import sqlite3
@@ -16,7 +17,7 @@ from akshare.exceptions import DataParsingError
 from akshare.utils import http
 
 from invest.platform.persistence.files import write_parquet
-from invest.modules.data import DAILY_ROOT, refresh_securities, universe
+from invest.modules.data import DAILY_ROOT, etf_actions, refresh_securities, universe
 from invest.modules.data.corporate_actions import ingest_corporate_actions
 from invest.platform.calendar import refresh_cn_calendar, session_close_utc, trading_days_between
 from invest.platform.marketdata import tdx
@@ -377,6 +378,59 @@ def news_job(ctx):
                  {"symbol": row.code})
 
 
+def _paper_buys(ctx):
+    if not BUSINESS_DB.exists() or ctx.sample is not None:
+        return {}
+    with closing(sqlite3.connect(BUSINESS_DB.as_uri() + "?mode=ro", uri=True)) as conn:
+        if not conn.execute("SELECT 1 FROM sqlite_master WHERE name='port_paper_fill'").fetchone():
+            return {}
+        return dict(conn.execute(
+            """SELECT code, MIN(day) FROM (
+                   SELECT code, trading_date AS day FROM port_paper_fill WHERE side='BUY'
+                   UNION ALL
+                   SELECT code, exec_day FROM port_paper_order WHERE side='BUY' AND status='PENDING'
+               ) GROUP BY code"""))
+
+
+def _paper_dividend_ids(ctx, stocks, held):
+    if not held or not stocks.code.isin(held).any():
+        return set()
+    quarter = pd.Period(ctx.trade_date, freq="Q")
+    selected = set(stocks.loc[stocks.code.isin(held) & stocks.name.str.startswith(("XD", "DR", "XR"), na=False), "code"])
+    existing = STD_ROOT / "corporate_actions" / "corporate_actions.parquet"
+    confirmed = set()
+    if existing.exists():
+        facts = pd.read_parquet(existing, columns=["security_id", "record_date", "ex_date", "pay_date", "plan_status"])
+        completed = facts[facts.plan_status.str.startswith("实施", na=False) &
+                          facts.ex_date.notna() & (pd.to_datetime(facts.pay_date) < pd.Timestamp(ctx.trade_date))]
+        codes = stocks.set_index("security_id").code
+        confirmed = set(zip(completed.security_id.map(codes), pd.to_datetime(completed.record_date).dt.strftime("%Y-%m-%d")))
+    for period in (quarter - 1, quarter - 2, quarter - 3, quarter - 4):
+        report = period.end_time.strftime("%Y%m%d")
+        rows = ctx.item(f"模拟盘分红:{report}", "eastmoney", "stock_fhps_em",
+                        lambda stamp=report: ak.stock_fhps_em(date=stamp), {"date": report})
+        if rows is None or rows.empty:
+            continue
+        for code, record, status in zip(rows["代码"], rows["股权登记日"], rows["方案进度"]):
+            code = str(code).zfill(6)
+            day = str(record)[:10]
+            if (code in held and str(status).startswith("实施") and pd.notna(record)
+                    and day >= held[code] and (code, day) not in confirmed):
+                selected.add(code)
+    return set(stocks.loc[stocks.code.isin(selected), "security_id"])
+
+
+def _refresh_paper_etfs(codes):
+    fresh = etf_actions.fetch_etf_actions_from_sina(codes)
+    if not fresh.empty:
+        previous = (etf_actions.load_etf_actions(path=etf_actions.ETF_ACTIONS_PATH)
+                    if etf_actions.ETF_ACTIONS_PATH.exists() else fresh.iloc[:0])
+        keys = ["code", "ex_date", "event_type"]
+        merged = pd.concat([previous, fresh], ignore_index=True).drop_duplicates(keys, keep="last")
+        etf_actions._atomic_write_actions(merged.sort_values(keys), etf_actions.ETF_ACTIONS_PATH)
+    return {"codes": codes, "events": len(fresh)}
+
+
 def corporate_actions_job(ctx):
     securities = _universe(ctx)
     stocks = securities[securities.instrument_type == "STOCK"]
@@ -385,6 +439,12 @@ def corporate_actions_job(ctx):
         with sqlite3.connect(ACCOUNTS_DB) as conn:
             held = {row[0] for row in conn.execute(
                 "SELECT DISTINCT security_id FROM ledger_position_lot WHERE qty_remaining > 0")}
+    buys = _paper_buys(ctx)
+    paper_ids = _paper_dividend_ids(ctx, stocks, buys)
+    funds = sorted(securities.loc[securities.instrument_type.eq("ETF") & securities.code.isin(buys), "code"].unique())
+    if funds:
+        ctx.item("模拟盘基金分红与折算", "sina", "etf_actions", lambda: _refresh_paper_etfs(funds))
+    held.update(paper_ids)
     groups = ctx.config.corporate_actions_rotation_groups
     slot = (len(trading_days_between("SSE", date(1990, 12, 19), ctx.trade_date)) - 1) % groups
     focus = stocks[stocks.security_id.isin(held)]
@@ -394,6 +454,8 @@ def corporate_actions_job(ctx):
     ctx.detail.update({
         "universe_count": len(stocks), "rotation_groups": groups, "rotation_slot": slot,
         "priority_count": len(focus), "priority_security_ids": list(focus.security_id),
+        "paper_dividend_count": len(paper_ids),
+        "paper_etf_count": len(funds),
         "rotating_count": len(rotating), "scheduled_count": len(focus) + len(rotating),
         "sample_count": len(chosen), "selected_security_ids": list(chosen.security_id),
         "sources": {"持仓": ["sina", "cninfo"], "轮转": ["sina"]},

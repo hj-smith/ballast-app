@@ -482,6 +482,7 @@ SCHEMA = (
         shares_added INTEGER NOT NULL,
         pay_date TEXT,
         settled INTEGER NOT NULL DEFAULT 1,
+        corrected_through TEXT,
         PRIMARY KEY (account_id, code, ex_date)
     )""",
 )
@@ -507,6 +508,7 @@ def init_schema(conn: sqlite3.Connection) -> None:
             ("port_paper_nav", "receivable_cash", "REAL NOT NULL DEFAULT 0.0"),
             ("port_paper_corp_action", "pay_date", "TEXT"),
             ("port_paper_corp_action", "settled", "INTEGER NOT NULL DEFAULT 1"),
+            ("port_paper_corp_action", "corrected_through", "TEXT"),
         )
         for table, col, ddl in migrations:
             cols = {r[1] for r in conn.execute(f"PRAGMA table_info({table})")}
@@ -888,7 +890,8 @@ def load_corporate_actions_for_day(codes: list[str] | set[str], day: date) -> di
             ).df()
         if not df.empty:
             df["priority"] = df["source"].map(_ACTION_PRIORITY).fillna(9)
-            df = df.sort_values("priority", kind="stable").drop_duplicates(["security_id", "action_type"])
+            df["missing_pay"] = df["action_type"].eq("CASH_DIVIDEND") & df["pay_date"].isna()
+            df = df.sort_values(["missing_pay", "priority"], kind="stable").drop_duplicates(["security_id", "action_type"])
             for row in df.itertuples(index=False):
                 code = sid_to_code[row.security_id]
                 if row.action_type == "CASH_DIVIDEND":
@@ -1684,7 +1687,11 @@ def _advance_one_day(
     }
 
     restore_position_costs(conn, account_id, positions.values())
-    needed_codes = sorted({r["code"] for r in pending_rows} | set(positions.keys()))
+    intraday = {row["code"]: row for row in conn.execute(
+        """SELECT code, MAX(name) AS name, MAX(price) AS price, SUM(CASE WHEN side='BUY' THEN qty ELSE -qty END) AS qty
+           FROM port_paper_fill WHERE account_id=? AND trading_date=? GROUP BY code""",
+        (account_id, day_str))}
+    needed_codes = sorted({r["code"] for r in pending_rows} | set(positions) | set(intraday))
     bars = bars_provider(needed_codes, day) if bars_provider else load_bars_for_day(needed_codes, day)
     bars = {code: dict(bar) for code, bar in bars.items()}   # 复权改价只作用于本次撮合，不污染调用方的行情
     events = (actions_provider or load_corporate_actions_for_day)(needed_codes, day) if needed_codes else {}
@@ -1738,9 +1745,12 @@ def _advance_one_day(
 
         # ⓪b 除权日按前一日收盘持仓：送转/ETF 拆分份额当日入账（总成本不变，均价摊薄）；
         #     现金红利若 pay_date <= day 直接入可用现金，否则先计入在途应收 receivable_cash（计净值但不可买股）
+        changed_positions = []
         for code, event in sorted(events.items()):
             pos = positions.get(code)
-            if not pos:
+            current_qty = pos["qty"] if pos else 0
+            qty0 = current_qty - (intraday[code]["qty"] if code in intraday else 0)
+            if qty0 <= 0:
                 continue
             already_ca = conn.execute(
                 "SELECT 1 FROM port_paper_corp_action WHERE account_id = ? AND code = ? AND ex_date = ?",
@@ -1748,12 +1758,12 @@ def _advance_one_day(
             ).fetchone()
             if already_ca:
                 continue
-            qty0 = pos["qty"]
             cash_amount = round(qty0 * float(event["cash_per_share"]), 2)
             ratio = float(event["share_ratio"])
             split_mult = float(event.get("split_ratio") or (1.0 + ratio))
             rounding_mode = str(event.get("rounding_mode") or "floor")
-            if pos["instrument_type"] == "ETF" and abs(split_mult - 1.0) > 1e-9:
+            instrument = pos["instrument_type"] if pos else _instrument_type_of(code)
+            if instrument == "ETF" and abs(split_mult - 1.0) > 1e-9:
                 from invest.modules.data import etf_actions
                 if hasattr(etf_actions, "apply_etf_split_shares"):
                     new_qty = etf_actions.apply_etf_split_shares(qty0, split_mult, rounding_mode)
@@ -1778,12 +1788,21 @@ def _advance_one_day(
             else:
                 settled_flag = 1
             if added != 0:
-                new_total_qty = qty0 + added
-                if new_total_qty <= 0:
+                new_total_qty = current_qty + added
+                if new_total_qty < 0:
+                    raise ValueError(f"{code} 合份后数量小于当日已卖数量，请核对成交与折算记录")
+                if new_total_qty == 0:
                     positions.pop(code, None)
                 else:
+                    if not pos:
+                        pos = positions[code] = dict(code=code, name=intraday[code]["name"],
+                                                     instrument_type=instrument, avg_cost=0.,
+                                                     last_price=bars.get(code, {}).get("prev_close_raw") or
+                                                     intraday[code]["price"] * split_mult + event["cash_per_share"])
                     pos["avg_cost"] = qty0 * pos["avg_cost"] / new_total_qty
                     pos["qty"] = new_total_qty
+                    if code in intraday:
+                        changed_positions.append(pos)
             dividend_cash += cash_amount
             shares_added_total += added
             conn.execute(
@@ -1794,6 +1813,8 @@ def _advance_one_day(
                 (account_id, code, day_str, pay_day, qty0, float(event["cash_per_share"]), ratio,
                  cash_amount, added, settled_flag),
             )
+        if changed_positions:
+            restore_position_costs(conn, account_id, changed_positions)
 
         # ① 撮合当日可执行委托（先卖后买）；只顺延被阻塞的那只证券，其余照常成交
         blocked_sells: list[str] = []
@@ -2084,9 +2105,8 @@ def step_portfolio(
 
         current = date.fromisoformat(acct["current_day"] or acct["start_day"])
         if day <= current:
-            already = conn.execute(
-                "SELECT nav FROM port_paper_nav WHERE account_id = ? AND trading_date = ?", (account_id, day_str),
-            ).fetchone()
+            already = next((row for row in _performance(conn, account_id).get(account_id, [])
+                            if row["trading_date"] == day_str), None)
             if already:
                 return {"account_id": account_id, "trading_date": day_str, "status": "ALREADY_STEPPED",
                         "nav": float(already["nav"])}
@@ -2150,6 +2170,46 @@ def step_all_portfolios(
     ]
 
 
+def post_missing_dividend(conn, code, record_date, ex_date, pay_date, per_share):
+    """补登已核实的纯现金分红，保留原始收盘快照和历史委托。调用方负责事务。"""
+    if not (record_date < ex_date <= pay_date and per_share > 0):
+        raise ValueError("请使用已实施的现金分红及对应的登记日、除息日和发放日")
+    rows = conn.execute(
+        """WITH bought AS (
+               SELECT account_id, SUM(CASE WHEN side='BUY' THEN qty ELSE -qty END) AS qty
+               FROM port_paper_fill WHERE code=? AND trading_date<=? GROUP BY account_id
+           ), issued AS (
+               SELECT account_id, SUM(shares_added) AS qty
+               FROM port_paper_corp_action WHERE code=? AND ex_date<=? GROUP BY account_id
+           )
+           SELECT a.account_id, a.current_day, bought.qty + COALESCE(issued.qty,0) AS entitled
+           FROM port_paper_account a JOIN bought USING (account_id) LEFT JOIN issued USING (account_id)
+           WHERE a.current_day>=? AND NOT EXISTS (
+               SELECT 1 FROM port_paper_corp_action c
+               WHERE c.account_id=a.account_id AND c.code=? AND c.ex_date=?
+           )""", (code, record_date, code, record_date, ex_date, code, ex_date)).fetchall()
+    posted = []
+    for row in rows:
+        quantity = int(row["entitled"])
+        if quantity <= 0:
+            continue
+        account = row["account_id"]
+        through = row["current_day"]
+        paid = pay_date <= through
+        amount = round(per_share * quantity, 2)
+        conn.execute(
+            """INSERT INTO port_paper_corp_action
+               (account_id,code,ex_date,pay_date,qty_before,cash_per_share,share_ratio,cash_amount,
+                shares_added,settled,corrected_through) VALUES (?,?,?,?,?,?,0,?,0,?,?)""",
+            (account, code, ex_date, pay_date, quantity, per_share, amount, int(paid), through))
+        conn.execute(
+            """UPDATE port_paper_account SET cash=ROUND(cash+?,2),
+               receivable_cash=ROUND(receivable_cash+?,2) WHERE account_id=?""",
+            (amount if paid else 0., 0. if paid else amount, account))
+        posted.append(dict(account_id=account, code=code, ex_date=ex_date, qty=quantity, amount=amount))
+    return posted
+
+
 def _performance(conn, account_id=None):
     rows = conn.execute(
         """WITH fills AS (
@@ -2169,9 +2229,22 @@ def _performance(conn, account_id=None):
            ORDER BY n.account_id, n.trading_date""",
         (account_id, account_id, account_id, account_id),
     )
+    adjustments = {}
+    for event in conn.execute(
+        """SELECT account_id,ex_date,pay_date,cash_amount,corrected_through FROM port_paper_corp_action
+           WHERE corrected_through IS NOT NULL AND (? IS NULL OR account_id=?)""", (account_id, account_id)):
+        adjustments.setdefault(event["account_id"], []).append(event)
     histories = {}
     for row in rows:
-        histories.setdefault(row["account_id"], []).append(dict(row))
+        item = dict(row)
+        day = item["trading_date"]
+        for event in adjustments.get(row["account_id"], ()):
+            if event["ex_date"] <= day <= event["corrected_through"]:
+                field = "cash" if (event["pay_date"] or event["ex_date"]) <= day else "receivable_cash"
+                item[field] = round(item[field] + event["cash_amount"], 2)
+                item["nav"] = round(item["nav"] + event["cash_amount"], 2)
+                item["unit_nav"] = round(item["nav"] / item["opening_cash"], 6)
+        histories.setdefault(row["account_id"], []).append(item)
     return histories
 
 
@@ -2386,6 +2459,12 @@ def portfolio_detail(account_id: str, db_path: Path | str | None = None) -> dict
                 (account_id,),
             ).fetchall()
         ]
+        dividends = [dict(row) for row in conn.execute(
+            """SELECT code,ex_date,pay_date,qty_before,cash_per_share,cash_amount,corrected_through
+               FROM port_paper_corp_action WHERE account_id=? AND cash_amount>0 AND ex_date<=?
+               ORDER BY ex_date DESC,code""", (account_id, nav_rows[-1]["trading_date"] if nav_rows else ""))]
+        for entry in dividends:
+            entry["paid"] = (entry["pay_date"] or entry["ex_date"]) <= nav_rows[-1]["trading_date"]
 
     opening = float(acct["opening_cash"])
     last_nav = nav_rows[-1] if nav_rows else None
@@ -2496,6 +2575,8 @@ def portfolio_detail(account_id: str, db_path: Path | str | None = None) -> dict
         "recent_fills": recent_fills,
         "partial_orders": partial_orders,
         "corp_actions": corp_actions,
+        "dividends": dividends,
+        "dividend_income": round(sum(entry["cash_amount"] for entry in dividends), 2),
         "nav_series": nav_series,
     }
 

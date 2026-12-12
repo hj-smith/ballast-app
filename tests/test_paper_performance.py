@@ -2,12 +2,14 @@ from contextlib import closing
 from datetime import date
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import patch
 
 import pandas as pd
 
 from invest.modules.simulation import portfolio_paper as paper
+from invest.modules.data.collect import jobs
 
 
 class PaperPerformanceTest(TestCase):
@@ -72,6 +74,129 @@ class PaperPerformanceTest(TestCase):
         self.assertEqual(detail["receivable_cash"], 0)
         self.assertEqual(detail["floating_pnl"], 608.09)
         self.assertFalse(detail["corp_actions"])
+
+    def test_late_dividend_preserves_close_and_settles_once(self):
+        self.create()
+        self.close_day()
+        self.day = date(2026, 12, 14)
+        self.close_day()
+        before = paper.portfolio_detail("test", self.path)
+        with closing(paper._connect(self.path)) as conn, conn:
+            raw = [tuple(item) for item in conn.execute("SELECT * FROM port_paper_nav")]
+            event = ("512890", "2026-12-11", "2026-12-14", "2026-12-15", .01)
+            self.assertEqual(paper.post_missing_dividend(conn, *event)[0]["amount"], 3472.)
+            self.assertEqual(paper.post_missing_dividend(conn, *event), [])
+            self.assertEqual(raw, [tuple(item) for item in conn.execute("SELECT * FROM port_paper_nav")])
+        detail = paper.portfolio_detail("test", self.path)
+        self.assertEqual(detail["cash"], before["cash"])
+        self.assertEqual(detail["receivable_cash"], 3472.)
+        self.assertAlmostEqual(detail["ending_nav"] - before["ending_nav"], 3472.)
+        self.assertAlmostEqual(detail["daily_pnl"] - before["daily_pnl"], 3472.)
+        self.assertEqual(detail["dividend_income"], 3472.)
+        self.assertFalse(detail["dividends"][0]["paid"])
+        self.assertEqual(paper.list_portfolios(self.path)[0]["total_pnl"], detail["total_pnl"])
+        self.assertEqual(paper.step_portfolio("test", self.day, db_path=self.path)["nav"], detail["ending_nav"])
+        self.day = date(2026, 12, 15)
+        self.close_day()
+        settled = paper.portfolio_detail("test", self.path)
+        self.assertEqual(settled["receivable_cash"], 0.)
+        self.assertAlmostEqual(settled["cash"] - before["cash"], 3472.)
+        self.assertEqual(settled["ending_nav"], detail["ending_nav"])
+        self.assertTrue(settled["dividends"][0]["paid"])
+
+    def test_publication_after_morning_sale_uses_previous_close(self):
+        self.create()
+        self.close_day()
+        self.day = date(2026, 12, 14)
+        with closing(paper._connect(self.path)) as conn, conn:
+            conn.execute("""INSERT INTO port_paper_order VALUES
+                         ('sell','test','2026-12-11','2026-12-14','512890','测试','SELL',347200,'PENDING','测试',
+                          '2026-12-11T17:00:00+08:00',0)""")
+        with patch.object(paper.paths, "BUSINESS_DB", self.path), \
+                patch.object(paper, "fetch_live_morning_open_bars", return_value={"512890": self.bar}), \
+                patch.object(paper, "load_corporate_actions_for_day", return_value={}):
+            self.assertEqual(paper.fill_pending_orders_at_morning_open(self.day)["filled_sells"], 1)
+        self.close_day({"512890": {"cash_per_share": .01, "share_ratio": 0., "pay_date": "2026-12-14"}})
+        detail = paper.portfolio_detail("test", self.path)
+        self.assertFalse(detail["holdings"])
+        self.assertEqual(detail["dividend_income"], 3472.)
+        self.assertEqual(detail["dividends"][0]["qty_before"], 347200)
+        self.assertTrue(detail["dividends"][0]["paid"])
+
+    def test_paper_candidates_use_implemented_distributions_only(self):
+        self.create()
+        stocks = pd.DataFrame([dict(code="512890", name="样例", security_id="sample"),
+                               dict(code="600000", name="其他", security_id="unheld")])
+        ctx = SimpleNamespace(trade_date=self.day, sample=None, item=lambda key, src, name, work, params:work())
+        raw = pd.DataFrame([{"代码": "512890", "股权登记日": "2026-12-11", "方案进度": "实施分配"}])
+        with patch.object(jobs, "BUSINESS_DB", self.path), patch.object(jobs, "STD_ROOT", self.path.parent), \
+                patch.object(jobs.ak, "stock_fhps_em", return_value=raw) as fetch:
+            held = jobs._paper_buys(ctx)
+            self.assertEqual(held, {"512890": "2026-12-11"})
+            self.assertEqual(jobs._paper_dividend_ids(ctx, stocks, held), {"sample"})
+            self.assertEqual([call.kwargs["date"] for call in fetch.call_args_list],
+                             ["20260930", "20260630", "20260331", "20251231"])
+            self.close_day()
+            self.assertEqual(jobs._paper_buys(ctx), held)
+            raw.at[0,"方案进度"] = "预案"
+            self.assertEqual(jobs._paper_dividend_ids(ctx, stocks, held), set())
+            raw.at[0,"方案进度"] = "实施分配"
+            raw.at[0,"股权登记日"] = "2026-12-10"
+            self.assertEqual(jobs._paper_dividend_ids(ctx, stocks, held), set())
+            stocks.at[0,"name"] = "XD样例"
+            self.assertEqual(jobs._paper_dividend_ids(ctx, stocks, held), {"sample"})
+
+    def test_late_split_after_morning_sell_restores_remaining_shares(self):
+        self.create()
+        self.close_day()
+        self.day = date(2026, 12, 14)
+        self.bar.update(prev_close=.622, open=.62, close=.62)
+        with closing(paper._connect(self.path)) as conn, conn:
+            conn.execute("""INSERT INTO port_paper_order VALUES
+                         ('sell','test','2026-12-11','2026-12-14','512890','测试','SELL',347200,'PENDING','测试',
+                          '2026-12-11T17:00:00+08:00',0)""")
+        with patch.object(paper.paths, "BUSINESS_DB", self.path), \
+                patch.object(paper, "fetch_live_morning_open_bars", return_value={"512890": self.bar}), \
+                patch.object(paper, "load_corporate_actions_for_day", return_value={}):
+            self.assertEqual(paper.fill_pending_orders_at_morning_open(self.day)["filled_sells"], 1)
+        self.bar.update(prev_close=1.245)
+        self.close_day({"512890": {"cash_per_share": .005, "share_ratio": 1., "pay_date": "2026-12-15"}})
+        detail = paper.portfolio_detail("test", self.path)
+        self.assertEqual(detail["holdings"][0]["qty"], 347200)
+        self.assertAlmostEqual(detail["holdings"][0]["avg_cost"], 431655.91 / 694400)
+        self.assertEqual(detail["receivable_cash"], 1736)
+
+    def test_paper_etf_updates_keep_earlier_distributions(self):
+        module = jobs.etf_actions
+        path = self.path.parent / "actions.parquet"
+        base = dict(code="512890", event_type="DIVIDEND", record_date=self.day, ex_date=self.day,
+                    cash_div=.01, split_ratio=1., rounding_mode="floor", source="sina")
+        old = pd.DataFrame([base, dict(base, code="510300")], columns=module.ACTION_COLUMNS)
+        fresh = pd.DataFrame([dict(base, cash_div=.02), dict(base, ex_date=date(2026, 12, 15))],
+                             columns=module.ACTION_COLUMNS)
+        module._atomic_write_actions(old, path)
+        with patch.object(module, "ETF_ACTIONS_PATH", path), \
+                patch.object(module, "fetch_etf_actions_from_sina", return_value=fresh):
+            jobs._refresh_paper_etfs(["512890"])
+            jobs._refresh_paper_etfs(["512890"])
+        records = module.load_etf_actions(path=path)
+        self.assertEqual(records.code.tolist(), ["510300", "512890", "512890"])
+        self.assertEqual(records.cash_div.tolist(), [.01, .02, .01])
+
+    def test_distribution_uses_explicit_pay_date_when_sources_overlap(self):
+        directory = self.path.parent / "corporate_actions"
+        directory.mkdir()
+        values = dict(security_id="sample", action_type="CASH_DIVIDEND", ex_date=self.day,
+                      plan_status="实施", cash_per_share=.55, ratio_per_share=0.)
+        pd.DataFrame([dict(values, source="sina", pay_date=None),
+                      dict(values, source="cninfo", pay_date=self.day)]).to_parquet(
+                          directory / "corporate_actions.parquet", index=False)
+        with patch.object(paper.paths, "STD_ROOT", self.path.parent), \
+                patch.object(paper, "_security_meta_by_code", return_value={"600000":{"security_id":"sample"}}), \
+                patch.object(paper, "_load_etf_action_table", return_value=pd.DataFrame()):
+            event = paper.load_corporate_actions_for_day(["600000"], self.day)["600000"]
+        self.assertEqual(event["cash_per_share"], .55)
+        self.assertEqual(event["pay_date"], self.day.isoformat())
 
     def test_sell_after_split_keeps_previous_holders_dividend(self):
         self.create()

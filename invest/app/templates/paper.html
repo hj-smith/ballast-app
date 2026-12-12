@@ -224,7 +224,19 @@ svg.chart { max-width: 100%; height: auto; display: block; }
   </div>
 
   <p class="sub">持仓浮动盈亏 {{ d.floating_pnl|money }} 元{% if d.other_pnl is not none %} · 卖出结转、分红和尾差合计 {{ d.other_pnl|money }} 元{% endif %}。持仓浮盈不含已卖出的盈亏与分红。</p>
-  <p class="sub">固定原账成交股数，若每笔佣金最低 5 元，累计盈亏为 {{ d.min5_pnl|money }} 元。若改用含滑点的回测费率（买 0.12%、卖 0.23%），累计盈亏为 {{ d.backtest_cost_pnl|money }} 元。两种情景分别估算，未重排订单。</p>
+  {% if d.dividends %}
+  <details class="panel" style="margin-bottom:14px" open>
+    <summary>现金分红 {{ "{:,.2f}".format(d.dividend_income) }} 元 · 税前金额已计入收盘净值</summary>
+    {% for item in d.dividends %}
+    <div style="margin-top:10px">
+      <strong>{{ item.code|stock }} · {{ "{:,.2f}".format(item.cash_amount) }} 元</strong>
+      <span class="sub">　{{ item.ex_date }} 除息 · 登记 {{ "{:,}".format(item.qty_before) }} 份 × 每份 {{ "%g"|format(item.cash_per_share) }} 元</span>
+      <p class="sub">{{ '已到账' if item.paid else '在途应收' }} · 发放日 {{ item.pay_date or '未注明' }}{% if item.corrected_through %} · 补记分红，已从除息日计入收益。保留至 {{ item.corrected_through }} 的原收盘记录，未重放交易。{% endif %}</p>
+    </div>
+    {% endfor %}
+  </details>
+  {% endif %}
+  <p class="sub">固定原账成交股数，若每笔佣金最低 5 元，累计盈亏为 {{ d.min5_pnl|money }} 元。若股票和基金统一按买入 0.12%、卖出 0.23% 估计含滑点的成本，累计盈亏为 {{ d.backtest_cost_pnl|money }} 元。两种情景单独估算，未改变原账费用和订单。</p>
   {% if d.nav_svg %}
   <div class="panel" style="margin-bottom: 14px; background: var(--page);">
     <span class="s"><i class="sw" style="background: {{ STRATEGY_COLOR }}"></i>观察期组合　{% if d.observation_benchmark_return is not none %}<i class="sw" style="background: {{ BENCH_COLOR }}"></i>同期沪深 300 价格指数 {{ d.observation_benchmark_return|pct }}（从 {{ d.benchmark_start }} 起算）{% else %}尚未建仓或指数行情不完整，暂不比较{% endif %}</span>
