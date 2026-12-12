@@ -35,15 +35,7 @@ QUICK_CAPITALS = (
     (3_000_000, "300万"),
 )
 
-CONCISE_MODES = {
-    'etf': '极简 ETF',
-    'top5': '精选 5 股',
-    'top8': '精选 8 股',
-    'top10': '精选 10 股',
-    'top15': '精选 15 股',
-    'top30': '精选 30 股',
-    'full': '原全量',
-}
+CONCISE_MODES = stock_concise.CONCISE_MODES
 MIN_COMMISSION = 5
 
 CLEAN_METRICS_PATH = paths.DATA_ROOT / '回测' / 'clean_11y_metrics.json'
@@ -82,6 +74,13 @@ def _apply_concise(data: dict, concise: str) -> dict:
     if concise not in CONCISE_MODES:
         raise HTTPException(422, f'未知精简档位：{concise}')
     return stock_concise.apply_concise_mode_to_allocation(data, concise)
+
+
+def _list_view(data: dict, concise: str, mode: str) -> dict:
+    active = _apply_concise(data, concise)
+    if mode == 'etf':
+        active['stock_modes'] = stock_concise.stock_mode_comparison(data, active)
+    return active
 
 
 def _default_concise(scheme: str) -> str:
@@ -389,7 +388,7 @@ def allocation_page(
     concise = concise or _default_concise(scheme)
     sources = _allocation_sources()
     full_data = _allocation(scheme, capital, sources, account)
-    data = _apply_concise(full_data, concise)
+    data = _list_view(full_data, concise, m)
     otc_plan = otc_funds.build_otc_allocation_plan(data, share_class=sc) if m == 'otc' else None
     etf_feeders = _etf_feeders(data['etf_rows'], sc) if m == 'etf' else {}
     etf_premiums = _etf_premiums(data['etf_rows'], data['as_of']) if m == 'etf' else {}
@@ -457,7 +456,7 @@ def allocation_api(
     sc = _norm_share_class(share_class)
     data = _allocation(scheme, capital, account=account)
     if concise or m == 'otc':
-        data = _apply_concise(data, concise or _default_concise(scheme))
+        data = _list_view(data, concise or _default_concise(scheme), m)
     if m == 'otc':
         return {
             **data,

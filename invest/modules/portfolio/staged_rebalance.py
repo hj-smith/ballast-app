@@ -614,12 +614,24 @@ def build_staged_rebalance_plan(
 
         ending = _sleeve_amounts(positions, cash_now)
         end_total = sum(ending.values(), _ZERO)
+        cash_goal = _money(target_sleeves.get("CASH", _ZERO) * end_total)
+        gaps = {group: max(_ZERO, end_total * target_sleeves.get(group, _ZERO) - amount)
+                for group, amount in ending.items() if group != "CASH"}
+        shortfall = _money(sum(gaps.values(), _ZERO))
+        rounded = {group: _money(value, ROUND_DOWN) for group, value in gaps.items()}
+        pennies = int((shortfall - sum(rounded.values(), _ZERO)) / _CENT)
+        for group in sorted(gaps, key=lambda key: gaps[key] - rounded[key], reverse=True)[:pennies]:
+            rounded[group] += _CENT
         sell_gross = sum((o["amount"] for o in sells), _ZERO)
         buy_gross = sum((o["amount"] for o in buys), _ZERO)
         stage_rows.append({
             "stage": index + 1, "date": stage_date.isoformat(),
             "date_confirmed": date_confirmed,
             "cash_start": float(cash_start), "cash_added": float(contribution), "cash_end": float(cash_now),
+            "cash_target": float(cash_goal), "cash_equivalents": float(ending["CASH"] - cash_now),
+            "noncash_gap": float(shortfall),
+            "sleeve_gaps": {group: float(gap) for group, gap in rounded.items() if gap > 0},
+            "max_turnover_per_stage": float(max_turnover_per_stage),
             "sell_proceeds": float(sum((o["cash_flow"] for o in sells), _ZERO)),
             "buy_spend": float(-sum((o["cash_flow"] for o in buys), _ZERO)),
             "sells": [_pack(o) for o in sells], "buys": [_pack(o) for o in buys],
@@ -648,7 +660,9 @@ def export_staged_csv(plan: dict) -> str:
     """返回带 UTF-8 BOM 的 CSV 文本，可直接以 UTF-8 保存供 Excel 打开。"""
     output = io.StringIO()
     output.write("\ufeff")
-    stage_fields = ("stage", "date", "cash_start", "cash_added", "cash_end", "turnover", "date_confirmed")
+    stage_fields = ("stage", "date", "cash_start", "cash_added", "cash_end", "turnover", "date_confirmed",
+                    "cash_target", "cash_equivalents", "noncash_gap", "max_turnover_per_stage",
+                    "buy_spend", "sell_proceeds", "stock_list")
     account_fields = ("account",) if any("account" in stage for stage in plan["stages"]) else ()
     order_fields = ("side", "code", "name", "security_id", "instrument_type", "sleeve",
                     "unit", "quantity", "order_quantity", "price", "amount", "est_fee", "cash_flow", "short_hold_fee_warning",

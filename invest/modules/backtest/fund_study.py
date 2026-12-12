@@ -13,6 +13,8 @@ INTRADAY = DATA_ROOT / "回测" / "round61_all_summary.parquet"
 INTRADAY_VERIFIED = "f71c15b2b4a7fad9a150e834c56f6072478c7265ec7a8b5b9a2ec895a848a3a3"
 ALTERNATIVES = DATA_ROOT / "回测" / "round62_summary.parquet"
 ALTERNATIVES_VERIFIED = "3acf13e7be8b2e1f66c1cf20947d847d243281f5b0a7b156adcfd545fa335a8b"
+FOCUS = DATA_ROOT / "回测" / "round68_summary.parquet"
+FOCUS_VERIFIED = "347c6b8a548db36058973bdd4617d13e1f6e43e9485c441d153f90769c06a221"
 INTRADAY_METHODS = {
     "reference": "原双轨重建",
     "merged": "增强双轨重建",
@@ -118,6 +120,20 @@ def load():
             "risk10": ("股债与自适应 · 目标 10%", "统一目标波动，按历史信息重算每次下单。2017 年前沿用基础规则。"),
         }, {key: value for key, value in methods.items() if key != "stockbond"}))
         evidence += "股债与自适应的 988 项比较经校正后均未达 5% 显著水平。"
+    focus = _load_table(FOCUS, FOCUS_VERIFIED)
+    if focus is not None:
+        bases = ("reference", "core", "three", "boost")
+        methods = {key: fund_portfolios.CATALOG[f"fund_{key}"][0]
+                   for base in bases for key in (base, "focus_" + base)}
+        focus = focus[focus.method.isin(bases) & focus.route.isin(["old", "keep15"])].copy()
+        focus.index = (focus.capital.astype(str) + "_" + focus.case + "_" +
+                       focus.route.map({"old": "", "keep15": "focus_"}) + focus.method)
+        groups.extend(_groups(focus, {
+            "normal": ("原比例前 15 股", "每对保留相同大类目标，比较全量和按权重选前 15 只。按模型持仓处理同权，集中版保留原比例。"),
+            "risk10": ("原比例前 15 股 · 目标 10%", "双方按历史波动分别调整仓位并重新整手下单。实际风险仍有差异。"),
+            "restart": ("原比例前 15 股 · 2021 年重启", "从 2021 年 12 月空仓起步。区间已经用于研究，与全期重叠。"),
+        }, methods))
+        evidence += "持股数量等 4,166 项比较校正后，没有显著的正向增益。"
     return {
         "groups": groups,
         "basis": "这里单列 2015 年 6 月起的场内基金模拟，不含 2008 年。主图按 100 万元常规情景回放，2008 年起用指数和利率代理，2015-06-01 起接续基金实价。滑块控制主图与区间排行。",

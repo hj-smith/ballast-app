@@ -34,6 +34,10 @@
 .alloc-badge.live { background: #e9eff4; border-color: #bfd0de; color: #2d5575; }
 .alloc-mini-kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(110px, 1fr)); gap: 8px; margin: 10px 0; }
 #allocation-concise-summary { grid-template-columns: repeat(auto-fit, minmax(165px, 1fr)); margin-bottom: 14px; }
+.alloc-counts { margin: 10px 0 16px; padding: 12px; border: 1px solid var(--line); border-radius: 10px; }
+.alloc-counts summary { cursor: pointer; font-weight: 600; }
+.alloc-counts a { color: var(--clay-deep); text-underline-offset: 3px; }
+.alloc-counts tr[aria-current] { background: var(--paper); font-weight: 600; }
 .alloc-mini { background: var(--page); border: 1px solid var(--line-soft); border-radius: 6px; padding: 8px 10px; }
 .alloc-mini .k { font-size: 11.5px; color: var(--ink-2); }
 .alloc-mini .v { font-size: 16px; font-weight: 600; margin-top: 2px; }
@@ -139,6 +143,7 @@
 {% set stock_notes = stock_notes|default({}) %}
 {% set es = data.execution_summary %}
 {% set concise = data.concise_mode %}
+{% set carry_list = mode == 'etf' and data.supports_stock_toggle and data.stock_modes is defined %}
 {% set recommended = data.recommended_concise_mode %}
 {% set holding_count = es.etf_count_total + es.stock_count_total %}
 {% set order_count = es.etf_count_used + es.stock_count_used %}
@@ -179,8 +184,12 @@
     </p>
     {% endif %}
     <p><a href="{{ url('/backtest', account=account, focus=data.scheme_id) }}#bt-main-chart">区间曲线</a> ·
-      <a href="{{ url('/holdings-backtest', account=account, target_scheme=data.scheme_id) }}">持仓回测</a> ·
-      <a href="{{ url('/rebalance', account=account, strategy='alloc:' ~ data.scheme_id) }}">调仓建议</a></p>
+      <a href="{{ url('/holdings-backtest', account=account, target_scheme=data.scheme_id) }}">原方案持仓回测</a> ·
+      {% if carry_list %}
+      <a id="allocation-plan-link" href="{{ url('/rebalance', account=account, strategy='alloc:' ~ data.scheme_id, concise=concise) }}">按{{ concise_modes[concise] }}看调仓建议</a>
+      {% else %}
+      <a href="{{ url('/rebalance', account=account, strategy='alloc:' ~ data.scheme_id) }}">原方案调仓建议</a>
+      {% endif %}</p>
     {% if mode != 'otc' and data.scheme.category == '双轨与风险预算' %}
     <p class="sub">{{ data.scheme.desc }}</p>
     {% for item in data.fund_choices if item.choices|length > 1 %}
@@ -602,11 +611,32 @@
       {% for key, label in concise_modes.items() %}
       <a class="alloc-pill {% if key == concise %}on{% endif %}" data-concise="{{ key }}"
          {% if key == concise %}aria-current="true"{% endif %}
-         href="{{ allocation_link(selected=key) }}#allocation-holdings">{{ label }}{% if key == recommended %} · 推荐{% endif %}</a>
+         href="{{ allocation_link(selected=key) }}#allocation-holdings">{{ label }}</a>
       {% endfor %}
     </div>
-    <span class="sub">按当前资金推荐 {{ concise_modes[recommended] }}</span>
+    <span class="sub">原全量保留方案权重。精选按命中规则数、权重和代码排序，优先分散行业，入选后等权。历史曲线采用原方案。</span>
   </div>
+  {% if data.stock_modes %}
+  <details class="alloc-counts">
+    <summary>同样的本金，换一种持股数量会剩多少钱？</summary>
+    <p class="sub">各档均以 {{ "{:,.2f}".format(data.capital) }} 元从空仓换算，未扣交易费。点击清单查看具体股票。调仓时会按账户资产、已有持仓和可卖股数重算。</p>
+    <div class="tablewrap"><table id="allocation-modes">
+      <thead><tr><th class="l">清单</th><th>有股数 / 目标</th><th>个股取整余款</th><th>待核金额</th><th>单股最高占本金</th></tr></thead>
+      <tbody>{% for item in data.stock_modes %}
+        <tr data-mode="{{ item.mode }}"{% if concise == item.mode %} aria-current="true"{% endif %}>
+          <td class="l"><a href="{{ allocation_link(selected=item.mode) }}#allocation-concise">{{ item.label }}</a></td>
+          <td>{{ item.used }} / {{ item.total }}</td>
+          <td>{{ "{:,.2f}".format(item.rounding) }} 元</td>
+          <td>{{ "{:,.2f}".format(item.pending_amount) }} 元</td>
+          <td>{{ "%.2f%%"|format(item.largest * 100) }}</td>
+        </tr>
+      {% endfor %}</tbody>
+    </table></div>
+  </details>
+  {% endif %}
+  {% if carry_list %}
+  <p><a href="{{ url('/rebalance', account=account, strategy='alloc:' ~ data.scheme_id, concise=concise) }}">按{{ concise_modes[concise] }}试算调仓</a> · 使用账户资产，不会把试算本金作为新增资金。</p>
+  {% endif %}
   <div class="alloc-mini-kpis" id="allocation-concise-summary">
     <div class="alloc-mini">
       <div class="k">目标持仓</div>

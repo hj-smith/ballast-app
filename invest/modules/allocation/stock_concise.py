@@ -2,6 +2,16 @@ from collections import Counter
 from copy import deepcopy
 from invest.modules.allocation.lots import domestic_qty, execution_summary, stock_reference
 
+CONCISE_MODES = {
+    'etf': '极简 ETF',
+    'top5': '精选 5 股',
+    'top8': '精选 8 股',
+    'top10': '精选 10 股',
+    'top15': '精选 15 股',
+    'top30': '精选 30 股',
+    'full': '原全量',
+}
+
 ETF_TO_OTC_FEEDER: dict[str, dict[str, str]] = {
     '512890': {'code': '007466', 'name': '华泰柏瑞红利低波ETF联接A', 'c_code': '007467'},
     '510880': {'code': '009051', 'name': '易方达中证红利ETF联接A', 'c_code': '009052'},
@@ -31,7 +41,7 @@ def condense_stock_picks(
     capital: float = 0.0,
     max_per_industry: int | None = None,
 ) -> dict:
-    if mode not in ('full', 'top30', 'top15', 'top10', 'top8', 'top5', 'etf'):
+    if mode not in CONCISE_MODES:
         raise ValueError(f'未知精简模式: {mode}')
     if mode == 'full':
         return {'stock_picks': deepcopy(stock_picks), 'etf_weights': []}
@@ -175,7 +185,7 @@ def apply_concise_mode_to_allocation(alloc_data: dict, mode: str = 'top8') -> di
                         ann_vol=cn_row.get('ann_vol'),
                         ret60=cn_row.get('ret60'),
                         trend=f'已穿透 {len(picks)} 只五核候选',
-                        note='由 20.8 年波管外壳动态核定 A 股仓位，并将 512890 一键替换为五核基本面精选个股（5–15 股集中持仓相对全篮子约有 3.5–4.4pp 年化跟踪误差）',
+                        note='沿用方案的 A 股仓位，用五项基本面规则选出的股票替代 512890。历史曲线仍采用原方案。',
                         is_stock_sleeve=True,
                         href='/alpha-rules#alpha-live',
                         otc_feeder=None,
@@ -252,3 +262,27 @@ def _summarize_execution(data: dict) -> None:
         data.get('as_of'), sum(row['weight'] for row in data['rows'] if row['is_stock_sleeve']) or data['stock_weight'],
     )
     previous.update(summary)
+
+
+def stock_mode_comparison(original: dict, active: dict) -> list[dict]:
+    if not active.get('supports_stock_toggle'):
+        return []
+    source = original
+    if not source.get('stock_picks') and source.get('scheme_id') in ETF_TO_STOCK_TOGGLE_SCHEMES:
+        source = active if active['concise_mode'] == 'full' else apply_concise_mode_to_allocation(original, 'full')
+    stocks = source.get('stock_picks') or []
+    if len(stocks) < 4:
+        return []
+    weight = source['stock_weight']
+    capital = source['capital']
+    options = []
+    for mode in ('full', 'top30', 'top15', 'top10', 'top8', 'top5'):
+        if mode != 'full' and int(mode[3:]) >= len(stocks) and mode != active['concise_mode']:
+            continue
+        picks = condense_stock_picks(stocks, weight, mode, capital)['stock_picks']
+        counts = execution_summary(capital, [], picks, None, source['as_of'], weight)
+        options.append(dict(mode=mode, label=CONCISE_MODES[mode], total=len(picks),
+                            used=counts['stock_count_used'], pending=counts['stock_pending_count'],
+                            pending_amount=counts['stock_pending_amount'], rounding=counts['stock_rounding'],
+                            largest=max(row['total_weight'] for row in picks)))
+    return options

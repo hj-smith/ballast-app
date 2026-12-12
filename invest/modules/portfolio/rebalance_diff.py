@@ -19,6 +19,7 @@ import pandas as pd
 
 from invest.app.kit import cached, cached_sig, file_sig
 from invest.modules.allocation import engine as alloc_engine
+from invest.modules.allocation import stock_concise
 from invest.modules.allocation.lots import domestic_qty, sell_qty as domestic_sell_qty
 from invest.modules.data import classify_asset_sleeve, latest_asset_price
 from invest.modules.data.etf_premium import CROSS_BORDER_ETFS, etf_quote, is_cross_border_etf, last_closed_session
@@ -813,6 +814,7 @@ def build_target_weights(
     strategy_key: str,
     capital: float,
     held_codes: set[str] | None = None,
+    concise: str = "",
 ) -> dict:
     """只读调用现有跨资产配置与实证选股引擎，输出标准化目标权重字典与标的参考价。"""
     catalog = list_strategy_catalog()
@@ -820,6 +822,8 @@ def build_target_weights(
         strategy_key = DEFAULT_STRATEGY
     meta = catalog["by_key"][strategy_key]
     kind, ref = meta["kind"], meta["ref"]
+    if concise and (concise not in stock_concise.CONCISE_MODES or kind != "alloc" or ref == "nn4_all"):
+        raise alloc_engine.SignalUnavailable("这套方案没有所选个股清单，请使用原方案。")
     held_set = set(held_codes or ())
 
     targets: dict[str, dict] = {}
@@ -838,6 +842,10 @@ def build_target_weights(
                 data = alloc_engine.compute_live_allocation(ref, capital=capital, held_codes=held_set)
             else:
                 data = alloc_engine.compute_live_allocation(ref, capital=max(capital, 10_000.0))
+            if concise:
+                if not data.get("stock_weight") and ref not in stock_concise.ETF_TO_STOCK_TOGGLE_SCHEMES:
+                    raise alloc_engine.SignalUnavailable("当前方案没有可切换的股票目标，请使用原方案。")
+                data = stock_concise.apply_concise_mode_to_allocation(data, concise)
         as_of = str(data.get("as_of") or "")
         stock_as_of = str(data["execution_summary"].get("stock_as_of") or "")
         if stock_as_of > as_of:
@@ -860,6 +868,8 @@ def build_target_weights(
         else:
             strategy_note = data["scheme"]["style"]
 
+        if concise:
+            strategy_note = f"沿用配置页的{stock_concise.CONCISE_MODES[concise]}，按账户资产重算。{strategy_note}"
         for r in data["etf_rows"]:
             code = str(r["code"])
             targets[code] = {
@@ -878,7 +888,7 @@ def build_target_weights(
                           else r["group"] if r["group"] in ("GOLD", "BOND", "CB", "CASH") else None,
             }
         by_code, _, _ = _load_security_maps()
-        for p in data["stock_picks"]:
+        for selection_rank, p in enumerate(data["stock_picks"]):
             code = str(p["code"])
             sec_info = by_code.get(code)
             board = sec_info["board"] if sec_info else ("STAR" if is_star_stock(code, "STOCK") else "MAIN")
@@ -889,6 +899,7 @@ def build_target_weights(
                 "board": board,
                 "board_label": BOARD_LABELS.get(board, board),
                 "weight": float(p["total_weight"]),
+                "selection_rank": selection_rank if concise.startswith("top") else 0,
                 "close": p.get("close"),
                 "price_date": p.get("price_date"),
                 "pending_quote": bool(p.get("pending_quote") or not p.get("close")),
@@ -1252,14 +1263,14 @@ def _targets_by_sleeve(targets, tradable, held_values, sellable, prices, classes
                 if non_bank:
                     chosen_targets = non_bank
             if max_stocks > 0 and stock_rem_budget > 0 and chosen_targets:
-                # 按目标权重降序精选代表股；同时保证单只至少约 1.2 万元避免碎股
                 ranked = sorted(
                     chosen_targets,
-                    key=lambda c: (-float(tradable[c]["weight"]), -(1 if held_values.get(c, 0.0) > 0 else 0), c),
+                    key=lambda code: (-float(tradable[code]["weight"]), tradable[code].get("selection_rank", 0),
+                                      -int(held_values.get(code, 0.0) > 0), code),
                 )
-                cap_by_budget = max(3, int(stock_rem_budget // 12_000.0))
-                pick_n = max(1, min(int(max_stocks), cap_by_budget, len(ranked)))
-                chosen_targets = ranked[:pick_n]
+                chosen_targets = ranked[:int(max_stocks)]
+                if len(chosen_targets) < len(ranked) and warn_list is not None:
+                    warn_list.append(f"按所设只数上限，从可交易的 {len(ranked)} 只股票中取前 {len(chosen_targets)} 只。精选清单同权时沿用清单顺序。")
 
             weight_sum = sum(tradable[c]["weight"] for c in chosen_targets)
             if stock_rem_budget > 0 and weight_sum > 0:
@@ -3472,6 +3483,7 @@ def generate_rebalance_plan(
     tranches: int = DEFAULT_TRANCHES,
     keep_cap: float = DEFAULT_KEEP_CAP,
     max_stocks: int = DEFAULT_MAX_STOCKS,
+    concise: str = "",
 ) -> dict:
     """端到端入口：解析分户持仓来源 → 拉取目标策略权重与逐券行情 → 生成完整《明日开盘调仓指令单》。"""
     sources = list_account_sources(db_path=db_path)
@@ -3549,6 +3561,7 @@ def generate_rebalance_plan(
         strategy_key=strategy_key,
         capital=est_capital,
         held_codes=set(all_held_codes),
+        concise=concise,
     )
 
     if strategy_key == "alloc:nn4_all" or strategy_key.removeprefix("alloc:") in alloc_engine.fund_portfolios.CATALOG:
@@ -3584,7 +3597,7 @@ def generate_rebalance_plan(
     else:
         plan["tranche_info"] = None
     plan["resolved_source_mode"] = resolved_mode
-    plan.update(rotate_stocks=rotate_stocks, tranches=tranches,
+    plan.update(rotate_stocks=rotate_stocks, tranches=tranches, concise=concise,
                 keep_cap=keep_cap if rotate_stocks else 0.0, max_stocks=max_stocks if rotate_stocks else 0)
     mark_buy_funding(plan, accounts_list)
     plan["resolved_source_id"] = resolved_id

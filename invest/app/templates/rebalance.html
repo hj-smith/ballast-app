@@ -203,6 +203,17 @@
         </select>
       </label>
 
+      {% if concise_label %}
+      <label class="f" id="rb-list-choice">
+        股票目标清单
+        <input type="hidden" name="concise_for" value="{{ plan.strategy_key }}">
+        <select name="concise">
+          <option value="{{ plan.concise }}" selected>{{ concise_label }}（来自配置页）</option>
+          <option value="">恢复原方案</option>
+        </select>
+        <span class="hint">单期与分期沿用此清单，按账户金额重算。切换策略恢复原方案。</span>
+      </label>
+      {% endif %}
       <label class="f" data-rb-single {% if staged %}hidden{% endif %}>
         额外现金（元，提取填负数）
         <input type="number" name="extra_cash" id="rb-extra-cash" step="any" value="{{ s.extra_cash }}">
@@ -255,7 +266,7 @@
       <label class="rb-check" data-rb-single {% if staged %}hidden{% endif %}>
         <input type="hidden" name="rotate_stocks" value="0">
         <input type="checkbox" name="rotate_stocks" value="1" {% if plan.rotate_stocks %}checked{% endif %}>
-        同步把现有旧偏股基金/杂股置换成方案精选个股或目标 ETF（精确对齐方案）
+        按方案换股，逐只计算现有持仓与所选股票、ETF 清单的差额
       </label>
       <label class="rb-check" data-rb-single {% if staged %}hidden{% endif %}>
         <input type="checkbox" name="incremental_only" value="1" {% if plan.incremental_only %}checked{% endif %}>
@@ -271,7 +282,7 @@
       </label>
       <label class="f">单期换手上限
         <select name="max_turnover_per_stage">
-          {% for val, lbl in ((0.125, '12.5%'), (0.20, '20%'), (0.25, '25%'), (0.50, '50%')) %}
+          {% for val, lbl in ((0.0, '0%（只看差额）'), (0.125, '12.5%'), (0.20, '20%'), (0.25, '25%'), (0.50, '50%'), (1.0, '100%')) %}
           <option value="{{ val }}" {% if stage_options.max_turnover_per_stage == val %}selected{% endif %}>{{ lbl }}</option>
           {% endfor %}
         </select>
@@ -358,12 +369,17 @@
   <p class="muted">每月一期，各期按当前估值推演。待核价项目不计买单、费用和现金流。跨境 ETF 后续各期需重新核价。场外基金申购按金额，赎回按份额，持有不足 7 天通常收取至少 1.5% 的赎回费。积存金按克下单。</p>
   {% for result in staged_results %}
   {% if show_acct_col %}<h3>{{ result.account }}</h3>{% endif %}
+  {% set final_stage = result.stages[-1] %}
+  {% if final_stage.noncash_gap is defined %}
+  <p class="rb-progress-summary"><strong>{{ final_stage.stock_list }} · {{ result.stages|length }} 期后预计现金 {{ "{:,.2f}".format(final_stage.cash_end) }} 元</strong>{% if final_stage.cash_equivalents %}，另有现金类持仓 {{ "{:,.2f}".format(final_stage.cash_equivalents) }} 元{% endif %}，现金类目标 {{ "{:,.2f}".format(final_stage.cash_target) }} 元。</p>
+  <p class="muted">各非现金大类尚差 {{ "{:,.2f}".format(final_stage.noncash_gap) }} 元{% for key, gap in final_stage.sleeve_gaps.items() %} · {{ class_labels[key] }} {{ "{:,.2f}".format(gap) }}{% endfor %}。仅合计未达目标部分，超配不抵扣。分期按大类过渡，同类原持仓会抵扣买入额。即使欠配为零，个股也可能与清单不同。逐只对齐请用单期调仓并选择按方案换股。每期买入、卖出各自不超过当期资产的 {{ "%.1f%%"|format(final_stage.max_turnover_per_stage * 100) }}，受整手和报价影响，期满可能仍未配足。可调整期数或上限重算。</p>
+  {% endif %}
   {% if result.optimizer %}
   <p class="muted" style="margin-bottom:6px;">
     {% if result.optimizer.mode == 'cvxpy_clarabel' %}
-    <span class="rb-pill" style="background:#e8f3ea;border-color:#a9cca9;color:#1f4b23;font-weight:600;">调度引擎：cvxpy + Clarabel 多期凸优化（{{ result.optimizer.status }} · {{ result.optimizer.elapsed_ms }} ms · 单期换手 ≤ {{ '%.1f%%'|format(result.optimizer.max_turnover_per_stage * 100) }} · 硬约束海外 QDII ≤ 30%）</span>
+    <span class="rb-pill" style="background:#e8f3ea;border-color:#a9cca9;color:#1f4b23;font-weight:600;">多期优化（{{ result.optimizer.solver }} · {{ result.optimizer.status }}）{% if result.optimizer.max_qdii_weight and result.sleeve_summary.US_EQ and result.sleeve_summary.US_EQ.target_weight <= result.optimizer.max_qdii_weight %} · 海外目标不超过 {{ "%.0f%%"|format(result.optimizer.max_qdii_weight * 100) }}，原有超额逐步调整{% endif %}</span>
     {% else %}
-    <span class="rb-pill">调度引擎：{{ result.optimizer.mode }}（单期换手 ≤ {{ '%.1f%%'|format((result.optimizer.max_turnover_per_stage or 0.25) * 100) }}）</span>
+    <span class="rb-pill">调度引擎：{{ result.optimizer.mode }}（单期换手 ≤ {{ '%.1f%%'|format(stage_options.max_turnover_per_stage * 100) }}）</span>
     {% endif %}
   </p>
   {% endif %}
@@ -876,6 +892,11 @@ function rbResetCash() {
 document.getElementById('rb-form').addEventListener('input', rbMarkChanged);
 document.getElementById('rb-form').addEventListener('change', function (event) {
   if (event.target.name === 'source_id') rbResetCash();
+  if (event.target.name === 'strategy' && this.elements.concise) {
+    const changed = event.target.value !== this.elements.concise_for.value;
+    this.elements.concise.disabled = changed;
+    document.getElementById('rb-list-choice').hidden = changed;
+  }
   rbMarkChanged();
 });
 

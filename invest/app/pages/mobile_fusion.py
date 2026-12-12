@@ -586,7 +586,7 @@ def _allocation_backtest_pack(scheme_id: str, capital=1000000) -> tuple[dict | N
         b_map_use = bench_map
         if scheme_id in alloc.fund_portfolios.CATALOG:
             splice_date = None if scheme_id in alloc.fund_portfolios.LEARNED else alloc.fund_portfolios.SWITCH
-            disclosure = alloc.fund_portfolios.basis(scheme_id)
+            disclosure = alloc.fund_portfolios.basis(scheme_id, capital)
     bt_out = None
     if len(s_dates) >= 2 and len(s_nav) == len(s_dates):
         paired = [(d, float(v), float(b_map_use[d])) for d, v in zip(s_dates, s_nav) if d in b_map_use and v and b_map_use[d]]
@@ -647,7 +647,7 @@ def mobile_allocation(
     concise_key = concise if concise in alloc_page.CONCISE_MODES else default_mode
     if scheme_id == "hk_connect_v2_lowbeta":
         concise_key = "full"
-    data = alloc_page._apply_concise(data, concise_key)
+    data = alloc_page._list_view(data, concise_key, mode)
     plan = alloc_page.otc_funds.build_otc_allocation_plan(data, share_class) if mode == "otc" else None
 
     schemes_list = _mobile_schemes_meta(only_ids=set(_all_scheme_ids()))
@@ -755,6 +755,7 @@ def mobile_allocation(
         "gate_note": None if plan else data.get("gate_note"),
         "stock_as_of": (data.get("execution_summary") or {}).get("stock_as_of"),
         "execution_summary": None if plan else data.get("execution_summary"),
+        "stock_modes": data.get("stock_modes", []) if not plan else [],
         "a_share_leg_mode": "otc" if plan else data.get("a_share_leg_mode") or ("stocks" if stock_items else "etf"),
         "supports_stock_toggle": bool(data.get("supports_stock_toggle")),
         "full_stock_count": 0 if plan else int(data.get("full_stock_count") or 0),
@@ -824,6 +825,7 @@ def mobile_rebalance(
     explicit_choices: bool | None = None,
     device: dict = Depends(device_from_request),
     request: Request = None,
+    concise: str = "",
 ):
     legacy_bundle = request is not None and {"rotate_stocks", "tranches", "keep_cap", "max_stocks",
                                               "account", "scheme", "extra_cash", "incremental_only"} <= request.query_params.keys()
@@ -850,6 +852,7 @@ def mobile_rebalance(
             tranches=max(1, min(12, int(tranches or 1))),
             keep_cap=eff_keep,
             max_stocks=eff_max_stocks,
+            concise=concise,
         )
     except SignalUnavailable as exc:
         raise HTTPException(422, str(exc)) from exc
@@ -931,6 +934,8 @@ def mobile_rebalance(
         "tranches": plan["tranches"],
         "keep_cap": eff_keep,
         "max_stocks": eff_max_stocks,
+        "concise": plan.get("concise", ""),
+        "target_codes": [row["code"] for row in plan.get("target_assets", [])],
         "tranche_info": plan.get("tranche_info"),
         "settlement_guide": settlement_guide,
         "as_of": plan.get("as_of"),
@@ -956,6 +961,7 @@ def mobile_staged_rebalance(
     incremental_only: bool = False,
     optimizer: str = "convex",
     device: dict = Depends(device_from_request),
+    concise: str = "",
 ):
     from invest.app.pages.rebalance import _staged_results
 
@@ -971,11 +977,14 @@ def mobile_staged_rebalance(
             extra_cash=0.0,
             separate_accounts=True,
             incremental_only=bool(incremental_only),
+            concise=concise,
         )
         results = _staged_results(
             plan, max(1, min(12, int(stages))), max(0.0, monthly_cash), incremental_only,
             max_turnover_per_stage=max_turnover_per_stage, optimizer=optimizer,
         )
+    except HTTPException:
+        raise
     except SignalUnavailable as exc:
         raise HTTPException(422, str(exc)) from exc
     except Exception as exc:
@@ -987,6 +996,8 @@ def mobile_staged_rebalance(
         "source_id": source_id,
         "scheme": scheme,
         "scheme_name": meta.get("name") or scheme,
+        "concise": plan.get("concise", ""),
+        "target_codes": [row["code"] for row in plan.get("target_assets", [])],
         "notes": plan.get("warnings") or [],
         "schemes": _mobile_schemes_meta(),
         "as_of": plan["as_of"],
@@ -994,7 +1005,7 @@ def mobile_staged_rebalance(
         "sleeve_summary": results[0]["sleeve_summary"] if len(results) == 1 else None,
         "stages": sorted([dict(row, account=item["account"]) for item in results for row in item["stages"]],
                          key=lambda row: row["stage"]),
-        "stage_count": stages,
+        "stage_count": max(1, min(12, int(stages))),
         "max_turnover_per_stage": max_turnover_per_stage,
     })
 
@@ -1437,7 +1448,8 @@ def mobile_backtest_20y(device: dict = Depends(device_from_request)):
             "fund_study": fund_study.load(),
         })
 
-    sig = tuple(kit.file_sig(path) for path in (*multi_year.multi_year_sources(), fund_study.SUMMARY, fund_study.INTRADAY, fund_study.ALTERNATIVES))
+    sig = tuple(kit.file_sig(path) for path in (*multi_year.multi_year_sources(), fund_study.SUMMARY,
+                fund_study.INTRADAY, fund_study.ALTERNATIVES, fund_study.FOCUS))
     return kit.cached_sig("mobile-backtest-20y-v1", sig, _build)
 
 

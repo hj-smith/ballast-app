@@ -10,6 +10,7 @@ from fastapi import APIRouter, Form, HTTPException, Request
 from fastapi.responses import HTMLResponse, Response
 
 from invest.app.kit import page, today
+from invest.modules.allocation.stock_concise import CONCISE_MODES
 from invest.modules.portfolio import rebalance_diff as rd
 from invest.modules.portfolio.staged_rebalance import build_staged_rebalance_plan, export_staged_csv
 from invest.platform.calendar import next_trading_day
@@ -109,6 +110,9 @@ def _resolve_page_source(account, mode, source):
 def _generate_plan(*, extra_cash, **options):
     if options["strategy_key"] not in rd.list_strategy_catalog()["by_key"]:
         raise HTTPException(422, "所选方案不可用，请重新选择。")
+    concise = options.get("concise", "")
+    if concise and (concise not in CONCISE_MODES or not options["strategy_key"].startswith("alloc:")):
+        raise HTTPException(422, "当前策略不支持所选个股清单。")
     rot = _resolve_rotate_stocks(options.get("rotate_stocks"))
     options["rotate_stocks"] = rot
     if extra_cash >= 0:
@@ -154,7 +158,7 @@ def _generate_plan(*, extra_cash, **options):
     held_quotes, _ = rd.fetch_market_snapshots(sorted(codes))
     equity = sum(row["cash"] + sum(rd.position_value(qty, held_quotes.get(code, {}).get("close") or 0)
                                     for code, qty in row["holdings"].items()) for row in accounts)
-    target = rd.build_target_weights(options["strategy_key"], capital=equity, held_codes=codes)
+    target = rd.build_target_weights(options["strategy_key"], capital=equity, held_codes=codes, concise=concise)
     quotes, market_day = rd.fetch_market_snapshots(sorted(codes | target["targets"].keys()))
     plan = rd.compute_multi_account_rebalance_plan(
         accounts=accounts, target_items=target["targets"], market_snapshots=quotes,
@@ -177,7 +181,7 @@ def _generate_plan(*, extra_cash, **options):
         sleeve["before_drift"] = sleeve["before_weight"] - sleeve["target_weight"]
     plan.update(resolved_source_mode=mode, resolved_source_id=source_id, manual_holdings_text=holdings_text,
                 manual_cash=manual_cash, used_demo_fallback=demo, account_sources=sources,
-                strategy_catalog=rd.list_strategy_catalog(), rotate_stocks=rot,
+                strategy_catalog=rd.list_strategy_catalog(), rotate_stocks=rot, concise=concise,
                 tranches=rd.DEFAULT_TRANCHES, keep_cap=rd.DEFAULT_KEEP_CAP, max_stocks=rd.DEFAULT_MAX_STOCKS)
     rd.mark_buy_funding(plan, accounts)
     return plan
@@ -211,19 +215,22 @@ def _staged_results(
                     for idx, a in enumerate(accounts)]
         valued = [[row for row in rows if row["market_value"] is not None] for rows in portfolios]
         budgets = rd.allocate_sleeve_budgets(valued, capitals, targets)
-    eff_to = max(0.05, min(1.0, float(max_turnover_per_stage or 0.125)))
+    if not 0 <= max_turnover_per_stage <= 1:
+        raise HTTPException(422, "单期换手上限应在 0% 到 100% 之间。")
     eff_opt = "linear" if str(optimizer or "convex").lower() == "linear" else "convex"
     results = []
     for index, account in enumerate(accounts):
         result = build_staged_rebalance_plan(
             portfolios[index], account["current_cash"], target_scheme=plan["strategy_key"], stages=stages,
             monthly_cash=monthly_cash if index == funded else 0.0,
-            max_turnover_per_stage=eff_to,
+            max_turnover_per_stage=max_turnover_per_stage,
             incremental_only=incremental,
             # 只买不卖：账户里原有的闲置现金和每期新增资金都可以分期投进去，只是不卖出现有持仓
             target_assets=plan["target_assets"], sleeve_budgets=budgets[index], new_cash_only=False,
             optimizer=eff_opt,
         )
+        for stage in result["stages"]:
+            stage["stock_list"] = CONCISE_MODES.get(plan.get("concise"), "原方案")
         results.append({"account": account["account_id"], **result})
     return results
 
@@ -293,7 +300,7 @@ def _build_csv_response(plan: dict) -> Response:
         plan["source_label"],
         "定投不卖模式" if plan["incremental_only"] else "先卖后买再平衡",
         plan["strategy_key"],
-        meta.get("name", ""),
+        meta.get("name", "") + (" · " + CONCISE_MODES[plan["concise"]] if plan.get("concise") else ""),
         plan["cash_policy"],
         "", "", "", "", plan["as_of"],
         f"卖 {s['sell_gross']:.2f} / 买 {s['buy_gross']:.2f}",
@@ -326,6 +333,7 @@ def _export_query_url(plan: dict, **stage_options) -> str:
         "source_mode": plan["resolved_source_mode"],
         "source_id": plan["resolved_source_id"],
         "strategy": plan["strategy_key"],
+        "concise": plan.get("concise", ""),
         "extra_cash": f"{plan['summary']['extra_cash']:.2f}",
         "incremental_only": "1" if plan["incremental_only"] else "0",
         "rotate_stocks": "1" if plan.get("rotate_stocks") else "0",
@@ -360,6 +368,7 @@ def _render_plan_page(request: Request, account: str, plan: dict, *,
         account=account,
         plan=plan,
         catalog=plan["strategy_catalog"],
+        concise_label=CONCISE_MODES.get(plan.get("concise", "")),
         sources=plan["account_sources"],
         min_trade_options=MIN_TRADE_OPTIONS,
         cash_policy_options=CASH_POLICY_OPTIONS,
@@ -383,6 +392,7 @@ def rebalance_page(
     source_mode: str = "auto",
     source_id: str = "",
     strategy: str = rd.DEFAULT_STRATEGY,
+    concise: str = "",
     extra_cash: float = 0.0,
     incremental_only: str = "0",
     rotate_stocks: str = "auto",
@@ -398,6 +408,7 @@ def rebalance_page(
         manual_holdings=manual_holdings,
         manual_cash=manual_cash,
         strategy_key=strategy,
+        concise=concise,
         extra_cash=extra_cash,
         incremental_only=_as_bool(incremental_only),
         rotate_stocks=rotate_stocks,
@@ -414,6 +425,8 @@ def rebalance_plan_post(
     source_mode: str = Form("auto"),
     source_id: str = Form(""),
     strategy: str = Form(rd.DEFAULT_STRATEGY),
+    concise: str = Form(""),
+    concise_for: str = Form(""),
     extra_cash: str = Form("0"),
     incremental_only: str = Form("0"),
     rotate_stocks: str = Form("auto"),
@@ -425,7 +438,7 @@ def rebalance_plan_post(
     stages: int = Form(6, ge=1, le=12),
     monthly_cash: float = Form(0.0, ge=0),
     staged_incremental: str = Form("0"),
-    max_turnover_per_stage: float = Form(0.125, ge=0.05, le=1.0),
+    max_turnover_per_stage: float = Form(0.125, ge=0, le=1.0),
     optimizer: str = Form("convex"),
 ):
     staged = plan_mode == "staged"
@@ -436,6 +449,7 @@ def rebalance_plan_post(
         manual_holdings=manual_holdings,
         manual_cash=_as_float(manual_cash, 0.0),
         strategy_key=strategy,
+        concise=concise if not concise_for or concise_for == strategy else "",
         extra_cash=0.0 if staged else _as_float(extra_cash, 0.0),
         separate_accounts=staged,
         incremental_only=_as_bool(incremental_only),
@@ -454,6 +468,7 @@ def rebalance_export_csv_get(
     source_mode: str = "auto",
     source_id: str = "",
     strategy: str = rd.DEFAULT_STRATEGY,
+    concise: str = "",
     extra_cash: float = 0.0,
     incremental_only: str = "0",
     rotate_stocks: str = "auto",
@@ -475,6 +490,7 @@ def rebalance_export_csv_get(
         manual_holdings=manual_holdings,
         manual_cash=manual_cash,
         strategy_key=strategy,
+        concise=concise,
         extra_cash=0.0 if stages else extra_cash,
         incremental_only=_as_bool(incremental_only),
         rotate_stocks=rotate_stocks,
@@ -501,6 +517,8 @@ def rebalance_export_csv_post(
     source_mode: str = Form("auto"),
     source_id: str = Form(""),
     strategy: str = Form(rd.DEFAULT_STRATEGY),
+    concise: str = Form(""),
+    concise_for: str = Form(""),
     extra_cash: str = Form("0"),
     incremental_only: str = Form("0"),
     rotate_stocks: str = Form("auto"),
@@ -516,6 +534,7 @@ def rebalance_export_csv_post(
         manual_holdings=manual_holdings,
         manual_cash=_as_float(manual_cash, 0.0),
         strategy_key=strategy,
+        concise=concise if not concise_for or concise_for == strategy else "",
         extra_cash=_as_float(extra_cash, 0.0),
         incremental_only=_as_bool(incremental_only),
         rotate_stocks=rotate_stocks,
@@ -531,6 +550,7 @@ def rebalance_plan_api(
     source_mode: str = "auto",
     source_id: str = "",
     strategy: str = rd.DEFAULT_STRATEGY,
+    concise: str = "",
     extra_cash: float = 0.0,
     incremental_only: str = "0",
     rotate_stocks: str = "auto",
@@ -546,6 +566,7 @@ def rebalance_plan_api(
         manual_holdings=manual_holdings,
         manual_cash=manual_cash,
         strategy_key=strategy,
+        concise=concise,
         extra_cash=extra_cash,
         incremental_only=_as_bool(incremental_only),
         rotate_stocks=rotate_stocks,
@@ -564,20 +585,24 @@ def rebalance_staged_api(
     source_mode: str = "auto",
     source_id: str = "",
     strategy: str = rd.DEFAULT_STRATEGY,
+    concise: str = "",
     stages: int = 6,
     monthly_cash: float = 0.0,
     incremental_only: str = "0",
     max_turnover_per_stage: float = 0.125,
     optimizer: str = "convex",
+    manual_holdings: str = "",
+    manual_cash: float = rd.DEFAULT_MANUAL_CASH,
 ):
     source_mode, source_id = _resolve_page_source(account, source_mode, source_id)
     plan = _generate_plan(
         source_mode=source_mode,
         separate_accounts=True,
         source_id=source_id,
-        manual_holdings="",
-        manual_cash=rd.DEFAULT_MANUAL_CASH,
+        manual_holdings=manual_holdings,
+        manual_cash=manual_cash,
         strategy_key=strategy,
+        concise=concise,
         extra_cash=0.0,
         incremental_only=_as_bool(incremental_only),
         min_trade_pct=rd.DEFAULT_MIN_TRADE_PCT,
@@ -593,9 +618,11 @@ def rebalance_staged_api(
     )
     return {
         "strategy_key": plan["strategy_key"],
+        "concise": plan.get("concise", ""),
+        "target_codes": [asset["code"] for asset in plan["target_assets"]],
         "strategy_name": (plan.get("strategy_meta") or {}).get("name") or plan["strategy_key"],
         "as_of": plan["as_of"],
-        "stages": stages,
+        "stages": max(1, min(12, int(stages))),
         "max_turnover_per_stage": max_turnover_per_stage,
         "optimizer": optimizer,
         "results": results,

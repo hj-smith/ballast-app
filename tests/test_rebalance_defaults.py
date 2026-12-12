@@ -65,6 +65,53 @@ class RebalanceDefaultsTest(unittest.TestCase):
         with self.assertRaises(HTTPException):
             rebalance.rebalance_plan_api(strategy="missing")
 
+    def test_small_account_uses_requested_limit_if_round_lots_fit(self):
+        with patch.object(engine, "load_account_holdings_by_account", return_value={
+            "accounts": [{"account_id": "A", "cash": 60000, "holdings": {}}],
+            "warnings": [], "label": "测试账户",
+        }):
+            plan = mobile_fusion.mobile_rebalance(account="账户甲", max_stocks=15, device={})
+        self.assertEqual(len(plan["buy_orders"]), 15)
+        self.assertTrue(all(order["qty"] >= 100 for order in plan["buy_orders"]))
+
+    def test_selection_survives_api_and_export(self):
+        with self.assertRaises(HTTPException) as invalid:
+            rebalance.rebalance_plan_api(concise="missing")
+        self.assertEqual(invalid.exception.status_code, 422)
+        plan = rebalance.rebalance_plan_api(concise="top8")
+        self.assertEqual(plan["concise"], "top8")
+        self.assertIn("concise=top8", rebalance._export_query_url(plan))
+        self.assertIn("精选 8 股", rebalance._build_csv_response(plan).body.decode("utf-8-sig"))
+        self.assertEqual(engine.build_target_weights.call_args.kwargs["concise"], "top8")
+        self.assertEqual(mobile_fusion.mobile_rebalance(concise="top8", device={})["concise"], "top8")
+        self.assertEqual(engine.build_target_weights.call_args.kwargs["concise"], "top8")
+
+    def test_stages_keep_requested_budget_and_cash(self):
+        for limit in (0., .02, .125, .5):
+            result = rebalance.rebalance_staged_api(source_mode="manual", manual_cash=1000000.,
+                max_turnover_per_stage=limit, stages=3, optimizer="linear", concise="top8")
+            account, = result["results"]
+            cash = 1000000.
+            for stage in account["stages"]:
+                self.assertEqual(stage["cash_start"], cash)
+                self.assertLessEqual(stage["turnover"], limit)
+                cash = round(cash + stage["sell_proceeds"] - stage["buy_spend"], 2)
+                self.assertEqual(stage["cash_end"], cash)
+                self.assertEqual(stage["stock_list"], "精选 8 股")
+                self.assertAlmostEqual(sum(stage["sleeve_gaps"].values()), stage["noncash_gap"])
+                self.assertEqual(stage["noncash_gap"], cash)
+            if not limit:
+                self.assertEqual(cash, 1000000.)
+            if limit == .125:
+                self.assertGreater(cash, 620000.)
+
+    def test_stock_limit_preserves_selection_order(self):
+        selected = engine.build_target_weights.return_value["targets"]
+        for rank, item in enumerate(reversed(list(selected.values()))):
+            item["selection_rank"] = rank
+        limited = mobile_fusion.mobile_rebalance(account="账户甲", concise="top30", max_stocks=15, device={})
+        self.assertEqual({item["code"] for item in limited["buy_orders"]}, set(list(selected)[-15:]))
+
     def test_mobile_legacy_prefill_requires_disambiguation(self):
         query = b"account=&scheme=dual_track_5050_v2&extra_cash=0&incremental_only=false&rotate_stocks=true&tranches=4&keep_cap=0.4&max_stocks=15"
         options = dict(device={"id":"phone"}, tranches=4, keep_cap=.4, max_stocks=15,

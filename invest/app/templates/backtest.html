@@ -510,6 +510,8 @@ document.addEventListener('DOMContentLoaded', async () => {
     visible.add(BENCH_ID);
     if (focusId.startsWith('fund_')) {
       visible.add('fund_reference');
+      const original = focusId.replace('fund_focus_', 'fund_');
+      if (BY_ID[original]) visible.add(original);
       loIdx = DATES.indexOf(BY_ID[focusId].start_date);
       hiIdx = DATES.indexOf(BY_ID[focusId].end_date);
     } else {
