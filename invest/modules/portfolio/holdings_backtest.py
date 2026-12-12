@@ -11,13 +11,30 @@ import pandas as pd
 from invest.modules.backtest import multi_year, quant_stats
 from invest.modules.data.bars import ADJ_FACTOR_ROOT, DAILY_ROOT, _partition_paths
 from invest.modules.data.securities import resolve
-from invest.platform.runtime.paths import STD_ROOT
+from invest.platform.runtime.paths import DATA_ROOT, STD_ROOT
 
 _SLEEVES = ("STOCK", "GOLD", "US_EQ", "BOND", "CB", "CASH", "OTHER")
 _OTC_ROOT = STD_ROOT / "otc_funds"
 _GOLD_PATH = STD_ROOT / "other_assets" / "gold_au9999.parquet"
 _RF = 0.02
 _ERP_SCHEME = "erp_gravity_balanced"
+_NN4_PATH = DATA_ROOT / "回测" / "round50_neural_nav.parquet"
+_NN4_COLUMN = "1000000_2018_1_raw"
+
+
+def _nn4_reference():
+    if not _NN4_PATH.is_file():
+        return None
+    frame = pd.read_parquet(_NN4_PATH)
+    if _NN4_COLUMN not in frame:
+        return None
+    curve = frame[_NN4_COLUMN]
+    if (not isinstance(curve.index, pd.DatetimeIndex) or not curve.index.is_unique
+            or not curve.index.is_monotonic_increasing or len(curve) != 2159
+            or curve.index[0] != pd.Timestamp("2018-01-02") or curve.index[-1] != pd.Timestamp("2026-11-26")
+            or not np.isfinite(curve).all() or (curve <= 0).any() or curve.iloc[0] != 1):
+        return None
+    return curve.index.strftime("%Y-%m-%d").tolist(), curve.tolist()
 
 
 def _erp_reference() -> tuple[list[str], dict] | None:
@@ -38,7 +55,7 @@ def available_target_schemes() -> set[str]:
         return set()
     data = multi_year.load_multi_year_data(rebuild_if_missing=False)
     schemes = {row["id"] for row in data["strategies"] if row["group"] in ("cross_asset", "long_20y")}
-    if any(row["id"] == "nn4_all" and row.get("available") for row in data["strategies"]):
+    if _nn4_reference() is not None:
         schemes.add("nn4_all")
     if _erp_reference() is not None:
         schemes.add(_ERP_SCHEME)
@@ -135,7 +152,7 @@ def compute_all_schemes_compare(
     my_strats = {
         row["id"]: row
         for row in data.get("strategies") or []
-        if row.get("group") in ("cross_asset", "long_20y") or row["id"] == "nn4_all"
+        if row.get("group") in ("cross_asset", "long_20y")
     }
     lh_dates = (lh.get("dates") or []) if lh else []
     lh_strats = (lh.get("strategies") or {}) if lh else {}
@@ -157,7 +174,12 @@ def compute_all_schemes_compare(
     aligned_navs: dict[str, list[float | None]] = {}
 
     for sid, meta in portfolio_schemes().items():
-        if sid == _ERP_SCHEME and not (use_long and lh):
+        if sid == "nn4_all":
+            ranked = _nn4_reference()
+            if ranked is None:
+                continue
+            s_dates, s_nav = ranked
+        elif sid == _ERP_SCHEME and not (use_long and lh):
             if not erp:
                 continue
             s_dates, st = erp
@@ -534,10 +556,14 @@ def run_holdings_backtest(
         lh = long_horizon.load_long_horizon_20y(rebuild_if_missing=False)
 
     if scheme == "nn4_all":
-        target = strategies.get(scheme)
-        if not target or not target.get("available"):
-            raise ValueError("三小神经历史原件缺失，暂不可比较。")
-        disclosure = target["status_note"] + "单回合费用假设 0.35%，早年财报滞后，退市股覆盖不全。未按当前账户整手重放。"
+        ranked = _nn4_reference()
+        if ranked is None:
+            raise ValueError("三小神经纯排名整手曲线缺失或不完整，暂不可比较。")
+        target_dates = pd.to_datetime(ranked[0])
+        target = {"group": "ai_shadow", "nav": ranked[1]}
+        disclosure = ("三小神经纯排名 · 固定 100 万元起投，按月选 25 只，不给上月目标加分。"
+                      "整手、分日卖买，已扣模拟费用和冲击。回测止于 2026-11-26，11-27 起的模拟成交另计。"
+                      "早年财报滞后、退市股覆盖不全。多年度研究中的留任版采用另一套规则。")
     elif lh and scheme in (lh.get("strategies") or {}) and "benchmark_hs300" in lh["strategies"]:
         target_dates = dates = pd.to_datetime(lh["dates"])
         target = lh["strategies"][scheme]
@@ -555,6 +581,8 @@ def run_holdings_backtest(
     reference = pd.DataFrame({"target": pd.Series(target["nav"], index=target_dates, dtype=float),
                               "bench": pd.Series(bench["nav"], index=dates, dtype=float)})
     reference = reference.where(np.isfinite(reference) & (reference > 0)).dropna()
+    if scheme == "nn4_all" and not reference.index.equals(target_dates):
+        raise ValueError("三小神经与沪深 300 的共同交易日不完整，暂不可比较。")
     if years < 20:
         reference = reference.loc[reference.index[-1] - pd.DateOffset(years=years):]
     dates = reference.index

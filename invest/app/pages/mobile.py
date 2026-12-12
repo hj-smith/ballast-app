@@ -321,7 +321,7 @@ def paper_detail(account_id: str, device: dict = Depends(device_from_request)):
             "name": "三小神经网络 12 个月前向影子盘",
             "category": "影子盘观察",
             "style": "机器学习前向影子观察",
-            "desc": "由 3 组轻量级神经网络集成打分选出 Top 25 股票进行 12 个月真实前向观察，验证样本外稳定性与容量边界，暂不建议直接实盘重仓。",
+            "desc": "3 组神经网络共同评分，按纯排名选 25 只。持仓回测按月使用该规则，固定 100 万元起投。多年度研究的留任版给上月目标加分，不能和模拟盘拼接。",
             "forward_expect": None,
             "raw_note": None,
         }

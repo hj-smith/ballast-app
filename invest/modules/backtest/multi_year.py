@@ -3587,6 +3587,10 @@ def _restore_nn4_history(data):
     record["yearly"], record["win_years"] = compute_yearly_returns(dates, nav, sorted({int(day[:4]) for day in dates}))
     record["roll_1y_win"], record["roll_3y_win"] = compute_rolling_stats([lookup[day] for day in valid])
     record["available"] = len(valid) >= 2
+    record["short"] = "三小神经 · 留任加分版"
+    record["name"] = "三小神经网络集成（原研究 · 上月目标加分）"
+    record["desc"] = ("每月给前月目标中的股票加 0.12 分，再选 25 只。原研究单回合费用假设 0.35%。"
+                      "模拟盘和持仓回测采用纯排名，两种名单不同，不能拼接。早年财报与退市股覆盖有限。")
     record["status_note"] = (f"外部研究实有净值 {valid[0]} 至 {valid[-1]}，不拼接模拟盘。"
                              if record["available"] else "三小神经历史原件缺失，暂不可比较。")
 

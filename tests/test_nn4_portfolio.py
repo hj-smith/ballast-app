@@ -9,11 +9,23 @@ import pandas as pd
 
 from invest.modules.allocation import engine
 from invest.modules.backtest import multi_year
-from invest.modules.portfolio import rebalance_diff, staged_rebalance
+from invest.modules.portfolio import holdings_backtest, rebalance_diff, staged_rebalance
 from invest.modules.simulation import portfolio_paper
 
 
 class NeuralPortfolioTests(TestCase):
+    def test_ranked_curve_does_not_substitute_the_retention_curve(self):
+        dates = pd.bdate_range("2018-01-02", "2026-11-26")
+        dates = dates[:2158].append(dates[-1:])
+        raw = pd.DataFrame({holdings_backtest._NN4_COLUMN: [1.]*2158+[2.]}, index=dates)
+        with TemporaryDirectory() as folder, patch.object(holdings_backtest, "_NN4_PATH", Path(folder)/"nav.parquet"):
+            self.assertIsNone(holdings_backtest._nn4_reference())
+            raw.to_parquet(holdings_backtest._NN4_PATH)
+            observed, values = holdings_backtest._nn4_reference()
+            self.assertEqual((observed[0], observed[-1], values[-1]), ("2018-01-02","2026-11-26",2.))
+            raw.iloc[1:].to_parquet(holdings_backtest._NN4_PATH)
+            self.assertIsNone(holdings_backtest._nn4_reference())
+
     def test_no_extension_or_summary_drift(self):
         dates = ["2026-01-05", "2026-01-06", "2026-01-07", "2026-01-08"]
         record = dict(id="nn4_all", nav=[1, 1, 2, 2])
