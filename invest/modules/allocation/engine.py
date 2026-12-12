@@ -14,6 +14,7 @@ from scipy.spatial.distance import squareform
 
 from invest.app.kit import cached
 from invest.modules.allocation import fund_portfolios
+from invest.modules.allocation.lots import domestic_qty, execution_summary as summarize_lots, stock_reference
 from invest.modules.allocation.signal_history import BJ, SignalUnavailable, cutoff_at, snapshot_as_of
 from invest.modules.screening.alpha_rules import scan_rule
 from invest.platform.runtime import paths
@@ -1214,7 +1215,7 @@ def _bar_files_for_day(as_of_day: date | None, lookback_years: int) -> list[str]
     return files or sorted(str(p) for p in (paths.STD_ROOT / "daily_bars").glob("year=*/*.parquet"))
 
 
-def _lookup_asof_close(codes: list[str], as_of_day: date, quote_days=None) -> dict[str, float]:
+def _lookup_asof_close(codes: list[str], as_of_day: date, quote_days=None, no_volume=None) -> dict[str, float]:
     """查询指定证券截至 as_of_day 的真实最新收盘价，严禁读取未来价格。"""
     if not codes:
         return {}
@@ -1227,7 +1228,7 @@ def _lookup_asof_close(codes: list[str], as_of_day: date, quote_days=None) -> di
     files = _bar_files_for_day(as_of_day, 1)
     with closing(duckdb.connect(config={"threads": 4})) as db:
         df = db.execute(
-            """SELECT security_id, close, trading_date
+            """SELECT security_id, close, trading_date, volume
                FROM read_parquet(?)
                WHERE security_id IN (SELECT UNNEST(?))
                  AND trading_date <= ?
@@ -1237,6 +1238,8 @@ def _lookup_asof_close(codes: list[str], as_of_day: date, quote_days=None) -> di
         ).df()
     if quote_days is not None:
         quote_days.update({sid_to_code[row.security_id]: str(row.trading_date)[:10] for row in df.itertuples(index=False)})
+    if no_volume is not None:
+        no_volume.update(sid_to_code[row.security_id] for row in df.itertuples(index=False) if row.volume == 0)
     return {
         sid_to_code[row.security_id]: float(row.close)
         for row in df.itertuples(index=False)
@@ -1317,7 +1320,7 @@ def _load_recent_etfs(as_of_day: date | None = None, *, include_peers=False) -> 
         params.append(as_of_day.isoformat())
     with closing(duckdb.connect(config={"threads": 4})) as db:
         df = db.execute(
-            f"""SELECT security_id, trading_date, open, close, amount
+            f"""SELECT security_id, trading_date, open, close, amount, volume
                 FROM read_parquet(?)
                 WHERE security_id IN (SELECT UNNEST(?)) {cutoff_clause}
                 ORDER BY trading_date""",
@@ -1349,6 +1352,7 @@ def _load_recent_etfs(as_of_day: date | None = None, *, include_peers=False) -> 
     piv = pd.DataFrame(piv_adj_cols).reindex(piv_raw.index).ffill() if piv_adj_cols else piv_raw.copy()
     latest_day = str(piv_raw.index[-1].date()) if len(piv_raw) else ""
     quote_dates = df.loc[df["close"].gt(0)].groupby("code").trading_date.max()
+    no_volume = set(df.loc[df.trading_date.eq(piv_raw.index[-1]) & df.volume.eq(0), "code"]) if len(piv_raw) else set()
 
     snap = {}
     for code, name, role, grp in all_etfs:
@@ -1370,6 +1374,7 @@ def _load_recent_etfs(as_of_day: date | None = None, *, include_peers=False) -> 
         snap[code] = {
             "code": code, "name": name, "role": role, "group": grp,
             "price_date": quote_dates.at[code].date().isoformat(),
+            "no_volume": code in no_volume,
             "close": close, "ret20": ret20, "ret60": ret60,
             "vol60": vol60, "ann_vol": ann_vol, "ma120": ma120,
             "above_ma120": above_ma120, "ma200": ma200, "above_ma200": above_ma200,
@@ -1544,28 +1549,10 @@ def _build_five_core_basket(as_of_day: date | None = None) -> dict:
     return _build_rule_basket(FIVE_CORE_RULES, as_of_day=as_of_day)
 
 
-def _calc_stock_lots(code: str, close: float, target_amount: float) -> tuple[int, float, str]:
-    """按 A 股整手规则计算个股参考股数与实买金额：科创板 688 开头 200 股起（1 股递增），其余 100 股整手。"""
-    if code.startswith("688"):
-        raw_shares = int(target_amount // close)
-        if raw_shares < 200:
-            return (
-                0,
-                0.0,
-                f"当前资金不足 1 手（科创板 200 股起，约需 {close * 200:,.0f} 元），余款并入现金或改配同组标的",
-            )
-        return raw_shares, round(raw_shares * close, 2), "科创板 200 股起（1 股递增）"
-
-    if close is None or close <= 0:
-        return 0, 0.0, "暂无有效收盘价"
-    shares = int((target_amount / close) // 100) * 100
-    if shares <= 0:
-        return (
-            0,
-            0.0,
-            f"当前资金不足 1 手（100 股约需 {close * 100:,.0f} 元），余款并入现金或改配同组标的",
-        )
-    return shares, round(shares * close, 2), ""
+def _calc_stock_lots(code: str, close: float | None, target_amount: float) -> tuple[int, float, str]:
+    row = dict(code=code, close=close, target_amount=target_amount)
+    stock_reference(row, None)
+    return row["shares"], row["actual_amount"], row["note"]
 
 
 def _hk_prices_in_cny(codes: list[str], as_of_day: date | None, quote_days=None) -> dict[str, float]:
@@ -1610,7 +1597,8 @@ def _penetrate_stock_picks(
         codes = [str(it["code"]) for it in explicit_picks]
         day_eff = as_of_day or datetime.now(BJ).date()
         quote_days = {}
-        px_map = _lookup_asof_close(codes, day_eff, quote_days)
+        no_volume = set()
+        px_map = _lookup_asof_close(codes, day_eff, quote_days, no_volume)
         valid = []
         hk_codes = [str(item["code"]).zfill(5) for item in explicit_picks if item.get("is_hk")]
         hk_px_map = _hk_prices_in_cny(hk_codes, as_of_day, quote_days) if hk_codes else {}
@@ -1627,23 +1615,22 @@ def _penetrate_stock_picks(
                 valid.append((it, float(px)))
             else:
                 px = px_map.get(code)
-                if px and px > 0:
-                    valid.append((it, float(px)))
+                valid.append((it, float(px) if px and px > 0 else None))
         if not valid:
             return [], day_eff.isoformat(), True, None
-        w_sum = sum(float(it.get("weight_in_a") or it.get("weight") or 0.1) for it, _ in valid) or 1.0
+        def pick_weight(item):
+            weight = item.get("weight_in_a")
+            if weight is None:
+                weight = item.get("weight")
+            return float(weight) if weight is not None else 0.1
+
+        w_sum = sum(pick_weight(it) for it, _ in valid) or 1.0
         picks = []
         for it, px in valid:
-            sleeve_w = float(it.get("weight_in_a") or it.get("weight") or 0.1) / w_sum
+            sleeve_w = pick_weight(it) / w_sum
             total_w = sleeve_w * five_weight
             target_amt = capital * total_w
-            if it.get("is_hk"):
-                lot = int(hk_lots.get(str(it["code"]), 0))
-                shares = int(target_amt / (lot * px)) * lot if lot > 0 and px > 0 else 0
-                actual_amt = round(shares * px, 2)
-                note = f"每手 {lot} 股，人民币折算仅供参考，未扣费" if lot else "缺少当时每手股数，只列目标权重"
-            else:
-                shares, actual_amt, note = _calc_stock_lots(str(it["code"]), px, target_amt)
+            code = str(it["code"])
             picks.append({
                 "code": str(it["code"]),
                 "name": str(it.get("name") or it["code"]),
@@ -1652,13 +1639,14 @@ def _penetrate_stock_picks(
                 "sleeve_weight": sleeve_w,
                 "total_weight": total_w,
                 "target_amount": target_amt,
-                "close": px if px > 0 else None,
-                "price_date": quote_days.get(str(it["code"])),
-                "lot_size": hk_lots.get(str(it["code"])),
-                "shares": shares,
-                "actual_amount": actual_amt,
-                "note": note or str(it.get("reason") or ""),
+                "close": px,
+                "price_date": quote_days.get(code.zfill(5) if it.get("is_hk") else code),
+                "lot_size": hk_lots.get(code.zfill(5)),
+                "is_hk": bool(it.get("is_hk")),
+                "no_volume": code in no_volume,
+                "selection_note": str(it.get("reason") or ""),
             })
+            stock_reference(picks[-1], as_of_day.isoformat() if as_of_day else None)
         picks.sort(key=lambda x: (-x["total_weight"], x["code"]))
         return picks, max(quote_days.values(), default=""), True, None
 
@@ -1684,7 +1672,6 @@ def _penetrate_stock_picks(
                 "code": item["code"],
                 "name": item["name"],
                 "industry": item["industry"],
-                "close": item["close"],
                 "total_weight": five_weight * item["weight"],
                 "sources": list(item["sources"]),
             }
@@ -1700,24 +1687,11 @@ def _penetrate_stock_picks(
             nn_unavailable_reason = f"请求日 {req_str} 早于小神经网络有效调仓日 {snap_rebal}，无可用历史神经篮子（已禁止读取未来名单与价格）"
         else:
             nn_list = snap["latest_picks"]["nn4_all"]
-            asof_prices = (
-                _lookup_asof_close([str(it["code"]) for it in nn_list], as_of_day)
-                if as_of_day is not None and req_str != snap_close
-                else {}
-            )
-            if not as_of:
-                as_of = req_str if as_of_day is not None else snap_close
-            valid_nn = []
-            for item in nn_list:
-                code = str(item["code"])
-                px = asof_prices.get(code) if asof_prices else (float(item["latest_close"]) if as_of_day is None or req_str == snap_close else None)
-                if px is not None and px > 0:
-                    valid_nn.append((item, float(px)))
-            if valid_nn:
+            if nn_list:
                 effective_nn_weight = nn_weight
-                per_nn = nn_weight / len(valid_nn)
+                per_nn = nn_weight / len(nn_list)
                 nn_label = "三小神经网络观察名单"
-                for item, px in valid_nn:
+                for item in nn_list:
                     code = str(item["code"])
                     entry = merged.get(code)
                     if entry is None:
@@ -1725,7 +1699,6 @@ def _penetrate_stock_picks(
                             "code": code,
                             "name": str(item["name"]).strip(),
                             "industry": str(item.get("industry") or "未知"),
-                            "close": px,
                             "total_weight": per_nn,
                             "sources": [nn_label],
                         }
@@ -1737,6 +1710,13 @@ def _penetrate_stock_picks(
                 nn_available = False
                 nn_unavailable_reason = f"请求日 {req_str} 无可用小神经网络成分行情"
 
+    if merged:
+        dates = {}
+        no_volume = set()
+        prices = _lookup_asof_close(list(merged), as_of_day or datetime.now(BJ).date(), dates, no_volume)
+        for code, entry in merged.items():
+            entry.update(close=prices.get(code), price_date=dates.get(code), no_volume=code in no_volume)
+        as_of = max(dates.values(), default="")
     effective_stock_weight = (five_weight if five_weight > 0 else 0.0) + effective_nn_weight
     raw_sum = sum(item["total_weight"] for item in merged.values())
     if raw_sum <= 0 or effective_stock_weight <= 0:
@@ -1756,6 +1736,8 @@ def _penetrate_stock_picks(
             "total_weight": total_w,
             "target_amount": target_amt,
             "close": item["close"],
+            "price_date": item["price_date"],
+            "no_volume": item.get("no_volume", False),
             "shares": shares,
             "actual_amount": actual_amt,
             "note": note,
@@ -1822,16 +1804,21 @@ def compute_live_allocation(scheme_id: str, capital: float = 1_000_000.0, as_of_
         if not info or weight <= 0:
             return
         amt = capital * weight
-        shares = int((amt / info["close"]) // 100) * 100 if info["close"] > 0 else 0
-        actual_amt = round(shares * info["close"], 2)
+        stale = (not info.get("close") or info.get("price_date", market["as_of"]) != market["as_of"]
+                 or info.get("no_volume", False))
+        shares = 0 if stale else domestic_qty(code, "ETF", info["close"], amt)
+        actual_amt = round(shares * info["close"], 2) if shares else 0.
         final_note = note
-        if shares == 0 and info["close"] > 0:
+        if stale:
+            final_note = "当日无成交量，保留目标金额" if info.get("no_volume") else "缺当日收盘价，保留目标金额"
+        elif shares == 0 and info["close"] > 0:
             short_tip = f"当前资金不足 1 手（100 份约需 {info['close'] * 100:,.0f} 元），余款并入现金"
             final_note = f"{note}；{short_tip}" if note else short_tip
         rows.append({
             "code": code, "name": info["name"], "role": info["role"], "group": info["group"],
             "weight": weight, "amount": amt, "target_amount": amt,
-            "close": info["close"], "shares": shares, "actual_amount": actual_amt,
+            "close": info["close"], "price_date": info.get("price_date"), "pending_quote": stale,
+            "shares": shares, "actual_amount": actual_amt,
             "ann_vol": info["ann_vol"], "ret60": info["ret60"],
             "trend": "站上120日线" if info["above_ma120"] else "低于120日线",
             "note": final_note, "is_stock_sleeve": False, "href": None,
@@ -1894,7 +1881,8 @@ def compute_live_allocation(scheme_id: str, capital: float = 1_000_000.0, as_of_
                 raise SignalUnavailable(f"{code} 缺少 {session} 的收盘价。")
             add_etf(code, weight, reason)
             if code in pending:
-                rows[-1].update(shares=0, actual_amount=0., pending_quote=True)
+                rows[-1].update(shares=0, actual_amount=0., pending_quote=True, premium_blocked=True,
+                                reference_shares=rows[-1]["shares"])
         securities = pd.read_parquet(paths.STD_ROOT / "securities" / "securities.parquet",
                                      columns=["code", "name", "valid_from", "instrument_type"])
         current = securities.loc[securities.instrument_type.eq("STOCK") &
@@ -2487,35 +2475,7 @@ def compute_live_allocation(scheme_id: str, capital: float = 1_000_000.0, as_of_
             if r.get("is_stock_sleeve") and "神经" in str(r.get("name", "")):
                 r["trend"] = "无可用历史神经篮子"
                 r["note"] = nn_unavailable_reason or "历史神经篮子不可用"
-    if scheme_id in fund_portfolios.CATALOG and five_weight > 0:
-        for row in stock_picks:
-            if row["price_date"] != session:
-                row.update(shares=0, actual_amount=0., note="缺当日行情，保留目标待核价")
-        if len(stock_picks) != len(explicit_picks):
-            raise SignalUnavailable(f"{session} 有股票没有历史参考价，缺少目标成分。")
-
-    etf_target_amount = sum(r["amount"] for r in etf_rows)
-    etf_actual_amount = round(sum(r["actual_amount"] for r in etf_rows), 2)
-    stock_target_amount = sum(p["target_amount"] for p in stock_picks)
-    stock_actual_amount = round(sum(p["actual_amount"] for p in stock_picks), 2)
-    total_actual_amount = round(etf_actual_amount + stock_actual_amount, 2)
-    cash_residual = round(capital - total_actual_amount, 2)
-
-    execution_summary = {
-        "total_capital": capital,
-        "etf_target_amount": etf_target_amount,
-        "etf_actual_amount": etf_actual_amount,
-        "stock_target_amount": stock_target_amount,
-        "stock_actual_amount": stock_actual_amount,
-        "total_actual_amount": total_actual_amount,
-        "cash_residual": cash_residual,
-        "etf_count_used": sum(1 for r in etf_rows if r["shares"] > 0),
-        "etf_count_total": len(etf_rows),
-        "stock_count_used": sum(1 for p in stock_picks if p["shares"] > 0),
-        "stock_count_total": len(stock_picks),
-        "stock_short_count": sum(1 for p in stock_picks if p["shares"] == 0),
-        "stock_as_of": stock_as_of,
-    }
+    execution_summary = summarize_lots(capital, etf_rows, stock_picks, stock_as_of, market["as_of"], five_weight + nn_weight)
 
     tax_cliff_advisory = {
         "policy_ref": "财税〔2015〕101号（个人差异化红利税 FIFO）",

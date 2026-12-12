@@ -14,6 +14,7 @@ from pydantic import BaseModel, Field
 from invest.app import kit
 from invest.app.kit import page
 from invest.modules.allocation import engine as alloc, stock_concise
+from invest.modules.allocation.lots import domestic_qty
 from invest.modules.data import live_risk_radars, otc_funds
 from invest.modules.data.etf_premium import CROSS_BORDER_ETFS, etf_quote, last_closed_session
 from invest.modules.data.multi_asset_nav import FUND_CATALOG
@@ -609,12 +610,15 @@ def allocation_export_csv(
     es = data['execution_summary']
     writer.writerow([
         '资产类别', '代码', '名称', '角色/行业', '来源/规则',
-        '占总资金权重(%)', '目标金额(元)', '最新价(元)',
-        '整手参考股/份数', '实买金额(元)', '备注',
+        '占总资金权重(%)', '目标金额(元)', '参考价(元)',
+        '参考股/份数', '参考金额(元)', '备注', '价格日期', '起买数量', '起买金额(元)',
+        '距起买差额(元)', '未分配金额(元)', '状态',
     ])
 
     for r in data['etf_rows']:
         note = f"{r['trend']}；{r['note']}" if r['note'] else r['trend']
+        if r.get('reference_shares'):
+            note += f"。按市价折合 {r['reference_shares']:,} 份，暂未安排"
         writer.writerow([
             '场内ETF',
             r['code'],
@@ -623,39 +627,50 @@ def allocation_export_csv(
             data['scheme']['short'],
             f"{r['weight'] * 100:.2f}",
             f"{r['amount']:.2f}",
-            f"{r['close']:.3f}",
-            r['shares'],
+            f"{r['close']:.3f}" if r['close'] else '',
+            '' if r.get('pending_quote') else r['shares'],
             f"{r['actual_amount']:.2f}",
-            note,
+            note, r.get('price_date'), 100,
+            '' if r.get('pending_quote') else f"{r['close'] * 100:.2f}",
+            '' if r.get('pending_quote') or r['shares'] or not r['amount'] else f"{r['close'] * 100 - r['amount']:.2f}",
+            f"{r['amount'] - r['actual_amount']:.2f}",
+            '待核' if r.get('pending_quote') else ('已换算' if r['shares'] else '未分配'),
         ])
 
     for p in data['stock_picks']:
         writer.writerow([
-            'A股个股',
+            '港股个股' if p.get('is_hk') else 'A股个股',
             p['code'],
             p['name'],
             p['industry'],
             ' + '.join(p['sources']),
             f"{p['total_weight'] * 100:.2f}",
             f"{p['target_amount']:.2f}",
-            f"{p['close']:.2f}",
-            p['shares'],
+            f"{p['close']:.2f}" if p['close'] else '',
+            '' if p['pending_quote'] else p['shares'],
             f"{p['actual_amount']:.2f}",
-            p['note'],
+            p['note'], p['price_date'], p['lot_size'],
+            f"{p['min_lot_amount']:.2f}" if p['min_lot_amount'] is not None else '',
+            f"{p['shortfall']:.2f}" if p['shortfall'] is not None else '',
+            f"{p['unallocated_amount']:.2f}",
+            {'short':'目标不足起买额', 'quote':'待核价', 'unit':'待核每手股数', 'volume':'当日无量',
+             'ready':'已换算', 'zero':'目标为零'}[p['lot_status']],
         ])
 
     writer.writerow([
         '留存现金',
         'CASH',
-        '整手余款留存现金',
+        '配置后未分配金额',
         '现金余额',
-        '整手取整汇总',
-        f"{es['cash_residual'] / cap * 100:.2f}" if cap else '',
-        '0.00',
+        '含策略留现与待核金额',
+        f"{es['strategic_cash'] / cap * 100:.2f}" if cap else '',
+        f"{es['strategic_cash']:.2f}",
         '',
         '',
         f"{es['cash_residual']:.2f}",
-        f"实买合计 {es['total_actual_amount']:,.2f} 元 + 留存现金 {es['cash_residual']:,.2f} 元 = 总资金 {es['total_capital']:,.2f} 元（截至 {data['as_of']}）",
+        f"截至 {data['as_of']}，未扣费。策略留现 {es['strategic_cash']:.2f}，个股取整 {es['stock_rounding']:.2f}，"
+        f"基金取整 {es['etf_rounding']:.2f}，待核 {es['stock_pending_amount'] + es['stock_unassigned'] + es['etf_pending_amount']:.2f}",
+        '', '', '', '', '', '汇总',
     ])
 
     filename = f"allocation_{data['scheme_id']}_{int(cap)}_{data['as_of']}.csv"
@@ -807,6 +822,8 @@ def compute_dual_track_cockpit(
                 'weight': 0.0, 'close': float(r.get('close') or 0.0), 'tracks': [],
             })
             e['weight'] += w_track * float(r['weight'])
+            if r.get('pending_quote'):
+                e['close'] = 0.
             if src_tag not in e['tracks']:
                 e['tracks'].append(src_tag)
 
@@ -823,6 +840,8 @@ def compute_dual_track_cockpit(
                 'weight': 0.0, 'close': float(pk.get('close') or 0.0), 'tracks': [],
             })
             e['weight'] += w_track * float(pk['total_weight'])
+            if pk.get('pending_quote'):
+                e['close'] = 0.
             if src_tag not in e['tracks']:
                 e['tracks'].append(src_tag)
 
@@ -830,7 +849,7 @@ def compute_dual_track_cockpit(
     for e in sorted(etf_map.values(), key=lambda x: -x['weight']):
         amt = cap * e['weight']
         px = e['close']
-        shares = int(amt // (px * 100.0)) * 100 if px > 0 else 0
+        shares = domestic_qty(e['code'], 'ETF', px, amt)
         netted_etfs.append({
             'code': e['code'], 'name': e['name'], 'role': e['role'],
             'weight': round(e['weight'], 4), 'target_amount': round(amt, 2),
@@ -842,7 +861,7 @@ def compute_dual_track_cockpit(
     for s in sorted(stock_map.values(), key=lambda x: -x['weight']):
         amt = cap * s['weight']
         px = s['close']
-        shares = int(amt // (px * 100.0)) * 100 if px > 0 else 0
+        shares = domestic_qty(s['code'], 'STOCK', px, amt)
         netted_stocks.append({
             'code': s['code'], 'name': s['name'], 'industry': s['industry'],
             'weight': round(s['weight'], 4), 'target_amount': round(amt, 2),

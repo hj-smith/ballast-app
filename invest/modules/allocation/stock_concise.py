@@ -1,5 +1,6 @@
 from collections import Counter
 from copy import deepcopy
+from invest.modules.allocation.lots import domestic_qty, execution_summary, stock_reference
 
 ETF_TO_OTC_FEEDER: dict[str, dict[str, str]] = {
     '512890': {'code': '007466', 'name': '华泰柏瑞红利低波ETF联接A', 'c_code': '007467'},
@@ -30,8 +31,6 @@ def condense_stock_picks(
     capital: float = 0.0,
     max_per_industry: int | None = None,
 ) -> dict:
-    from invest.modules.allocation.engine import _calc_stock_lots
-
     if mode not in ('full', 'top30', 'top15', 'top10', 'top8', 'top5', 'etf'):
         raise ValueError(f'未知精简模式: {mode}')
     if mode == 'full':
@@ -70,9 +69,7 @@ def condense_stock_picks(
         item['sleeve_weight'] = 1 / len(selected)
         item['total_weight'] = equity_weight / len(selected)
         item['target_amount'] = capital * item['total_weight']
-        item['shares'], item['actual_amount'], item['note'] = _calc_stock_lots(
-            item['code'], item['close'], item['target_amount']
-        )
+        stock_reference(item, item.get('quote_session'))
         item['reason'] = f"{len(set(item['sources']))}条规则共振 · {item.get('industry') or '未知'}"
         out.append(item)
     return {'stock_picks': out, 'etf_weights': []}
@@ -95,7 +92,7 @@ def _etf_quotes(codes, day):
     with closing(duckdb.connect(config={'threads': 4})) as db:
         frame = db.execute(
             '''SELECT security_id, close FROM read_parquet(?)
-               WHERE security_id IN (SELECT UNNEST(?)) AND trading_date <= ? AND close > 0
+               WHERE security_id IN (SELECT UNNEST(?)) AND trading_date = ? AND close > 0 AND volume > 0
                QUALIFY row_number() OVER (PARTITION BY security_id ORDER BY trading_date DESC)=1''',
             [_bar_files_for_day(day, 1), list(mapping), day.isoformat()],
         ).df()
@@ -104,8 +101,6 @@ def _etf_quotes(codes, day):
 
 def resize_live_allocation(alloc_data: dict, capital: float) -> dict:
     """使用同一套行情、标的和权重，按新本金重算整手金额。"""
-    from invest.modules.allocation.engine import _calc_stock_lots
-
     data = deepcopy(alloc_data)
     data['capital'] = capital
     for row in data['rows']:
@@ -114,19 +109,20 @@ def resize_live_allocation(alloc_data: dict, capital: float) -> dict:
         if row['is_stock_sleeve']:
             continue
         close = row['close']
-        shares = int(amount / close // 100) * 100 if close > 0 else 0
+        if not close:
+            row['pending_quote'] = True
+        shares = 0 if row.get('pending_quote') else domestic_qty(row['code'], 'ETF', close, amount)
+        if row.get('premium_blocked'):
+            row['reference_shares'] = domestic_qty(row['code'], 'ETF', close, amount)
         row['shares'] = shares
-        row['actual_amount'] = round(shares * close, 2)
+        row['actual_amount'] = round(shares * close, 2) if shares else 0.
         note = row['note'].split('当前资金不足 1 手', 1)[0].rstrip('；')
-        if shares == 0 and close > 0:
+        if shares == 0 and close and close > 0 and not row.get('pending_quote'):
             short_tip = f'当前资金不足 1 手（100 份约需 {close * 100:,.0f} 元），余款并入现金'
             note = f'{note}；{short_tip}' if note else short_tip
         row['note'] = note
     for pick in data['stock_picks']:
         pick['target_amount'] = capital * pick['total_weight']
-        pick['shares'], pick['actual_amount'], pick['note'] = _calc_stock_lots(
-            pick['code'], pick['close'], pick['target_amount']
-        )
     _summarize_execution(data)
     return data
 
@@ -211,15 +207,13 @@ def apply_concise_mode_to_allocation(alloc_data: dict, mode: str = 'top8') -> di
         rows = [r for r in data['rows'] if not r['is_stock_sleeve']]
         for entry in result['etf_weights']:
             code, weight = entry['code'], entry['weight']
-            close = quotes[code]
-            amount = capital * weight
-            shares = int(amount / close // 100) * 100
+            close = quotes.get(code, 0.)
             existing = next((r for r in rows if r['code'] == code), None)
             if existing:
                 weight += existing['weight']
-                amount = capital * weight
-                shares = int(amount / close // 100) * 100
                 rows.remove(existing)
+            amount = capital * weight
+            shares = domestic_qty(code, 'ETF', close, amount)
             rows.append(
                 dict(
                     code=code,
@@ -230,12 +224,14 @@ def apply_concise_mode_to_allocation(alloc_data: dict, mode: str = 'top8') -> di
                     amount=amount,
                     target_amount=amount,
                     close=close,
+                    price_date=day.isoformat() if close else None,
+                    pending_quote=not close,
                     shares=shares,
                     actual_amount=round(shares * close, 2),
                     ann_vol=None,
                     ret60=None,
                     trend='',
-                    note='替代股票仓位',
+                    note='替代股票仓位' if close else '缺当日收盘价，保留目标金额',
                     is_stock_sleeve=False,
                     href=None,
                     otc_feeder=ETF_TO_OTC_FEEDER.get(code),
@@ -250,20 +246,9 @@ def apply_concise_mode_to_allocation(alloc_data: dict, mode: str = 'top8') -> di
 
 
 def _summarize_execution(data: dict) -> None:
-    capital = data['capital']
-    s = data['execution_summary']
-    etfs, stocks = data['etf_rows'], data['stock_picks']
-    s.update(
-        total_capital=capital,
-        etf_target_amount=sum(x['target_amount'] for x in etfs),
-        etf_actual_amount=round(sum(x['actual_amount'] for x in etfs), 2),
-        stock_target_amount=sum(x['target_amount'] for x in stocks),
-        stock_actual_amount=round(sum(x['actual_amount'] for x in stocks), 2),
-        etf_count_used=sum(x['shares'] > 0 for x in etfs),
-        etf_count_total=len(etfs),
-        stock_count_used=sum(x['shares'] > 0 for x in stocks),
-        stock_count_total=len(stocks),
-        stock_short_count=sum(x['shares'] == 0 for x in stocks),
+    previous = data['execution_summary']
+    summary = execution_summary(
+        data['capital'], data['etf_rows'], data['stock_picks'], previous.get('stock_as_of'),
+        data.get('as_of'), sum(row['weight'] for row in data['rows'] if row['is_stock_sleeve']) or data['stock_weight'],
     )
-    s['total_actual_amount'] = round(s['etf_actual_amount'] + s['stock_actual_amount'], 2)
-    s['cash_residual'] = round(capital - s['total_actual_amount'], 2)
+    previous.update(summary)

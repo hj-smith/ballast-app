@@ -19,6 +19,7 @@ import pandas as pd
 
 from invest.app.kit import cached, cached_sig, file_sig
 from invest.modules.allocation import engine as alloc_engine
+from invest.modules.allocation.lots import domestic_qty, sell_qty as domestic_sell_qty
 from invest.modules.data import classify_asset_sleeve, latest_asset_price
 from invest.modules.data.etf_premium import CROSS_BORDER_ETFS, etf_quote, is_cross_border_etf, last_closed_session
 from invest.modules.imports.staging import qty_of
@@ -183,10 +184,7 @@ def calc_target_qty(code: str, instrument_type: str, price: float, target_amount
     if instrument_type in FRACTIONAL_TYPES:
         qty = Decimal(str(target_amount)) / Decimal(str(price))
         return _fractional_qty(instrument_type, qty)
-    if is_star_stock(code, instrument_type):
-        raw = int(target_amount // price)
-        return raw if raw >= 200 else 0
-    return int((target_amount / price) // 100) * 100
+    return domestic_qty(code, instrument_type, price, target_amount)
 
 
 def calc_sell_qty(code: str, instrument_type: str, sellable_qty: Qty, target_qty: Qty) -> Qty:
@@ -198,19 +196,7 @@ def calc_sell_qty(code: str, instrument_type: str, sellable_qty: Qty, target_qty
     diff = sellable_qty - target_qty
     if instrument_type in FRACTIONAL_TYPES:
         return _fractional_qty(instrument_type, Decimal(diff))
-    if is_star_stock(code, instrument_type):
-        if diff < 200:
-            return 0
-        rem = sellable_qty - diff
-        if rem < 200:
-            if target_qty < 100:
-                return sellable_qty
-            return sellable_qty - 200 if (sellable_qty - 200) >= 200 else 0
-        return diff
-    sell = (diff // 100) * 100
-    if sell <= 0:
-        return 0
-    return sellable_qty if sell >= sellable_qty else sell
+    return domestic_sell_qty(code, instrument_type, sellable_qty, target_qty)
 
 
 def calc_buy_qty_for_cash(
@@ -264,7 +250,7 @@ def _limit_ratio(code: str, instrument_type: str, meta: dict | None) -> float:
         return 0.20 if (meta and meta.get("limit_20pct")) else 0.10
     if meta and meta.get("risk_status", "NORMAL") != "NORMAL":
         return 0.05
-    if code.startswith(("688", "300", "301")) or (meta and meta.get("board") in ("STAR", "CHINEXT")):
+    if code.startswith(("688", "689", "300", "301")) or (meta and meta.get("board") in ("STAR", "CHINEXT")):
         return 0.20
     if meta and meta.get("board") == "BSE":
         return 0.30
@@ -883,7 +869,10 @@ def build_target_weights(
                 "board": "ETF",
                 "board_label": "场内LOF" if code == "160216" else "场内ETF",
                 "weight": float(r["weight"]),
-                "close": float(r["close"]),
+                "close": r.get("close"),
+                "price_date": r.get("price_date"),
+                "pending_quote": bool((r.get("pending_quote") and not r.get("premium_blocked")) or not r.get("close")),
+                "quote_reason": r.get("note"),
                 "source": r["role"],
                 "sleeve": {"COMM": "OTHER", "GL_EQ": "US_EQ"}.get(r["group"]) if ref in alloc_engine.fund_portfolios.CATALOG and r["group"] in ("COMM", "GL_EQ")
                           else r["group"] if r["group"] in ("GOLD", "BOND", "CB", "CASH") else None,
@@ -892,7 +881,7 @@ def build_target_weights(
         for p in data["stock_picks"]:
             code = str(p["code"])
             sec_info = by_code.get(code)
-            board = sec_info["board"] if sec_info else ("STAR" if code.startswith("688") else "MAIN")
+            board = sec_info["board"] if sec_info else ("STAR" if is_star_stock(code, "STOCK") else "MAIN")
             targets[code] = {
                 "code": code,
                 "name": str(p["name"]).strip(),
@@ -900,7 +889,10 @@ def build_target_weights(
                 "board": board,
                 "board_label": BOARD_LABELS.get(board, board),
                 "weight": float(p["total_weight"]),
-                "close": float(p["close"]),
+                "close": p.get("close"),
+                "price_date": p.get("price_date"),
+                "pending_quote": bool(p.get("pending_quote") or not p.get("close")),
+                "quote_reason": p.get("note"),
                 "source": " + ".join(p["sources"]),
             }
 
@@ -923,7 +915,7 @@ def build_target_weights(
                 entry = merged.get(code)
                 if entry is None:
                     sec_info = by_code.get(code)
-                    board = sec_info["board"] if sec_info else ("STAR" if code.startswith("688") else "MAIN")
+                    board = sec_info["board"] if sec_info else ("STAR" if is_star_stock(code, "STOCK") else "MAIN")
                     merged[code] = {
                         "code": code,
                         "name": str(row["name"]).strip(),
@@ -989,7 +981,7 @@ def build_target_weights(
             for code in chosen:
                 row = by_code_rows[code]
                 sec_info = by_code_meta.get(code)
-                board = sec_info["board"] if sec_info else ("STAR" if code.startswith("688") else "MAIN")
+                board = sec_info["board"] if sec_info else ("STAR" if is_star_stock(code, "STOCK") else "MAIN")
                 tag = "Top入选" if code in top_codes else "缓冲区保留"
                 targets[code] = {
                     "code": code,
@@ -1217,6 +1209,11 @@ def _targets_by_sleeve(targets, tradable, held_values, sellable, prices, classes
 
     limits = fund_limits or {}
     blocked_cash_total = 0.0
+    pending = {}
+    for code, target in targets.items():
+        if target.get("pending_quote"):
+            sleeve = classes[code]
+            pending[sleeve] = pending.get(sleeve, 0.) + target["weight"] * capital
 
     effective = {} if allocate else dict(tradable)
     for sleeve in dict.fromkeys([*budgets, *positions]):
@@ -1224,6 +1221,13 @@ def _targets_by_sleeve(targets, tradable, held_values, sellable, prices, classes
         target_codes = candidates.get(sleeve, [])
         value = sum(held_values[c] for c in held)
         budget = budgets.get(sleeve, 0.0)
+        if sleeve in pending:
+            held_pending = sum(held_values[code] for code in held if targets.get(code, {}).get("pending_quote"))
+            reserved = min(budget, pending[sleeve])
+            blocked_cash_total += max(0., reserved - held_pending)
+            budget = max(0., budget - max(reserved, held_pending))
+            held = [code for code in held if not targets.get(code, {}).get("pending_quote")]
+            value -= held_pending
         if rotate_stocks and sleeve == "STOCK" and target_codes:
             # 穿透换股（支持核心基保留上限 keep_cap 与精选非银行代表股 max_stocks）
             kept_code: str | None = None
@@ -1709,7 +1713,7 @@ def compute_rebalance_plan(
         if code in target_items:
             t = target_items[code]
             inst = t["instrument_type"]
-            board = t.get("board") or ("ETF" if inst == "ETF" else ("STAR" if code.startswith("688") else "MAIN"))
+            board = t.get("board") or ("ETF" if inst == "ETF" else ("STAR" if is_star_stock(code, inst) else "MAIN"))
             return {
                 **sec_by_code.get(code, {}),
                 **t,
@@ -1721,7 +1725,7 @@ def compute_rebalance_plan(
         if info:
             return info
         inst = "ETF" if code.startswith(("51", "15", "56", "58", "50")) else "STOCK"
-        board = "ETF" if inst == "ETF" else ("STAR" if code.startswith("688") else "MAIN")
+        board = "ETF" if inst == "ETF" else ("STAR" if is_star_stock(code, inst) else "MAIN")
         return {
             "code": code,
             "name": code,
@@ -1744,7 +1748,7 @@ def compute_rebalance_plan(
         sp = snaps.get(code, {})
         px = prices.get(code, 0.0)
         is_missing = bool(sp.get("is_missing_price")) or px <= 0
-        is_susp = bool(sp.get("is_suspended"))
+        is_susp = bool(sp.get("is_suspended") or target_items.get(code, {}).get("pending_quote"))
         if is_missing:
             missing_price_codes.add(code)
         if is_susp:
@@ -1782,6 +1786,10 @@ def compute_rebalance_plan(
         held_values[code] = round(position_value(qty, px), 2)
         if code in suspended_codes:
             sellable_map[code] = 0
+            pending = target_items.get(code, {}).get("pending_quote")
+            reason = (target_items[code].get("quote_reason") or "目标报价待核，当前价格仅作估值") if pending else (
+                f"最后交易日 {pdate or '未知'}（当日停牌无成交），参考价估值但不可买卖"
+            )
             unexecutable_items.append({
                 "account_id": acct_tag,
                 "code": code,
@@ -1794,10 +1802,10 @@ def compute_rebalance_plan(
                 "price": px,
                 "price_date": pdate,
                 "market_value": held_values[code],
-                "status": f"停牌({pdate})" if pdate else "停牌",
-                "reason": f"最后交易日 {pdate or '未知'}（当日停牌无成交），参考价估值但不可买卖",
+                "status": "目标待核" if pending else (f"停牌({pdate})" if pdate else "停牌"),
+                "reason": reason,
             })
-            warn_list.append(f"[{acct_tag}] 持仓 {code}({meta['name']}) 停牌（末价日 {pdate or '未知'}），已冻结禁止买卖。")
+            warn_list.append(f"[{acct_tag}] 持仓 {code}({meta['name']}) {reason}，暂不生成委托。")
             continue
 
         # 正常交易日：计算可卖与受限股数
@@ -1856,8 +1864,8 @@ def compute_rebalance_plan(
                     "price": prices.get(code),
                     "price_date": price_dates.get(code, ""),
                     "market_value": 0.0,
-                    "status": "目标停牌/缺价",
-                    "reason": "目标成分股停牌或缺少收盘价，跳过买入",
+                    "status": "目标待核" if t.get("pending_quote") else "目标停牌/缺价",
+                    "reason": (t.get("quote_reason") if t.get("pending_quote") else "") or "目标停牌或缺少收盘价，跳过买入",
                 })
                 warn_list.append(f"[{acct_tag}] 目标标的 {code}({t['name']}) 停牌或缺价，已跳过买入。")
             continue

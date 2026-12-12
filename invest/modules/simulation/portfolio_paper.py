@@ -34,6 +34,7 @@ import duckdb
 import pandas as pd
 
 from invest.modules.allocation import engine as alloc_engine
+from invest.modules.allocation.lots import domestic_qty, sell_qty as domestic_sell_qty
 from invest.modules.data.index_bars import load_index_daily
 from invest.modules.screening import alpha_rules
 from invest.platform.calendar.trading_calendar import (
@@ -620,29 +621,12 @@ def _asset_bucket(code: str, instrument_type: str) -> str:
 
 def calc_buy_lots(code: str, instrument_type: str, price: float, target_amount: float) -> int:
     """A 股整手买入股数：科创板 688 开头 200 股起（1 股递增），其余股票与 ETF 100 股（份）整手。"""
-    if price <= 0 or target_amount <= 0:
-        return 0
-    if instrument_type == "STOCK" and code.startswith("688"):
-        raw = int(target_amount // price)
-        return raw if raw >= 200 else 0
-    return int((target_amount / price) // 100) * 100
+    return domestic_qty(code, instrument_type, price, target_amount)
 
 
 def calc_sell_diff_lots(code: str, instrument_type: str, held_qty: int, target_qty: int) -> int:
-    """调仓减持数量：清仓直接全卖；部分减持按整手（科创板若减后余量 < 200 则直接清仓或只保留 ≥ 200）。"""
-    diff = held_qty - target_qty
-    if diff <= 0:
-        return 0
-    if target_qty <= 0:
-        return held_qty
-    if instrument_type == "STOCK" and code.startswith("688"):
-        if held_qty - diff < 200:
-            return held_qty if target_qty < 100 else max(0, held_qty - 200)
-        return diff
-    sell_qty = (diff // 100) * 100
-    if sell_qty >= held_qty:
-        return held_qty
-    return sell_qty
+    """调仓减持按可卖数量换算，目标为零时整笔清仓。"""
+    return domestic_sell_qty(code, instrument_type, held_qty, target_qty)
 
 
 def calc_fee(instrument_type: str, side: str, amount: float) -> float:
@@ -1026,7 +1010,7 @@ def _optimize_stock_sleeve(
         return []
 
     def min_lot_cost(it: dict) -> float:
-        lot = 200 if str(it["code"]).startswith("688") else 100
+        lot = 200 if str(it["code"]).startswith(("688", "689")) else 100
         return float(it["close"]) * lot
 
     # 1. 小资金浓缩：按权重最小/未持有/单手最贵优先剔除不足 1 手标的，并等比归一保持股票大类总权重
@@ -1065,7 +1049,7 @@ def _optimize_stock_sleeve(
         for it in active:
             code = str(it["code"])
             px = float(it["close"])
-            star = code.startswith("688")
+            star = code.startswith(("688", "689"))
             step_lot = (1 if int(it["qty"]) >= 200 else 200) if star else 100
             step_cost = step_lot * px
             if step_cost > rem + 1e-6:
@@ -1092,6 +1076,7 @@ def compute_target_basket(
     capital: float,
     day: date,
     held_codes: set[str] | None = None,
+    held_values: dict[str, float] | None = None,
 ) -> dict:
     """计算策略在信号日 `day` 收盘的目标持仓篮子（整手股数、目标权重与大类权重）。
 
@@ -1102,12 +1087,15 @@ def compute_target_basket(
     items: list[dict] = []
     class_weights: dict[str, float] = {}
     buffer_codes: set[str] = set()
+    pending_codes: set[str] = set()
     snapshot_meta: dict = {}
 
     if strategy_kind == "allocation":
         if strategy_ref == "hk_connect_v2_lowbeta":
             raise alloc_engine.SignalUnavailable("港股通仅提供配置估算，当前模拟盘使用内地行情和交易日历，不能撮合港股")
         data = alloc_engine.compute_live_allocation(strategy_ref, capital=capital, as_of_day=day)
+        pending_codes = {row["code"] for row in data["etf_rows"] + data["stock_picks"]
+                         if row.get("pending_quote") or not row.get("close")}
         if data["has_nn_sleeve"]:
             snapshot_meta = _asof_memo(("nn", day), lambda: adaptive_snapshot_asof(day))["snapshot_meta"]
         elif strategy_ref == "ai_committee_neon" and data.get("ai_decision_meta"):
@@ -1118,6 +1106,8 @@ def compute_target_basket(
             weight = float(row["weight"])
             bucket = _asset_bucket(code, "ETF")
             class_weights[bucket] = class_weights.get(bucket, 0.0) + weight
+            if code in pending_codes:
+                continue
             items.append({
                 "code": code,
                 "name": str(row["name"]).strip(),
@@ -1141,9 +1131,14 @@ def compute_target_basket(
                     "note": f"穿透权重 {float(pick['total_weight']) * 100:.2f}%（{'+'.join(pick['sources'])}）",
                 }
                 for pick in data["stock_picks"]
+                if pick["code"] not in pending_codes
             ]
+            priced_weight = sum(item["weight"] for item in raw_stocks)
+            frozen = sum((held_values or {}).get(pick["code"], 0.) for pick in data["stock_picks"]
+                         if pick["code"] in pending_codes)
+            stock_budget = max(0., min(capital * priced_weight, capital * stock_w_total - frozen))
             items.extend(
-                _optimize_stock_sleeve(raw_stocks, capital * stock_w_total * 0.9995, stock_w_total, held_codes)
+                _optimize_stock_sleeve(raw_stocks, stock_budget * 0.9995, priced_weight, held_codes)
             )
 
     elif strategy_kind == "alpha_rule":
@@ -1273,6 +1268,7 @@ def compute_target_basket(
     return {
         "items": items,
         "buffer_codes": buffer_codes,
+        "pending_codes": sorted(pending_codes),
         "class_weights": class_weights,
         "signal_day": day.isoformat(),
         "snapshot": snapshot_meta,
@@ -1619,7 +1615,7 @@ def _affordable_buy_qty(code: str, inst_type: str, price: float, req_qty: int, c
         qty = req_qty
     else:
         qty = min(req_qty, calc_buy_lots(code, inst_type, price, cash / (1.0 + fee_rate)))
-    star = inst_type == "STOCK" and code.startswith("688")
+    star = inst_type == "STOCK" and code.startswith(("688", "689"))
     while qty > 0 and qty * price + calc_fee(inst_type, "BUY", qty * price) > cash + 1e-6:
         qty -= 1 if star else 100   # 费用四舍五入差几分钱时少买一手，保证现金非负
         if star and qty < 200:
@@ -1972,8 +1968,10 @@ def _advance_one_day(
         snapshot_meta: dict = {}
 
         def basket_for(cap: float = nav):
-            provider = target_provider or compute_target_basket
-            return provider(acct["strategy_kind"], acct["strategy_ref"], cap, day, set(positions.keys()))
+            args = (acct["strategy_kind"], acct["strategy_ref"], cap, day, set(positions))
+            if target_provider is not None:
+                return target_provider(*args)
+            return compute_target_basket(*args, held_values={code: pos["market_value"] for code, pos in positions.items()})
 
         static_cw = (
             _STATIC_CLASS_WEIGHTS.get(acct["strategy_ref"])
@@ -2000,6 +1998,7 @@ def _advance_one_day(
             eff_from = str(snapshot_meta.get("effective_from_day") or "")
             order_exec_day = eff_from if (eff_from and eff_from > next_day_str) else next_day_str
             note = _snapshot_note(basket)
+            blocked_codes.update(basket.get("pending_codes", []))
             target_map = {
                 item["code"]: item for item in basket["items"]
                 if item["qty"] > 0 and (rebal_mode != "stock_only" or item["instrument_type"] == "STOCK")
@@ -2031,7 +2030,7 @@ def _advance_one_day(
                 diff = tgt["qty"] - held_qty
                 if diff <= 0:
                     continue
-                if tgt["instrument_type"] == "STOCK" and code.startswith("688"):
+                if tgt["instrument_type"] == "STOCK" and code.startswith(("688", "689")):
                     buy_qty = diff if diff >= 200 else 0
                 else:
                     buy_qty = (diff // 100) * 100

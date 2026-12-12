@@ -80,7 +80,7 @@ class NeuralPortfolioTests(TestCase):
     def test_selection_and_quote_dates(self):
         picks = [dict(code=str(600000 + index), rank=index + 1, name="测试") for index in range(25)]
         snapshot = dict(as_of_rebal="2026-11-02", as_of_close="2026-11-26", latest_picks={"nn4_all": picks})
-        def quotes(codes, day, stamps):
+        def quotes(codes, day, stamps, no_volume):
             stamps.update(dict.fromkeys(codes, day.isoformat()))
             return dict.fromkeys(codes, 10)
 

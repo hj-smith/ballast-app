@@ -141,7 +141,8 @@
 {% set concise = data.concise_mode %}
 {% set recommended = data.recommended_concise_mode %}
 {% set holding_count = es.etf_count_total + es.stock_count_total %}
-{% set minimum_fee = holding_count * min_commission %}
+{% set order_count = es.etf_count_used + es.stock_count_used %}
+{% set minimum_fee = order_count * min_commission %}
 {% macro allocation_link(scheme=data.scheme_id, capital=data.capital, mode=mode, share_class=share_class, selected=concise) -%}
 {{ url('/allocation', scheme=scheme, capital=capital, mode=mode, share_class=share_class, account=account, concise=selected) }}
 {%- endmacro %}
@@ -615,7 +616,7 @@
     <div class="alloc-mini">
       <div class="k">建仓最低佣金占比</div>
       <div class="v">{{ '%.3f%%'|format(minimum_fee / data.capital * 100) if data.capital else '—' }}</div>
-      <div class="sub">每只下一笔 · {{ holding_count }} 笔 × {{ min_commission }} 元 = {{ minimum_fee }} 元</div>
+      <div class="sub">按有参考数量的证券各一笔计 · {{ order_count }} 笔 × {{ min_commission }} 元 = {{ minimum_fee }} 元</div>
     </div>
     <div class="alloc-mini">
       <div class="k">较原全量的年化收益 / 最大回撤差</div>
@@ -626,33 +627,35 @@
     <div class="kpi lead">
       <div class="k">总配置资金</div>
       <div class="v">{{ "{:,.0f}".format(es.total_capital) }} 元</div>
-      <div class="n">资金利用率 {{ "%.1f%%"|format(es.total_actual_amount / es.total_capital * 100) if es.total_capital else '—' }} · 实买 {{ "{:,.2f}".format(es.total_actual_amount) }} 元</div>
+      <div class="n">资金利用率 {{ "%.1f%%"|format(es.total_actual_amount / es.total_capital * 100) if es.total_capital else '—' }} · 参考合计 {{ "{:,.2f}".format(es.total_actual_amount) }} 元</div>
     </div>
     <div class="kpi">
-      <div class="k">ETF 实买金额（{{ es.etf_count_used }} / {{ es.etf_count_total }} 只）</div>
+      <div class="k">场内基金参考金额（{{ es.etf_count_used }} / {{ es.etf_count_total }} 只）</div>
       <div class="v">{{ "{:,.2f}".format(es.etf_actual_amount) }} 元</div>
       <div class="n">目标 {{ "{:,.0f}".format(es.etf_target_amount) }} 元（占 {{ "%.1f%%"|format(es.etf_target_amount / es.total_capital * 100) if es.total_capital else '—' }}）</div>
     </div>
     <div class="kpi">
-      <div class="k">个股实买金额（{% if es.stock_count_total %}{{ es.stock_count_used }} / {{ es.stock_count_total }} 只{% else %}0 只{% endif %}）</div>
+      <div class="k">个股参考金额（{% if es.stock_count_total %}{{ es.stock_count_used }} / {{ es.stock_count_total }} 只{% else %}0 只{% endif %}）</div>
       <div class="v">{{ "{:,.2f}".format(es.stock_actual_amount) }} 元</div>
       <div class="n">
         {% if es.stock_count_total %}
-        目标 {{ "{:,.0f}".format(es.stock_target_amount) }} 元（占 {{ "%.1f%%"|format(es.stock_target_amount / es.total_capital * 100) if es.total_capital else '—' }}）{% if es.stock_short_count %} · {{ es.stock_short_count }} 只不足 1 手{% endif %}
+        目标 {{ "{:,.2f}".format(es.stock_target_amount) }} 元{% if es.stock_short_count %} · {{ es.stock_short_count }} 只目标不足起买额{% endif %}{% if es.stock_pending_count %} · {{ es.stock_pending_count }} 只待核{% endif %}
         {% else %}
         本方案为纯场内 ETF，无需配置个股
         {% endif %}
       </div>
     </div>
     <div class="kpi">
-      <div class="k">整手余款留存现金</div>
+      <div class="k">配置后未分配金额</div>
       <div class="v">{{ "{:,.2f}".format(es.cash_residual) }} 元</div>
-      <div class="n">占总资金 {{ "%.2f%%"|format(es.cash_residual / es.total_capital * 100) if es.total_capital else '—' }} · 实买 + 留存 = 总资金</div>
+      {% if es.strategic_cash is defined %}
+      <div class="n">策略留现 {{ "{:,.2f}".format(es.strategic_cash) }} 元 · 个股取整 {{ "{:,.2f}".format(es.stock_rounding) }} 元 · 基金取整 {{ "{:,.2f}".format(es.etf_rounding) }} 元 · 待核 {{ "{:,.2f}".format(es.stock_pending_amount + es.etf_pending_amount + es.stock_unassigned) }} 元</div>
+      {% endif %}
     </div>
   </div>
 
   <div class="alloc-subhead" style="margin-top:4px;">
-    <h3>表 1：场内 ETF 今日买入清单（共 {{ es.etf_count_total }} 只，实买 {{ es.etf_count_used }} 只）</h3>
+    <h3>场内基金参考清单（按 {{ data.as_of }} 收盘价，{{ es.etf_count_used }} / {{ es.etf_count_total }} 只可换算）</h3>
     <span class="sub">按 100 份整手向下取整 · 行情截至 {{ data.as_of }} · 用支付宝或银行买，搜索对应的场外基金代码</span>
   </div>
   <div class="tablewrap">
@@ -661,7 +664,7 @@
         <tr>
           <th class="l">代码</th><th class="l">ETF 名称</th><th class="l">角色</th>
           <th>目标权重</th><th>目标金额（元）</th><th>最新价</th><th>当日溢价率</th>
-          <th>整手参考股数</th><th>实买金额（元）</th><th class="l">120日趋势</th><th class="l">说明与风控</th>
+          <th>整手参考份数</th><th>参考金额（元）</th><th class="l">120日趋势</th><th class="l">说明与风控</th>
         </tr>
       </thead>
       <tbody>
@@ -674,7 +677,7 @@
           <td class="l">{{ r.role }}</td>
           <td class="num" data-target-weight="{{ r.weight }}"><strong>{{ "%.3f%%"|format(r.weight * 100) }}</strong></td>
           <td class="num">{{ "{:,.2f}".format(r.amount) }}</td>
-          <td class="num">{{ "%.3f"|format(r.close) }}</td>
+          <td class="num">{{ "%.3f"|format(r.close) if r.close else '—' }}{% if r.price_date and r.price_date != data.as_of %}<span class="s">{{ r.price_date }}</span>{% endif %}</td>
           <td class="num">
             {% if prem_info and prem_info.premium is not none %}
               {% if prem_info.warning %}
@@ -683,13 +686,13 @@
               <span class="{{ 'up' if prem_info.premium > 0 else 'down' if prem_info.premium < 0 else '' }}">{{ "%+.2f%%"|format(prem_info.premium * 100) }}</span>
               {% endif %}
               <span class="s">净值日 {{ prem_info.nav_date[5:] }}</span>
-            {% elif prem_info %}待核价
+            {% elif prem_info %}溢价未知
               {% if prem_info.historical_premium is not none %}
               <span class="s {{ 'lim-stop' if prem_info.historical_warning else '' }}">历史参考 · {{ prem_info.nav_date }} {{ "%+.2f%%"|format(prem_info.historical_premium * 100) }}</span>
               {% else %}<span class="s">净值日 {{ prem_info.nav_date or '暂无' }}</span>{% endif %}
             {% else %}—{% endif %}
           </td>
-          <td class="num"><span class="alloc-shares {% if r.shares == 0 %}zero{% endif %}">{{ '待核价' if r.pending_quote else "{:,}".format(r.shares) }}</span></td>
+          <td class="num"><span class="alloc-shares {% if r.shares == 0 %}zero{% endif %}">{{ '暂未安排' if r.pending_quote else "{:,}".format(r.shares) }}</span>{% if r.reference_shares %}<span class="s">市价折合 {{ "{:,}".format(r.reference_shares) }} 份</span>{% endif %}</td>
           <td class="num">{{ "{:,.2f}".format(r.actual_amount) }}</td>
           <td class="l">{{ r.trend }}</td>
           <td class="l wrap sub">{{ r.note }}{% if etf_notes and etf_notes.get(r.code) %}<div style="color:{{ 'var(--up)' if prem_info and prem_info.is_high else 'var(--clay-deep)' }};font-weight:600;">{{ etf_notes[r.code] }}</div>{% endif %}</td>
@@ -703,7 +706,7 @@
           <td class="num">—</td>
           <td class="num">—</td>
           <td class="num">{{ "{:,.2f}".format(es.etf_actual_amount) }}</td>
-          <td class="l" colspan="2">未成交零头自动留存至现金余额</td>
+          <td class="l" colspan="2">{% if es.etf_rounding is defined %}取整余款 {{ "{:,.2f}".format(es.etf_rounding) }} 元 · 待核 {{ "{:,.2f}".format(es.etf_pending_amount) }} 元{% endif %}</td>
         </tr>
       </tbody>
     </table>
@@ -711,28 +714,35 @@
 
   {% if data.stock_picks %}
   <div class="alloc-subhead">
-    <h3>表 2：股票核心今日穿透个股买入清单（占总资金 {{ "%.2f%%"|format(data.stock_weight * 100) }} · 共 {{ es.stock_count_total }} 只，实买 {{ es.stock_count_used }} 只）</h3>
+    <h3>个股配置目标（占总资金 {{ "%.2f%%"|format(data.stock_weight * 100) }} · {{ es.stock_count_total }} 只）</h3>
     <span class="sub">
       {% if concise == 'full' %}
-        {% if data.has_nn_sleeve %}五项基本面与三小神经网络观察名单合并去重{% else %}五项基本面规则按既有权重合并去重{% endif %}
+        按{{ data.scheme.short }}的股票目标合并同一证券
       {% else %}
         优先选入命中多条规则的股票，分散行业，个股等权
       {% endif %}
-      · 主板/创业板 100 股整手、科创板 688 开头 200 股起 · 截至 {{ es.stock_as_of }}
+      · {% if data.scheme_id == 'hk_connect_v2_lowbeta' %}按各行港股收盘日折算人民币，仅供估值{% else %}按 {{ data.as_of }} 收盘价从零建仓{% endif %}，未扣费用。已有持仓请看调仓建议。
     </span>
   </div>
+  {% if es.stock_pending_count is defined %}
+  <div class="mode-switch" id="lot-filters" aria-label="按换算结果筛选个股">
+    <button type="button" class="alloc-pill on" data-lot="all" aria-pressed="true">全部 {{ es.stock_count_total }}</button>
+    <button type="button" class="alloc-pill" data-lot="short" aria-pressed="false">目标不足起买额 {{ es.stock_short_count }}</button>
+    <button type="button" class="alloc-pill" data-lot="pending" aria-pressed="false">待核 {{ es.stock_pending_count }}</button>
+  </div>
+  {% endif %}
   <div class="tablewrap">
     <table id="allocation-stocks">
       <thead>
         <tr>
           <th class="l">代码</th><th class="l">名称</th><th class="l">申万行业</th><th class="l">命中规则来源</th>
-          <th>占总资金权重</th><th>目标金额（元）</th><th>最新价</th>
-          <th>整手参考股数</th><th>实买金额（元）</th><th class="l">备注</th>
+          <th>占总资金权重</th><th>目标金额（元）</th><th>参考价</th>
+          <th>参考股数</th><th>参考金额（元）</th><th>未分配（元）</th><th class="l">起买条件与说明</th>
         </tr>
       </thead>
       <tbody>
         {% for p in data.stock_picks %}
-        <tr {% if p.shares == 0 %}class="alloc-short-row"{% endif %}>
+        <tr data-lot-status="{{ 'pending' if p.pending_quote else p.lot_status }}" {% if p.shares == 0 %}class="alloc-short-row"{% endif %}>
           <td class="l">{{ p.code|stock }}</td>
           <td class="l"><strong>{{ p.name }}</strong></td>
           <td class="l">{{ p.industry }}</td>
@@ -743,24 +753,43 @@
           </td>
           <td class="num" data-target-weight="{{ p.total_weight }}"><strong>{{ "%.3f%%"|format(p.total_weight * 100) }}</strong></td>
           <td class="num">{{ "{:,.2f}".format(p.target_amount) }}</td>
-          <td class="num">{{ "%.2f"|format(p.close) }}</td>
-          <td class="num"><span class="alloc-shares {% if p.shares == 0 %}zero{% endif %}">{{ "{:,}".format(p.shares) }}</span></td>
+          <td class="num">{{ "%.2f"|format(p.close) if p.close else '—' }}<span class="s">{{ p.price_date or '日期待核' }}</span></td>
+          <td class="num"><span class="alloc-shares {% if p.shares == 0 %}zero{% endif %}">{{ '待核' if p.pending_quote else "{:,}".format(p.shares) }}</span></td>
           <td class="num">{{ "{:,.2f}".format(p.actual_amount) }}</td>
-          <td class="l wrap sub">{% if p.note %}{{ p.note }}{% elif not (stock_notes and stock_notes.get(p.code)) %}—{% endif %}{% if stock_notes and stock_notes.get(p.code) %}<div style="color:var(--clay-deep);font-weight:600;">{{ stock_notes[p.code] }}</div>{% endif %}</td>
+          <td class="num">{{ "{:,.2f}".format(p.unallocated_amount|default(p.target_amount - p.actual_amount)) }}</td>
+          <td class="l wrap sub">{% if p.min_lot_amount %}<div>{{ p.lot_size }} 股起，需 {{ "{:,.2f}".format(p.min_lot_amount) }} 元</div>{% endif %}{{ p.note }}{% if stock_notes and stock_notes.get(p.code) %}<div style="color:var(--clay-deep);font-weight:600;">{{ stock_notes[p.code] }}</div>{% endif %}</td>
         </tr>
         {% endfor %}
+        <tr id="lot-empty" hidden><td colspan="11">没有符合条件的个股</td></tr>
         <tr class="alloc-foot-row">
-          <td class="l" colspan="4">穿透个股合计（实买 {{ es.stock_count_used }} / {{ es.stock_count_total }} 只{% if es.stock_short_count %}，{{ es.stock_short_count }} 只不足 1 手{% endif %}）</td>
+          <td class="l" colspan="4">全部个股合计（有参考股数 {{ es.stock_count_used }} / {{ es.stock_count_total }} 只）</td>
           <td class="num">{{ "%.2f%%"|format(data.stock_weight * 100) }}</td>
           <td class="num">{{ "{:,.2f}".format(es.stock_target_amount) }}</td>
           <td class="num">—</td>
           <td class="num">—</td>
           <td class="num">{{ "{:,.2f}".format(es.stock_actual_amount) }}</td>
-          <td class="l">不足 1 手余款已并入留存现金（{{ "{:,.2f}".format(es.cash_residual) }} 元）</td>
+          <td class="num">{{ "{:,.2f}".format(es.stock_target_amount - es.stock_actual_amount) }}</td>
+          <td class="l">{% if es.stock_pending_amount is defined %}含待核 {{ "{:,.2f}".format(es.stock_pending_amount) }} 元{% endif %}</td>
         </tr>
       </tbody>
     </table>
   </div>
+  <script>
+    document.getElementById('lot-filters')?.addEventListener('click', event => {
+      const selected = event.target.closest('button[data-lot]');
+      if (!selected) return;
+      for (const button of event.currentTarget.querySelectorAll('button')) {
+        button.classList.toggle('on', button === selected);
+        button.setAttribute('aria-pressed', String(button === selected));
+      }
+      let visible = 0;
+      for (const row of document.querySelectorAll('#allocation-stocks [data-lot-status]')) {
+        row.hidden = selected.dataset.lot !== 'all' && selected.dataset.lot !== row.dataset.lotStatus;
+        if (!row.hidden) visible++;
+      }
+      document.getElementById('lot-empty').hidden = visible > 0;
+    });
+  </script>
   <div class="alloc-aux-link">
     资金较小或不想折腾碎股？点击上方切换到 <a href="{{ allocation_link(mode='otc') }}">场外按金额申购模式（0 碎股浪费）</a> ·
     <a href="/alpha-rules">实证选股页</a>{% if data.has_nn_sleeve %} · <a href="/alpha-rules#adaptive-ml">小神经网络研究详情</a>{% endif %}
