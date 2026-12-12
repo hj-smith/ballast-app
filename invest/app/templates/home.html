@@ -11,6 +11,7 @@
     <div class="sub">大盘与利率取最近一个闭市交易日（{{ m.date }}）；选股候选取最近一次扫描（{{ scan_day }}）</div>
   </div>
   <div class="actions">
+    <a class="btn" href="{{ url('/my-returns', account=account) }}">我的收益</a>
     <a class="btn" href="{{ url('/research', account=account) }}">查一只股票的估值</a>
     <a class="btn primary" href="{{ url('/allocation', account=account) }}">跨资产配置{% if hm %}（{{ hm.scheme_count }} 套）{% endif %}</a>
   </div>

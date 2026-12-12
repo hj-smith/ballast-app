@@ -3559,10 +3559,44 @@ def _augment_with_long_horizon_20y(data: dict) -> dict:
     return {"meta": meta, "dates": merged_dates, "strategies": merged_strategies}
 
 
+def _restore_nn4_history(data):
+    from pyarrow.parquet import ParquetFile
+
+    record = next((item for item in data["strategies"] if item["id"] == "nn4_all"), None)
+    if record is None:
+        return
+    path = RESEARCH_ADAPTIVE_OUT / "ultimate_winner_navs.parquet"
+    column = "NN4_三小神经网络(全市场)"
+    values = pd.Series(dtype=float)
+    if path.exists():
+        with ParquetFile(path) as source:
+            if column in source.schema_arrow.names:
+                values = source.read(columns=[column], use_pandas_metadata=True).to_pandas()[column].dropna()
+    values = values[np.isfinite(values) & (values > 0)].sort_index()
+    lookup = dict(zip(pd.to_datetime(values.index).strftime("%Y-%m-%d"), values / values.iloc[0])) if len(values) else {}
+    dates = data["dates"]
+    nav = record["nav"] = [lookup.get(day) for day in dates]
+    valid = [day for day in dates if day in lookup]
+    benchmark = next(item["nav"] for item in data["strategies"] if item["id"] == data["meta"]["benchmark_id"])
+    split = next((index for index, day in enumerate(dates) if day >= "2021-01-01"), len(dates))
+    record["start_date"] = valid[0] if valid else None
+    record["end_date"] = valid[-1] if valid else None
+    record["metrics_full"] = compute_interval_metrics(dates, nav, benchmark)
+    record["metrics_is"] = compute_interval_metrics(dates, nav, benchmark, 0, split - 1)
+    record["metrics_oos"] = compute_interval_metrics(dates, nav, benchmark, split)
+    record["yearly"], record["win_years"] = compute_yearly_returns(dates, nav, sorted({int(day[:4]) for day in dates}))
+    record["roll_1y_win"], record["roll_3y_win"] = compute_rolling_stats([lookup[day] for day in valid])
+    record["available"] = len(valid) >= 2
+    record["status_note"] = (f"外部研究实有净值 {valid[0]} 至 {valid[-1]}，不拼接模拟盘。"
+                             if record["available"] else "三小神经历史原件缺失，暂不可比较。")
+
+
 def load_multi_year_data(rebuild_if_missing: bool = True) -> dict:
     """读取沉淀的多年度净值数据，并自动融合 20.8 年双审主力与 20.6 年选股曲线（带双文件 mtime 内存缓存）。"""
     if CURVES_JSON_PATH.exists():
+        nn_file = RESEARCH_ADAPTIVE_OUT / "ultimate_winner_navs.parquet"
         sig = (
+            nn_file.stat().st_mtime_ns if nn_file.exists() else 0,
             CURVES_JSON_PATH.stat().st_mtime,
             LONG_HORIZON_20Y_PATH.stat().st_mtime if LONG_HORIZON_20Y_PATH.exists() else 0,
             LONG_HORIZON_20Y_RULES_PATH.stat().st_mtime if LONG_HORIZON_20Y_RULES_PATH.exists() else 0,
@@ -3576,11 +3610,14 @@ def load_multi_year_data(rebuild_if_missing: bool = True) -> dict:
             return _CACHE["payload"]  # type: ignore[return-value]
         raw = json.loads(CURVES_JSON_PATH.read_text(encoding="utf-8"))
         data = _augment_with_long_horizon_20y(raw)
+        _restore_nn4_history(data)
         _CACHE["mtime"] = sig
         _CACHE["payload"] = data
         return data
     if rebuild_if_missing:
-        return _augment_with_long_horizon_20y(recompute_clean_11y(save=True))
+        data = _augment_with_long_horizon_20y(recompute_clean_11y(save=True))
+        _restore_nn4_history(data)
+        return data
     raise FileNotFoundError(f"多年度回测数据尚未生成：{CURVES_JSON_PATH}")
 
 

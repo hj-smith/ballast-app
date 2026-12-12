@@ -505,7 +505,7 @@ def warmup_default_cache() -> None:
 def list_strategy_catalog() -> dict:
     """返回全部 19 套可选目标策略目录（9 套跨资产 + 1 套五项等权纯股 + 9 条实证单规则）。"""
     alloc_items = []
-    for sid, meta in alloc_engine.SCHEMES.items():
+    for sid, meta in alloc_engine.portfolio_schemes().items():
         alloc_items.append({
             "key": f"alloc:{sid}",
             "kind": "alloc",
@@ -860,7 +860,8 @@ def build_target_weights(
         if ref == "hk_connect_v2_lowbeta":
             raise alloc_engine.SignalUnavailable("港股通仅提供配置估算，当前调仓单尚未支持港股手数、汇兑及费用")
         with _ALLOC_WARM_LOCK:
-            data = alloc_engine.compute_live_allocation(ref, capital=max(capital, 10_000.0))
+            data = (alloc_engine.nn4_preview(capital) if ref == "nn4_all"
+                    else alloc_engine.compute_live_allocation(ref, capital=max(capital, 10_000.0)))
         as_of = str(data.get("as_of") or "")
         stock_as_of = str(data["execution_summary"].get("stock_as_of") or "")
         if stock_as_of > as_of:
@@ -869,6 +870,8 @@ def build_target_weights(
             is_band_scheme = True
             band_pct = 0.05
             strategy_note = "主锚方案自带 ±5% 大类偏离带纪律：按在投资产加主动新增资金判定偏离带，与模拟盘口径严格一致。"
+        elif ref == "nn4_all":
+            strategy_note = data["note"]
         elif ref == "dual_core_nn_balanced":
             strategy_note = "影子盘观察方案（含三小神经网络 22.5%），实盘请优先使用核卫固定权重+5%偏离带。"
         else:
@@ -3439,6 +3442,8 @@ def generate_rebalance_plan(
         held_codes=set(all_held_codes),
     )
 
+    if strategy_key == "alloc:nn4_all":
+        warnings.append(target_pack["strategy_note"])
     all_codes = sorted(set(all_held_codes) | set(target_pack["targets"].keys()))
     all_snaps, mkt_day_all = fetch_market_snapshots(all_codes, db_path=db_path)
     as_of = max(mkt_day_all, target_pack["as_of"]) if (mkt_day_all or target_pack["as_of"]) else ""

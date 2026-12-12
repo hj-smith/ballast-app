@@ -20,7 +20,7 @@ from fastapi.responses import HTMLResponse
 from pydantic import FiniteFloat
 
 from invest.app import kit
-from invest.modules.allocation.engine import DEFAULT_SCHEME, SCHEMES
+from invest.modules.allocation.engine import DEFAULT_SCHEME, portfolio_schemes
 from invest.modules.data.rates import treasury_yield
 from invest.modules.ledger import Account, AccountState, Fill, apply_fill
 from invest.modules.ledger.core import apply_cash_dividend
@@ -402,7 +402,9 @@ def _render(request, account, *, fragment=False, action=None, form=None, focus_b
     )
     if not fragment:
         ready = holdings_backtest.available_target_schemes()
-        avail = {key: scheme for key, scheme in SCHEMES.items() if key in ready}
+        avail = {key: scheme for key, scheme in portfolio_schemes().items() if key in ready}
+        if target_scheme == "nn4_all" and target_scheme not in avail:
+            raise HTTPException(422, "三小神经历史原件缺失，暂不可比较。")
         default_scheme = (
             target_scheme if target_scheme in avail
             else (DEFAULT_SCHEME if DEFAULT_SCHEME in avail else next(iter(avail), ""))
@@ -476,7 +478,7 @@ def portfolio_backtest(
     mc_years: Literal["5", "10"] = "5",
     monthly_dca: FiniteFloat = Query(0, ge=0),
 ):
-    if target_scheme not in SCHEMES or target_scheme not in holdings_backtest.available_target_schemes():
+    if target_scheme not in portfolio_schemes() or target_scheme not in holdings_backtest.available_target_schemes():
         raise HTTPException(422, "所选方案没有可用的历史净值")
     real, _, _, _, selected, identities, _ = _selection(account)
     model = _portfolio_model(identities, kit.today())
@@ -499,7 +501,7 @@ def portfolio_backtest(
         row["name"] = names[row["security_id"]]
     return kit.fragment(
         request, "portfolio_pro.html", fragment=True, comparison=result,
-        comparison_series=COMPARISON_SERIES, scheme=SCHEMES[target_scheme]["short"],
+        comparison_series=COMPARISON_SERIES, scheme=portfolio_schemes()[target_scheme]["short"],
         scheme_id=target_scheme,
         rebal_label=REBALANCE_MODES[rebal_freq],
         rebalance_url=kit.page_url("/rebalance", account=selected, strategy=f"alloc:{target_scheme}")

@@ -1,0 +1,179 @@
+{% extends "base.html" %}
+{% block title %}我的收益 · Ballast{% endblock %}
+{% block headextra %}
+<style>
+.earn {max-width:1260px;margin:auto;font-variant-numeric:tabular-nums}
+.earn .head,.earn-title,.earn-switch,.earn-legend {display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px}
+.earn h1,.earn h2,.earn p {margin:0}
+.earn h2 {font-size:17px}
+.earn small,.earn .meta {display:block;font-size:13px;color:var(--ink-2);line-height:1.65}
+.earn-switch {justify-content:flex-start;gap:5px;margin:16px 0}
+.earn-switch a {color:var(--ink-2);padding:7px 14px;border-radius:6px}
+.earn-switch a[aria-current] {background:var(--clay);color:white;font-weight:600}
+.earn-switch a:not([aria-current]):hover {background:var(--clay-soft)}
+.earn :focus-visible {outline:2px solid var(--clay);outline-offset:3px}
+.earn section {background:var(--paper);border:1px solid var(--line);border-radius:10px;padding:20px 23px;margin:16px 0}
+.earn-grid {display:grid;grid-template-columns:1.2fr 1fr 1fr 1fr;gap:16px}
+.earn-grid b {font-size:clamp(19px,1.7vw,24px);display:block;line-height:1.7}
+.earn-grid>div:first-child b {font-size:clamp(22px,2.3vw,30px);line-height:1.37}
+.earn .lag {color:#844711;background:#fff5df;border-radius:6px;padding:10px 13px;margin-top:15px}
+.earn .divider {border-top:1px solid var(--line-soft);padding-top:17px;margin-top:18px}
+.earn-pair {display:grid;grid-template-columns:1.6fr 1fr;gap:28px}
+.earn dl {margin:8px 0 0}
+.earn dl div {display:flex;justify-content:space-between;gap:12px;padding:6px 0;border-bottom:1px solid var(--line-soft)}
+.earn dt {color:var(--ink-2)}
+.earn dd {margin:0;font-weight:600}
+.earn-legend {justify-content:flex-start;gap:20px;margin-top:10px;font-size:13px}
+.earn-legend i {display:inline-block;width:17px;vertical-align:middle;border-top:3px solid var(--clay);margin-right:6px}
+.earn-legend i.index {border-top:2px dashed #836745}
+.earn svg {display:block;width:100%;height:184px;overflow:visible}
+.earn .tablewrap {margin-top:12px}
+.earn table {width:100%;white-space:nowrap;font-size:14px}
+.earn th,.earn td {text-align:right;padding:10px 11px}
+.earn th:first-child,.earn td:first-child {text-align:left}
+.earn th button {border:0;background:none;box-shadow:none;color:inherit;cursor:pointer;padding:4px;font:inherit}
+.earn th[aria-sort] button {color:var(--clay-deep);text-decoration:underline;text-underline-offset:4px}
+.earn tr:hover td {background:var(--clay-soft)}
+.earn .details {margin-top:12px;max-height:390px;overflow:auto}
+.earn .details th {position:sticky;top:0;background:var(--head)}
+.earn .late {color:#89531b}
+@media(max-width:1050px){.earn-grid{grid-template-columns:1fr 1fr}.earn-pair{grid-template-columns:1fr}}
+@media(max-width:620px){.earn section{padding:14px}.earn-grid{gap:14px 8px}.earn-grid b,.earn-grid>div:first-child b{font-size:17px;overflow-wrap:anywhere}.earn-switch a{padding:7px 8px}.earn-switch{gap:2px}.earn select{max-width:100%}.earn th,.earn td{padding:9px 7px}.earn svg{height:155px}.earn .meta,.earn small{font-size:12px}}
+</style>
+{% endblock %}
+{% macro amount(value) -%}
+<span class="{{ value|signed }}">{{ '+' if value is not none and value > 0 else '' }}{{ value|money }}</span>
+{%- endmacro %}
+{% macro rate(value) -%}
+<span class="{{ value|signed }}">{{ '+' if value is not none and value > 0 else '' }}{{ value|pct }}</span>
+{%- endmacro %}
+{% block main %}
+<div class="earn">
+  <div class="head">
+    <div><h1>我的收益</h1><p class="meta">实盘账本 · 人民币元{% if data.end %} · 截至 {{ data.end }} 收盘{% endif %}</p></div>
+    {% if data.options %}
+    <form method="get" action="/my-returns" class="actions">
+      <input type="hidden" name="period" value="{{ period }}">
+      <select name="account" aria-label="实盘账户" onchange="this.form.submit()">
+        <option value="ALL_REAL">全部实盘账户</option>
+        {% for option in data.options %}<option value="{{ option.id }}" {% if data.account == option.id %}selected{% endif %}>{{ option.name }}</option>{% endfor %}
+      </select>
+      <noscript><button>切换账户</button></noscript>
+      <a class="btn" href="{{ url('/checkup',account=account) }}">持仓体检</a>
+    </form>
+    {% endif %}
+  </div>
+  {% if data.reason %}
+    <section><p>{{ data.reason }}</p><a href="/my-returns">全部实盘</a> · <a href="/import">导入持仓</a> · <a href="/accounts">账户与现金</a></section>
+  {% else %}
+  <nav class="earn-switch" aria-label="统计区间">
+    {% for value,label in periods.items() %}<a {% if period == value %}aria-current="page"{% endif %} href="{{ url('/my-returns',account=account,period=value) }}">{{ label }}</a>{% endfor %}
+  </nav>
+  <section>
+    <div class="earn-grid">
+      <div><small>{{ '暂估' if data.partial else '' }}区间净收益</small><b>{{ amount(data.profit) }}</b><small>{{ rate(data.twr) }} · 时间加权收益率</small></div>
+      <div><small>最近交易日{{ '暂估' if data.partial else '' }}盈亏</small><b>{{ amount(data.daily) }}</b><small>{{ rate(data.daily_rate) }} · {{ data.end }}</small></div>
+      <div><small>持有浮盈</small><b>{{ amount(data.floating) }}</b><small>{{ rate(data.floating_rate) }} · 相对持仓成本</small></div>
+      <div><small>期末总资产</small><b>{{ data.equity|money }}</b><small>{{ data.count }} 项持仓 · 含现金及应收</small></div>
+    </div>
+    {% if data.partial %}<p class="lag" role="status">期末 {{ data.count - data.delayed }} / {{ data.count }} 项为当日正式行情。{% if data.delayed %}{{ data.delayed }} 项行情滞后或使用估值，详见下方价格日期。{% else %}区间内部分日期使用了较早的价格或估值。{% endif %}净值更新后收益可能变化。</p>{% endif %}
+    {% if data.missing %}<p class="lag">缺少有效价格，部分收益无法核算。请检查 {{ data.missing|join('、') }} 的行情。</p>{% endif %}
+    <p class="meta divider">实际统计 {{ data.start }} 至 {{ data.end }}。{% if data.snapshot %}由持仓快照建账，按共同可核对的期初收盘价起算。{{ data.since }} 以前的买卖和分红不计入区间收益。{% endif %}持有浮盈含建账前的成本差额，不能与区间净收益相加。</p>
+  </section>
+  <section class="earn-pair">
+    <div>
+      <div class="earn-title"><h2>收益走势</h2><span class="meta">区间最大回撤 {{ data.drawdown|pct }}</span></div>
+      <div class="earn-legend"><span><i></i>账户 {{ rate(data.twr) }}</span><span><i class="index"></i>沪深 300 {{ rate(data.benchmark) }}</span></div>
+      {% if data.history|length > 1 and data.twr is not none %}
+      <svg id="earn-chart" role="img" aria-label="账户与沪深300同区间收益率，逐日数字见下表"></svg>
+      <script type="application/json" id="earn-series">{{ data.history|tojson }}</script>
+      {% else %}<p class="meta divider">可核对的收盘记录不足，暂不显示曲线。</p>{% endif %}
+      <p class="meta">剔除出入金及现金校准。按入金在日初、出金在日末估算，逐日连乘。沪深 300 采用价格指数，同期起算，不含分红。</p>
+    </div>
+    <div>
+      <h2>收益对账</h2>
+      <dl>
+        <div><dt>期初总资产</dt><dd>{{ data.opening|money }}</dd></div>
+        <div><dt>净转入及校准</dt><dd>{{ data.flows|money }}</dd></div>
+        <div><dt>区间净收益</dt><dd>{{ amount(data.profit) }}</dd></div>
+        <div><dt>期末总资产</dt><dd>{{ data.equity|money }}</dd></div>
+      </dl>
+      <p class="meta">持仓 {{ data.market|money }}　现金 {{ data.cash|money }}　应收红利 {{ data.due|money }}</p>
+      <dl>
+        <div><dt>持仓成本</dt><dd>{{ data.cost|money }}</dd></div>
+        <div><dt>区间卖出已实现</dt><dd>{{ amount(data.realized) if data.sales else '暂无卖出记录' }}</dd></div>
+        <div><dt>账载分红扣税后</dt><dd>{{ amount(data.income) }}</dd></div>
+        <div><dt>交易费用（已扣）</dt><dd>{{ data.fees|money }}</dd></div>
+      </dl>
+      <p class="meta">按已入账记录核算。送转证券按移动平均成本摊薄，其他按账载卖出成本计算。未入账的分红、拆分可能影响收益。{% if data.estimated %}部分费用为估算。{% endif %}</p>
+    </div>
+  </section>
+  <section>
+    <div class="earn-title"><h2>持仓收益贡献</h2><span class="meta">点列名排序 · 点名称查行情</span></div>
+    <div class="tablewrap"><table id="earn-items">
+      <thead><tr><th>资产 / 账户</th>{% for key,label in [('contribution','区间贡献'),('daily','最近一日'),('floating','持有浮盈'),('floating_rate','持有收益率'),('value','市值'),('cost','成本')] %}<th><button type="button" data-by="{{ key }}">{{ label }}</button></th>{% endfor %}<th>单价 / 日期</th></tr></thead>
+      <tbody>{% for row in data.rows %}<tr>
+        <td>{{ row.code|stock(row.name,row.kind) }}<small>{{ row.account }}{% if not row.qty %} · 已清仓{% endif %}</small></td>
+        {% for key in ['contribution','daily','floating','floating_rate','value','cost'] %}<td data-number="{{ row[key] if row[key] is not none else '' }}">{{ rate(row[key]) if key=='floating_rate' else (row[key]|money if key in ['value','cost'] else amount(row[key])) }}</td>{% endfor %}
+        <td>{{ row.price if row.price is not none else '—' }}<small class="{{ 'late' if row.delayed }}">{{ row.price_day or '缺价' }}{{ ' · 估值' if row.proxy else (' · 待更新' if row.delayed else '') }}</small></td>
+      </tr>{% else %}<tr><td colspan="8">区间内暂无持仓</td></tr>{% endfor %}</tbody>
+    </table></div>
+    <p class="meta">区间贡献含持仓市值变动、买卖净额和已匹配的分红。{% if data.other %}未分配至单项的净变动 {{ amount(data.other) }} 元。{% endif %}“—”表示数据不足或当日尚未更新。</p>
+  </section>
+  <section>
+    <h2>每日盈亏</h2>
+    <div class="tablewrap details"><table><thead><tr><th>日期</th><th>总资产</th><th>净转入</th><th>当日盈亏</th><th>当日收益率</th><th>累计盈亏</th><th>累计收益率</th><th>沪深 300</th></tr></thead>
+    <tbody>{% for point in data.history|reverse %}<tr><td>{{ point.day }}{{ ' · 期初' if loop.last else '' }}{{ ' · 暂估' if point.delayed else '' }}</td><td>{{ point.equity|money }}</td><td>{{ point.flow|money }}</td><td>{{ amount(point.profit) }}</td><td>{{ rate(point.rate) }}</td><td>{{ amount(point.cumulative) }}</td><td>{{ rate(point.twr) }}</td><td>{{ rate(point.benchmark) }}</td></tr>{% endfor %}</tbody></table></div>
+  </section>
+  <script>
+  (() => {
+    const table = document.querySelector('#earn-items');
+    for (const button of table.querySelectorAll('button')) button.onclick = () => {
+      const column = button.parentElement;
+      const ascending = column.getAttribute('aria-sort') === 'descending';
+      table.querySelectorAll('[aria-sort]').forEach(cell => cell.removeAttribute('aria-sort'));
+      column.setAttribute('aria-sort', ascending ? 'ascending' : 'descending');
+      const body = table.tBodies[0];
+      const number = row => row.cells[column.cellIndex]?.dataset.number;
+      [...body.rows].sort((left, right) => {
+        const first = number(left), second = number(right);
+        if (!first || !second) return Number(!first) - Number(!second);
+        return (ascending ? 1 : -1) * (Number(first) - Number(second));
+      }).forEach(row => body.append(row));
+    };
+    const chart = document.querySelector('#earn-chart');
+    if (!chart) return;
+    const series = JSON.parse(document.querySelector('#earn-series').textContent);
+    const fields = ['twr','benchmark'].filter(key => series.every(point => point[key] != null));
+    const values = fields.flatMap(key => series.map(point => point[key]));
+    const high = Math.max(0,...values), low = Math.min(0,...values);
+    function draw(){
+      const width = chart.clientWidth, height = chart.clientHeight;
+      const horizontal = index => 61 + index * (width-71) / (series.length-1);
+      const vertical = value => 17 + (high-value) / (high-low || .01) * (height-52);
+      chart.replaceChildren();
+      function add(tag, attrs, text=''){
+        const node = document.createElementNS('http://www.w3.org/2000/svg',tag);
+        Object.entries(attrs).forEach(([key,value]) => node.setAttribute(key,value));
+        node.textContent = text;
+        chart.append(node);
+      }
+      for (const value of new Set([high,(high+low)/2,low])) {
+        const top = vertical(value);
+        add('line',{x1:61,x2:width-8,y1:top,y2:top,stroke:'var(--line)'});
+        add('text',{x:0,y:top+4,fill:'var(--ink-2)','font-size':12},(value*100).toFixed(2)+'%');
+      }
+      for (const field of [...fields].reverse()) {
+        const color = field==='twr'?'var(--clay)':'#836745';
+        add('polyline',{points:series.map((point,index)=>`${horizontal(index)},${vertical(point[field])}`).join(' '),
+            fill:'none',stroke:color,'stroke-width':2.5,'stroke-dasharray':field==='twr'?'none':'5 5'});
+        add('circle',{cx:horizontal(series.length-1),cy:vertical(series.at(-1)[field]),r:3.5,fill:color});
+      }
+      for(const index of [0,series.length-1]) add('text',{x:horizontal(index),y:height-7,'text-anchor':index?'end':'start',fill:'var(--ink-2)','font-size':12},series[index].day);
+    }
+    new ResizeObserver(draw).observe(chart);
+  })();
+  </script>
+  {% endif %}
+</div>
+{% endblock %}

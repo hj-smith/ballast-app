@@ -331,7 +331,8 @@ def paper_detail(account_id: str, device: dict = Depends(device_from_request)):
                                           "daily_return", "daily_pnl", "total_pnl", "total_fees", "replay_count",
                                           "observation_return", "observation_pnl", "observation_days", "observation_start",
                                           "observation_series", "observation_benchmark_return", "benchmark_start",
-                                          "floating_pnl", "other_pnl", "min5_pnl", "backtest_cost_pnl", "nn_stale_warning")}
+                                          "floating_pnl", "other_pnl", "min5_pnl", "backtest_cost_pnl", "nn_stale_warning",
+                                          "nn_meta", "small_cap_return", "small_cap_start")}
     payload["strategy_info"] = strategy_info
     return _plain(payload)
 

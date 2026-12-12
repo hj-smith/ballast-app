@@ -67,12 +67,13 @@
 {% if not fragment %}
 <header class="port-head">
   <div>
-    <h1>{{ '持仓回测（20.8 年全周期）' if focus_backtest else '组合分析' }}</h1>
-    <div class="port-note">按 {{ day }} 最近收盘估值 · 当前范围：{{ selected_label }}（模式 B 大类骨架 20.8 年回溯）</div>
+    <h1>{{ '持仓回测' if focus_backtest else '组合分析' }}</h1>
+    <div class="port-note">按 {{ day }} 最近收盘估值 · {{ selected_label }} · 按所选方案有效日期回溯</div>
   </div>
   <form class="port-form" method="get" action="{{ '/holdings-backtest' if focus_backtest else '/portfolio' }}">
     <label>组合范围 <select name="account">{% for value, label in options %}<option value="{{ value }}" {% if value == selected %}selected{% endif %}>{{ label }}</option>{% endfor %}</select></label>
     <button type="submit">切换</button>
+    <a href="{{ url('/my-returns', account=selected or 'ALL_REAL') }}">我的收益</a>
     {% if focus_backtest %}
       <a href="{{ url('/portfolio', account=selected if selected else ('ALL_REAL' if real else '')) }}">组合风险与明细</a>
     {% else %}
@@ -92,7 +93,7 @@
     <input type="hidden" name="account" value="{{ selected }}">
     <div class="port-compare-controls">
       <label>对比方案 <select name="target_scheme">{% for key, item in schemes.items() %}<option value="{{ key }}" {% if key == default_scheme %}selected{% endif %}>{{ item.short }}</option>{% endfor %}</select></label>
-      <label>加载历史长度 <select name="years"><option value="21" selected>全部（20.8年·2006起含08危机）</option><option value="11">近11年（2015起实盘ETF口径）</option><option value="10">10 年</option><option value="5">5 年</option><option value="3">3 年</option><option value="1">1 年</option></select></label>
+      <label>加载历史长度 <select name="years"><option value="21" selected>全部可用历史</option><option value="11">近 11 年</option><option value="10">10 年</option><option value="5">5 年</option><option value="3">3 年</option><option value="1">1 年</option></select></label>
       <label>现有持仓再平衡 <select name="rebal_freq">{% for key, label in rebalance_modes.items() %}<option value="{{ key }}" {% if key == 'Q' %}selected{% endif %}>{{ label }}</option>{% endfor %}</select></label>
       <label>推演年数 <select name="mc_years"><option value="5" selected>5 年</option><option value="10">10 年</option></select></label>
       <label>每月定投（元） <input name="monthly_dca" type="number" min="0" step=".01" value="0" required></label>
@@ -116,6 +117,7 @@
 <div class="port-compare-result">
   <section aria-labelledby="portfolio-history-title">
   {% set first = comparison.dates[0] %}{% set last = comparison.dates[-1] %}{% set total = comparison.dates|length %}
+  {% if scheme_id == 'nn4_all' %}<p class="port-note">{{ comparison.disclosure }}</p>{% endif %}
   <h3 id="portfolio-history-title">历史回测（拖动下方滑块或选起止日期，实时重算任意区间绩效与全方案排行）</h3>
   <p class="port-note"><strong id="bt-active-range">{{ first }} 至 {{ last }}</strong>（<span id="bt-active-days">{{ total }}</span> 交易日） · {{ scheme }} · 现有持仓{{ rebal_label }}</p>
   <div class="port-range-bar" style="display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin:8px 0 10px">
@@ -242,6 +244,7 @@
   <p class="port-note">{% if perf.curve %}{{ perf.curve[0][0] }} 至 {{ perf.curve[-1][0] }}。{% endif %}{% if perf.replay_count %}原账含 {{ perf.replay_count }} 笔开盘补算，已排除对应时段。{% endif %}{% if perf.benchmark_start %}沪深 300 价格指数从 {{ perf.benchmark_start }} 起算。{% endif %}模拟费用按比例扣除，未计滑点。{{ perf.reason or '' }}</p>
   {% else %}
   <h2>真实收益率</h2>
+  <p class="port-note"><a href="{{ url('/my-returns', account=selected or 'ALL_REAL') }}">查看我的收益、每日盈亏和持仓贡献</a> · 快照建账也能查看可核对区间。</p>
   <div class="kpis">{{ metric('时间加权 TWR', pct(perf.twr), '累计 · 剔除外部资金择时') }}{{ metric('年化 TWR', pct(perf.twr_annual)) }}{{ metric('资金加权 XIRR', pct(perf.xirr), '年化 · 反映出入金日期和金额') }}{{ metric('XIRR − 年化 TWR', num((perf.xirr - perf.twr_annual) * 100 if perf.xirr is not none and perf.twr_annual is not none else none), '百分点') }}{{ metric('历史最大回撤', pct(perf.max_drawdown), '组合历史份额净值') }}</div>
   <p class="port-note">日终估值后按同日单位净值申赎，现金校准差额计入外部现金流。沪深 300 使用价格指数，按起点归一化。</p>
   {% if model.performance.reason %}<p class="port-note">{{ model.performance.reason }}。</p>{% endif %}
@@ -597,9 +600,12 @@ window.addEventListener('DOMContentLoaded', async () => {
       choice.addEventListener('change', drawFan);
       drawFan();
     };
+    let latestRequest = 0;
     form.addEventListener('submit', async event => {
       event.preventDefault();
+      const request = ++latestRequest;
       button.disabled = true;
+      result.hidden = true;
       status.textContent = '正在计算回测与推演…';
       try {
         const url = new URL(form.action);
@@ -609,21 +615,24 @@ window.addEventListener('DOMContentLoaded', async () => {
           const message = response.status === 422 ? (await response.json()).detail : null;
           throw new Error(typeof message === 'string' ? message : `分析加载失败（HTTP ${response.status}）`);
         }
+        const html = await response.text();
+        if (request !== latestRequest) return;
         resize.disconnect();
         charts.splice(0).forEach(chart => chart.dispose());
-        result.innerHTML = await response.text();
+        result.innerHTML = html;
+        result.hidden = false;
         plotResults();
         result.querySelectorAll('[data-pick-scheme]').forEach(btn => {
           btn.addEventListener('click', () => {
             const sel = form.querySelector('select[name="target_scheme"]');
-            if (sel) { sel.value = btn.dataset.pickScheme; form.requestSubmit(); }
+            if (sel) { sel.value = btn.dataset.pickScheme; renderSchemeIntro(sel.value); form.requestSubmit(); }
           });
         });
         status.textContent = '';
       } catch (error) {
-        status.textContent = error.message;
+        if (request === latestRequest) status.textContent = error.message;
       } finally {
-        button.disabled = false;
+        if (request === latestRequest) button.disabled = false;
       }
     });
     const schemeSelect = form.querySelector('select[name="target_scheme"]');
@@ -631,7 +640,7 @@ window.addEventListener('DOMContentLoaded', async () => {
       renderSchemeIntro(schemeSelect.value);
       schemeSelect.addEventListener('change', () => {
         renderSchemeIntro(schemeSelect.value);
-        if (result.innerHTML.trim()) form.requestSubmit();
+        form.requestSubmit();
       });
     }
     form.requestSubmit();

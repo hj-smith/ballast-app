@@ -38,6 +38,8 @@ def available_target_schemes() -> set[str]:
         return set()
     data = multi_year.load_multi_year_data(rebuild_if_missing=False)
     schemes = {row["id"] for row in data["strategies"] if row["group"] in ("cross_asset", "long_20y")}
+    if any(row["id"] == "nn4_all" and row.get("available") for row in data["strategies"]):
+        schemes.add("nn4_all")
     if _erp_reference() is not None:
         schemes.add(_ERP_SCHEME)
     from invest.modules.backtest import long_horizon
@@ -121,7 +123,7 @@ def compute_all_schemes_compare(
     bench_metrics: dict,
 ) -> tuple[list[dict], dict[str, list[float | None]]]:
     """按本次持仓回测完全相同的起止日，一次性横向对比当前持仓 vs 全部 Ballast 方案 vs 沪深300，并返回对齐净值曲线。"""
-    from invest.modules.allocation.engine import SCHEMES
+    from invest.modules.allocation.engine import portfolio_schemes
 
     if len(dated) < 2:
         return [], {}
@@ -133,7 +135,7 @@ def compute_all_schemes_compare(
     my_strats = {
         row["id"]: row
         for row in data.get("strategies") or []
-        if row.get("group") in ("cross_asset", "long_20y")
+        if row.get("group") in ("cross_asset", "long_20y") or row["id"] == "nn4_all"
     }
     lh_dates = (lh.get("dates") or []) if lh else []
     lh_strats = (lh.get("strategies") or {}) if lh else {}
@@ -154,7 +156,7 @@ def compute_all_schemes_compare(
     }]
     aligned_navs: dict[str, list[float | None]] = {}
 
-    for sid, meta in SCHEMES.items():
+    for sid, meta in portfolio_schemes().items():
         if sid == _ERP_SCHEME and not (use_long and lh):
             if not erp:
                 continue
@@ -179,7 +181,7 @@ def compute_all_schemes_compare(
             for d in dated
             if d in s_map and s_map[d] is not None and np.isfinite(s_map[d]) and float(s_map[d]) > 0
         ]
-        if len(paired) < 20:
+        if len(paired) < 20 or (sid == "nn4_all" and len(paired) != len(dated)):
             continue
         first_v = paired[0][1]
         p_dates = [x[0] for x in paired]
@@ -531,7 +533,12 @@ def run_holdings_backtest(
         from invest.modules.backtest import long_horizon
         lh = long_horizon.load_long_horizon_20y(rebuild_if_missing=False)
 
-    if lh and scheme in (lh.get("strategies") or {}) and "benchmark_hs300" in lh["strategies"]:
+    if scheme == "nn4_all":
+        target = strategies.get(scheme)
+        if not target or not target.get("available"):
+            raise ValueError("三小神经历史原件缺失，暂不可比较。")
+        disclosure = target["status_note"] + "单回合费用假设 0.35%，早年财报滞后，退市股覆盖不全。未按当前账户整手重放。"
+    elif lh and scheme in (lh.get("strategies") or {}) and "benchmark_hs300" in lh["strategies"]:
         target_dates = dates = pd.to_datetime(lh["dates"])
         target = lh["strategies"][scheme]
         bench = lh["strategies"]["benchmark_hs300"]

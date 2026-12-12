@@ -951,6 +951,21 @@ def _asof_memo(key, build):
     return _ASOF_CACHE[key]
 
 
+def _nn_basket_age(rebal, day):
+    return max(0, len(trading_days_between("SSE", rebal, day)) - 1)
+
+
+def _nn_signal_ready(day):
+    if not ADAPTIVE_ML_SNAPSHOT_PATH.is_file():
+        return False
+    doc = json.loads(ADAPTIVE_ML_SNAPSHOT_PATH.read_text(encoding="utf-8"))
+    rebal = date.fromisoformat(doc["as_of_rebal"])
+    picks = doc["latest_picks"].get("nn4_all", [])
+    return (rebal <= date.fromisoformat(doc["as_of_close"]) <= day
+            and _nn_basket_age(rebal, day) <= NN_STALE_TRADING_DAYS
+            and len(picks) == len({pick["code"] for pick in picks}) == 25)
+
+
 def adaptive_snapshot_asof(day: date) -> dict:
     """神经网络影子篮子的点时快照。
 
@@ -978,7 +993,7 @@ def adaptive_snapshot_asof(day: date) -> dict:
         "basket_rebalance_day": rebal.isoformat(),
         "carried": rebal != day,
         "snapshot_close_day": close_day.isoformat(),
-        "stale_days": max(0, len(trading_days_between("SSE", rebal, day)) - 1),
+        "stale_days": _nn_basket_age(rebal, day),
     }
     if snap["snapshot_meta"]["stale_days"] > NN_STALE_TRADING_DAYS:
         snap["snapshot_meta"]["stale_warning"] = (
@@ -1217,6 +1232,8 @@ def compute_target_basket(
         items.extend(_optimize_stock_sleeve(raw_stocks, capital * 0.9995, 1.0, held_codes))
 
     elif strategy_kind == "nn_shadow":
+        if strategy_ref == "nn4_all" and not _nn_signal_ready(day):
+            raise ValueError("三小神经名单未就绪或已过期，等待新名单。")
         snap = _asof_memo(("nn", day), lambda: adaptive_snapshot_asof(day))
         snapshot_meta = snap["snapshot_meta"]
         picks = snap["latest_picks"][strategy_ref]
@@ -1937,6 +1954,8 @@ def _advance_one_day(
         pre_basket = basket_for() if (need_band_check and static_cw is None) else None
         band_weights = static_cw if static_cw is not None else (pre_basket["class_weights"] if pre_basket else None)
         trigger, rebal_mode, rebal_reason = _should_rebalance(acct, positions, nav, day, band_weights)
+        if trigger and target_provider is None and acct["strategy_ref"] == "nn4_all" and not _nn_signal_ready(day):
+            trigger, rebal_reason = False, "三小神经名单未就绪或已过期，继续估值，暂缓轮动。"
         if trigger:
             basket = pre_basket or basket_for()
             if rebal_mode == "stock_only":
@@ -2339,10 +2358,29 @@ def portfolio_detail(account_id: str, db_path: Path | str | None = None) -> dict
                     if intraday else ending_nav)
 
     nn_stale_warning = ""
+    nn_meta = None
+    small_cap_return = None
+    small_cap_start = None
     if acct["strategy_kind"] == "nn_shadow" or acct["strategy_ref"] == "dual_core_nn_balanced":
         ref_day = date.fromisoformat(str(acct["current_day"] or acct["start_day"]))
-        nn_meta = adaptive_snapshot_asof(ref_day)["snapshot_meta"]
-        nn_stale_warning = nn_meta.get("stale_warning", "")
+        import re
+        for fill in recent_fills:
+            if fill["trading_date"] > ref_day.isoformat():
+                continue
+            match = re.search(r"(?:沿用|当期)(\d{4}-\d{2}-\d{2})调仓篮子", fill["reason"] or "")
+            if match:
+                rebal = date.fromisoformat(match[1])
+                age = _nn_basket_age(rebal, ref_day)
+                nn_meta = dict(basket_rebalance_day=rebal.isoformat(), stale_days=age)
+                if age > NN_STALE_TRADING_DAYS:
+                    nn_stale_warning = f"最近成交使用的名单已沿用 {age} 个交易日，请核对最新信号。"
+                break
+        if nn_meta is None:
+            nn_stale_warning = "近期成交未记录名单日期，历史盈亏仍按模拟账本显示。"
+        if acct["strategy_ref"] == "nn4_all":
+            small, small_cap_start = observation_series(nav_rows, "000852")
+            if len(small) > 1 and small[-1]["benchmark_normalized"] is not None:
+                small_cap_return = small[-1]["benchmark_normalized"] - 1
 
     observed_series, benchmark_start = observation_series(nav_rows)
     bench_map = {row["date"]: row["benchmark_normalized"] for row in observed_series}
@@ -2401,6 +2439,9 @@ def portfolio_detail(account_id: str, db_path: Path | str | None = None) -> dict
         "total_return": total_return,
         "position_ratio": (mv / ending_nav) if ending_nav > 0 else 0.0,
         "nn_stale_warning": nn_stale_warning,
+        "nn_meta": nn_meta,
+        "small_cap_return": small_cap_return,
+        "small_cap_start": small_cap_start,
         "holdings": positions,
         "pending_orders": pending_orders,
         "buy_pending_count": buy_pending,

@@ -122,7 +122,7 @@ def _solve_convex_sleeve_trajectory(
                 constraints.append(w[t, ui] <= max_qdii_weight)
             elif w_tgt[ui] <= max_qdii_weight + 1e-6:
                 prev_u = w_init[ui] if t == 0 else w[t - 1, ui]
-                constraints.append(w[t, ui] <= cp.maximum(prev_u, max_qdii_weight))
+                constraints.append(w[t, ui] <= prev_u)
 
         # 目标：风险加权偏离 + 真实交易费用 + 二次平滑冲击
         weight_mult = terminal_bonus if t == stages - 1 else stage_track_w

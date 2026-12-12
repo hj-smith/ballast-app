@@ -9,6 +9,7 @@
     <div class="sub">{{ account }} · 行情估值日 {{ on }} · 当前持仓与现金快照</div>
   </div>
   <div class="actions">
+    <a class="btn primary" href="{{ url('/my-returns', account=account) }}">我的收益</a>
     <form method="get" action="/checkup">
       <input type="hidden" name="account" value="{{ account }}">
       <label class="f">估值日<input type="date" name="on" value="{{ on }}" onchange="this.form.submit()"></label>

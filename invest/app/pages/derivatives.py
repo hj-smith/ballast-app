@@ -4,11 +4,12 @@ from __future__ import annotations
 import json
 from typing import Any
 
-from fastapi import APIRouter, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Request
 from pydantic import BaseModel, FiniteFloat
 
 from invest.app import kit
 from invest.app.kit import page
+from invest.app.pages.mobile import device_from_request
 from invest.modules.research import derivatives_hedging as dh
 
 router = APIRouter()
@@ -443,7 +444,7 @@ def _resolve_user_total_assets() -> float:
 
 
 @router.get("/api/derivatives/option-shield")
-@router.get("/api/m/derivatives/option-shield")
+@router.get("/api/m/derivatives/option-shield", dependencies=[Depends(device_from_request)])
 def derivatives_option_shield_api(
     total_assets: float = 0.0,
     shield_pct: float = 0.12,
@@ -462,14 +463,14 @@ def derivatives_option_shield_api(
 
 
 @router.get("/api/derivatives/option-carry-history")
-@router.get("/api/m/derivatives/option-carry-history")
+@router.get("/api/m/derivatives/option-carry-history", dependencies=[Depends(device_from_request)])
 def derivatives_option_carry_history_api():
     from invest.modules.data import strategy_sources as ss
     return kit.clean_json(ss.load_retail_option_carry_summary())
 
 
 @router.get("/api/derivatives/commodity-cta-signals")
-@router.get("/api/m/derivatives/commodity-cta-signals")
+@router.get("/api/m/derivatives/commodity-cta-signals", dependencies=[Depends(device_from_request)])
 def derivatives_commodity_cta_signals_api():
     """引擎 3：全市场 30 品种商品期货 CTA（<15万/手）周频三信号等权与实盘风控台。"""
     doc = _load_commodity_cta_live()
@@ -479,7 +480,7 @@ def derivatives_commodity_cta_signals_api():
 
 
 @router.get("/api/derivatives/treasury-futures-summary")
-@router.get("/api/m/derivatives/treasury-futures-summary")
+@router.get("/api/m/derivatives/treasury-futures-summary", dependencies=[Depends(device_from_request)])
 def derivatives_treasury_futures_summary_api():
     """中金所国债期货（T/TL/TF/TS 2015–2026 真合约库）动态久期实证摘要与 500W+ 门槛披露。"""
     from invest.platform.runtime import paths

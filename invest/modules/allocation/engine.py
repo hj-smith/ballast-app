@@ -774,6 +774,46 @@ def _load_adaptive_snapshot() -> dict:
     return json.loads(ADAPTIVE_SNAPSHOT_PATH.read_text(encoding="utf-8"))
 
 
+def portfolio_schemes():
+    return {**SCHEMES, "nn4_all": {
+        "name": "三小神经网络 Top 25（纯股研究方案）",
+        "short": "三小神经 Top 25 · 纯股",
+        "category": "纯股研究",
+        "style": "全市场选股 · 25 只等权 · 仅供手选预览",
+        "desc": "与三小神经模拟盘使用同一份目标名单，每只目标 4%。整手、资金和现有持仓会影响实际权重。小盘股波动和交易冲击风险较高。",
+        "period_label": "2018 年起的外部研究曲线",
+        "raw_note": "历史曲线按单回合 0.35% 建模，早年财报滞后，退市股覆盖不全。模拟盘另计，未经当前账户整手逐笔复现。",
+        "forward_expect": "短期模拟收益不作年化预测",
+    }}
+
+
+def nn4_preview(capital):
+    from invest.modules.data.multi_asset_nav import _last_market_day
+    from invest.modules.simulation.portfolio_paper import NN_STALE_TRADING_DAYS
+    from invest.platform.calendar import trading_days_between
+
+    day = _last_market_day("SSE", datetime.now(BJ))
+    if not ADAPTIVE_SNAPSHOT_PATH.is_file():
+        raise SignalUnavailable("三小神经名单缺失，暂不生成调仓单。")
+    snapshot = _load_adaptive_snapshot()
+    rebal = date.fromisoformat(snapshot["as_of_rebal"])
+    close_day = date.fromisoformat(snapshot["as_of_close"])
+    picks = snapshot["latest_picks"].get("nn4_all", [])
+    if not rebal <= close_day <= day or len(picks) != 25 or len({item["code"] for item in picks}) != 25:
+        raise SignalUnavailable("三小神经名单日期异常或不足 25 只不同股票，暂不生成调仓单。")
+    age = len(trading_days_between("SSE", rebal, day)) - 1
+    if age > NN_STALE_TRADING_DAYS:
+        raise SignalUnavailable(f"三小神经名单已沿用 {age} 个交易日，等待新名单。仍可查看历史回测。")
+    targets = [dict(code=item["code"], name=item["name"], weight=0.04,
+                    sources=[f"三小神经第 {item['rank']} 名"]) for item in picks]
+    rows, stamp, _, _ = _penetrate_stock_picks(1., 0., capital, as_of_day=day, explicit_picks=targets)
+    if len(rows) != 25 or any(row["price_date"] != day.isoformat() for row in rows):
+        raise SignalUnavailable(f"三小神经 25 股缺少 {day} 的完整收盘价，暂不生成调仓单。")
+    return dict(as_of=stamp, stock_picks=rows, etf_rows=[], execution_summary={"stock_as_of": stamp},
+                note=f"纯股研究预览 · 名单调仓日 {rebal}，沿用 {age} 个交易日，参考价为 {stamp} 收盘。"
+                     "目标 25 股等权，请核对科创板、创业板权限。实际股数受整手和资金限制。短期模拟收益不代表未来表现。")
+
+
 def _load_nn_v2_live_picks(
     model_key: str = "Dual_v2_Neut_Q",
     as_of_day: date | None = None,

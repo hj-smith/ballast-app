@@ -643,7 +643,7 @@ def mobile_allocation(
     data = alloc_page._apply_concise(data, concise_key)
     feeders = alloc_page._etf_feeders(data.get("etf_rows") or [], "A") if mode == "otc" else {}
 
-    schemes_list = _mobile_schemes_meta()
+    schemes_list = _mobile_schemes_meta(only_ids=set(_all_scheme_ids()))
 
     etf_items = []
     for row in data.get("etf_rows") or []:
@@ -734,10 +734,9 @@ def _mobile_schemes_meta(only_ids: set[str] | None = None) -> list[dict]:
     from invest.modules.allocation import engine as alloc
 
     out = []
-    for sid in _all_scheme_ids():
+    for sid, info in alloc.portfolio_schemes().items():
         if only_ids is not None and sid not in only_ids:
             continue
-        info = alloc.SCHEMES.get(sid)
         if not info:
             continue
         out.append({
@@ -755,7 +754,8 @@ def _mobile_schemes_meta(only_ids: set[str] | None = None) -> list[dict]:
 
 
 def _rebalance_source(accounts: list[dict], account: str, scheme: str) -> str:
-    if scheme not in _all_scheme_ids():
+    from invest.modules.allocation import engine as alloc
+    if scheme not in alloc.portfolio_schemes():
         raise HTTPException(422, "所选方案不可用，请重新选择。")
     if not account or account == "ALL":
         return "ALL"
@@ -929,6 +929,7 @@ def mobile_staged_rebalance(
         "source_id": source_id,
         "scheme": scheme,
         "scheme_name": meta.get("name") or scheme,
+        "notes": plan.get("warnings") or [],
         "schemes": _mobile_schemes_meta(),
         "as_of": plan["as_of"],
         "optimizer": results[0]["optimizer"] if len(results) == 1 else {"mode":"分户计算"},
@@ -958,9 +959,8 @@ def mobile_portfolio_backtest(
     if not accts:
         return _plain({"has_real_account": False, "message": "电脑账本里还没有实盘持仓，先在「持仓」页导入后再跑历史回测。"})
 
-    chosen = [a for a in accts if a["account_id"] == account] if (account and account != "全部") else accts
-    if not chosen:
-        chosen = accts
+    source = _rebalance_source(accts, "" if account == "全部" else account, scheme)
+    chosen = [item for item in accts if source == "ALL" or item["account_id"] == source]
     today = server._today()
     holdings = []
     cash_total = 0.0
@@ -983,7 +983,9 @@ def mobile_portfolio_backtest(
     yrs = max(1, min(25, int(years or 21)))
     freq = rebal_freq if rebal_freq in ("NONE", "Q", "BAND5") else "Q"
     avail = hb.available_target_schemes()
-    scheme_id = scheme if scheme in avail else DEFAULT_SCHEME
+    if scheme not in avail:
+        raise HTTPException(422, "所选方案没有可用的历史净值，请重新选择。")
+    scheme_id = scheme
     sig = tuple(sorted((h["code"], round(h["market_value"], 0)) for h in holdings))
 
     def _compute():
@@ -1026,7 +1028,7 @@ def mobile_portfolio_backtest(
             }
 
     cov = bt.get("coverage") or []
-    sc_info = alloc.SCHEMES.get(scheme_id) or {}
+    sc_info = alloc.portfolio_schemes()[scheme_id]
     schemes_list = _mobile_schemes_meta(only_ids=avail)
     return _plain({
         "has_real_account": True,
