@@ -1319,9 +1319,14 @@ def mobile_backtest_20y(device: dict = Depends(device_from_request)):
         # 手机端 SVG 流畅渲染：每 ~10 个交易日取 1 点（约 500 点，保留首尾精确交易日），拖动滑块极速重算
         if n > 520:
             step = max(1, n // 500)
-            idxs = list(range(0, n, step))
-            if idxs[-1] != n - 1:
-                idxs.append(n - 1)
+            keep = set(range(0, n, step))
+            keep.add(n - 1)
+            for strategy in data["strategies"]:
+                nav = strategy["nav"]
+                for index in range(1, n):
+                    if (nav[index] is None) != (nav[index - 1] is None):
+                        keep.update((index - 1, index))
+            idxs = sorted(keep)
         else:
             idxs = list(range(n))
         s_dates = [dates[i] for i in idxs]
@@ -1340,6 +1345,8 @@ def mobile_backtest_20y(device: dict = Depends(device_from_request)):
                 "default_visible": bool(st.get("default_visible")),
                 "start_date": st.get("start_date"),
                 "end_date": st.get("end_date"),
+                "available": st.get("available", True),
+                "status_note": st.get("status_note"),
                 "desc": st.get("desc") or "",
                 "win_years": st.get("win_years") or "—",
                 "cagr": mf.get("cagr"),
@@ -1362,14 +1369,7 @@ def mobile_backtest_20y(device: dict = Depends(device_from_request)):
             "strategies": items,
         })
 
-    sig = (
-        kit.file_sig(multi_year.CURVES_JSON_PATH),
-        kit.file_sig(multi_year.LONG_HORIZON_20Y_PATH),
-        kit.file_sig(multi_year.LONG_HORIZON_20Y_RULES_PATH),
-        kit.file_sig(multi_year.ROUND11B_AI_NAVS_PATH),
-        kit.file_sig(multi_year.ALPHA_MAX_19Y_NAVS_PATH),
-        kit.file_sig(multi_year.DUAL_TRACK_19Y_NAVS_PATH),
-    )
+    sig = tuple(kit.file_sig(path) for path in multi_year.multi_year_sources())
     return kit.cached_sig("mobile-backtest-20y-v1", sig, _build)
 
 

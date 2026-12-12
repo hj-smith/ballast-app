@@ -584,10 +584,10 @@ def step_multi_year_refresh(day, options):
     target_str = day.isoformat()
     if my.CURVES_JSON_PATH.exists():
         try:
-            cur = my.load_multi_year_data(rebuild_if_missing=False)
+            cur = json.loads(my.CURVES_JSON_PATH.read_text(encoding="utf-8"))
             cur_last = (cur.get("dates") or [""])[-1]
             if cur_last >= target_str:
-                return STATUS_OK, {"截至": cur_last, "说明": "回测曲线已是当日最新，无需重算"}
+                return STATUS_OK, {"截至": cur_last, "说明": "11 年原账已覆盖当日，外部研究曲线以各自末日为准"}
         except Exception:
             pass
     out = my.recompute_clean_11y(save=True)

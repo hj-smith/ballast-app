@@ -154,6 +154,7 @@ const __btDataPromise = fetch(btApi('multi-year'), { cache: 'no-cache' })
         <span>至</span>
         <input type="date" id="bt-end" value="{{ mm.end_date }}">
         <button type="button" class="small" id="bt-apply-dates">应用</button>
+        <button type="button" class="small" id="bt-align" title="把主图和表格的起止日缩至已选策略与基准的共同区间">对齐起止日</button>
       </div>
       <div class="bt-seg" id="bt-mode-btns" role="group" aria-label="纵轴口径">
         <button type="button" data-mode="nav" class="on">归一化净值</button>
@@ -188,6 +189,7 @@ const __btDataPromise = fetch(btApi('multi-year'), { cache: 'no-cache' })
   </section>
 
   <!-- 2. 区间动态 KPI 摘要 -->
+  <div class="sub" id="bt-common" aria-live="polite">按已选策略与沪深 300 都有净值的日期比较。</div>
   <section class="kpis" id="bt-kpis" aria-label="区间核心指标摘要">
     <div class="kpi lead">
       <div class="k">当前分析区间</div>
@@ -195,17 +197,17 @@ const __btDataPromise = fetch(btApi('multi-year'), { cache: 'no-cache' })
       <div class="n" id="kpi-days">共 {{ mm.trading_days }} 个交易日 · 统一 rf = 2.0%</div>
     </div>
     <div class="kpi">
-      <div class="k">区间年化领跑（已选）</div>
+      <div class="k" id="bt-return-title">同期年化最高</div>
       <div class="v up" id="kpi-top-cagr">—</div>
       <div class="n" id="kpi-top-cagr-name">等待计算…</div>
     </div>
     <div class="kpi">
-      <div class="k">区间夏普领跑（rf=2.0%）</div>
+      <div class="k">同期夏普最高（rf=2.0%）</div>
       <div class="v" id="kpi-top-sharpe">—</div>
       <div class="n" id="kpi-top-sharpe-name">等待计算…</div>
     </div>
     <div class="kpi">
-      <div class="k">同期沪深 300 价格基准</div>
+      <div class="k" id="bt-bench-title">同期沪深 300 年化</div>
       <div class="v {{ bm.metrics_full.cagr|signed if bm else '' }}" id="kpi-bench">
         {{ bm.metrics_full.cagr|pct if bm else '—' }}
       </div>
@@ -242,7 +244,7 @@ const __btDataPromise = fetch(btApi('multi-year'), { cache: 'no-cache' })
           <tr>
             <th class="l" data-sort="name">策略名称</th>
             <th class="l" data-sort="group">分类</th>
-            <th class="l" data-sort="start_date">起始日</th>
+            <th class="l" data-sort="start_date">实有净值区间</th>
             <th data-sort="total_return">区间累计</th>
             <th data-sort="cagr" class="sort-desc">年化收益</th>
             <th data-sort="sharpe">夏普(rf=2%)</th>
@@ -263,7 +265,7 @@ const __btDataPromise = fetch(btApi('multi-year'), { cache: 'no-cache' })
               <a href="{{ url(st.link, account=account) if st.link.startswith('/') and '?' not in st.link else st.link }}"><b>{{ st.name }}</b></a>
             </td>
             <td class="l"><span class="bt-tag {{ st.group }}">{{ st.group_label }}</span></td>
-            <td class="l num">{{ st.start_date }}{% if st.start_date and st.start_date > '2007-01-01' %}<span class="bt-partial-tag">非全周期</span>{% endif %}</td>
+            <td class="l num" title="{{ st.status_note or '' }}">{{ st.start_date or '—' }}{% if st.end_date %} 至 {{ st.end_date }}{% if st.start_date > mm.start_date %}<span class="bt-partial-tag">晚于起点</span>{% endif %}{% if st.end_date < mm.end_date %}<span class="bt-partial-tag">提前截止</span>{% endif %}{% endif %}</td>
             <td class="num {{ m.total_return|signed }}">{{ m.total_return|pct }}</td>
             <td class="num {{ m.cagr|signed }}">{{ m.cagr|pct }}</td>
             <td class="num">{{ '%.2f'|format(m.sharpe) if m.sharpe is not none else '—' }}</td>
@@ -460,13 +462,14 @@ document.addEventListener('DOMContentLoaded', async () => {
   };
 
   // 核心区间绩效实时重算（与后端 multi_year.compute_interval_metrics 完全一致，统一 rf=2.0%）
-  function calcMetrics(st, lo, hi) {
+  function calcMetrics(st, lo, hi, shared = null) {
     const nav = st.nav;
     const bnav = BENCH ? BENCH.nav : null;
     let first = -1, last = -1;
     const vals = [];
     const idxs = [];
     for (let i = lo; i <= hi; i++) {
+      if (shared && !shared.has(i)) continue;
       const v = nav[i];
       if (v != null && Number.isFinite(v) && v > 0) {
         if (first === -1) first = i;
@@ -477,7 +480,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     }
     if (vals.length < 2) {
       return {
-        start_date: null, end_date: null, trading_days: 0,
+        start_date: DATES[first] ?? null, end_date: DATES[last] ?? null, trading_days: vals.length,
         total_return: null, cagr: null, sharpe: null, max_dd: null,
         calmar: null, month_win_rate: null, pos_months: 0, total_months: 0,
         excess_total: null,
@@ -487,17 +490,19 @@ document.addEventListener('DOMContentLoaded', async () => {
     const total = v1 / v0 - 1;
     const d0 = Date.parse(DATES[first]), d1 = Date.parse(DATES[last]);
     const calDays = (d1 - d0) / 86400000;
-    const years = calDays >= 20 ? calDays / 365.25 : Math.max((vals.length - 1) / 252, 1 / 252);
+    const years = calDays >= 20 ? calDays / 365.25 : (last - first) / 252;
     const cagr = Math.pow(v1 / v0, 1 / years) - 1;
 
     // 日收益均值与样本标准差（ddof=1）
-    const m = vals.length - 1;
-    let sum = 0, sum2 = 0;
+    let m = 0, sum = 0, sum2 = 0;
     let peak = vals[0], maxDd = 0;
     for (let k = 1; k < vals.length; k++) {
-      const r = vals[k] / vals[k - 1] - 1;
-      sum += r;
-      sum2 += r * r;
+      if (idxs[k] === idxs[k - 1] + 1) {
+        const r = vals[k] / vals[k - 1] - 1;
+        m++;
+        sum += r;
+        sum2 += r * r;
+      }
       if (vals[k] > peak) peak = vals[k];
       const dd = vals[k] / peak - 1;
       if (dd < maxDd) maxDd = dd;
@@ -698,6 +703,20 @@ document.addEventListener('DOMContentLoaded', async () => {
   }
 
   // 渲染动态 KPI 与全策略排行表
+  function commonDates(selected, lo, hi) {
+    const shared = new Set();
+    if (!selected.length || !BENCH) return shared;
+    const sources = [...selected, BENCH];
+    for (let index = lo; index <= hi; index++) {
+      if (sources.every(st => Number.isFinite(st.nav[index]) && st.nav[index] > 0)) shared.add(index);
+    }
+    return shared;
+  }
+
+  function selectedStrategies() {
+    return STRATEGIES.filter(st => visible.has(st.id) && st.id !== BENCH_ID && st.available !== false);
+  }
+
   function renderMetricsAndKpis() {
     document.getElementById('bt-start').value = DATES[loIdx];
     document.getElementById('bt-end').value = DATES[hiIdx];
@@ -709,34 +728,54 @@ document.addEventListener('DOMContentLoaded', async () => {
     const computed = STRATEGIES.map(st => ({ st, m: calcMetrics(st, loIdx, hiIdx) }));
 
     // 基准 KPI
-    const bmRow = computed.find(x => x.st.id === BENCH_ID);
+    const selected = selectedStrategies();
+    const shared = commonDates(selected, loIdx, hiIdx);
+    const common = [...shared];
+    const enough = shared.size >= 2;
+    const first = common[0], last = common[common.length - 1];
+    const brief = enough && Date.parse(DATES[last]) - Date.parse(DATES[first]) < 365 * 86400000;
+    const unavailable = visible.size - Number(visible.has(BENCH_ID)) - selected.length;
+    const reason = selected.length ? '共同净值不足两天，请扩大区间或调整选择' : '请选择有净值的策略';
+    const note = enough ? `同期比较 ${selected.length} 条策略与沪深 300 · ${DATES[first]} 至 ${DATES[last]}，共 ${shared.size} 个共同净值日。主图和明细保留各自实有区间。` : reason;
+    document.getElementById('bt-common').textContent = note + (unavailable ? ` 已排除 ${unavailable} 条无可用净值的策略。` : '');
+    document.getElementById('bt-align').disabled = !enough || (first === loIdx && last === hiIdx);
+    document.getElementById('bt-return-title').textContent = brief ? '同期累计收益最高' : '同期年化最高';
+    document.getElementById('bt-bench-title').textContent = brief ? '同期沪深 300 累计收益' : '同期沪深 300 年化';
+    const field = brief ? 'total_return' : 'cagr';
+    const bm = enough ? calcMetrics(BENCH, first, last, shared) : null;
     const kpiBench = document.getElementById('kpi-bench');
     const kpiBenchSub = document.getElementById('kpi-bench-sub');
-    if (bmRow && bmRow.m.cagr != null) {
-      kpiBench.textContent = fmtPct(bmRow.m.cagr);
-      kpiBench.className = `v ${signedCls(bmRow.m.cagr)}`;
-      const bmTail = bmRow.m.end_date && bmRow.m.end_date < DATES[hiIdx] ? ` · 基准截至 ${bmRow.m.end_date.slice(5)}` : '';
-      kpiBenchSub.textContent = `累计 ${fmtPct(bmRow.m.total_return)} · 最大回撤 ${fmtPct(bmRow.m.max_dd, 2, false)}${bmTail}`;
+    if (bm) {
+      kpiBench.textContent = fmtPct(bm[field]);
+      kpiBench.className = `v ${signedCls(bm[field])}`;
+      kpiBenchSub.textContent = `${brief ? '价格指数' : '累计 ' + fmtPct(bm.total_return)} · 最大回撤 ${fmtPct(bm.max_dd, 2, false)}`;
     } else {
       kpiBench.textContent = '—';
-      kpiBenchSub.textContent = '区间数据不足';
+      kpiBench.className = 'v';
+      kpiBenchSub.textContent = reason;
     }
 
     // 已选非基准策略领跑 KPI
-    const visNonBench = computed.filter(x => visible.has(x.st.id) && x.st.id !== BENCH_ID && x.m.cagr != null);
-    const pool = visNonBench.length ? visNonBench : computed.filter(x => x.st.id !== BENCH_ID && x.m.cagr != null);
+    const pool = enough ? selected.map(st => ({ st, m: calcMetrics(st, first, last, shared) })) : [];
     if (pool.length) {
-      const bestC = [...pool].sort((a, b) => (b.m.cagr ?? -99) - (a.m.cagr ?? -99))[0];
-      const bestS = [...pool].sort((a, b) => (b.m.sharpe ?? -99) - (a.m.sharpe ?? -99))[0];
+      const bestC = [...pool].sort((a, b) => b.m[field] - a.m[field])[0];
+      const bestS = pool.filter(row => row.m.sharpe != null).sort((a, b) => b.m.sharpe - a.m.sharpe)[0];
       const elC = document.getElementById('kpi-top-cagr');
-      elC.textContent = fmtPct(bestC.m.cagr);
-      elC.className = `v ${signedCls(bestC.m.cagr)}`;
-      document.getElementById('kpi-top-cagr-name').textContent = `${bestC.st.short} · 累计 ${fmtPct(bestC.m.total_return)}`;
+      elC.textContent = fmtPct(bestC.m[field]);
+      elC.className = `v ${signedCls(bestC.m[field])}`;
+      document.getElementById('kpi-top-cagr-name').textContent = `${bestC.st.short} · ${brief ? '回撤 ' + fmtPct(bestC.m.max_dd) : '累计 ' + fmtPct(bestC.m.total_return)}`;
 
       const elS = document.getElementById('kpi-top-sharpe');
-      elS.textContent = fmtNum(bestS.m.sharpe, 2);
-      elS.className = `v ${signedCls(bestS.m.sharpe)}`;
-      document.getElementById('kpi-top-sharpe-name').textContent = `${bestS.st.short} · 回撤 ${fmtPct(bestS.m.max_dd, 2, false)}`;
+      elS.textContent = bestS ? fmtNum(bestS.m.sharpe, 2) : '—';
+      elS.className = bestS ? `v ${signedCls(bestS.m.sharpe)}` : 'v';
+      document.getElementById('kpi-top-sharpe-name').textContent = bestS ? `${bestS.st.short} · 回撤 ${fmtPct(bestS.m.max_dd, 2, false)}` : '同期样本不足';
+    } else {
+      for (const key of ['cagr', 'sharpe']) {
+        const value = document.getElementById(`kpi-top-${key}`);
+        value.textContent = '—';
+        value.className = 'v';
+        document.getElementById(`kpi-top-${key}-name`).textContent = reason;
+      }
     }
 
     // 过滤与排序表格
@@ -764,10 +803,11 @@ document.addEventListener('DOMContentLoaded', async () => {
       const mWinStr = m.month_win_rate == null ? '—' : `${(m.month_win_rate * 100).toFixed(1)}% <span class="s" style="display:inline;margin-left:3px">(${m.pos_months}/${m.total_months})</span>`;
       const exStr = st.id === BENCH_ID ? '基准' : fmtPct(m.excess_total);
       const exCls = st.id === BENCH_ID ? '' : signedCls(m.excess_total);
-      const isPartial = m.start_date && (Date.parse(m.start_date) - Date.parse(winStartDate)) > 15 * 86400000;
+      const isPartial = m.start_date && m.start_date > winStartDate;
       const extTag = st.is_external_research ? '<span class="bt-partial-tag">外部文件·未随财报重算</span>' : '';
       const naTag = st.available === false ? `<span class="bt-partial-tag">${st.status_note || '暂不可计算'}</span>` : '';
-      const startCell = m.start_date ? `${m.start_date}${isPartial ? '<span class="bt-partial-tag">晚于起点</span>' : ''}${extTag}${naTag}` : `—${extTag}${naTag}`;
+      const endTag = m.end_date && m.end_date < DATES[hiIdx] ? '<span class="bt-partial-tag">提前截止</span>' : '';
+      const startCell = m.start_date ? `${m.start_date} 至 ${m.end_date}${isPartial ? '<span class="bt-partial-tag">晚于起点</span>' : ''}${endTag}${extTag}${naTag}` : `区间样本不足${extTag}${naTag}`;
       return `<tr class="${trCls}">
         <td class="l">
           <button type="button" class="bt-row-toggle${isVis ? ' on' : ''}" data-toggle-id="${st.id}" title="在主图开关此曲线">
@@ -776,7 +816,7 @@ document.addEventListener('DOMContentLoaded', async () => {
           <a href="${withAccount(st.link)}"><b>${st.name}</b></a>
         </td>
         <td class="l"><span class="bt-tag ${st.group}">${st.group_label}</span></td>
-        <td class="l num">${startCell}</td>
+        <td class="l num" title="${(st.status_note || '').replaceAll('&', '&amp;').replaceAll('"', '&quot;')}">${startCell}</td>
         <td class="num ${signedCls(m.total_return)}">${fmtPct(m.total_return)}</td>
         <td class="num ${signedCls(m.cagr)}">${fmtPct(m.cagr)}</td>
         <td class="num">${fmtNum(m.sharpe, 2)}</td>
@@ -988,12 +1028,22 @@ document.addEventListener('DOMContentLoaded', async () => {
   });
 
   // 自定义日期
+  document.getElementById('bt-align').addEventListener('click', () => {
+    const common = [...commonDates(selectedStrategies(), loIdx, hiIdx)];
+    if (common.length < 2) return;
+    loIdx = common[0];
+    hiIdx = common[common.length - 1];
+    document.querySelectorAll('#bt-window-btns button').forEach(button => button.classList.remove('on'));
+    renderMainChart(true);
+    renderMetricsAndKpis();
+  });
+
   document.getElementById('bt-apply-dates').addEventListener('click', () => {
     const s = document.getElementById('bt-start').value;
     const e = document.getElementById('bt-end').value;
     if (!s || !e || s >= e) return;
     let i0 = DATES.findIndex(d => d >= s);
-    let i1 = N - 1;
+    let i1 = -1;
     for (let i = N - 1; i >= 0; i--) { if (DATES[i] <= e) { i1 = i; break; } }
     if (i0 < 0 || i1 <= i0) return;
     loIdx = i0; hiIdx = i1;

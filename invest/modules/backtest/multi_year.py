@@ -33,6 +33,7 @@ BJ = timezone(timedelta(hours=8))
 RF_ANNUAL = 0.02
 
 BACKTEST_DATA_DIR = DATA_ROOT / "回测"
+TRADING_CALENDAR_PATH = STD_ROOT / "calendar" / "exchange=CN" / "calendar.parquet"
 CURVES_JSON_PATH = BACKTEST_DATA_DIR / "multi_year_curves.json"
 CLEAN_METRICS_PATH = BACKTEST_DATA_DIR / "clean_11y_metrics.json"
 LONG_HORIZON_20Y_PATH = BACKTEST_DATA_DIR / "long_horizon_20y_curves.json"
@@ -140,12 +141,15 @@ def compute_interval_metrics(
     n_all = len(dates)
     lo = max(0, int(start_idx))
     hi = n_all - 1 if end_idx is None else min(n_all - 1, int(end_idx))
-    if hi <= lo:
+    if hi < lo:
         return _empty_metrics()
 
     pts_idx = [i for i in range(lo, hi + 1) if nav[i] is not None and math.isfinite(nav[i]) and nav[i] > 0]
-    if len(pts_idx) < 2:
+    if not pts_idx:
         return _empty_metrics()
+    if len(pts_idx) == 1:
+        only = dates[pts_idx[0]]
+        return {**_empty_metrics(), "start_date": only, "end_date": only, "trading_days": 1}
 
     i0, i1 = pts_idx[0], pts_idx[-1]
     arr = np.array([nav[i] for i in pts_idx], dtype=np.float64)
@@ -154,11 +158,11 @@ def compute_interval_metrics(
     cal_days = (d1 - d0).days
 
     total_ret = float(arr[-1] / arr[0] - 1.0)
-    years = cal_days / 365.25 if cal_days >= 20 else max((len(arr) - 1) / 252.0, 1.0 / 252.0)
+    years = cal_days / 365.25 if cal_days >= 20 else (i1 - i0) / 252.0
     cagr = float((arr[-1] / arr[0]) ** (1.0 / years) - 1.0) if arr[-1] > 0 and arr[0] > 0 else None
 
     rets = np.diff(arr) / arr[:-1]
-    rets = rets[np.isfinite(rets)]
+    rets = rets[np.isfinite(rets) & (np.diff(pts_idx) == 1)]
     if len(rets) >= 2:
         ann_vol = float(np.std(rets, ddof=1) * math.sqrt(252.0))
         sharpe = float((float(np.mean(rets)) * 252.0 - rf) / ann_vol) if ann_vol > 1e-8 else None
@@ -2058,7 +2062,7 @@ def _compute_clean_cross_asset_navs(
             nn4_s = ult_df[nn4_col].dropna()
             dual_start = max(pd.Timestamp("2018-01-02"), nn4_s.index[0])
             df_dual = df_bal.loc[dual_start:].copy()
-            df_dual["nn4"] = nn4_s.reindex(df_dual.index).ffill()
+            df_dual["nn4"] = nn4_s.reindex(df_dual.index)
             df_dual = df_dual.dropna()
             if len(df_dual) >= 2:
                 nav_dual = _combine_navs_fixed(
@@ -2522,16 +2526,7 @@ def recompute_clean_11y(save: bool = True) -> dict:
         valid = s.dropna()
         if valid.empty:
             return [None] * len(eval_days)
-        first_dt = valid.index[0]
-        base = float(valid.iloc[0])
-        s_filled = s.loc[first_dt:].ffill() / base
-        out: list[float | None] = []
-        for dt in eval_days:
-            if dt < first_dt or dt not in s_filled.index:
-                out.append(None)
-            else:
-                out.append(_clean_float(float(s_filled.loc[dt]), 5))
-        return out
+        return [_clean_float(value, 5) for value in s / float(valid.iloc[0])]
 
     def _classic_desc(base_desc: str, info: dict) -> str:
         gc = info["gross_cagr"] * 100
@@ -3066,6 +3061,11 @@ def _augment_with_long_horizon_20y(data: dict) -> dict:
         return data
 
     merged_dates = sorted(set(lh_dates) | set(base_dates))
+    if TRADING_CALENDAR_PATH.exists():
+        calendar = pd.read_parquet(TRADING_CALENDAR_PATH, columns=["trading_date"])
+        sessions = pd.DatetimeIndex(calendar["trading_date"]).unique().sort_values()
+        if sessions[0] <= pd.Timestamp(merged_dates[0]) and sessions[-1] >= pd.Timestamp(merged_dates[-1]):
+            merged_dates = sessions[(sessions >= merged_dates[0]) & (sessions <= merged_dates[-1])].strftime("%Y-%m-%d").tolist()
     idx_map = {d: i for i, d in enumerate(merged_dates)}
     n_all = len(merged_dates)
     years = sorted({int(d[:4]) for d in merged_dates})
@@ -3076,15 +3076,6 @@ def _augment_with_long_horizon_20y(data: dict) -> dict:
             pos = idx_map.get(d)
             if pos is not None and v is not None and math.isfinite(float(v)) and float(v) > 0:
                 out[pos] = float(v)
-        # 若长周期曲线止于 base_dates 前 1 个交易日，末日轻度前值延续保证轴尾对齐
-        first_ok = next((i for i, v in enumerate(out) if v is not None), None)
-        if first_ok is not None:
-            last_ok = first_ok
-            for i in range(first_ok, n_all):
-                if out[i] is not None:
-                    last_ok = i
-                elif i - last_ok <= 3:
-                    out[i] = out[last_ok]
         return out
 
     def splice_back(pre_aligned: list[float | None], base_aligned: list[float | None]) -> list[float | None]:
@@ -3172,8 +3163,11 @@ def _augment_with_long_horizon_20y(data: dict) -> dict:
             "color": color,
             "default_visible": default_visible,
             "is_external_research": is_external,
-            "available": True,
-            "status_note": None,
+            "available": len(valid_idxs) >= 2,
+            "status_note": (
+                "净值样本不足" if len(valid_idxs) < 2 else
+                f"实有净值截至 {e_dt}，此后暂无数据。" if e_dt < merged_dates[-1] else None
+            ),
             "link": link,
             "desc": desc,
             "start_date": s_dt,
@@ -3515,7 +3509,9 @@ def _augment_with_long_horizon_20y(data: dict) -> dict:
             # 1) 优先采用单一连续 20.6 年选股回测曲线（杜绝 2015-07 两套不同版本曲线拼接造成前后端口径不一致）
             # 2) 跨资产旧方案使用统一 20.8 年回测曲线（long_horizon_20y_curves.json）
             lh_hit = lh_strats.get(sid)
-            if sid in rules_20y_aligned:
+            if sid in ("dual_core_nn_balanced", "nn4_all"):
+                nav_al = base_al
+            elif sid in rules_20y_aligned:
                 nav_al = rules_20y_aligned[sid]
             elif lh_hit and lh_hit.get("nav"):
                 nav_al = align_series(lh_dates, lh_hit["nav"])
@@ -3559,11 +3555,28 @@ def _augment_with_long_horizon_20y(data: dict) -> dict:
     return {"meta": meta, "dates": merged_dates, "strategies": merged_strategies}
 
 
+def _refresh_observations(data, record, nav):
+    dates = data["dates"]
+    valid = [day for day, value in zip(dates, nav) if value is not None and value > 0]
+    benchmark = next(item["nav"] for item in data["strategies"] if item["id"] == data["meta"]["benchmark_id"])
+    split = next((index for index, day in enumerate(dates) if day >= "2021-01-01"), len(dates))
+    record["nav"] = nav
+    record["start_date"] = valid[0] if valid else None
+    record["end_date"] = valid[-1] if valid else None
+    record["metrics_full"] = compute_interval_metrics(dates, nav, benchmark)
+    record["metrics_is"] = compute_interval_metrics(dates, nav, benchmark, 0, split - 1)
+    record["metrics_oos"] = compute_interval_metrics(dates, nav, benchmark, split)
+    record["yearly"], record["win_years"] = compute_yearly_returns(dates, nav, sorted({int(day[:4]) for day in dates}))
+    record["roll_1y_win"], record["roll_3y_win"] = compute_rolling_stats(nav)
+    record["available"] = len(valid) >= 2
+
+
 def _restore_nn4_history(data):
     from pyarrow.parquet import ParquetFile
 
     record = next((item for item in data["strategies"] if item["id"] == "nn4_all"), None)
-    if record is None:
+    combination = next((item for item in data["strategies"] if item["id"] == "dual_core_nn_balanced"), None)
+    if record is None and combination is None:
         return
     path = RESEARCH_ADAPTIVE_OUT / "ultimate_winner_navs.parquet"
     column = "NN4_三小神经网络(全市场)"
@@ -3573,43 +3586,52 @@ def _restore_nn4_history(data):
             if column in source.schema_arrow.names:
                 values = source.read(columns=[column], use_pandas_metadata=True).to_pandas()[column].dropna()
     values = values[np.isfinite(values) & (values > 0)].sort_index()
-    lookup = dict(zip(pd.to_datetime(values.index).strftime("%Y-%m-%d"), values / values.iloc[0])) if len(values) else {}
     dates = data["dates"]
-    nav = record["nav"] = [lookup.get(day) for day in dates]
-    valid = [day for day in dates if day in lookup]
-    benchmark = next(item["nav"] for item in data["strategies"] if item["id"] == data["meta"]["benchmark_id"])
-    split = next((index for index, day in enumerate(dates) if day >= "2021-01-01"), len(dates))
-    record["start_date"] = valid[0] if valid else None
-    record["end_date"] = valid[-1] if valid else None
-    record["metrics_full"] = compute_interval_metrics(dates, nav, benchmark)
-    record["metrics_is"] = compute_interval_metrics(dates, nav, benchmark, 0, split - 1)
-    record["metrics_oos"] = compute_interval_metrics(dates, nav, benchmark, split)
-    record["yearly"], record["win_years"] = compute_yearly_returns(dates, nav, sorted({int(day[:4]) for day in dates}))
-    record["roll_1y_win"], record["roll_3y_win"] = compute_rolling_stats([lookup[day] for day in valid])
-    record["available"] = len(valid) >= 2
+    values = values.reindex(pd.to_datetime(dates)).dropna()
+    lookup = dict(zip(values.index.strftime("%Y-%m-%d"), values / values.iloc[0])) if len(values) else {}
+    nav = [lookup.get(day) for day in dates]
+    if combination is not None:
+        archived = record["nav"] if record else [None] * len(dates)
+        combined = []
+        anchor = next((current / saved for current, saved in zip(nav, archived)
+                       if current is not None and saved is not None and saved > 0), None)
+        matched = anchor is not None
+        for day, current, saved, value in zip(dates, nav, archived, combination["nav"], strict=True):
+            if matched and current is not None and saved is not None and abs(current / anchor - saved) > 0.0000051:
+                matched = False
+            supported = matched and day >= "2018-01-02" and current is not None and saved is not None
+            combined.append(value if supported else None)
+        _refresh_observations(data, combination, combined)
+        combination["status_note"] = (
+            f"组合记录中的神经净值与原文件一致至 {combination['end_date']}。"
+            if combination["available"] else "缺少与组合相符的神经净值原件，暂不可比较。"
+        )
+        combination["desc"] = "五项基本面与三小神经各占 22.5%，黄金和国债各占 20%，美股占 15%。仅使用两份历史文件相符的区间。"
+    if record is None:
+        return
+    _refresh_observations(data, record, nav)
     record["short"] = "三小神经 · 留任加分版"
     record["name"] = "三小神经网络集成（原研究 · 上月目标加分）"
     record["desc"] = ("每月给前月目标中的股票加 0.12 分，再选 25 只。原研究单回合费用假设 0.35%。"
                       "模拟盘和持仓回测采用纯排名，两种名单不同，不能拼接。早年财报与退市股覆盖有限。")
-    record["status_note"] = (f"外部研究实有净值 {valid[0]} 至 {valid[-1]}，不拼接模拟盘。"
+    record["status_note"] = (f"外部研究实有净值 {record['start_date']} 至 {record['end_date']}，不拼接模拟盘。"
                              if record["available"] else "三小神经历史原件缺失，暂不可比较。")
+
+
+def multi_year_sources() -> tuple[Path, ...]:
+    return (
+        CURVES_JSON_PATH, LONG_HORIZON_20Y_PATH, LONG_HORIZON_20Y_RULES_PATH,
+        ROUND11B_AI_NAVS_PATH, ROUND11B_AI_19Y_NAVS_PATH, ROUND16_V4_KM_19Y_NAVS_PATH,
+        ROUND21_V4_BULL05_19Y_NAVS_PATH, ALPHA_MAX_19Y_NAVS_PATH, DUAL_TRACK_19Y_NAVS_PATH,
+        ROUND19_HK_V2_DELAYED1D_11Y_NAVS_PATH, RESEARCH_ADAPTIVE_OUT / "ultimate_winner_navs.parquet",
+        TRADING_CALENDAR_PATH,
+    )
 
 
 def load_multi_year_data(rebuild_if_missing: bool = True) -> dict:
     """读取沉淀的多年度净值数据，并自动融合 20.8 年双审主力与 20.6 年选股曲线（带双文件 mtime 内存缓存）。"""
     if CURVES_JSON_PATH.exists():
-        nn_file = RESEARCH_ADAPTIVE_OUT / "ultimate_winner_navs.parquet"
-        sig = (
-            nn_file.stat().st_mtime_ns if nn_file.exists() else 0,
-            CURVES_JSON_PATH.stat().st_mtime,
-            LONG_HORIZON_20Y_PATH.stat().st_mtime if LONG_HORIZON_20Y_PATH.exists() else 0,
-            LONG_HORIZON_20Y_RULES_PATH.stat().st_mtime if LONG_HORIZON_20Y_RULES_PATH.exists() else 0,
-            ROUND11B_AI_NAVS_PATH.stat().st_mtime if ROUND11B_AI_NAVS_PATH.exists() else 0,
-            ROUND11B_AI_19Y_NAVS_PATH.stat().st_mtime if ROUND11B_AI_19Y_NAVS_PATH.exists() else 0,
-            ROUND16_V4_KM_19Y_NAVS_PATH.stat().st_mtime if ROUND16_V4_KM_19Y_NAVS_PATH.exists() else 0,
-            ALPHA_MAX_19Y_NAVS_PATH.stat().st_mtime if ALPHA_MAX_19Y_NAVS_PATH.exists() else 0,
-            DUAL_TRACK_19Y_NAVS_PATH.stat().st_mtime if DUAL_TRACK_19Y_NAVS_PATH.exists() else 0,
-        )
+        sig = tuple((path.stat().st_mtime_ns, path.stat().st_size) if path.exists() else None for path in multi_year_sources())
         if _CACHE["mtime"] == sig and _CACHE["payload"] is not None:
             return _CACHE["payload"]  # type: ignore[return-value]
         raw = json.loads(CURVES_JSON_PATH.read_text(encoding="utf-8"))
@@ -3683,19 +3705,10 @@ def query_multi_year(
     for st in data["strategies"]:
         if group and group != "all" and st["group"] != group and st["id"] != data["meta"]["benchmark_id"]:
             continue
-        if insufficient_sample:
-            metrics = {
-                **_empty_metrics(),
-                "start_date": sliced_dates[0] if sliced_dates else None,
-                "end_date": sliced_dates[-1] if sliced_dates else None,
-                "trading_days": len(sliced_dates),
-                "insufficient_sample": True,
-            }
-        else:
-            metrics = st["metrics_full"] if is_full_range else compute_interval_metrics(
-                dates, st["nav"], bench_nav, lo, hi, rf=RF_ANNUAL
-            )
-            metrics = {**metrics, "insufficient_sample": False}
+        metrics = st["metrics_full"] if is_full_range else compute_interval_metrics(
+            dates, st["nav"], bench_nav, lo, hi, rf=RF_ANNUAL
+        )
+        metrics = {**metrics, "insufficient_sample": metrics["trading_days"] < 2}
         entry = {
             "id": st["id"],
             "name": st["name"],
