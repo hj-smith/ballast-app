@@ -183,6 +183,16 @@ const __btDataPromise = fetch(btApi('multi-year'), { cache: 'no-cache' })
             for (const field of Object.keys(columns)) {
               const cell = document.createElement(part === 'thead' ? 'th' : 'td');
               cell.textContent = record[field];
+              if (field === 'name' && record.scheme) {
+                const link = document.createElement('a');
+                const destination = new URL(location.href);
+                destination.searchParams.set('focus', record.scheme);
+                destination.hash = 'bt-main-chart';
+                link.href = destination.href;
+                link.textContent = record.name;
+                link.title = '查看主图、持仓回测与调仓建议';
+                cell.replaceChildren(link);
+              }
               line.appendChild(cell);
             }
           }
@@ -232,6 +242,7 @@ const __btDataPromise = fetch(btApi('multi-year'), { cache: 'no-cache' })
         <button type="button" data-preset="featured" class="on">20 年双审主力</button>
         <button type="button" data-preset="long_20y">仅 20 年方案</button>
         <button type="button" data-preset="cross_asset">全部跨资产</button>
+        <button type="button" data-preset="fund">双轨与风险预算</button>
         <button type="button" data-preset="alpha_all">实证选股</button>
         <button type="button" data-preset="classic_vs_alpha">经典短线 vs 基本面</button>
         <button type="button" data-preset="all">全部 ({{ mm.strategy_count }})</button>
@@ -283,6 +294,7 @@ const __btDataPromise = fetch(btApi('multi-year'), { cache: 'no-cache' })
       <h2>多策略归一化净值曲线 <span class="hint">以当前窗口左端点为 1.000 · 拖动底部滑块实时重算所有绩效</span></h2>
       <span class="sub" id="bt-chart-range-badge">{{ mm.start_date }} 至 {{ mm.end_date }}</span>
     </div>
+    <div id="bt-fund-actions" class="sub" hidden></div>
     <div id="bt-main-chart" class="bt-chart-main"><div class="bt-loading">正在加载 20.8 年全周期日频净值曲线…</div></div>
   </section>
 
@@ -496,8 +508,14 @@ document.addEventListener('DOMContentLoaded', async () => {
     visible.clear();
     visible.add(focusId);
     visible.add(BENCH_ID);
-    if (BY_ID['core_band_rebal']) visible.add('core_band_rebal');
-    if (BY_ID['five_core_combo']) visible.add('five_core_combo');
+    if (focusId.startsWith('fund_')) {
+      visible.add('fund_reference');
+      loIdx = DATES.indexOf(BY_ID[focusId].start_date);
+      hiIdx = DATES.indexOf(BY_ID[focusId].end_date);
+    } else {
+      if (BY_ID['core_band_rebal']) visible.add('core_band_rebal');
+      if (BY_ID['five_core_combo']) visible.add('five_core_combo');
+    }
   } else if (focusGroup) {
     visible.clear();
     STRATEGIES.forEach(s => {
@@ -778,6 +796,11 @@ document.addEventListener('DOMContentLoaded', async () => {
   }
 
   function renderMetricsAndKpis() {
+    const actions = document.getElementById('bt-fund-actions');
+    const selectedFunds = STRATEGIES.filter(item => visible.has(item.id) && item.id.startsWith('fund_'));
+    actions.hidden = !selectedFunds.length;
+    actions.innerHTML = selectedFunds.length ? '100 万元常规模拟 · 2008 年起股票整手、非股票用指数与利率代理。2015-06-01 起接续独立建仓的场内基金实价模拟。价格和期指自适应仅从 2017-01-03 起算。' +
+      selectedFunds.map(item => `<div>${item.short} · <a href="${withAccount(item.link)}">配置</a> · <a href="${withAccount('/holdings-backtest?target_scheme=' + item.id)}">持仓回测</a> · <a href="${withAccount('/rebalance?strategy=alloc:' + item.id)}">调仓建议</a></div>`).join('') : '';
     document.getElementById('bt-start').value = DATES[loIdx];
     document.getElementById('bt-end').value = DATES[hiIdx];
     document.getElementById('bt-chart-range-badge').textContent = `${DATES[loIdx]} 至 ${DATES[hiIdx]}（${hiIdx - loIdx + 1} 交易日）`;
@@ -1149,6 +1172,10 @@ document.addEventListener('DOMContentLoaded', async () => {
         STRATEGIES.forEach(s => { if (s.group === 'long_20y' || s.id === BENCH_ID) visible.add(s.id); });
       } else if (p === 'cross_asset') {
         STRATEGIES.forEach(s => { if (s.group === 'long_20y' || s.group === 'cross_asset' || s.id === BENCH_ID) visible.add(s.id); });
+      } else if (p === 'fund') {
+        ['fund_reference','fund_core','fund_three','fund_relay','fund_full',BENCH_ID].forEach(id => {
+          if (BY_ID[id]) visible.add(id);
+        });
       } else if (p === 'alpha_all') {
         STRATEGIES.forEach(s => { if (s.group === 'alpha_core' || s.group === 'alpha_pv' || s.id === BENCH_ID) visible.add(s.id); });
       } else if (p === 'classic_vs_alpha') {

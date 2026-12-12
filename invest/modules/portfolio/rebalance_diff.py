@@ -279,6 +279,8 @@ def _load_security_maps() -> tuple[dict[str, dict], dict[str, dict], dict[str, d
 def _read_security_maps() -> tuple[dict[str, dict], dict[str, dict], dict[str, dict]]:
     sec = pd.read_parquet(SECURITIES_PATH)
     cur = sec[sec["valid_to"].isna()].sort_values("valid_from").drop_duplicates("security_id", keep="last")
+    commodity = cur["instrument_type"].eq("LOF") & cur["code"].eq("160216")
+    cur.loc[commodity, "instrument_type"] = "ETF"
     cur = cur[cur["instrument_type"].isin(("STOCK", "ETF", *FRACTIONAL_TYPES))]
     listed_codes = set(cur.loc[cur["instrument_type"].isin(("STOCK", "ETF")), "code"])
 
@@ -302,7 +304,7 @@ def _read_security_maps() -> tuple[dict[str, dict], dict[str, dict], dict[str, d
             "instrument_type": inst,
             "rule_class": row.rule_class if pd.notna(row.rule_class) else None,
             "board": board,
-            "board_label": BOARD_LABELS.get(board, board),
+            "board_label": "场内LOF" if code == "160216" and inst == "ETF" else BOARD_LABELS.get(board, board),
             "limit_20pct": bool(row.limit_20pct) if pd.notna(row.limit_20pct) else False,
             "risk_status": str(row.risk_status or "NORMAL"),
         }
@@ -385,6 +387,11 @@ def fetch_market_snapshots(
                 else pd.DataFrame()
             )
 
+        if "160216" in sid_to_code.values():
+            commodity = alloc_engine.fund_portfolios.commodity_prices().tail(25).copy()
+            commodity["security_id"] = by_code["160216"]["security_id"]
+            df = pd.concat([df.loc[df.security_id.ne(commodity["security_id"].iloc[-1])], commodity[df.columns]],
+                           ignore_index=True)
         etf_codes = [c for c in code_list if (by_code.get(c, {}).get("instrument_type") == "ETF")]
         nav_map = _fetch_etf_nav_map(etf_codes, db_path=db_path)
 
@@ -839,8 +846,12 @@ def build_target_weights(
         if ref == "hk_connect_v2_lowbeta":
             raise alloc_engine.SignalUnavailable("港股通仅提供配置估算，当前调仓单尚未支持港股手数、汇兑及费用")
         with _ALLOC_WARM_LOCK:
-            data = (alloc_engine.nn4_preview(capital) if ref == "nn4_all"
-                    else alloc_engine.compute_live_allocation(ref, capital=max(capital, 10_000.0)))
+            if ref == "nn4_all":
+                data = alloc_engine.nn4_preview(capital)
+            elif ref in alloc_engine.fund_portfolios.CATALOG:
+                data = alloc_engine.compute_live_allocation(ref, capital=capital, held_codes=held_set)
+            else:
+                data = alloc_engine.compute_live_allocation(ref, capital=max(capital, 10_000.0))
         as_of = str(data.get("as_of") or "")
         stock_as_of = str(data["execution_summary"].get("stock_as_of") or "")
         if stock_as_of > as_of:
@@ -851,6 +862,13 @@ def build_target_weights(
             strategy_note = "主锚方案自带 ±5% 大类偏离带纪律：按在投资产加主动新增资金判定偏离带，与模拟盘口径严格一致。"
         elif ref == "nn4_all":
             strategy_note = data["note"]
+        elif ref in alloc_engine.fund_portfolios.CATALOG:
+            strategy_note = data["gate_note"]
+            alternatives = ["、".join(option["code"] for option in item["choices"][1:])
+                            for item in data["fund_choices"]]
+            backups = [f"{item['exposure']}可替代 {codes}" for item, codes in zip(data["fund_choices"], alternatives) if codes]
+            if backups:
+                strategy_note += "。同类备选按持仓、可核溢价和成交额排列。" + "；".join(backups)
         elif ref == "dual_core_nn_balanced":
             strategy_note = "影子盘观察方案（含三小神经网络 22.5%），实盘请优先使用核卫固定权重+5%偏离带。"
         else:
@@ -863,11 +881,12 @@ def build_target_weights(
                 "name": str(r["name"]).strip(),
                 "instrument_type": "ETF",
                 "board": "ETF",
-                "board_label": "场内ETF",
+                "board_label": "场内LOF" if code == "160216" else "场内ETF",
                 "weight": float(r["weight"]),
                 "close": float(r["close"]),
                 "source": r["role"],
-                "sleeve": r["group"] if r["group"] in ("GOLD", "BOND", "CB", "CASH") else None,
+                "sleeve": {"COMM": "OTHER", "GL_EQ": "US_EQ"}.get(r["group"]) if ref in alloc_engine.fund_portfolios.CATALOG and r["group"] in ("COMM", "GL_EQ")
+                          else r["group"] if r["group"] in ("GOLD", "BOND", "CB", "CASH") else None,
             }
         by_code, _, _ = _load_security_maps()
         for p in data["stock_picks"]:
@@ -1508,11 +1527,17 @@ def _attach_risk_flags(order: dict, snap: dict | None, side: str) -> list[str]:
     order["nav_date"] = snap.get("nav_date") if snap else None
     order["is_cross_border"] = order["code"] in CROSS_BORDER_ETFS or bool(snap and snap.get("is_cross_border"))
     order["pending_quote"] = side == "BUY" and order["is_cross_border"] and (
-        not snap or not snap.get("premium_date_matched") or order["premium"] is None
-        or order["premium"] > CROSS_BORDER_PREMIUM_BLOCK
+        not snap or not snap.get("current_price")
+        or (order["premium"] is not None and order["premium"] > CROSS_BORDER_PREMIUM_BLOCK)
     )
     order["historical_premium"] = snap.get("historical_premium") if snap else None
     order["premium_basis"] = snap.get("premium_basis") if snap else None
+    if order["is_cross_border"] and order["premium"] is None and not order["pending_quote"]:
+        note = f"市价日 {order['price_date']}，净值日 {order['nav_date'] or '暂无'}，当日溢价未知，无法判断是否超过 5%"
+        if order["historical_premium"] is not None:
+            note += f"（历史溢价 {order['historical_premium']:+.2%}）"
+        tags.append(note)
+        risk_notes.append(f"{order['code']} {note}。按市价计算参考份额。")
     if order["pending_quote"]:
         note = "折溢价待核，仅预览" if order["premium"] is None else "超过 5% 溢价上限，仅预览"
         if order["historical_premium"] is not None:
@@ -1987,7 +2012,10 @@ def compute_rebalance_plan(
             snap.update(close=prices.get(code), price_date=None)
         quote = snaps[code] = etf_quote(snap, session)
         premium = quote["premium"]
-        asset["quote_ready"] = premium is not None and premium <= CROSS_BORDER_PREMIUM_BLOCK
+        asset["quote_ready"] = quote["current_price"] and (premium is None or premium <= CROSS_BORDER_PREMIUM_BLOCK)
+        asset["nav_date"] = quote["nav_date"]
+        asset["premium"] = premium
+        asset["price_date"] = quote.get("price_date")
         if asset["quote_ready"]:
             continue
         blocked_codes.add(code)
@@ -1998,10 +2026,14 @@ def compute_rebalance_plan(
         gap = round(target_capital * target["weight"] - held_value, 2)
         if gap <= 0:
             continue
-        reason = "同日折溢价待核" if premium is None else f"同日收盘溢价 {premium:+.2%}，超过 5% 上限"
+        reason = "缺少当日有效市价" if premium is None else f"同日收盘溢价 {premium:+.2%}，超过原方案 5% 上限"
         if quote["historical_premium"] is not None:
             reason += f"（{quote['nav_date']} 历史同日 {quote['historical_premium']:+.2%}）"
+        reference_qty = int(Decimal(str(gap)) // (Decimal(str(prices[code])) * 100)) * 100 if quote["current_price"] else 0
+        if reference_qty:
+            reason += f"。按全部差额、未扣费，以 {prices[code]:.3f} 元估算 {reference_qty:,} 份，约 {prices[code] * reference_qty:,.2f} 元"
         quote_previews.append(dict(account_id=acct_tag, code=code, name=meta["name"], target_gap=gap,
+                                   reference_qty=reference_qty, price=prices.get(code), price_date=quote.get("price_date"),
                                    pending_quote=True, reason=reason, nav_date=quote["nav_date"],
                                    historical_premium=quote["historical_premium"], premium=premium))
         warn_list.append(f"[{acct_tag}] {code} {reason}。目标缺口 {gap:,.2f} 元暂不买入，不转配其他基金。")
@@ -2451,7 +2483,7 @@ def compute_rebalance_plan(
                 )
                 if not (reduces_cls_err or safe_underweight_fill):
                     continue
-                if asset_gap < -step_val:
+                if asset_gap <= .005 or (c in CROSS_BORDER_ETFS and asset_gap * 2 <= step_val):
                     continue
 
                 score = (
@@ -3134,10 +3166,15 @@ def mark_buy_funding(plan: dict, accounts: list[dict]) -> None:
             order["account_id"] = account
             available[account] = round(available[account] - cost, 2)
         order["cash_covered"] = funded
+        if order.get("is_cross_border") and order.get("premium") is None:
+            status += "。按市价估算，溢价未知"
         order["funding_status"] = status
         order["pending_funding"] = not funded
         pending += int(order["pending_funding"])
     settlement["pending_buy_count"] = pending
+    if plan.get("sell_orders") and any(row.get("is_cross_border") and row.get("premium") is None
+                                      for row in plan["buy_orders"]):
+        plan.setdefault("warnings", []).append("卖出金额按完整调仓方案估算，含为跨境基金筹集的资金。若不买入该基金，请同步调整卖出金额。")
     settlement["pending_quote_count"] = len(plan.get("quote_previews", [])) + sum(bool(order.get("pending_quote")) for order in plan["buy_orders"])
     settlement["account_cash"] = [
         {"account_id": name, "opening_cash": amount, "allocated_cash": round(amount-available[name], 2),
@@ -3506,7 +3543,7 @@ def generate_rebalance_plan(
         held_codes=set(all_held_codes),
     )
 
-    if strategy_key == "alloc:nn4_all":
+    if strategy_key == "alloc:nn4_all" or strategy_key.removeprefix("alloc:") in alloc_engine.fund_portfolios.CATALOG:
         warnings.append(target_pack["strategy_note"])
     all_codes = sorted(set(all_held_codes) | set(target_pack["targets"].keys()))
     all_snaps, mkt_day_all = fetch_market_snapshots(all_codes, db_path=db_path)

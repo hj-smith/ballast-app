@@ -460,6 +460,32 @@ def _update_dividend_tri_indices(target_d: date) -> dict[str, Any]:
     }
 
 
+def _session_mask(days: pd.Series) -> pd.Series:
+    from invest.platform.calendar import CalendarCoverageError, is_trading_day
+
+    valid = set()
+    for item in days.dropna().unique():
+        try:
+            if is_trading_day("SSE", item):
+                valid.add(item)
+        except CalendarCoverageError:
+            continue
+    return days.isin(valid)
+
+
+def sse_option_session(frame, day=None):
+    if frame.empty or "snapshot_time_bj" not in frame:
+        return frame.iloc[:0].copy()
+    rows = frame.loc[frame.exchange.eq("SSE")] if "exchange" in frame else frame
+    stamps = pd.to_datetime(rows.snapshot_time_bj, errors="coerce").dt.date
+    selected = _session_mask(stamps)
+    if day is not None:
+        selected &= stamps.eq(_to_date(day))
+    if "trading_date" in rows:
+        selected &= stamps.eq(pd.to_datetime(rows.trading_date, errors="coerce").dt.date)
+    return rows.loc[selected].copy()
+
+
 def _update_etf_option_chain_snapshot() -> dict[str, Any]:
     """刷新上交所 510050 / 510300 / 510500 实时期权链快照（合约列表 + 新浪五档报价与希腊字母）。"""
     df_sse = ak.option_current_day_sse()
@@ -502,7 +528,6 @@ def _update_etf_option_chain_snapshot() -> dict[str, Any]:
                 cid = head.split("CON_SO_")[-1].strip()
                 so_map[cid] = parts
 
-    now_bj = datetime.now(BJ).strftime("%Y-%m-%d %H:%M:%S")
     records: list[dict[str, Any]] = []
     for rec in sub.to_dict(orient="records"):
         cid = str(rec.get("合约编码") or "").strip()
@@ -521,7 +546,9 @@ def _update_etf_option_chain_snapshot() -> dict[str, Any]:
         oi = _to_float(op[5]) if len(op) > 5 else np.nan
         prev_close = _to_float(op[8]) if len(op) > 8 else np.nan
         vol = _to_float(op[41]) if len(op) > 41 else (_to_float(so[4]) if len(so) > 4 else np.nan)
-        snap_t = str(op[32]).strip() if len(op) > 32 and str(op[32]).strip() else now_bj
+        snap_t = str(op[32]).strip() if len(op) > 32 else ""
+        if not snap_t:
+            continue
 
         if math.isfinite(bid) and bid > 0 and math.isfinite(ask) and ask > 0:
             ref_px = 0.5 * (bid + ask)
@@ -566,7 +593,13 @@ def _update_etf_option_chain_snapshot() -> dict[str, Any]:
             "source": "sse:option_current_day+sina:CON_OP_SO",
         })
 
-    new_sse = pd.DataFrame(records)
+    new_sse = sse_option_session(pd.DataFrame(records))
+    if new_sse.empty:
+        return {"updated": False, "reason": "未取得带交易日报价时间的期权链"}
+    snap_max = str(new_sse["snapshot_time_bj"].max())
+    new_sse = sse_option_session(new_sse, snap_max[:10])
+    if (new_sse.bid.gt(0) & new_sse.ask.gt(0)).mean() < .30:
+        return {"updated": False, "reason": "期权双边报价不足，保留上次行情"}
     # 保留既有非 SSE（例如上期所黄金期权 AU_FUT）参考记录，避免信息丢失
     if LIVE_OPTION_CHAIN_PATH.exists():
         old_df = pd.read_parquet(LIVE_OPTION_CHAIN_PATH)
@@ -579,7 +612,6 @@ def _update_etf_option_chain_snapshot() -> dict[str, Any]:
         out = new_sse
 
     _atomic_write_parquet(out, LIVE_OPTION_CHAIN_PATH)
-    snap_max = str(new_sse["snapshot_time_bj"].max()) if not new_sse.empty else now_bj
     chain_hist_n = append_option_chain_daily_history(new_sse, snap_max[:10])
     hist_n = append_option_basis_history(new_sse, snap_max[:10])
     return {
@@ -597,7 +629,7 @@ def append_option_chain_daily_history(chain_df: pd.DataFrame, trading_day: str |
     td = _to_date(trading_day)
     if chain_df is None or chain_df.empty:
         return 0
-    sse = chain_df[chain_df["exchange"].astype(str) == "SSE"].copy() if "exchange" in chain_df.columns else chain_df.copy()
+    sse = sse_option_session(chain_df, td)
     if sse.empty:
         return 0
     # 拒绝盘前/休市空盘口（有效买一卖一占比 < 30% 时不覆写历史）
@@ -626,10 +658,14 @@ def append_option_basis_history(chain_df: pd.DataFrame, trading_day: str | date)
     td = _to_date(trading_day)
     if chain_df is None or chain_df.empty:
         return 0
+    chain_df = sse_option_session(chain_df, td)
+    if chain_df.empty:
+        return 0
     underlyings = ("510050", "510300", "510500")
     spot_map: dict[str, float] = {}
     if PIT_VOL_PATH.exists():
         pvrp = pd.read_parquet(PIT_VOL_PATH, columns=["underlying_code", "trading_date", "close"])
+        pvrp = pvrp.loc[pd.to_datetime(pvrp.trading_date).dt.date.eq(td)]
         for ucode in underlyings:
             sub = pvrp[pvrp["underlying_code"].astype(str) == ucode].sort_values("trading_date")
             if not sub.empty:
@@ -687,7 +723,7 @@ def load_retail_option_carry_summary() -> dict[str, Any]:
     """读取每日归档的真实上交所期权盘口历史，计算散户 100万-500万可落地的『多 510500 合成 − 空 510050 合成』盘口可执行年化贴水差。"""
     if not OPTION_BASIS_HISTORY_PATH.exists():
         return {"available": False, "trading_days": 0, "latest_date": None, "pairs": [], "history_rows": 0}
-    df = pd.read_parquet(OPTION_BASIS_HISTORY_PATH)
+    df = sse_option_session(pd.read_parquet(OPTION_BASIS_HISTORY_PATH))
     if df.empty:
         return {"available": False, "trading_days": 0, "latest_date": None, "pairs": [], "history_rows": 0}
     days = sorted(df["trading_date"].astype(str).unique().tolist())
@@ -726,7 +762,8 @@ def load_retail_option_carry_summary() -> dict[str, Any]:
         })
     chain_days = 0
     if OPTION_CHAIN_DAILY_HISTORY_PATH.exists():
-        ch = pd.read_parquet(OPTION_CHAIN_DAILY_HISTORY_PATH, columns=["trading_date"])
+        ch = sse_option_session(pd.read_parquet(OPTION_CHAIN_DAILY_HISTORY_PATH,
+                                                columns=["trading_date", "snapshot_time_bj"]))
         chain_days = int(ch["trading_date"].nunique())
     return {
         "available": True,
@@ -752,11 +789,6 @@ def update_derivatives_sources(target_day: date | str) -> dict[str, Any]:
     except Exception as exc:
         div_tri_res = {"updated": False, "error": f"{type(exc).__name__}: {exc}"}
 
-    try:
-        opt_chain_res = _update_etf_option_chain_snapshot()
-    except Exception as exc:
-        opt_chain_res = {"updated": False, "error": f"{type(exc).__name__}: {exc}"}
-
     vol_updated = False
     vol_max = None
     if PIT_VOL_PATH.exists():
@@ -767,6 +799,11 @@ def update_derivatives_sources(target_day: date | str) -> dict[str, Any]:
         vdf_new, _ = derivatives_hedging.build_pit_vol_vrp_curve(save=True)
         vol_max = max(pd.to_datetime(vdf_new["trading_date"]).dt.date)
         vol_updated = True
+
+    try:
+        opt_chain_res = _update_etf_option_chain_snapshot()
+    except Exception as exc:
+        opt_chain_res = {"updated": False, "error": f"{type(exc).__name__}: {exc}"}
 
     return {
         "target_day": target_d.isoformat(),

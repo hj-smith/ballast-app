@@ -5,6 +5,7 @@ from invest.platform.calendar import CalendarCoverageError, session_close_utc, t
 
 
 CROSS_BORDER_ETFS = frozenset({
+    "160216",
     "513100", "513500", "513650", "513300", "513110", "513030", "513520",
     "159920", "159941", "159655", "159612", "159529", "513050", "513400",
 })
@@ -12,7 +13,7 @@ MONITOR_ETF_CODES = (
     "510300", "510310", "510500", "512890", "510050", "159915", "588000", "159919",
     "513100", "513500", "513030", "513520", "159920", "518880", "511010", "510880",
     "511260", "511220", "511380", "511880", "159941", "159612", "518800", "511090",
-    "513650", "159655", "513300", "513110", "159529", "513050", "513400",
+    "513650", "159655", "513300", "513110", "159529", "513050", "513400", "160216",
 )
 
 
@@ -56,6 +57,7 @@ def etf_quote(snap: dict, session: str) -> dict:
     cross = is_cross_border_etf(snap.get("code", ""), snap)
     threshold = .02 if cross else .01
     return {**snap, "is_cross_border": cross, "nav_date": nav_day,
+            "current_price": bool(session and price_day == session and price and isfinite(price) and price > 0),
             "premium": premium, "premium_basis": "same_date_nav" if premium is not None else None,
             "premium_date_matched": premium is not None,
             "premium_alert": premium is not None and premium >= threshold,

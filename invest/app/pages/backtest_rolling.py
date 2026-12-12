@@ -26,7 +26,7 @@ def _backtest_sig():
 
 def build_backtest_context() -> dict:
     """构建 `/backtest` 服务端首屏渲染所需的轻量摘要上下文（日频曲线由前端异步拉取 `/api/backtest/multi-year`）。"""
-    sig = (*_backtest_sig(), kit.file_sig(fund_study.SUMMARY), kit.file_sig(fund_study.INTRADAY))
+    sig = (*_backtest_sig(), kit.file_sig(fund_study.SUMMARY), kit.file_sig(fund_study.INTRADAY), kit.file_sig(fund_study.ALTERNATIVES))
     return kit.cached_sig("backtest-context-20y", sig, _build_context) if sig[0] else _build_context()
 
 

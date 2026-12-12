@@ -6,7 +6,7 @@
   var modes = {{ concise_modes|list|tojson }};
   var current = {{ data.concise_mode|tojson }};
   var url = new URL(window.location.href);
-  var key = 'ballast.allocation.concise';
+  var key = 'ballast.allocation.concise.' + {{ data.scheme_id|tojson }};
   if (url.searchParams.has('concise')) {
     localStorage.setItem(key, current);
     return;
@@ -172,8 +172,20 @@
     </p>
     {% if data.equity_note %}
     <p class="sub">{{ data.equity_note }} {{ data.scheme.desc }}
-      <a href="{{ url('/backtest', account=account) }}#fund-study">对比双轨与风险预算的收益和回撤</a>
+      <a href="{{ url('/backtest', account=account, focus='fund_core') }}#bt-main-chart">对比双轨与风险预算的收益和回撤</a>
     </p>
+    {% endif %}
+    {% if data.scheme.category == '双轨与风险预算' %}
+    <p class="sub">{{ data.gate_note }}</p>
+    <p><a href="{{ url('/backtest', account=account, focus=data.scheme_id) }}#bt-main-chart">区间曲线</a> ·
+      <a href="{{ url('/holdings-backtest', account=account, target_scheme=data.scheme_id) }}">持仓回测</a> ·
+      <a href="{{ url('/rebalance', account=account, strategy='alloc:' ~ data.scheme_id) }}">调仓建议</a></p>
+    {% for item in data.fund_choices if item.choices|length > 1 %}
+      <details><summary>{{ item.exposure }} · {{ item.code }} · {{ item.reason }}</summary>
+      {% for choice in item.choices %}<p class="sub">{{ choice.code }} · 近 20 日日均成交 {{ "%.0f"|format(choice.amount/10000) }} 万元
+        {% if choice.premium is not none %} · 同日溢价 {{ "%.2f%%"|format(choice.premium * 100) }}{% else %} · 净值 {{ choice.nav_date or '待更新' }}，当日溢价未知{% if choice.historical_premium is not none %} · 历史溢价 {{ "%.2f%%"|format(choice.historical_premium * 100) }}{% endif %}{% endif %}</p>{% endfor %}
+      </details>
+    {% endfor %}
     {% endif %}
     {% if data.gate_note %}<p class="sub">当前预览{{ data.gate_note }}。模拟盘按信号日北京时间 15:00 截止，盘后公告不计入当日收盘信号。</p>{% endif %}
   </div>
@@ -362,6 +374,11 @@
   <form method="get" action="/allocation" class="alloc-controls">
     <label class="f" style="flex:1;min-width:260px;">选择配置方案（共 {{ schemes|length }} 套）
       <select name="scheme" onchange="this.form.submit()">
+        <optgroup label="双轨与风险预算">
+          {% for sid, s in schemes.items() if s.category == '双轨与风险预算' %}
+          <option value="{{ sid }}" {% if sid == data.scheme_id %}selected{% endif %}>{{ s.short }}</option>
+          {% endfor %}
+        </optgroup>
         <optgroup label="双轨确定性与进攻旗舰">
           {% for sid, s in schemes.items() if s.category in ('双轨配置', '双轨确定性', '进攻复利旗舰', '19年深度学习融合', '20.6年选股融合', '零QDII港股研究腿') %}
           <option value="{{ sid }}" {% if sid == data.scheme_id %}selected{% endif %}>{{ s.short }}（{{ s.style }}）</option>
@@ -378,7 +395,7 @@
           {% endfor %}
         </optgroup>
         <optgroup label="活态辅助、影子盘与静态经典">
-          {% for sid, s in schemes.items() if s.category not in ('双轨配置', '双轨确定性', '进攻复利旗舰', '19年深度学习融合', '20.6年选股融合', '零QDII港股研究腿', '实盘主锚', '20.8年双审主力', '可选增强', '时代自适应旗舰', '低利率增强', '前向对照', '盲审整改对照', 'AI前向实验') %}
+          {% for sid, s in schemes.items() if s.category not in ('双轨与风险预算', '双轨配置', '双轨确定性', '进攻复利旗舰', '19年深度学习融合', '20.6年选股融合', '零QDII港股研究腿', '实盘主锚', '20.8年双审主力', '可选增强', '时代自适应旗舰', '低利率增强', '前向对照', '盲审整改对照', 'AI前向实验') %}
           <option value="{{ sid }}" {% if sid == data.scheme_id %}selected{% endif %}>{{ s.short }}（{{ s.style }}）</option>
           {% endfor %}
         </optgroup>
@@ -658,7 +675,7 @@
               {% else %}<span class="s">净值日 {{ prem_info.nav_date or '暂无' }}</span>{% endif %}
             {% else %}—{% endif %}
           </td>
-          <td class="num"><span class="alloc-shares {% if r.shares == 0 %}zero{% endif %}">{{ "{:,}".format(r.shares) }}</span></td>
+          <td class="num"><span class="alloc-shares {% if r.shares == 0 %}zero{% endif %}">{{ '待核价' if r.pending_quote else "{:,}".format(r.shares) }}</span></td>
           <td class="num">{{ "{:,.2f}".format(r.actual_amount) }}</td>
           <td class="l">{{ r.trend }}</td>
           <td class="l wrap sub">{{ r.note }}{% if etf_notes and etf_notes.get(r.code) %}<div style="color:{{ 'var(--up)' if prem_info and prem_info.is_high else 'var(--clay-deep)' }};font-weight:600;">{{ etf_notes[r.code] }}</div>{% endif %}</td>

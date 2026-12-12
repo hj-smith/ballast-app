@@ -63,7 +63,7 @@ class PremiumDatesTest(TestCase):
     def test_pending_target_is_not_redistributed(self):
         for incremental in (False, True):
             for suspended in (False, True):
-                quote = dict(self.snapshot(1., self.earlier), is_suspended=suspended)
+                quote = dict(self.snapshot(1., self.earlier), price_date=self.earlier, is_suspended=suspended)
                 plan = self.plan({self.code: quote, "513500": self.snapshot(1.2, self.day)}, incremental=incremental)
                 orders = {row["code"]: row for row in plan["buy_orders"]}
                 self.assertLessEqual(orders["513500"]["trade_amount"], 25000.)
@@ -83,8 +83,10 @@ class PremiumDatesTest(TestCase):
         snapshots = {self.code: self.snapshot(1.2, self.earlier)}
         stale = self.plan(snapshots, {self.code: 1000})
         self.assertFalse(stale["sell_orders"])
-        self.assertEqual(stale["settlement"]["pending_quote_count"], 1)
-        self.assertIn("折溢价待核", "".join(stale["warnings"]))
+        self.assertEqual(stale["settlement"]["pending_quote_count"], 0)
+        self.assertGreater(stale["buy_orders"][0]["trade_qty"], 0)
+        self.assertIsNone(stale["buy_orders"][0]["premium"])
+        self.assertIn("当日溢价未知", "".join(stale["warnings"]))
         self.assertTrue(self.plan(snapshots, {self.code: 100000})["sell_orders"])
         self.assertFalse(self.plan({self.code: self.snapshot(1., self.day)})["buy_orders"])
         self.assertEqual(self.plan({self.code: self.snapshot(1.2, self.day)})["buy_orders"][0]["premium"], 0.)
@@ -96,7 +98,9 @@ class PremiumDatesTest(TestCase):
         self.assertFalse(plan["buy_orders"])
         self.assertIsNone(plan["quote_previews"][0]["premium"])
         direct = self.plan({self.code: self.snapshot(1.2, self.earlier)}, strategy_key="manual")
-        self.assertTrue(direct["quote_previews"][0]["pending_quote"])
+        self.assertTrue(direct["buy_orders"][0]["trade_qty"])
+        self.assertFalse(direct["buy_orders"][0]["pending_quote"])
+        self.assertTrue(direct["summary"]["cash_conserved"])
         self.assertEqual(closing_premium(1.05, self.day, 1., self.day, self.day), .05)
 
     def test_portfolio_display_requires_same_session(self):
@@ -156,6 +160,7 @@ class PremiumDatesTest(TestCase):
                            for code, weight, sleeve in (("510300", .5, "STOCK"), ("511010", .2, "BOND"), (self.code, .3, "US_EQ"))}
                 snaps = {code: dict(price_date=self.day, close=1.) for code in targets}
                 snaps[self.code].update(unit_nav=.8, nav_date=self.day if state == "high" else self.earlier,
+                                        price_date=self.earlier if state == "old" else self.day,
                                         is_suspended=state == "halt")
                 def compute(holdings, extra, incremental):
                     return rd.compute_rebalance_plan(holdings=holdings, current_cash=0., extra_cash=extra,
@@ -189,13 +194,25 @@ class PremiumDatesTest(TestCase):
         result = staged.build_staged_rebalance_plan([], 100000, stages=2, optimizer="linear",
             target_assets=[dict(asset, quote_ready=True, weight=.15), dict(asset, code="513500", weight=.15, is_suspended=True), local])
         self.assertLessEqual(sum(row["amount"] for row in result["stages"][0]["buys"] if row["code"] == self.code), 7500.)
-        self.assertFalse(any(row["code"] in (self.code, "513500") for row in result["stages"][1]["buys"]))
+        projected = result["stages"][1]["buys"]
+        self.assertFalse(any(row["code"] == "513500" for row in projected))
+        self.assertTrue(any(row["code"] == self.code and "未来各期" in row["reason"] for row in projected))
+        self.assertIn("未来各期", staged.export_staged_csv(result))
+        self.assertLessEqual(sum(row["amount"] for stage in result["stages"] for row in stage["buys"]
+                                 if row["code"] == self.code), 15000.)
+
+    def test_premium_preview_uses_exact_board_lots(self):
+        target = dict(code=self.code, name="纳指", instrument_type="ETF", weight=1., sleeve="US_EQ")
+        plan = rd.compute_rebalance_plan(holdings={}, current_cash=1070, target_items={self.code:target},
+            market_snapshots={self.code:dict(self.snapshot(1., self.day), close=1.07)},
+            meta_map={self.code:target}, as_of=self.day, account_id="A")
+        self.assertEqual(plan["quote_previews"][0]["reference_qty"], 1000)
 
     def test_strategy_exit_survives_a_blocked_purchase(self):
         target = dict(code=self.code, name=self.code, instrument_type="ETF", weight=1., sleeve="US_EQ")
         other = dict(target, code="510300", name="沪深300", sleeve="STOCK", board_label="场内ETF")
         plan = rd.compute_rebalance_plan(holdings={"510300": 10000}, current_cash=0, target_items={self.code:target},
-            market_snapshots={self.code:self.snapshot(1., self.earlier), "510300":dict(close=1., price_date=self.day)},
+            market_snapshots={self.code:self.snapshot(1., self.day), "510300":dict(close=1., price_date=self.day)},
             meta_map={self.code:target, "510300":other}, as_of=self.day, account_id="A", strategy_key="manual")
         self.assertEqual(plan["sell_orders"][0]["trade_qty"], 10000)
         self.assertFalse(plan["buy_orders"])

@@ -94,6 +94,10 @@
 <div class="head" style="margin-bottom:14px;">
   <div>
     <h1>差额调仓指令单</h1>
+    {% if sm.category == '双轨与风险预算' %}
+    <p><strong>{{ sm.name }}</strong> · <a href="{{ url('/holdings-backtest', account=account, target_scheme=sm.ref) }}">持仓回测</a> ·
+      <a href="{{ url('/backtest', account=account, focus=sm.ref) }}#bt-main-chart">区间曲线</a></p>
+    {% endif %}
     <p class="sub">当前持仓来源为 {{ plan.source_label }}。下载时会按该来源重新计算。</p>
     <p class="sub">
       比较持仓与目标大类的差额，按各账户可用资金生成指令。请在券商、基金或银行 App 内下单。
@@ -383,7 +387,7 @@
         {% for o in stage.sells + stage.buys %}
           <tr>
             <td class="l">{{ '卖出' if o.side == 'SELL' else '买入' }}</td>
-            <td class="l">{{ code_link(o.code, o.instrument_type) }}</td><td class="l">{{ o.name }}{% if o.short_hold_fee_warning %}<span class="s">含不足 7 天赎回费</span>{% endif %}</td>
+            <td class="l">{{ code_link(o.code, o.instrument_type) }}</td><td class="l">{{ o.name }}{% if o.short_hold_fee_warning %}<span class="s">含不足 7 天赎回费</span>{% endif %}{% if o.reason %}<span class="s">{{ o.reason }}</span>{% endif %}</td>
             <td class="num">{{ '{:,.2f}'.format(o.order_quantity) if o.unit == '元' else '{:,.4f}'.format(o.order_quantity).rstrip('0').rstrip('.') }} {{ o.unit }}</td>
             <td class="num">{{ price(o.price, o.instrument_type) }}</td><td class="num">{{ '{:,.2f}'.format(o.amount) }}</td><td class="num">{{ '{:,.2f}'.format(o.est_fee) }}</td>
           </tr>
@@ -581,7 +585,7 @@
   </div>
   {% if plan.quote_previews %}
   <div class="note">
-    <strong>有 {{ plan.quote_previews|length }} 项跨境 ETF 目标待核价，未计入买单或筹款金额。</strong>
+    <strong>{{ plan.quote_previews|length }} 项跨境基金超过 5% 溢价上限或缺有效市价，目标差额另列。</strong>
     {% for item in plan.quote_previews %}
     <div>{% if show_acct_col %}{{ item.account_id }} · {% endif %}{{ item.code }} {{ item.name }} · 目标缺口 {{ "{:,.2f}".format(item.target_gap) }} 元 · {{ item.reason }}</div>
     {% endfor %}
@@ -665,7 +669,7 @@
   </div>
   {% else %}
   <div class="rb-empty-box">
-    {{ '请在同日收盘价和单位净值更新后重新计算。' if plan.quote_previews else '当前无需新增买入（目标仓位已对齐，或可用现金不足买 1 手）。' }}
+    {{ '跨境基金目标差额见上方。' if plan.quote_previews else '当前无需新增买入（目标仓位已对齐，或可用现金不足买 1 手）。' }}
   </div>
   {% endif %}
 

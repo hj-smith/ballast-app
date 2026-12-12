@@ -3,6 +3,7 @@ from io import BytesIO
 
 import pandas as pd
 
+from invest.modules.allocation import fund_portfolios
 from invest.platform.runtime.paths import DATA_ROOT
 
 
@@ -10,6 +11,8 @@ SUMMARY = DATA_ROOT / "回测" / "round60_summary.parquet"
 VERIFIED = "8f1e857a9af9b86caec5b98be9a1d1f679aaaa6c8efc84854d77132d4781411e"
 INTRADAY = DATA_ROOT / "回测" / "round61_all_summary.parquet"
 INTRADAY_VERIFIED = "f71c15b2b4a7fad9a150e834c56f6072478c7265ec7a8b5b9a2ec895a848a3a3"
+ALTERNATIVES = DATA_ROOT / "回测" / "round62_summary.parquet"
+ALTERNATIVES_VERIFIED = "3acf13e7be8b2e1f66c1cf20947d847d243281f5b0a7b156adcfd545fa335a8b"
 INTRADAY_METHODS = {
     "reference": "原双轨重建",
     "merged": "增强双轨重建",
@@ -74,6 +77,7 @@ def _groups(frame, cases, methods, *, intraday=False):
                 row = frame.loc[f"{capital}_{case}_{method}"]
                 rows.append({
                     "name": name,
+                    "scheme": f"fund_{method}",
                     "annual": f"{row.cagr:.2%}",
                     "drawdown": f"{row.drawdown:.2%}",
                     "worst_year": f"{row.worst12:.2%}",
@@ -102,8 +106,20 @@ def load():
     if study is not None:
         groups.extend(_groups(study, INTRADAY_CASES, INTRADAY_METHODS, intraday=True))
         evidence += "盘中抽样及全日均价另组检验，新组合未显著胜过增强双轨。"
+    alternatives = _load_table(ALTERNATIVES, ALTERNATIVES_VERIFIED)
+    if alternatives is not None:
+        methods = {name: fund_portfolios.CATALOG[f"fund_{name}"][0]
+                   for name in ("reference", "merged", "core", "three", "two", "fixed15", "stockbond",
+                                "asym", "price", "adaptive")}
+        groups.extend(_groups(alternatives, {
+            "normal": ("股债与自适应", "两种自适应方案在 2017 年前沿用下行波动与慢趋势。股票以日均价和 14 日分时样本回放。"),
+        }, methods))
+        groups.extend(_groups(alternatives, {
+            "risk10": ("股债与自适应 · 目标 10%", "统一目标波动，按历史信息重算每次下单。2017 年前沿用基础规则。"),
+        }, {key: value for key, value in methods.items() if key != "stockbond"}))
+        evidence += "股债与自适应的 988 项比较经校正后均未达 5% 显著水平。"
     return {
         "groups": groups,
-        "basis": "独立扣费模拟，最早从 2015 年 6 月起，不含 2008 年。原双轨按两侧各半重建，原 19 年曲线最大回撤约 38.6%。下方时间滑块不改变本表。",
+        "basis": "这里单列 2015 年 6 月起的场内基金模拟，不含 2008 年。主图按 100 万元常规情景回放，2008 年起用指数和利率代理，2015-06-01 起接续基金实价。滑块控制主图与区间排行。",
         "risk": "最差一年按滚动十二个月计算。未回前高为连续低于此前最高净值的最长交易日数。简化预算不估计资产间相关性。基金按日均价模拟，含跨境折溢价。股票按整手，首组六项条件按开盘价模拟。" + evidence,
     }

@@ -217,7 +217,10 @@ def _targets(allocation: dict) -> tuple[dict, list[dict]]:
         snaps, _ = fetch_market_snapshots([item["code"] for item in foreign])
         for item in foreign:
             snap = snaps.get(item["code"], {})
-            item["quote_ready"] = bool(snap.get("premium_date_matched") and snap["premium"] <= CROSS_BORDER_PREMIUM_BLOCK
+            item.update(price_date=snap.get("price_date"), nav_date=snap.get("nav_date"), premium=snap.get("premium"))
+            item["quote_ready"] = bool(snap.get("current_price") and not snap.get("is_suspended")
+                                       and snap.get("price_date") == allocation.get("as_of")
+                                       and (snap["premium"] is None or snap["premium"] <= CROSS_BORDER_PREMIUM_BLOCK)
                                        and round(snap["close"], 4) == round(float(item["price"]), 4))
     total = sum(weights.values(), _ZERO)
     if total > 1:
@@ -523,8 +526,11 @@ def build_staged_rebalance_plan(
                 cross = asset["instrument_type"] == "ETF" and is_cross_border_etf(asset["code"], asset)
                 if not asset["price"] or asset.get("is_suspended"):
                     reason = "停牌或缺价"
-                elif cross and (index > 0 or not asset.get("quote_ready")):
-                    reason = "执行当期重新核价" if index > 0 else "待核价或超过溢价上限"
+                elif cross and not asset.get("quote_ready"):
+                    reason = "缺有效市价或同日溢价超过 5%"
+                    if asset.get("price_date") and not asset.get("is_suspended") and asset["price"] > 0:
+                        quantity = _floor_step(gap / asset["price"], _dec(100))
+                        reason += f"。全部目标差额 {gap:,.2f} 元，按参考价 {asset['price']:.3f} 元折合 {quantity:,.0f} 份，未扣费"
                 else:
                     eligible[group].append(asset)
                     continue
@@ -584,6 +590,11 @@ def build_staged_rebalance_plan(
         for group, asset, order, existing in _stage_purchases(
             deltas, eligible, by_group, keep_same_sleeve, trade_cap, stage_date, liquid
         ):
+            if asset["instrument_type"] == "ETF" and is_cross_border_etf(asset["code"], asset):
+                premium = asset.get("premium")
+                spread = "当日溢价未知，无法判断是否超过 5%" if premium is None else f"同日溢价 {premium:+.2%}"
+                order["reason"] = (f"按 {asset.get('price_date') or '当前'} 市价估算，净值日 {asset.get('nav_date') or '暂无'}，"
+                                   f"{spread}" + ("。未来各期沿用本次价格测算" if index > 0 else ""))
             if asset["instrument_type"] == "OTC_FUND":
                 matched = {**asset, "value": _ZERO, "qty": _ZERO, "acquired_date": stage_date, "lots": []}
                 positions.append(matched)

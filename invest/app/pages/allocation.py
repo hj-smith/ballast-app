@@ -56,7 +56,7 @@ def _norm_share_class(share_class: str) -> str:
     return 'C' if str(share_class).upper() == 'C' else 'A'
 
 
-def _allocation(scheme: str, capital: float | str, sources: tuple | None = None) -> dict:
+def _allocation(scheme: str, capital: float | str, sources: tuple | None = None, account="") -> dict:
     if scheme not in alloc.SCHEMES:
         raise HTTPException(422, f"未知配置方案：{scheme}")
     try:
@@ -65,6 +65,11 @@ def _allocation(scheme: str, capital: float | str, sources: tuple | None = None)
         raise HTTPException(422, "本金须为数字") from exc
     if not math.isfinite(amount) or amount < 0:
         raise HTTPException(422, "本金须为非负有限数值")
+    if scheme in alloc.fund_portfolios.CATALOG:
+        from invest.modules.portfolio.rebalance_diff import load_account_holdings
+
+        held = load_account_holdings("real", account or "ALL")["holdings"]
+        return alloc.compute_live_allocation(scheme, capital=amount, held_codes=set(held))
     if scheme != 'core_band_rebal':
         return alloc.compute_live_allocation(scheme, capital=amount)
     anchor = kit.cached_sig('alloc-main-anchor', sources if sources is not None else _allocation_sources(),
@@ -370,12 +375,12 @@ def allocation_page(
 ):
     m = _norm_mode(channel or mode)
     sc = _norm_share_class(share_class)
-    if not concise and scheme == alloc.DEFAULT_SCHEME:
+    if not concise and (scheme == alloc.DEFAULT_SCHEME or scheme in alloc.fund_portfolios.CATALOG):
         concise = 'full'
     elif not concise:
         concise = 'etf' if scheme in stock_concise.ETF_TO_STOCK_TOGGLE_SCHEMES else 'top8'
     sources = _allocation_sources()
-    full_data = _allocation(scheme, capital, sources)
+    full_data = _allocation(scheme, capital, sources, account)
     data = _apply_concise(full_data, concise)
     otc_plan = otc_funds.build_otc_allocation_plan(data, share_class=sc) if m == 'otc' else None
     etf_feeders = _etf_feeders(data['etf_rows'], sc) if m == 'etf' else {}
@@ -424,7 +429,7 @@ def allocation_page(
         mode=m,
         share_class=sc,
         otc_plan=otc_plan,
-        schemes=alloc.SCHEMES,
+        schemes=data["all_schemes"] if scheme in alloc.fund_portfolios.CATALOG else {**alloc.SCHEMES, **alloc._fund_schemes(full_data["capital"])},
         default_scheme=alloc.DEFAULT_SCHEME,
         quick_capitals=QUICK_CAPITALS,
     )

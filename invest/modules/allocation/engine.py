@@ -13,6 +13,7 @@ from scipy.cluster.hierarchy import leaves_list, linkage
 from scipy.spatial.distance import squareform
 
 from invest.app.kit import cached
+from invest.modules.allocation import fund_portfolios
 from invest.modules.allocation.signal_history import BJ, SignalUnavailable, cutoff_at, snapshot_as_of
 from invest.modules.screening.alpha_rules import scan_rule
 from invest.platform.runtime import paths
@@ -768,6 +769,7 @@ def _sync_schemes_from_clean_metrics() -> dict[str, str]:
 
 
 _sync_schemes_from_clean_metrics()
+SCHEMES.update(fund_portfolios.schemes())
 
 
 def _load_adaptive_snapshot() -> dict:
@@ -1293,11 +1295,17 @@ def _live_five_core_vol60(as_of_day: date | None = None) -> float:
     return 0.0091
 
 
-def _load_recent_etfs(as_of_day: date | None = None) -> dict:
+def _load_recent_etfs(as_of_day: date | None = None, *, include_peers=False) -> dict:
     """从本地标准库读取跨资产 ETF 截至 as_of_day 近 3 年日线（含拆股/分红复权处理）。"""
     all_etfs = list(GLOBAL_ETFS) + list(EXTRA_ALLOC_ETFS)
     sec = pd.read_parquet(paths.STD_ROOT / "securities" / "securities.parquet")
     sec = sec.sort_values("valid_from").drop_duplicates("security_id", keep="last")
+    if include_peers:
+        labels = sec.loc[sec.instrument_type.eq("ETF")].set_index("code").name.to_dict()
+        for anchor, (exposure, peers) in fund_portfolios.EXPOSURES.items():
+            if len(peers) > 1:
+                group = next(entry[3] for entry in all_etfs if entry[0] == anchor)
+                all_etfs.extend((code, labels[code], exposure, group) for code in peers[1:] if code in labels)
     codes = [c for c, _, _, _ in all_etfs]
     sub = sec[sec["code"].isin(codes) & sec["instrument_type"].eq("ETF")].set_index("code").reindex(codes)
     sid_to_code = dict(zip(sub["security_id"], sub.index))
@@ -1340,6 +1348,7 @@ def _load_recent_etfs(as_of_day: date | None = None) -> dict:
             )
     piv = pd.DataFrame(piv_adj_cols).reindex(piv_raw.index).ffill() if piv_adj_cols else piv_raw.copy()
     latest_day = str(piv_raw.index[-1].date()) if len(piv_raw) else ""
+    quote_dates = df.loc[df["close"].gt(0)].groupby("code").trading_date.max()
 
     snap = {}
     for code, name, role, grp in all_etfs:
@@ -1360,6 +1369,7 @@ def _load_recent_etfs(as_of_day: date | None = None) -> dict:
         above_ma200 = float(s.iloc[-1]) >= ma200
         snap[code] = {
             "code": code, "name": name, "role": role, "group": grp,
+            "price_date": quote_dates.at[code].date().isoformat(),
             "close": close, "ret20": ret20, "ret60": ret60,
             "vol60": vol60, "ann_vol": ann_vol, "ma120": ma120,
             "above_ma120": above_ma120, "ma200": ma200, "above_ma200": above_ma200,
@@ -1754,13 +1764,43 @@ def _penetrate_stock_picks(
     return picks, as_of, nn_available, nn_unavailable_reason
 
 
-def compute_live_allocation(scheme_id: str, capital: float = 1_000_000.0, as_of_day: date | None = None) -> dict:
+def _fund_schemes(capital):
+    from invest.modules.backtest.multi_year import for_capital, load_multi_year_data
+
+    dataset = for_capital(load_multi_year_data(rebuild_if_missing=False), capital)
+    result = {}
+    for record in dataset["strategies"]:
+        key = record["id"]
+        if key in fund_portfolios.CATALOG:
+            profile = dict(record["metrics_full"], win_years=record["win_years"],
+                           oos_cagr=record["metrics_oos"]["cagr"], oos_dd=record["metrics_oos"]["max_dd"],
+                           is_cagr=record["metrics_is"]["cagr"], roll_3y=record["roll_3y_win"])
+            result[key] = dict(SCHEMES[key], metrics_11y=profile, data_cutoff=record["end_date"],
+                               raw_note=fund_portfolios.basis(key, capital))
+    return result
+
+
+def _commodity_quote(session):
+    history = fund_portfolios.commodity_prices()
+    closes = history.loc[pd.to_datetime(history.trading_date) <= pd.Timestamp(session), "close"]
+    if closes.empty or str(history.at[closes.index[-1], "trading_date"])[:10] != session:
+        raise SignalUnavailable(f"国泰商品 LOF 缺少 {session} 收盘价。")
+    return dict(name="国泰商品LOF", role="商品基金", group="COMM", close=float(closes.iloc[-1]),
+                price_date=session, ret60=float(closes.iloc[-1] / closes.iloc[-61] - 1) if len(closes) > 60 else None,
+                ann_vol=float(closes.pct_change().tail(60).std() * np.sqrt(252)),
+                above_ma120=bool(closes.iloc[-1] >= closes.tail(120).mean()))
+
+
+def compute_live_allocation(scheme_id: str, capital: float = 1_000_000.0, as_of_day: date | None = None,
+                            *, held_codes=()) -> dict:
     """计算指定方案指定交易日（默认最新日）各资产目标权重、穿透个股整手买入清单与资金守恒汇总。"""
     clean_meta = _sync_schemes_from_clean_metrics()
     if scheme_id not in SCHEMES:
         scheme_id = "core_band_rebal"
     day_key = as_of_day.isoformat() if as_of_day is not None else "latest"
-    market = cached(("alloc-etf-snap", day_key), 300, lambda: _load_recent_etfs(as_of_day))
+    use_pool = scheme_id in fund_portfolios.CATALOG and as_of_day is None
+    market = cached(("alloc-etf-snap", day_key, use_pool), 300,
+                    lambda: _load_recent_etfs(as_of_day, include_peers=True) if use_pool else _load_recent_etfs(as_of_day))
     etfs = market["etfs"]
     hmm_regime = market["hmm_regime"]
     hrp_live = market["hrp_live"]
@@ -1775,6 +1815,7 @@ def compute_live_allocation(scheme_id: str, capital: float = 1_000_000.0, as_of_
     explicit_picks = None
     ai_decision_meta = None
     gate_note = ""
+    fund_choices = []
 
     def add_etf(code: str, weight: float, note: str = ""):
         info = etfs.get(code)
@@ -1819,7 +1860,51 @@ def compute_live_allocation(scheme_id: str, capital: float = 1_000_000.0, as_of_
             "note": note, "is_stock_sleeve": True, "href": href,
         })
 
-    if scheme_id in ("p_vm30_allweather", "lvbap30_adaptive", "lowrate_cb_reserve", "p_vm30_allsec30", "lvbap30_allsec30", "p_vm30_dual_ai_v2", "p_vm30_dual_ai_v4_km"):
+    catalog = SCHEMES
+    if scheme_id in fund_portfolios.CATALOG:
+        catalog = {**SCHEMES, **_fund_schemes(capital)}
+    scheme = catalog[scheme_id]
+    if scheme_id in fund_portfolios.CATALOG:
+        from invest.modules.data.etf_premium import last_closed_session
+
+        session = as_of_day.isoformat() if as_of_day is not None else last_closed_session()
+        if not session or session != market["as_of"]:
+            raise SignalUnavailable(f"基金行情截至 {market['as_of']}，缺少 {session} 的完整收盘价。")
+        plan = fund_portfolios.target(scheme_id, session, capital)
+        if plan["carried"] and as_of_day is not None:
+            raise SignalUnavailable(f"当月尚无新目标，最近一期为 {plan['date']}。")
+        gate_note = ("沿用上期目标预览，尚未更新。" if plan["carried"] else "") + (
+                     f"月度目标 {plan['date']}，大类信号截至 {plan['last']}，按 {session} 收盘价换算。"
+                     f"资金就近选用 {plan['tier']//10000} 万元档，调仓按当前金额计算。"
+                     f"股票目标 {plan['equity']:.2%}，含月度 8 个百分点调仓缓冲，目标现金 {plan['cash']:.2%}。")
+        if "160216" in plan["funds"]:
+            etfs = {**etfs, "160216": _commodity_quote(session)}
+        if use_pool:
+            from invest.modules.portfolio.rebalance_diff import fetch_market_snapshots
+
+            universe = [code for key in plan["funds"] for code in fund_portfolios.EXPOSURES[key][1]]
+            quotes, _ = fetch_market_snapshots(universe)
+            fund_choices = fund_portfolios.choose_funds(plan["funds"], quotes, session, held_codes)
+            gate_note += " " + "；".join(
+                f"{item['exposure']} {item['code']}（{item['reason']}）" for item in fund_choices)
+        pending = {item["code"] for item in fund_choices if not item["choices"][0]["ready"]}
+        selected = [(item["code"], item["weight"], item["reason"]) for item in fund_choices]
+        for code, weight, reason in selected or [(key, value, "") for key, value in plan["funds"].items()]:
+            if etfs.get(code, {}).get("price_date") != session:
+                raise SignalUnavailable(f"{code} 缺少 {session} 的收盘价。")
+            add_etf(code, weight, reason)
+            if code in pending:
+                rows[-1].update(shares=0, actual_amount=0., pending_quote=True)
+        securities = pd.read_parquet(paths.STD_ROOT / "securities" / "securities.parquet",
+                                     columns=["code", "name", "valid_from", "instrument_type"])
+        current = securities.loc[securities.instrument_type.eq("STOCK") &
+                                 (pd.to_datetime(securities.valid_from) <= pd.Timestamp(session))]
+        names = current.sort_values("valid_from").drop_duplicates("code", keep="last").set_index("code").name
+        explicit_picks = [dict(code=code, name=names.get(code, code), weight=weight, sources=[scheme["short"]])
+                          for code, weight in plan["stocks"].items()]
+        add_stock_sleeve(plan["equity"], gate_note, code="月度股票组合", name=scheme["short"],
+                         href=f"/holdings-backtest?target_scheme={scheme_id}", ann_vol=None)
+    elif scheme_id in ("p_vm30_allweather", "lvbap30_adaptive", "lowrate_cb_reserve", "p_vm30_allsec30", "lvbap30_allsec30", "p_vm30_dual_ai_v2", "p_vm30_dual_ai_v4_km"):
         from invest.modules.allocation import adaptive_20y
 
         vm_base_id = (
@@ -2402,6 +2487,12 @@ def compute_live_allocation(scheme_id: str, capital: float = 1_000_000.0, as_of_
             if r.get("is_stock_sleeve") and "神经" in str(r.get("name", "")):
                 r["trend"] = "无可用历史神经篮子"
                 r["note"] = nn_unavailable_reason or "历史神经篮子不可用"
+    if scheme_id in fund_portfolios.CATALOG and five_weight > 0:
+        for row in stock_picks:
+            if row["price_date"] != session:
+                row.update(shares=0, actual_amount=0., note="缺当日行情，保留目标待核价")
+        if len(stock_picks) != len(explicit_picks):
+            raise SignalUnavailable(f"{session} 有股票没有历史参考价，缺少目标成分。")
 
     etf_target_amount = sum(r["amount"] for r in etf_rows)
     etf_actual_amount = round(sum(r["actual_amount"] for r in etf_rows), 2)
@@ -2446,7 +2537,8 @@ def compute_live_allocation(scheme_id: str, capital: float = 1_000_000.0, as_of_
         )
     return {
         "scheme_id": scheme_id,
-        "scheme": SCHEMES[scheme_id],
+        "scheme": scheme,
+        "fund_choices": fund_choices,
         "equity_note": equity_note,
         "as_of": market["as_of"],
         "gate_note": gate_note,
@@ -2460,7 +2552,7 @@ def compute_live_allocation(scheme_id: str, capital: float = 1_000_000.0, as_of_
         "nn_unavailable_reason": nn_unavailable_reason,
         "execution_summary": execution_summary,
         "tax_cliff_advisory": tax_cliff_advisory,
-        "all_schemes": SCHEMES,
+        "all_schemes": catalog,
         "clean_metrics_meta": clean_meta,
         "etf_count": len(etfs),
         "risk_gauge": risk_gauge,

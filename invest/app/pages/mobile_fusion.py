@@ -370,6 +370,8 @@ def _all_scheme_ids() -> list[str]:
 def _scheme_display_meta(sid: str, sc: dict) -> tuple[str, str | None]:
     """根据单一真相源 SCHEMES 生成准确的年化口径标签与顶部横幅，避免前端硬编码错配。"""
     period = str(sc.get("period_label") or "")
+    if sc.get("category") == "双轨与风险预算":
+        return period + "年化", sc["desc"]
     if sid == "ballast_alpha_max":
         return (
             "10 年年化",
@@ -455,7 +457,7 @@ def _yearly_from_series(dates: list[str], nav: list[float]) -> dict[int, float]:
     return out
 
 
-def _allocation_backtest_pack(scheme_id: str) -> tuple[dict | None, list[dict]]:
+def _allocation_backtest_pack(scheme_id: str, capital=1000000) -> tuple[dict | None, list[dict]]:
     """读取落盘的 11 年多方案回测曲线，返回当前方案曲线/年度收益及 6 套主流方案横向对比表。"""
     from invest.modules.allocation import engine as alloc
     from invest.modules.backtest import multi_year
@@ -465,12 +467,12 @@ def _allocation_backtest_pack(scheme_id: str) -> tuple[dict | None, list[dict]]:
         if not multi_year.CURVES_JSON_PATH.is_file():
             return None
         from invest.modules.backtest import long_horizon
-        data = multi_year.load_multi_year_data(rebuild_if_missing=False)
+        data = multi_year.for_capital(multi_year.load_multi_year_data(rebuild_if_missing=False), capital)
         erp = hb._erp_reference()
         lh = long_horizon.load_long_horizon_20y(rebuild_if_missing=False)
         return data, erp, lh
 
-    packed = kit.cached("mobile-alloc-my-curves-v4", 300, _load)
+    packed = kit.cached(("mobile-alloc-my-curves-v5", alloc.fund_portfolios.tier(capital)), 300, _load)
     if not packed:
         return None, [], []
     data, erp, lh = packed
@@ -582,6 +584,9 @@ def _allocation_backtest_pack(scheme_id: str) -> tuple[dict | None, list[dict]]:
     else:
         s_dates, s_nav, st = _get_series(scheme_id)
         b_map_use = bench_map
+        if scheme_id in alloc.fund_portfolios.CATALOG:
+            splice_date = None if scheme_id in alloc.fund_portfolios.LEARNED else alloc.fund_portfolios.SWITCH
+            disclosure = alloc.fund_portfolios.basis(scheme_id)
     bt_out = None
     if len(s_dates) >= 2 and len(s_nav) == len(s_dates):
         paired = [(d, float(v), float(b_map_use[d])) for d, v in zip(s_dates, s_nav) if d in b_map_use and v and b_map_use[d]]
@@ -634,7 +639,7 @@ def mobile_allocation(
     scheme_id = scheme if scheme in alloc.SCHEMES else DEFAULT_SCHEME
     cap = max(1000.0, float(capital or 500000.0))
     data = alloc_page._allocation(scheme_id, cap)
-    default_mode = "full" if scheme_id == DEFAULT_SCHEME else "top5"
+    default_mode = "full" if scheme_id == DEFAULT_SCHEME or scheme_id in alloc.fund_portfolios.CATALOG else "top5"
     concise_key = concise if concise in alloc_page.CONCISE_MODES else default_mode
     if scheme_id == "hk_connect_v2_lowbeta":
         concise_key = "full"
@@ -684,7 +689,9 @@ def mobile_allocation(
     cagr_label, banner_text = _scheme_display_meta(scheme_id, sc)
     if data.get("equity_note"):
         banner_text = data["equity_note"]
-    bt_pack, scheme_compare_11y, scheme_compare_20y = _allocation_backtest_pack(scheme_id)
+    if scheme_id in alloc.fund_portfolios.CATALOG:
+        banner_text = data["gate_note"] + "。" + sc["raw_note"]
+    bt_pack, scheme_compare_11y, scheme_compare_20y = _allocation_backtest_pack(scheme_id, cap)
     return _plain({
         "scheme_id": scheme_id,
         "scheme": {
@@ -832,6 +839,8 @@ def mobile_rebalance(
             "qty": qty_out,
             "amount": round(float(o["trade_amount"]), 2) if o.get("trade_amount") is not None else None,
             "price": o.get("price"),
+            "price_date": o.get("price_date"),
+            "is_cross_border": o.get("is_cross_border", False),
             "fee": o.get("fee"),
             "pending_funding": o.get("pending_funding", False),
             "pending_quote": o.get("pending_quote", False),
@@ -1290,7 +1299,8 @@ def mobile_asset_detail(
             "premium_pct": premium,
             "premium_session": session, "premium_pending": premium is None,
             "pending_reason": pending_reason,
-            "buy_blocked": quote["is_cross_border"] and (premium is None or premium > rd.CROSS_BORDER_PREMIUM_BLOCK),
+            "buy_blocked": quote["is_cross_border"] and (not quote["current_price"] or not aligned or
+                            (premium is not None and premium > rd.CROSS_BORDER_PREMIUM_BLOCK)),
             "premium_basis": quote.get("premium_basis") if aligned else None,
             "historical_premium": quote.get("historical_premium"),
             "historical_warning": quote["historical_warning"],
@@ -1350,24 +1360,8 @@ def mobile_backtest_20y(device: dict = Depends(device_from_request)):
         data = multi_year.load_multi_year_data()
         dates = data["dates"]
         n = len(dates)
-        # 手机端 SVG 流畅渲染：每 ~10 个交易日取 1 点（约 500 点，保留首尾精确交易日），拖动滑块极速重算
-        if n > 520:
-            step = max(1, n // 500)
-            keep = set(range(0, n, step))
-            keep.add(n - 1)
-            for strategy in data["strategies"]:
-                nav = strategy["nav"]
-                for index in range(1, n):
-                    if (nav[index] is None) != (nav[index - 1] is None):
-                        keep.update((index - 1, index))
-            idxs = sorted(keep)
-        else:
-            idxs = list(range(n))
-        s_dates = [dates[i] for i in idxs]
         items = []
         for st in data["strategies"]:
-            nav = st["nav"]
-            s_nav = [round(float(nav[i]), 4) if nav[i] is not None else None for i in idxs]
             mf = st.get("metrics_full") or {}
             items.append({
                 "id": st["id"],
@@ -1387,7 +1381,7 @@ def mobile_backtest_20y(device: dict = Depends(device_from_request)):
                 "sharpe": mf.get("sharpe"),
                 "max_dd": mf.get("max_dd"),
                 "total_return": mf.get("total_return"),
-                "nav": s_nav,
+                "nav": [round(float(value), 8) if value is not None else None for value in st["nav"]],
             })
         return _plain({
             "meta": {
@@ -1399,12 +1393,12 @@ def mobile_backtest_20y(device: dict = Depends(device_from_request)):
                 "groups": data["meta"]["groups"],
                 "execution_note": data["meta"].get("execution_note") or "",
             },
-            "dates": s_dates,
+            "dates": dates,
             "strategies": items,
             "fund_study": fund_study.load(),
         })
 
-    sig = tuple(kit.file_sig(path) for path in (*multi_year.multi_year_sources(), fund_study.SUMMARY, fund_study.INTRADAY))
+    sig = tuple(kit.file_sig(path) for path in (*multi_year.multi_year_sources(), fund_study.SUMMARY, fund_study.INTRADAY, fund_study.ALTERNATIVES))
     return kit.cached_sig("mobile-backtest-20y-v1", sig, _build)
 
 

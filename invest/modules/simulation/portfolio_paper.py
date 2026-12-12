@@ -571,6 +571,7 @@ def _security_meta_by_code() -> dict[str, dict]:
         return _SEC_META_CACHE
     sec = pd.read_parquet(paths.STD_ROOT / "securities" / "securities.parquet")
     cur = sec[sec["valid_to"].isna()].sort_values("valid_from").drop_duplicates("security_id", keep="last")
+    cur.loc[cur["instrument_type"].eq("LOF") & cur["code"].eq("160216"), "instrument_type"] = "ETF"
     cur = cur[cur["instrument_type"].isin(["STOCK", "ETF"])]
     mapping: dict[str, dict] = {}
     for row in cur.itertuples(index=False):
@@ -600,6 +601,8 @@ def _asset_bucket(code: str, instrument_type: str) -> str:
         return "STOCK"
     if code == "518880":
         return "GOLD"
+    if code == "160216":
+        return "OTHER"
     if code in ("513100", "513500"):
         return "US_EQ"
     if code in ("511010", "511260", "511220", "511090"):
@@ -718,6 +721,12 @@ def load_bars_for_day(codes: list[str] | set[str], day: date) -> dict[str, dict]
             [files, list(sid_to_code.keys()), lookback, day],
         ).df()
 
+    if "160216" in sid_to_code.values():
+        history = alloc_engine.fund_portfolios.commodity_prices()
+        commodity = history.loc[pd.to_datetime(history.trading_date).dt.date.between(lookback, day)].copy()
+        commodity["security_id"] = meta_map["160216"]["security_id"]
+        df = pd.concat([df.loc[df.security_id.ne(meta_map["160216"]["security_id"])], commodity[df.columns]],
+                       ignore_index=True)
     if df.empty:
         return {}
 

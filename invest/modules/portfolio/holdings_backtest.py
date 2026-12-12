@@ -8,6 +8,7 @@ from time import perf_counter
 import numpy as np
 import pandas as pd
 
+from invest.modules.allocation import fund_portfolios
 from invest.modules.backtest import multi_year, quant_stats
 from invest.modules.data.bars import ADJ_FACTOR_ROOT, DAILY_ROOT, _partition_paths
 from invest.modules.data.securities import resolve
@@ -115,6 +116,8 @@ _SLEEVE_CACHE: dict[str, tuple[float, dict]] = {}
 def _target_sleeves(scheme: str, strategy: dict, capital: float) -> dict:
     from invest.modules.simulation.portfolio_paper import _STATIC_CLASS_WEIGHTS
 
+    if scheme in fund_portfolios.CATALOG:
+        return fund_portfolios.sleeve_weights(fund_portfolios.target(scheme, strategy["end_date"], capital))
     if scheme in _STATIC_CLASS_WEIGHTS:
         static = _STATIC_CLASS_WEIGHTS[scheme]
         return {("STOCK" if key in ("CN_EQ", "CN_DIV") else key): value for key, value in static.items()}
@@ -138,6 +141,7 @@ def compute_all_schemes_compare(
     bench_nav: list[float],
     user_metrics: dict,
     bench_metrics: dict,
+    capital: float = 1000000,
 ) -> tuple[list[dict], dict[str, list[float | None]]]:
     """按本次持仓回测完全相同的起止日，一次性横向对比当前持仓 vs 全部 Ballast 方案 vs 沪深300，并返回对齐净值曲线。"""
     from invest.modules.allocation.engine import portfolio_schemes
@@ -147,7 +151,7 @@ def compute_all_schemes_compare(
     use_long = dated[0] < "2015-07-01"
     from invest.modules.backtest import long_horizon
     lh = long_horizon.load_long_horizon_20y(rebuild_if_missing=False)
-    data = multi_year.load_multi_year_data(rebuild_if_missing=False)
+    data = multi_year.for_capital(multi_year.load_multi_year_data(rebuild_if_missing=False), capital)
     my_dates = data.get("dates") or []
     my_strats = {
         row["id"]: row
@@ -216,16 +220,19 @@ def compute_all_schemes_compare(
             raw_v = s_map.get(d)
             if raw_v is not None and np.isfinite(raw_v) and float(raw_v) > 0:
                 last_v = float(raw_v) / first_v
-            curve_aligned.append(last_v)
+            curve_aligned.append(last_v if d <= p_dates[-1] else None)
         aligned_navs[sid] = curve_aligned
         m = multi_year.compute_interval_metrics(p_dates, p_nav, p_bench, rf=_RF)
         _, wy = multi_year.compute_yearly_returns(p_dates, p_nav, cal_years)
         base_short = meta.get("short") or meta.get("name") or sid
         short_lbl = f"{base_short}（{p_dates[0][:4]}年起）" if p_dates[0][:4] > dated[0][:4] else base_short
+        if p_dates[-1] < dated[-1]:
+            short_lbl += f"（至 {p_dates[-1]}）"
         rows.append({
             "id": sid,
             "short": short_lbl,
             "start_date": p_dates[0],
+            "end_date": p_dates[-1],
             "is_user": False,
             "cagr": m.get("cagr"),
             "total_return": m.get("total_return"),
@@ -543,7 +550,8 @@ def run_holdings_backtest(
         raise ValueError("回测和推演年数须为正，现金与定投须为非负")
 
     scheme = target_scheme.removeprefix("alloc:")
-    data = multi_year.load_multi_year_data(rebuild_if_missing=False)
+    account_size = cash_amount + sum(float(item["market_value"]) for item in holdings)
+    data = multi_year.for_capital(multi_year.load_multi_year_data(rebuild_if_missing=False), account_size)
     strategies = {row["id"]: row for row in data["strategies"]}
     bench = strategies[data["meta"]["benchmark_id"]]
     target_dates = dates = pd.to_datetime(data["dates"])
@@ -578,6 +586,10 @@ def run_holdings_backtest(
         target_dates = pd.to_datetime(erp_dates)
     else:
         target = strategies[scheme]
+        if scheme in fund_portfolios.CATALOG:
+            splice_date = None if scheme in fund_portfolios.LEARNED else fund_portfolios.SWITCH
+            disclosure = (f"{target['start_date']} 至 {target['end_date']}。按持仓总额就近选取 100 万或 300 万档。{fund_portfolios.basis(scheme, account_size)}"
+                          "当前持仓和沪深 300 使用相同交易日。大类目标取回测末期的月度配置。")
     reference = pd.DataFrame({"target": pd.Series(target["nav"], index=target_dates, dtype=float),
                               "bench": pd.Series(bench["nav"], index=dates, dtype=float)})
     reference = reference.where(np.isfinite(reference) & (reference > 0)).dropna()
@@ -673,7 +685,7 @@ def run_holdings_backtest(
     monte_carlo = _monte_carlo(curves, capital, mc_years, monthly_dca)
     monte_carlo["elapsed_ms"] = (perf_counter() - t0) * 1000
     all_schemes_compare, scheme_navs = compute_all_schemes_compare(
-        dated, nav_lists[0], nav_lists[2], metrics["user"], metrics["bench"],
+        dated, nav_lists[0], nav_lists[2], metrics["user"], metrics["bench"], capital,
     )
     return {
         "dates": dated, "user_nav": nav_lists[0], "target_nav": nav_lists[1], "bench_nav": nav_lists[2],

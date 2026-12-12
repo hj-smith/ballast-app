@@ -1429,6 +1429,15 @@ def compute_live_derivatives_dashboard(as_of_day: date | datetime | str | None =
     }
 
 
+def _current_option_chain(day):
+    from invest.modules.data.etf_premium import last_closed_session
+    from invest.modules.data.strategy_sources import sse_option_session
+
+    if not LIVE_CHAIN_PATH.exists() or pd.Timestamp(day).date().isoformat() != last_closed_session():
+        return pd.DataFrame()
+    return sse_option_session(pd.read_parquet(LIVE_CHAIN_PATH), day)
+
+
 def calculate_option_overlay(
     underlying_code: str,
     position_value: float,
@@ -1473,8 +1482,8 @@ def calculate_option_overlay(
     target_kp = spot * (1.0 - otm_put_pct)
 
     # 1. 尝试匹配真实交易所期权链（510050 / 510300 / 510500）
-    live_df = pd.read_parquet(LIVE_CHAIN_PATH)
-    chain_sub = live_df[(live_df["underlying_code"] == code) & (live_df["ref_price"].notna()) & (live_df["ref_price"] > 0)].copy()
+    live_df = _current_option_chain(as_of_d)
+    chain_sub = live_df if live_df.empty else live_df.loc[live_df.underlying_code.eq(code) & live_df.ref_price.gt(0)].copy()
 
     def _match_real_contract(opt_type: str, target_k: float) -> dict[str, object] | None:
         if chain_sub.empty:
@@ -1836,13 +1845,13 @@ def compute_cxsjc_and_synlong_live(
     synlong_pct = float(np.clip(synlong_pct, 0.05, 0.40))
 
     live_dash = compute_live_derivatives_dashboard()
-    as_of_str = str(live_dash.get("as_of_date") or datetime.now(BJ).strftime("%Y-%m-%d"))
+    as_of_str = str(live_dash.get("as_of_day") or live_dash.get("as_of_date"))
     as_of_dt = date.fromisoformat(as_of_str[:10])
 
     # 1) 读取沪深 300 趋势信号 (MA200 & 60日动量) + 中金所 IF/IC 真实年化贴水
     itr = pd.read_parquet(TRI_PATH)
     itr["trading_date"] = pd.to_datetime(itr["trading_date"]).dt.normalize()
-    hs300 = itr[itr["variety"] == "IF"].sort_values("trading_date").drop_duplicates("trading_date")
+    hs300 = itr[(itr["variety"] == "IF") & (itr.trading_date <= pd.Timestamp(as_of_dt))].sort_values("trading_date").drop_duplicates("trading_date")
     hs300_close = float(hs300["tri_close"].iloc[-1])
     hs300_ma200 = float(hs300["tri_close"].tail(200).mean())
     hs300_mom60 = float(hs300["tri_close"].iloc[-1] / hs300["tri_close"].iloc[-61] - 1.0) if len(hs300) > 61 else 0.0
@@ -1858,12 +1867,13 @@ def compute_cxsjc_and_synlong_live(
     pvrp = pd.read_parquet(PIT_VOL_PATH) if PIT_VOL_PATH.exists() else pd.DataFrame()
     spot_map = {}
     if not pvrp.empty:
+        pvrp = pvrp.loc[pd.to_datetime(pvrp.trading_date).dt.date.eq(as_of_dt)]
         for code in ("510300", "510500"):
             sub = pvrp[pvrp["underlying_code"].astype(str) == code].sort_values("trading_date")
             if not sub.empty:
                 spot_map[code] = float(sub["close"].iloc[-1])
-    spot_300 = spot_map.get("510300", 4.0)
-    spot_500 = spot_map.get("510500", 6.0)
+    spot_300 = spot_map.get("510300", 0.)
+    spot_500 = spot_map.get("510500", 0.)
 
     # 读取最新 1Y 国债收益率
     y1_rate = 0.015
@@ -1875,26 +1885,28 @@ def compute_cxsjc_and_synlong_live(
             y1_rate = float(pd.to_numeric(ty1["value"].iloc[-1], errors="coerce"))
 
     # 2) 读取上交所实时期权链（精准取 510300/510500 自身最新快照时间，避免取到 AU_FUT 末行时间）
-    chain = pd.read_parquet(LIVE_CHAIN_PATH) if LIVE_CHAIN_PATH.exists() else pd.DataFrame()
-    sse_rows = chain[chain["underlying_code"].astype(str).isin(["510300", "510500"])] if not chain.empty else pd.DataFrame()
-    snap_time = str(sse_rows["snapshot_time_bj"].iloc[-1]) if (not sse_rows.empty and "snapshot_time_bj" in sse_rows.columns) else as_of_str
+    chain = _current_option_chain(as_of_dt)
+    if not chain.empty:
+        chain = chain.loc[chain.underlying_code.isin([code for code, price in spot_map.items() if price > 0])
+                          & chain.bid.gt(0) & chain.ask.ge(chain.bid)]
+    snap_time = str(chain.snapshot_time_bj.max()) if not chain.empty else ""
 
     # 2A) 510300 CXSJC 熊市盾（选次月 20~65 天到期）
-    p300 = _pick_live_option_pair(chain, "510300", spot_300, min_dte=20, max_dte=65, as_of_date=as_of_dt) if not chain.empty else None
+    p300 = _pick_live_option_pair(chain, "510300", spot_300, min_dte=20, max_dte=65, as_of_date=as_of_dt) if not chain.empty and spot_300 > 0 else None
     syn_impl_basis = if_far_basis
     if p300:
         c_atm_pre, p_atm_pre = p300["call_atm"], p300["put_atm"]
         syn_impl_basis = ((c_atm_pre["bid"] - p_atm_pre["ask"] + c_atm_pre["strike"] - spot_300) / spot_300) * (365.0 / max(1, p300["dte"]))
-    basis_ok_shield = syn_impl_basis >= -0.04
-    shield_active = below_ma200 and mom60_neg and basis_ok_shield
+    basis_ok_shield = bool(p300) and syn_impl_basis >= -0.04
+    shield_active = bool(hs300.trading_date.iloc[-1].date() == as_of_dt and below_ma200 and mom60_neg and basis_ok_shield)
     shield_block: dict[str, Any] = {
         "signal_active": shield_active,
-        "signal_label": "触发开盾（熊市趋势确认且期权基差友好）" if shield_active else "今日观望（不开盾，保留纯现货满收益）",
+        "signal_label": "触发开盾（熊市趋势确认且期权基差友好）" if shield_active else "今日观望" if p300 else "缺少同日现货和期权报价，信号未激活",
         "signal_tone": "alert" if shield_active else "ok",
         "conditions": [
             {"label": "沪深300全收益跌破 200 日均线", "passed": below_ma200, "detail": f"现价 {hs300_close:.1f} vs MA200 {hs300_ma200:.1f}"},
             {"label": "60 日动量 < -3.0%", "passed": mom60_neg, "detail": f"60日动量 {hs300_mom60 * 100:+.2f}%"},
-            {"label": "510300 期权隐含年化基差 ≥ -4.0%", "passed": basis_ok_shield, "detail": f"期权盘口隐含基差 {syn_impl_basis * 100:+.2f}%（IF远季 {if_far_basis * 100:+.2f}%）"},
+            {"label": "510300 期权隐含年化基差 ≥ -4.0%", "passed": basis_ok_shield, "detail": f"期权盘口隐含基差 {syn_impl_basis * 100:+.2f}%（IF远季 {if_far_basis * 100:+.2f}%）" if p300 else "暂无同日合约报价"},
         ],
         "spot_price": round(spot_300, 4),
         "target_notional_rmb": round(total_assets * shield_pct, 2),
@@ -1961,7 +1973,7 @@ def compute_cxsjc_and_synlong_live(
         })
 
     # 2B) 510500 全现金覆盖季月合成多头（精准选季月 65~150 天到期 + 四期限基差结构 + 10日迟滞门控）
-    p500 = _pick_live_option_pair(chain, "510500", spot_500, min_dte=65, max_dte=150, as_of_date=as_of_dt) if not chain.empty else None
+    p500 = _pick_live_option_pair(chain, "510500", spot_500, min_dte=65, max_dte=150, as_of_date=as_of_dt) if not chain.empty and spot_500 > 0 else None
     term_500 = _build_option_term_structure(
         chain, "510500", spot_500, as_of_dt, selected_expiry=(p500["expiry_date"] if p500 else None)
     )

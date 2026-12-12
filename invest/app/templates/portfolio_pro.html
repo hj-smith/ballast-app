@@ -117,7 +117,8 @@
 <div class="port-compare-result">
   <section aria-labelledby="portfolio-history-title">
   {% set first = comparison.dates[0] %}{% set last = comparison.dates[-1] %}{% set total = comparison.dates|length %}
-  {% if scheme_id == 'nn4_all' %}<p class="port-note">{{ comparison.disclosure }}</p>{% endif %}
+  {% if comparison.disclosure %}<p class="port-note">{{ comparison.disclosure }}</p>{% endif %}
+  {% if rebalance_url %}<p class="port-note"><a href="{{ rebalance_url }}">按「{{ scheme }}」预览调仓 →</a></p>{% endif %}
   <h3 id="portfolio-history-title">历史回测（拖动下方滑块或选起止日期，实时重算任意区间绩效与全方案排行）</h3>
   <p class="port-note"><strong id="bt-active-range">{{ first }} 至 {{ last }}</strong>（<span id="bt-active-days">{{ total }}</span> 交易日） · {{ scheme }} · 现有持仓{{ rebal_label }}</p>
   <div class="port-range-bar" style="display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin:8px 0 10px">

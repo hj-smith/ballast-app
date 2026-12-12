@@ -27,6 +27,7 @@ import pandas as pd
 from scipy.cluster.hierarchy import leaves_list, linkage
 from scipy.spatial.distance import squareform
 
+from invest.modules.allocation import fund_portfolios
 from invest.platform.runtime.paths import DATA_ROOT, PROJECT_ROOT, RAW_ROOT, STD_ROOT
 
 BJ = timezone(timedelta(hours=8))
@@ -3124,6 +3125,20 @@ def _augment_with_long_horizon_20y(data: dict) -> dict:
     else:
         bench_nav_full = bench_20y_aligned
 
+    gaps = [index for index in range(1, n_all - 1)
+            if not bench_nav_full[index] and bench_nav_full[index - 1] and bench_nav_full[index + 1]]
+    if gaps:
+        from invest.modules.data.index_bars import load_index_daily
+
+        observations = load_index_daily("000300", date.fromisoformat(merged_dates[gaps[0] - 1]),
+                                        date.fromisoformat(merged_dates[gaps[-1]]))
+        prices = {str(row.trading_date)[:10]: row.close for row in observations.itertuples() if row.close > 0}
+        for index in gaps:
+            previous = prices.get(merged_dates[index - 1])
+            current = prices.get(merged_dates[index])
+            if previous and current:
+                bench_nav_full[index] = bench_nav_full[index - 1] * current / previous
+
     # 重新对齐既有 11 年策略到 20.8 年主时间轴
     is_end_str = "2020-12-31"
     oos_start_str = "2021-01-01"
@@ -3618,13 +3633,41 @@ def _restore_nn4_history(data):
                              if record["available"] else "三小神经历史原件缺失，暂不可比较。")
 
 
+def _attach_fund_portfolios(data, capital=1000000):
+    if not fund_portfolios.CURVES.exists() or not fund_portfolios.PROXY.exists():
+        return
+    try:
+        curves = fund_portfolios.history().reindex(pd.to_datetime(data["dates"]))
+    except fund_portfolios.SignalUnavailable as error:
+        import warnings
+        warnings.warn(str(error), RuntimeWarning)
+        return
+    for key, (name, description, color) in fund_portfolios.CATALOG.items():
+        record = dict(id=key, name=name, short=name, color=color, group="cross_asset", group_label="跨资产配置",
+                      desc=description + fund_portfolios.basis(key, capital), default_visible=False,
+                      link=f"/allocation?scheme={key}", cost_breakdown=None)
+        nav = curves[f"{key}_{fund_portfolios.tier(capital)}"].to_numpy()
+        _refresh_observations(data, record, [float(value) if np.isfinite(value) else None for value in nav])
+        data["strategies"].append(record)
+    data["meta"]["strategy_count"] = len(data["strategies"])
+
+
+def for_capital(data, capital):
+    if fund_portfolios.tier(capital) == 1000000:
+        return data
+    expanded = dict(data, meta=dict(data["meta"]), strategies=[
+        row for row in data["strategies"] if row["id"] not in fund_portfolios.CATALOG])
+    _attach_fund_portfolios(expanded, capital)
+    return expanded
+
+
 def multi_year_sources() -> tuple[Path, ...]:
     return (
         CURVES_JSON_PATH, LONG_HORIZON_20Y_PATH, LONG_HORIZON_20Y_RULES_PATH,
         ROUND11B_AI_NAVS_PATH, ROUND11B_AI_19Y_NAVS_PATH, ROUND16_V4_KM_19Y_NAVS_PATH,
         ROUND21_V4_BULL05_19Y_NAVS_PATH, ALPHA_MAX_19Y_NAVS_PATH, DUAL_TRACK_19Y_NAVS_PATH,
         ROUND19_HK_V2_DELAYED1D_11Y_NAVS_PATH, RESEARCH_ADAPTIVE_OUT / "ultimate_winner_navs.parquet",
-        TRADING_CALENDAR_PATH,
+        TRADING_CALENDAR_PATH, fund_portfolios.CURVES, fund_portfolios.PROXY,
     )
 
 
@@ -3637,12 +3680,14 @@ def load_multi_year_data(rebuild_if_missing: bool = True) -> dict:
         raw = json.loads(CURVES_JSON_PATH.read_text(encoding="utf-8"))
         data = _augment_with_long_horizon_20y(raw)
         _restore_nn4_history(data)
+        _attach_fund_portfolios(data)
         _CACHE["mtime"] = sig
         _CACHE["payload"] = data
         return data
     if rebuild_if_missing:
         data = _augment_with_long_horizon_20y(recompute_clean_11y(save=True))
         _restore_nn4_history(data)
+        _attach_fund_portfolios(data)
         return data
     raise FileNotFoundError(f"多年度回测数据尚未生成：{CURVES_JSON_PATH}")
 

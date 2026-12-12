@@ -1,0 +1,171 @@
+from functools import lru_cache
+from hashlib import sha256
+from io import BytesIO
+import json
+from math import isfinite
+
+import pandas as pd
+
+from invest.modules.allocation.signal_history import SignalUnavailable
+from invest.platform.runtime.paths import DATA_ROOT, STD_ROOT
+
+
+CURVES = DATA_ROOT / "回测" / "round62_portfolio_curves.parquet"
+PROXY = DATA_ROOT / "回测" / "round62_portfolio_proxy.parquet"
+TARGETS = DATA_ROOT / "回测" / "round62_portfolio_targets.parquet"
+LOF = STD_ROOT / "other_assets" / "commodity_lofs.parquet"
+FINGERPRINTS = {
+    CURVES: "d7730e687b4042120e7729e0e939a2cbbf02f5878853aa4a1e0f72763c21f517",
+    PROXY: "3d8513a119d99bdf7e3a7bd58c657cc50c04c7e187bb706091efb8404b62aa64",
+    TARGETS: "b880a2cb481a745f43f8264948bd77b40f356d0fa53047ad39f7a6e33472e58c",
+}
+CATALOG = {
+    "fund_core": ("只调 A 股", "按股票波动调节 A 股仓位，美股和黄金保持基础比例，余量配国债。", "#007d72"),
+    "fund_three": ("三比一组合", "只调 A 股与商品留现金按三比一合并目标。", "#c05a18"),
+    "fund_two": ("二比一组合", "只调 A 股与商品留现金按二比一合并目标。", "#6559b7"),
+    "fund_fixed15": ("只调 A 股加国债", "以 85% 只调 A 股和 15% 十年国债为起点，股票调仓缓冲会影响实际比例。", "#3269bb"),
+    "fund_blend": ("各半组合", "只调 A 股与商品留现金各占一半，合并后调仓。", "#ad487e"),
+    "fund_side": ("保股重配", "沿用只调 A 股的股票目标，其余按商品留现金方案分配。", "#217149"),
+    "fund_relay": ("三类分调", "分别调整 A 股、美股和黄金，余量配国债。", "#bc7019"),
+    "fund_full": ("完整风险预算", "按波动、相关性和风险状态分配 A 股、美股、黄金、商品及国债。", "#1c879e"),
+    "fund_reserve": ("商品留现金", "沿用完整预算信号，将商品基金份额留作现金。", "#73519a"),
+    "fund_diagonal": ("简化风险预算", "按各类资产自身波动分配，去除资产间相关性。", "#7d8836"),
+    "fund_static": ("固定低股", "股票 20%，美股和黄金各 15%，商品 10%，国债 40%。", "#8c684e"),
+    "fund_stockbond": ("A 股与十年国债", "按股票波动调节 A 股仓位，剩余资金投向十年国债。", "#436bad"),
+    "fund_asym": ("下行波动与慢趋势", "用 A 股下跌波动调仓，在海外与黄金中按半年趋势倾斜。", "#b55350"),
+    "fund_price": ("价格自适应", "用价格和波动的历史变化，估计 A 股相对债券的表现及风险。", "#577c98"),
+    "fund_adaptive": ("期指信息自适应", "2017 年起加入期指基差、成交量与持仓分布，按已到期预测误差调节学习速度。只持有现货。", "#8058ac"),
+    "fund_reference": ("原双轨重建", "原双轨各半的统一账户回放，按两侧当月股票目标合并。", "#767c8c"),
+    "fund_merged": ("增强双轨重建", "沿用双轨大类权重，A 股统一用增强股票名单。", "#318397"),
+    "fund_vm": ("防御版重建", "用防御组合管理各类资产，股票使用增强名单。", "#957143"),
+    "fund_attack": ("进攻版重建", "股票 56.5%，纳指 20%，标普 8.5%，黄金 15%。", "#be414e"),
+}
+
+
+EXPOSURES = {
+    "513500": ("标普500", ("513500", "513650", "159612", "159655")),
+    "513100": ("纳斯达克100", ("513100", "159941", "513300", "513110")),
+    "518880": ("黄金现货", ("518880", "518800", "159934", "159937")),
+    "511090": ("三十年国债", ("511090", "511130")),
+    "511260": ("十年国债", ("511260",)),
+    "511010": ("五年国债", ("511010",)),
+    "160216": ("广义商品", ("160216",)),
+}
+SWITCH = "2015-06-01"
+LEARNED = {"fund_price", "fund_adaptive"}
+
+
+@lru_cache(maxsize=3)
+def _read(path, modified):
+    content = path.read_bytes()
+    if sha256(content).hexdigest() != FINGERPRINTS[path]:
+        raise SignalUnavailable(f"{path.name} 与已发布数据不符。")
+    data = pd.read_parquet(BytesIO(content))
+    if path == TARGETS:
+        return data.set_index(["scheme", "capital", "date"]).sort_index()
+    return data.set_index("date")
+
+
+def table(path):
+    if not path.is_file():
+        raise SignalUnavailable(f"本机缺少 {path.name}。")
+    return _read(path, path.stat().st_mtime_ns)
+
+
+def tier(capital):
+    return 3000000 if capital > 2000000 else 1000000
+
+
+def basis(scheme, capital=1000000):
+    execution = ("股票按开盘价模拟。" if scheme in ("fund_static", "fund_diagonal")
+                 else "股票使用日均价和 14 个交易日的分时样本。")
+    period = ("2017-01-03 首次预测，按当天场内账户净值归一，股票目标最高 72%。"
+              if scheme in LEARNED else "2008 年起非股票用指数与利率代理，2015-06-01 起按场内基金账户的扣费收益接续，两段独立建仓。")
+    return (f"{tier(capital)//10000} 万元起投，A 股整手、按月调仓。" + period +
+            "场内段基金按日均价模拟。" + execution + "同类基金替换用于当前配置，未计入历史成绩。")
+
+
+def history():
+    fund = table(CURVES)
+    proxy = table(PROXY)
+    first = fund.index[0]
+    early = proxy.loc[proxy.index < first].div(proxy.loc[first])
+    combined = pd.concat([early, fund])
+    for scheme in LEARNED:
+        columns = [f"{scheme}_{amount}" for amount in (1000000, 3000000)]
+        combined.loc[combined.index < "2017-01-03", columns] = float("nan")
+    return combined.div(combined.bfill().iloc[0])
+
+
+def schemes():
+    return {key: dict(short=name, name=name, category="双轨与风险预算", style="月度调仓 · 场内基金与个股",
+                      period_label="2017 年起" if key in LEARNED else "2008–2026 拼接", desc=description, raw_note=basis(key),
+                      metrics_11y=dict(cagr=None, sharpe=None, calmar=None, max_dd=None,
+                                       win_years="—", oos_cagr=None, oos_dd=None),
+                      forward_expect="见历史区间与持有风险")
+            for key, (name, description, color) in CATALOG.items()}
+
+
+def target(scheme, session, capital=1000000):
+    available = table(TARGETS).loc[scheme, tier(capital)]
+    stamp = pd.Timestamp(session)
+    index = available.index.searchsorted(stamp, side="right") - 1
+    if index < 0 or (scheme in LEARNED and stamp < pd.Timestamp("2017-01-03")):
+        raise SignalUnavailable(f"{CATALOG[scheme][0]} 暂无 {session[:7]} 的月度目标。")
+    row = available.iloc[index]
+    return dict(date=row.name.date().isoformat(), last=row["last"].date().isoformat(),
+                carried=row.name.to_period("M") != stamp.to_period("M"), tier=tier(capital),
+                equity=float(row.equity), cash=float(row.cash),
+                funds={key: value for key, value in json.loads(row.funds).items() if value > 1e-12},
+                stocks=json.loads(row.stocks))
+
+
+def sleeve_weights(plan):
+    weights = dict(STOCK=plan["equity"], CASH=plan["cash"])
+    for code, weight in plan["funds"].items():
+        sleeve = {"513500": "US_EQ", "513100": "US_EQ", "518880": "GOLD", "160216": "OTHER"}.get(code, "BOND")
+        weights[sleeve] = weights.get(sleeve, 0.) + weight
+    return weights
+
+
+def commodity_prices():
+    frame = pd.read_parquet(LOF, filters=[("code", "==", "160216")])
+    return frame.sort_values("trading_date").drop_duplicates("trading_date", keep="last")
+
+
+def choose_funds(funds, quotes, session, held=()):
+    from invest.modules.portfolio.rebalance_diff import CROSS_BORDER_PREMIUM_BLOCK
+
+    results = []
+    for anchor, weight in funds.items():
+        exposure, codes = EXPOSURES[anchor]
+        choices = []
+        for code in codes:
+            quote = quotes.get(code, {})
+            price = quote.get("close")
+            if (quote.get("price_date") != session or quote.get("is_suspended") or quote.get("is_missing_price")
+                    or price is None or not isfinite(price) or price <= 0):
+                continue
+            premium = quote.get("premium") if quote.get("nav_date") == session else None
+            foreign = anchor in ("513100", "513500", "160216")
+            ready = not foreign or premium is None or premium <= CROSS_BORDER_PREMIUM_BLOCK
+            choices.append(dict(code=code, held=code in held, ready=ready, amount=quote.get("amt20") or 0.,
+                                price_date=session, nav_date=quote.get("nav_date"), premium=premium,
+                                historical_premium=quote.get("historical_premium")))
+        if not choices:
+            raise SignalUnavailable(f"{exposure} 暂无 {session} 的有效收盘行情。")
+        def priority(item):
+            premium = item["premium"]
+            state = 2 if not item["ready"] else 1 if foreign and premium is None else 0
+            spread = premium if premium is not None else item["historical_premium"]
+            return (not item["ready"], not item["held"], state, spread if foreign and spread is not None else float("inf"),
+                    -item["amount"], item["code"])
+        choices.sort(key=priority)
+        chosen = choices[0]
+        reason = ("同日溢价超过 5%，列出目标差额" if not chosen["ready"]
+                  else f"按市价估算，净值日 {chosen['nav_date'] or '暂无'}，当日溢价未知" if foreign and chosen["premium"] is None
+                  else "沿用持仓" if chosen["held"]
+                  else "同日溢价较低" if foreign else "近 20 日成交额优先")
+        results.append(dict(exposure=exposure, anchor=anchor, weight=weight, code=chosen["code"],
+                            reason=reason, choices=choices))
+    return results
