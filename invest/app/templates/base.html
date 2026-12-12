@@ -115,9 +115,32 @@ function gsearchHint(input) {
 }
 </script>
 <script>
-// 账户切换：留在当前页，只替换 account，其余路径与 query 原样保留。
 document.querySelector('[data-switch-account]')?.addEventListener('change', function () {
+  const form = document.getElementById('rb-form');
+  if (form) {
+    const source = this.value === 'ALL_REAL' ? 'ALL' : 'ledger:' + this.value;
+    const real = document.getElementById('rb-real-select');
+    const sim = document.getElementById('rb-sim-select');
+    const select = Array.from(real.options).some(option => option.value === source) ? real : sim;
+    if (!Array.from(select.options).some(option => option.value === source)) {
+      location.href = '/rebalance?' + new URLSearchParams({account: this.value, strategy: form.elements.strategy.value});
+      return;
+    }
+    rbSwitchMode(select === real ? 'real' : 'sim');
+    select.value = source;
+    form.elements.account.value = this.value;
+    rbResetCash();
+    if (!form.reportValidity()) {
+      this.value = this.querySelector('option[selected]')?.value || this.options[0].value;
+      return;
+    }
+    form.requestSubmit();
+    return;
+  }
   var u = new URL(location.href);
+  if (u.pathname.startsWith('/batch/')) {
+    u = new URL('/import', location.href);
+  }
   u.searchParams.set('account', this.value);
   location.href = u;
 });

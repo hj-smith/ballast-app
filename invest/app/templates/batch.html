@@ -101,6 +101,19 @@
 </div>
 
 {% if diff %}
+{% if is_real and snapshot_ready %}
+<div class="panel">
+  <h2>快照数量与当前账本一致</h2>
+  <p>请再对照券商原图检查代码、数量和成本。账本可能刚用这份快照更新，数量一致不能排除识别错误。</p>
+  <p>建议按本账户当前持仓和现金计算。请核对可卖数量、可用现金及未到账的赎回款。打开后可切换方案，查看建议不会下单。</p>
+  <div class="actions">
+    <a class="btn primary" href="{{ url('/rebalance', account=account, source_mode='real', source_id='ledger:' ~ account) }}">查看本账户调仓建议</a>
+    <a class="btn" href="{{ url('/accounts', account=account) }}">核对可用现金</a>
+  </div>
+</div>
+{% elif is_real %}
+<div class="note">这次快照与账本尚未完全核对。请检查待确认行、同一证券的重复行和下表差额。截图可能只包含部分持仓，未显示的证券仍在账本里。</div>
+{% endif %}
 <h2>和账本对一下 <span class="hint">数量单位：股/份/克</span></h2>
 <div class="tablewrap">
 <table>
@@ -118,7 +131,7 @@
       <form method="post" action="/positions/drop" style="margin:0">
         <input type="hidden" name="account" value="{{ account }}"><input type="hidden" name="security_id" value="{{ d.security_id }}">
         <input type="hidden" name="back" value="{{ url('/batch/' ~ batch.batch_id, account=account) }}">
-        <button class="small">这次快照里没有：已清仓，从账本去掉</button>
+        <button class="small" onclick="return confirm('仅在确认这笔快照持仓已不存在时移除。移除不会记录卖出款、费用或已实现盈亏。确认移除？')">移除快照持仓（不记卖出）</button>
       </form>
       {% elif d.broker_qty is none %}<span class="s">这次快照里没有；该证券有成交记录，请导入卖出成交</span>{% endif %}
     </td>

@@ -41,7 +41,8 @@
 
   <form class="dropcard" method="post" action="/import/screenshots" enctype="multipart/form-data">
     <h3><svg viewBox="0 0 18 18" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="4.5" y="1.5" width="9" height="15" rx="1.5"/><path d="M7.5 14h3M7 5h4M7 7.5h4M7 10h2.5"/></svg>持仓截图</h3>
-    <p>可上传券商、支付宝、天天基金或银行积存金的持仓页截图，一次可选多张。图片在本机识别。</p>
+    <p>可多选券商、支付宝、天天基金或银行积存金的持仓截图。优先使用电脑配置的视觉模型，可能发送到模型服务。请先遮住姓名、账号等隐私信息。</p>
+    <p class="muted">核对入账后，可查看该账户的调仓建议。截图缺行不会自动清仓。要记录买卖价格和费用，请用「导入表格」中的「成交明细」。</p>
     <input type="hidden" name="account" value="{{ account }}">
     <input type="file" name="files" accept="image/*" multiple required>
     <div><button class="primary">上传并识别</button></div>

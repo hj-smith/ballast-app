@@ -69,6 +69,43 @@ def _resolve_rotate_stocks(value: str | bool | None) -> bool:
     return s in ("1", "true", "on", "yes")
 
 
+def _resolve_page_source(account, mode, source):
+    if mode == "manual":
+        return mode, ""
+    sources = rd.list_account_sources()
+    if mode == "sim":
+        candidates = sources["sim_accounts"]
+        if not candidates or (source and source not in {item["source_id"] for item in candidates}):
+            raise HTTPException(422, "所选模拟账户不可用，请重新选择。")
+        return mode, source
+    if mode not in ("auto", "real"):
+        raise HTTPException(422, "持仓来源无效，请重新选择。")
+    accounts = sources["real_accounts"]
+    if not (account or source):
+        if accounts and all(item.get("account_type") == "PAPER" for item in accounts):
+            return "real", accounts[0]["source_id"]
+        return mode, source
+    if not account and source.startswith("ledger:"):
+        account = source.removeprefix("ledger:")
+    elif not account:
+        account = source
+    if account in ("ALL", "ALL_REAL"):
+        if not any(item.get("account_type") == "REAL" for item in accounts):
+            raise HTTPException(422, "尚无可合并的实盘账户，请单独选择账户。")
+        selected = "ALL"
+    else:
+        matches = [item for item in accounts if item["account_id"] == account]
+        if not matches:
+            matches = [item for item in accounts if item.get("name") == account]
+        if len(matches) != 1:
+            raise HTTPException(422, "无法唯一确定所选账户，请重新选择。")
+        selected = matches[0]["source_id"]
+    canonical = "ALL" if source == "ALL_REAL" else source.removeprefix("ledger:")
+    if source and canonical != selected.removeprefix("ledger:"):
+        raise HTTPException(422, "所选账户与持仓来源不一致，请重新选择。")
+    return "real", selected
+
+
 def _generate_plan(*, extra_cash, **options):
     if options["strategy_key"] not in rd.list_strategy_catalog()["by_key"]:
         raise HTTPException(422, "所选方案不可用，请重新选择。")
@@ -121,6 +158,7 @@ def _generate_plan(*, extra_cash, **options):
     quotes, market_day = rd.fetch_market_snapshots(sorted(codes | target["targets"].keys()))
     plan = rd.compute_multi_account_rebalance_plan(
         accounts=accounts, target_items=target["targets"], market_snapshots=quotes,
+        separate_accounts=options.get("separate_accounts", False),
         as_of=max(market_day, target["as_of"]), cash_policy=cash_policy, source_label=label,
         incremental_only=options["incremental_only"], min_trade_pct=options["min_trade_pct"],
         rotate_stocks=rot,
@@ -298,6 +336,12 @@ def _export_query_url(plan: dict, **stage_options) -> str:
 def _render_plan_page(request: Request, account: str, plan: dict, *,
                       staged=False, stages=6, monthly_cash=0.0, staged_incremental=False,
                       max_turnover_per_stage=0.125, optimizer="convex") -> HTMLResponse:
+    source = plan["resolved_source_id"]
+    if plan["resolved_source_mode"] == "real" and source in ("", "ALL"):
+        real = [item for item in plan["account_sources"]["real_accounts"] if item.get("account_type") == "REAL"]
+        account = real[0]["account_id"] if len(real) == 1 else "ALL_REAL"
+    elif plan["resolved_source_mode"] == "real" and source.startswith("ledger:"):
+        account = source.removeprefix("ledger:")
     stage_options = {
         "stages": stages,
         "monthly_cash": monthly_cash,
@@ -342,15 +386,7 @@ def rebalance_page(
     manual_holdings: str = "",
     manual_cash: float = rd.DEFAULT_MANUAL_CASH,
 ):
-    if source_mode == "auto" and account and not source_id:
-        sources = rd.list_account_sources()
-        matches = [item for item in sources["real_accounts"] if account in (item["account_id"], item.get("name"))]
-        if account != "ALL":
-            if len(matches) != 1:
-                raise HTTPException(422, "无法唯一确定所选账户，请重新选择。")
-            source_mode = "real"
-            source_id = matches[0]["source_id"]
-
+    source_mode, source_id = _resolve_page_source(account, source_mode, source_id)
     plan = _generate_plan(
         source_mode=source_mode,
         source_id=source_id,
@@ -388,6 +424,7 @@ def rebalance_plan_post(
     optimizer: str = Form("convex"),
 ):
     staged = plan_mode == "staged"
+    source_mode, source_id = _resolve_page_source(account, source_mode, source_id)
     plan = _generate_plan(
         source_mode=source_mode,
         source_id=source_id,
@@ -408,6 +445,7 @@ def rebalance_plan_post(
 
 @router.get("/rebalance/export.csv")
 def rebalance_export_csv_get(
+    account: str = "",
     source_mode: str = "auto",
     source_id: str = "",
     strategy: str = rd.DEFAULT_STRATEGY,
@@ -424,6 +462,7 @@ def rebalance_export_csv_get(
     max_turnover_per_stage: float = 0.125,
     optimizer: str = "convex",
 ):
+    source_mode, source_id = _resolve_page_source(account, source_mode, source_id)
     plan = _generate_plan(
         source_mode=source_mode,
         separate_accounts=bool(stages),
@@ -431,7 +470,7 @@ def rebalance_export_csv_get(
         manual_holdings=manual_holdings,
         manual_cash=manual_cash,
         strategy_key=strategy,
-        extra_cash=extra_cash,
+        extra_cash=0.0 if stages else extra_cash,
         incremental_only=_as_bool(incremental_only),
         rotate_stocks=rotate_stocks,
         min_trade_pct=min_trade_pct,
@@ -453,6 +492,7 @@ def rebalance_export_csv_get(
 
 @router.post("/rebalance/export.csv")
 def rebalance_export_csv_post(
+    account: str = Form(""),
     source_mode: str = Form("auto"),
     source_id: str = Form(""),
     strategy: str = Form(rd.DEFAULT_STRATEGY),
@@ -464,6 +504,7 @@ def rebalance_export_csv_post(
     manual_holdings: str = Form(""),
     manual_cash: str = Form(str(rd.DEFAULT_MANUAL_CASH)),
 ):
+    source_mode, source_id = _resolve_page_source(account, source_mode, source_id)
     plan = _generate_plan(
         source_mode=source_mode,
         source_id=source_id,
@@ -481,6 +522,7 @@ def rebalance_export_csv_post(
 
 @router.get("/api/rebalance/plan")
 def rebalance_plan_api(
+    account: str = "",
     source_mode: str = "auto",
     source_id: str = "",
     strategy: str = rd.DEFAULT_STRATEGY,
@@ -492,6 +534,7 @@ def rebalance_plan_api(
     manual_holdings: str = "",
     manual_cash: float = rd.DEFAULT_MANUAL_CASH,
 ):
+    source_mode, source_id = _resolve_page_source(account, source_mode, source_id)
     plan = _generate_plan(
         source_mode=source_mode,
         source_id=source_id,
@@ -512,6 +555,7 @@ def rebalance_plan_api(
 
 @router.get("/api/rebalance/staged")
 def rebalance_staged_api(
+    account: str = "",
     source_mode: str = "auto",
     source_id: str = "",
     strategy: str = rd.DEFAULT_STRATEGY,
@@ -521,6 +565,7 @@ def rebalance_staged_api(
     max_turnover_per_stage: float = 0.125,
     optimizer: str = "convex",
 ):
+    source_mode, source_id = _resolve_page_source(account, source_mode, source_id)
     plan = _generate_plan(
         source_mode=source_mode,
         separate_accounts=True,

@@ -2109,6 +2109,8 @@ def _cell(row, field):
 @app.get("/batch/{batch_id}", response_class=HTMLResponse)
 def batch_page(request: Request, batch_id: str, account: str, done: str = "", error: str = ""):
     batch, rows = batch_detail(batch_id)
+    if batch["account_id"] != account:
+        return _back(f"/batch/{batch_id}", account=batch["account_id"], done=done, error=error)
     fields = (FILL_FIELDS if batch["statement_kind"] == "FILLS" else
               IMAGE_FIELDS if batch["source_kind"] == "IMAGE" else SNAPSHOT_FIELDS)
     for row in rows:
@@ -2128,7 +2130,13 @@ def batch_page(request: Request, batch_id: str, account: str, done: str = "", er
     counts = {}
     for row in rows:
         counts[row["row_status"]] = counts.get(row["row_status"], 0) + 1
-    return _page(request, "batch.html", account, batch=batch, rows=rows, fields=fields, diff=diff,
+    accounts = _accounts()
+    is_real = any(item["account_id"] == account for item in _real_sub_accounts(accounts))
+    snapshot_ready = bool(diff) and len(diff) == len(rows) and all(
+        item["security_id"] and item["difference"] == 0 for item in diff
+    ) and all(row["row_status"] in ("APPLIED", "OBSERVED") for row in rows)
+    return _page(request, "batch.html", account, accounts=accounts, batch=batch, rows=rows, fields=fields, diff=diff,
+                 snapshot_ready=snapshot_ready, is_real=is_real,
                  counts=counts, done=done, error=error)
 
 

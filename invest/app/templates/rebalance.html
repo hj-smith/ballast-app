@@ -93,12 +93,13 @@
 
 <div class="head" style="margin-bottom:14px;">
   <div>
-    <h1>实盘差额调仓指令单</h1>
+    <h1>差额调仓指令单</h1>
+    <p class="sub">当前持仓来源为 {{ plan.source_label }}。下载时会按该来源重新计算。</p>
     <p class="sub">
       比较持仓与目标大类的差额，按各账户可用资金生成指令。请在券商、基金或银行 App 内下单。
     </p>
   </div>
-  <div class="actions rb-no-print">
+  <div class="actions rb-no-print" id="rb-output-actions">
     <a class="btn" download href="{{ export_csv_url }}">{{ '下载分期调仓 CSV' if staged else '导出指令单 CSV' }}</a>
     <button type="button" class="primary" onclick="window.print()">{{ '打印分期调仓' if staged else '打印调仓计划' }}</button>
   </div>
@@ -144,10 +145,13 @@
 
     <div class="rb-form-grid">
       <label class="f" id="rb-real-wrap" {% if plan.resolved_source_mode != 'real' %}hidden{% endif %}>
-        选择账户（多户视图按户独立核算）
+        选择账户（合并实盘单期统筹买入，分期逐户计算）
         <select name="source_id" id="rb-real-select" {% if plan.resolved_source_mode != 'real' %}disabled{% endif %}>
           {% if sources.real_accounts %}
-          <option value="ALL" {% if plan.resolved_source_id in ('', 'ALL') %}selected{% endif %}>全部用户账户（{{ sources.real_accounts|length }} 个）</option>
+          {% set actual = sources.real_accounts|selectattr('account_type','equalto','REAL')|list %}
+          {% if actual %}
+          <option value="ALL" {% if plan.resolved_source_id in ('', 'ALL') %}selected{% endif %}>全部实盘账户（{{ actual|length }} 个）</option>
+          {% endif %}
           {% for a in sources.real_accounts %}
           <option value="{{ a.source_id }}" {% if plan.resolved_source_id == a.source_id %}selected{% endif %}>{{ a.label }}</option>
           {% endfor %}
@@ -198,9 +202,10 @@
       <label class="f" data-rb-single {% if staged %}hidden{% endif %}>
         额外现金（元，提取填负数）
         <input type="number" name="extra_cash" id="rb-extra-cash" step="any" value="{{ s.extra_cash }}">
+        <span class="hint">提现从可用现金最多的一户预留。切换账户会清空临时出入金。</span>
         <div class="rb-quick-cash">
           {% for amt, lbl in quick_extra_cash %}
-          <button type="button" class="rb-pill" onclick="document.getElementById('rb-extra-cash').value='{{ amt }}'">{{ lbl }}</button>
+          <button type="button" class="rb-pill" onclick="document.getElementById('rb-extra-cash').value='{{ amt }}'; rbMarkChanged()">{{ lbl }}</button>
           {% endfor %}
         </div>
       </label>
@@ -285,6 +290,7 @@
       <button type="submit" class="primary" id="rb-submit">{{ '生成分期调仓计划' if staged else '生成调仓计划' }}</button>
     </div>
   </form>
+  <div id="rb-changed" class="note" role="status" hidden>账户或参数已更改，旧计划已收起。请重新生成后再导出或打印。</div>
   {% if sm and (sm.desc or sm.style or sm.forward_expect) %}
   <div style="margin-top:12px;padding:10px 14px;border-radius:8px;background:var(--page);border:1px solid var(--line-soft);border-left:4px solid var(--clay);">
     <div style="display:flex;flex-wrap:wrap;align-items:baseline;justify-content:space-between;gap:6px;">
@@ -315,6 +321,7 @@
   {% endif %}
 </section>
 
+<div id="rb-output">
 {% if plan.current_holdings %}
 <section class="rb-card" aria-label="现有持仓">
   <h2>现有持仓<span class="hint">现金 {{ "{:,.2f}".format(s.current_cash) }} 元 · 总资产 {{ "{:,.2f}".format(s.current_total_assets) }} 元</span></h2>
@@ -837,15 +844,43 @@
 <div class="rb-print-only" style="margin-top:16px;padding-top:10px;border-top:1px solid #999;font-size:11px;color:#444;">
   打印时间：{{ now }}（北京时间） · 参考价格使用各证券最新收盘价、净值或克价。
 </div>
+</div>
 
 <script>
+function rbMarkChanged() {
+  document.getElementById('rb-changed').hidden = false;
+  document.getElementById('rb-output').hidden = true;
+  document.getElementById('rb-output-actions').style.display = 'none';
+  document.querySelectorAll('a[download]').forEach(link => link.removeAttribute('href'));
+}
+
+function rbResetCash() {
+  const form = document.getElementById('rb-form');
+  form.elements.extra_cash.value = '0';
+  form.elements.monthly_cash.value = '0';
+}
+
+document.getElementById('rb-form').addEventListener('input', rbMarkChanged);
+document.getElementById('rb-form').addEventListener('change', function (event) {
+  if (event.target.name === 'source_id') rbResetCash();
+  rbMarkChanged();
+});
+
 function rbPlanMode(staged) {
   document.getElementById('rb-staged-controls').hidden = !staged;
   document.querySelectorAll('[data-rb-single]').forEach(function (el) { el.hidden = staged; });
   document.getElementById('rb-submit').textContent = staged ? '生成分期调仓计划' : '生成调仓计划';
 }
 
+document.getElementById('rb-form').addEventListener('submit', function () {
+  const source = this.querySelector('#rb-real-select:enabled')?.value;
+  if (source === 'ALL') this.elements.account.value = 'ALL_REAL';
+  else if (source?.startsWith('ledger:')) this.elements.account.value = source.slice(7);
+});
+
 function rbSwitchMode(mode) {
+  if (document.getElementById('rb-source-mode').value !== mode) rbResetCash();
+  rbMarkChanged();
   document.getElementById('rb-source-mode').value = mode;
   var tabs = document.querySelectorAll('.rb-mode-tab');
   var modes = ['real', 'sim', 'manual'];

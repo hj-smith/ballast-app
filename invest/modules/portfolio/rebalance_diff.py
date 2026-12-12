@@ -567,6 +567,13 @@ def _ledger_accounts(conn: sqlite3.Connection, tables: set[str]) -> list[sqlite3
         FROM ledger_account a {profile} {active} ORDER BY a.account_id""").fetchall()
 
 
+def _user_account_label(row) -> str:
+    kind = "自建模拟" if row["account_type"] == "PAPER" else "实盘"
+    name = row["name"]
+    identity = row["account_id"]
+    return f"{kind} · {name}" if name == identity else f"{kind} · {name}〔{identity}〕"
+
+
 def list_account_sources(db_path: Path | str | None = None) -> dict:
     """列出用户账户、策略模拟盘与组合模拟盘。"""
     db_file = Path(paths.BUSINESS_DB if db_path is None else db_path)
@@ -603,8 +610,9 @@ def list_account_sources(db_path: Path | str | None = None) -> dict:
                     real_accounts.append({
                         "source_id": f"ledger:{aid}",
                         "account_id": aid,
+                        "account_type": row["account_type"],
                         "name": row["name"],
-                        "label": f"{row['name']}（持仓 {pos_cnt} 只 · 现金 {cash_val:,.0f} 元）",
+                        "label": f"{_user_account_label(row)}（持仓 {pos_cnt} 只 · 现金 {cash_val:,.0f} 元）",
                         "cash": cash_val,
                         "position_count": pos_cnt,
                         "as_of": str(row["as_of"] or ""),
@@ -714,19 +722,21 @@ def load_account_holdings_by_account(
             if "ledger_account" not in tables:
                 return {"accounts": [], "label": "真实账户", "warnings": ["业务库暂无账本表"]}
             rows = [a for a in _ledger_accounts(conn, tables) if a["is_user_account"]]
-            if source_id and source_id != "ALL":
+            if source_id and source_id not in ("ALL", "ALL_REAL"):
                 aid = source_id.removeprefix("ledger:")
                 rows = [a for a in rows if a["account_id"] == aid]
-                label = f"用户账户 · {rows[0]['name'] if rows else aid}"
+                label = _user_account_label(rows[0]) if rows else aid
             else:
-                label = f"全部用户账户（共 {len(rows)} 个）"
+                rows = [a for a in rows if a["account_type"] == "REAL"]
+                label = f"全部实盘账户（共 {len(rows)} 个）"
 
             if not rows:
                 warnings.append("未找到所选用户账户，请选择其他账户或使用手工快录。")
             for acct in rows:
-                details = (_ledger_holdings(conn, acct["account_id"], acct["name"], by_sid, exec_day)
+                display = _user_account_label(acct)
+                details = (_ledger_holdings(conn, acct["account_id"], display, by_sid, exec_day)
                            if "ledger_position_lot" in tables else {"holdings": {}})
-                accounts_out.append({"account_id": acct["name"], "cash": round(float(acct["cash"]), 2), **details})
+                accounts_out.append({"account_id": display, "cash": round(float(acct["cash"]), 2), **details})
 
         elif source_mode == "sim":
             if source_id.startswith("port:"):
