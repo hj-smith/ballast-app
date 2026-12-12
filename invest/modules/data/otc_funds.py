@@ -438,6 +438,25 @@ def _purchase_terms(row: dict, is_money: bool) -> tuple[str, float | None, str, 
     return status, limit, limit_text, fee
 
 
+def _channel_terms(code: str, row: dict, is_money: bool) -> tuple[str, float | None, str, float | None]:
+    status, limit, text, fee = _purchase_terms(row, is_money)
+    if status != "开放申购" or row.get("日累计限定金额") != 0:
+        return status, limit, text, fee
+    try:
+        response = requests.get(f"https://fundf10.eastmoney.com/jjfl_{code}.html", headers=UA, timeout=12)
+        response.raise_for_status()
+        page = BeautifulSoup(response.content, "html.parser")
+        details = page.get_text(" ", strip=True)
+    except requests.RequestException:
+        logger.warning("未取得 %s 的代销资料", code)
+        details = ""
+    if "尚未开通天天基金代销" in details:
+        return "渠道未代销", 0., "天天基金未代销", fee
+    if re.search(r"日累计申购限额\s*无限额", details):
+        return status, None, "不限额", fee
+    return "限额待确认", None, "限额待确认", fee
+
+
 def _purchase_tiers(page: BeautifulSoup) -> list[dict]:
     heading = page.find("label", string=re.compile(r"^申购费率(?:（前端）)?$"))
     table = heading.find_next("table") if heading else None
@@ -559,7 +578,7 @@ def _fetch_one_fund(spec: dict, purchase_row: dict) -> tuple[dict, list[dict]]:
             daily_chg = chg_est
 
     # 缺失状态与费率绝不默认成开放/0费率，一律标为 "未知" 或 None
-    purchase_status, daily_limit, daily_limit_text, buy_fee = _purchase_terms(purchase_row, is_money)
+    purchase_status, daily_limit, daily_limit_text, buy_fee = _channel_terms(code, purchase_row, is_money)
     tiers, redemption = _fetch_fee_schedule(session, code, is_money)
     redeem_status = _clean_text(purchase_row.get("赎回状态")) or "未知"
 
@@ -804,7 +823,7 @@ def _allocation_fund_meta(spec: dict, purchase_row: dict) -> dict:
             nav = history[-1]
     matches = [] if security else search_otc_fund(code, limit=1)
     name = security['name'] if security else (matches[0]['name'] if matches else code)
-    status, limit, limit_text, fee = _purchase_terms(purchase_row, is_money)
+    status, limit, limit_text, fee = _channel_terms(code, purchase_row, is_money)
     tiers, redemption = _fetch_fee_schedule(requests, code, is_money)
     minimum = purchase_row.get("购买起点")
     return {
@@ -937,7 +956,12 @@ def build_otc_allocation_plan(live_data: dict, share_class: str = "A") -> dict:
 
         limit_warning = ""
         days_needed: int | None = 1
-        if status == "暂停申购" or limit_val == 0:
+        if status == "渠道未代销":
+            order_amt = 0.
+            unallocated_amt = target_amt
+            days_needed = None
+            limit_warning = f"天天基金未代销，保留 {target_amt:,.2f} 元目标，可在其他渠道核对。"
+        elif status == "暂停申购" or limit_val == 0:
             paused_count += 1
             order_amt = 0.0
             unallocated_amt = round(target_amt, 2)

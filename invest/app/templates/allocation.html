@@ -493,7 +493,7 @@
       <div class="k">QDII / 限购状态分布</div>
       <div class="v {% if otc_plan.total_unallocated_amount %}up{% else %}down{% endif %}">
         {% if otc_plan.total_unallocated_amount %}
-        {{ otc_plan.limited_count }} 限 / {{ otc_plan.paused_count }} 停{% if otc_plan.unknown_count %} / {{ otc_plan.unknown_count }} 未知{% endif %}{% if otc_plan.below_minimum_count %} / {{ otc_plan.below_minimum_count }} 不足{% endif %}
+        {{ otc_plan.limited_count }} 限 / {{ otc_plan.paused_count }} 停{% if otc_plan.unknown_count %} / {{ otc_plan.unknown_count }} 未知{% endif %}{% if otc_plan.below_minimum_count %} / {{ otc_plan.below_minimum_count }} 不足{% endif %}{% for item in otc_plan.rows if item.purchase_status == '渠道未代销' %} / {{ item.code }} 未代销{% endfor %}
         {% else %}
         达到目标
         {% endif %}
@@ -555,7 +555,9 @@
           </td>
           <td class="num {{ r.ret_1y|signed }}">{{ "%+.2f%%"|format(r.ret_1y * 100) if r.ret_1y is not none else '—' }}</td>
           <td class="l">
-            {% if r.purchase_status == '暂停申购' %}
+            {% if r.purchase_status == '渠道未代销' %}
+            <span class="lim-warn">{{ r.daily_limit_text }}</span>
+            {% elif r.purchase_status == '暂停申购' %}
             <span class="lim-stop">暂停申购</span>
             {% elif r.purchase_status == '未知' or (r.purchase_status != '开放申购' and not r.daily_limit) %}
             <span class="lim-stop">{{ r.purchase_status }} · 限额待确认</span>

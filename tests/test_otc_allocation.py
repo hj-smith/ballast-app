@@ -87,6 +87,21 @@ class OTCAllocationTests(TestCase):
             self.assertEqual(plan["cash_residual"], 1000)
             self.assertTrue(plan["rows"][0]["limit_warning"])
 
+    def test_open_fund_without_distributor_keeps_target(self):
+        row = {"申购状态": "开放申购", "日累计限定金额": 0}
+        with patch.object(otc_funds.requests, "get") as fetch:
+            fetch.return_value.content = '<meta charset="utf-8">该基金尚未开通天天基金代销'.encode()
+            terms = otc_funds._channel_terms("000198", row, True)
+            fetch.return_value.content = '<meta charset="utf-8">日累计申购限额 无限额'.encode()
+            self.assertEqual(otc_funds._channel_terms("000009", row, True)[1:3], (None, "不限额"))
+        fund = next(item for item in self.catalog["funds"] if item["code"] == "000198")
+        fund.update(purchase_status=terms[0], daily_limit=terms[1], daily_limit_text=terms[2])
+        plan = otc_funds.build_otc_allocation_plan(dict(capital=1000, rows=[quote("511880", .35)]))
+        self.assertEqual(terms[:3], ("渠道未代销", 0., "天天基金未代销"))
+        self.assertEqual(plan["total_order_amount"], 0.)
+        self.assertEqual(plan["total_unallocated_amount"], 350.)
+        self.assertEqual(plan["reserved_cash"], 650.)
+
     def test_account_and_stock_selection_match(self):
         rows = [quote("股票", .8, True)]
         data = dict(rows=rows, capital=500, scheme_id="fund_reserve", scheme=dict(short="留现",raw_note=""),
