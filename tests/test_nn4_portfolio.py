@@ -14,6 +14,41 @@ from invest.modules.simulation import portfolio_paper
 
 
 class NeuralPortfolioTests(TestCase):
+    def test_opening_auction_checks_first_day_aggregate_only(self):
+        day = "2026-11-27"
+        first = dict(trading_date=day, code="600001", qty=200, price=10., side="BUY")
+        other = dict(first, code="000002", qty=100)
+        later = dict(other, trading_date="2026-12-01", qty=1000)
+        rows = [later, first, other, first, dict(other, side="SELL", qty=900)]
+        with TemporaryDirectory() as directory, patch.object(portfolio_paper.paths, "STD_ROOT", Path(directory)):
+            self.assertEqual(portfolio_paper._opening_auction_warning([]), "")
+            self.assertIn("尚无", portfolio_paper._opening_auction_warning(rows))
+            folder = Path(directory) / "opening_auction"
+            folder.mkdir()
+            record = dict(day=day, code="600001", time="09:25", source="tdx", price=10., auction_lots=3)
+            path = folder / f"{day}.parquet"
+            pd.DataFrame([record, dict(record, code="000002", auction_lots=1)]).to_parquet(path)
+            text = portfolio_paper._opening_auction_warning(rows)
+            self.assertIn("核对了 2 只", text)
+            self.assertIn("其中 1 只", text)
+            self.assertIn("2 只模拟买入量超过", text)
+            pd.DataFrame([dict(record, auction_lots=0), dict(record, code="000002", auction_lots=None)]).to_parquet(path)
+            text = portfolio_paper._opening_auction_warning(rows)
+            self.assertIn("核对了 1 只", text)
+            self.assertIn("其中 1 只", text)
+            pd.DataFrame([record, record, dict(record, code="000002", price=11.)]).to_parquet(path)
+            self.assertIn("未匹配", portfolio_paper._opening_auction_warning(rows))
+
+    def test_mobile_includes_auction_warning_once_and_keeps_basket_date_warning(self):
+        from invest.app.pages.mobile import paper_detail
+
+        detail = dict(account={"strategy_kind": "nn_shadow", "strategy_ref": "nn4_all"},
+                      nn_stale_warning="等待新名单。", nn_auction_warning="仅核首日。")
+        with patch.object(portfolio_paper, "portfolio_detail", return_value=detail):
+            response = paper_detail("demo", {})
+        self.assertEqual(response["nn_stale_warning"], "等待新名单。 仅核首日。")
+        self.assertNotIn("nn_auction_warning", response)
+
     def test_ranked_curve_does_not_substitute_the_retention_curve(self):
         dates = pd.bdate_range("2018-01-02", "2026-11-26")
         dates = dates[:2158].append(dates[-1:])

@@ -2280,6 +2280,41 @@ def list_portfolios(db_path: Path | str | None = None) -> list[dict]:
     return items
 
 
+def _opening_auction_warning(fills) -> str:
+    buys = [row for row in fills if row["side"] == "BUY"]
+    if not buys:
+        return ""
+    day = min(row["trading_date"] for row in buys)
+    orders = {}
+    for row in buys:
+        if row["trading_date"] == day:
+            quantity, prices = orders.setdefault(row["code"], (0, set()))
+            prices.add(round(row["price"] * 100))
+            orders[row["code"]] = quantity + row["qty"], prices
+    path = paths.STD_ROOT / "opening_auction" / f"{day}.parquet"
+    if not path.is_file():
+        return f"{day} 首日买入尚无开盘分笔核对，模拟按开盘价成交，实盘可能无法足量买入。"
+    tape = pd.read_parquet(path)
+    opening = tape[(tape["day"] == day) & (tape["time"] == "09:25") & (tape["source"] == "tdx")]
+    checked = exceeded = over_half = 0
+    for code, (quantity, prices) in orders.items():
+        records = opening[opening["code"] == code]
+        if len(records) != 1:
+            continue
+        record = records.iloc[0]
+        lots = record["auction_lots"]
+        if pd.isna(lots) or lots < 0 or pd.isna(record["price"]) or prices != {round(record["price"] * 100)}:
+            continue
+        checked += 1
+        over_half += int(quantity > lots * 50)
+        exceeded += int(quantity > lots * 100)
+    if not checked:
+        return f"{day} 首日买入未匹配到同价开盘分笔，实际可成交量未核实。"
+    result = f"{over_half} 只模拟买入量超过当时显示成交量的一半，其中 {exceeded} 只超过全部显示量。"
+    return (f"{day} 首日买入 {len(orders)} 只，按通达信 09:25 分笔核对了 {checked} 只。"
+            f"{result}显示量不代表可买量。仅核首日，模拟收益按原账计算。")
+
+
 def portfolio_detail(account_id: str, db_path: Path | str | None = None) -> dict | None:
     """读取单个组合模拟盘完整详情：账户、净值序列（含沪深300对照）、持仓、明日挂单、历史成交。"""
     with closing(_connect(db_path)) as conn:
@@ -2321,7 +2356,7 @@ def portfolio_detail(account_id: str, db_path: Path | str | None = None) -> dict
         ]
         nav_rows = _performance(conn, account_id).get(account_id, [])
         fills = conn.execute(
-            """SELECT code, side, qty, price, fee FROM port_paper_fill
+            """SELECT trading_date, code, side, qty, price, fee FROM port_paper_fill
                WHERE account_id = ? AND trading_date <= ?""",
             (account_id, nav_rows[-1]["trading_date"] if nav_rows else ""),
         ).fetchall()
@@ -2358,6 +2393,7 @@ def portfolio_detail(account_id: str, db_path: Path | str | None = None) -> dict
                     if intraday else ending_nav)
 
     nn_stale_warning = ""
+    nn_auction_warning = ""
     nn_meta = None
     small_cap_return = None
     small_cap_start = None
@@ -2378,6 +2414,7 @@ def portfolio_detail(account_id: str, db_path: Path | str | None = None) -> dict
         if nn_meta is None:
             nn_stale_warning = "近期成交未记录名单日期，历史盈亏仍按模拟账本显示。"
         if acct["strategy_ref"] == "nn4_all":
+            nn_auction_warning = _opening_auction_warning(fills)
             small, small_cap_start = observation_series(nav_rows, "000852")
             if len(small) > 1 and small[-1]["benchmark_normalized"] is not None:
                 small_cap_return = small[-1]["benchmark_normalized"] - 1
@@ -2439,6 +2476,7 @@ def portfolio_detail(account_id: str, db_path: Path | str | None = None) -> dict
         "total_return": total_return,
         "position_ratio": (mv / ending_nav) if ending_nav > 0 else 0.0,
         "nn_stale_warning": nn_stale_warning,
+        "nn_auction_warning": nn_auction_warning,
         "nn_meta": nn_meta,
         "small_cap_return": small_cap_return,
         "small_cap_start": small_cap_start,

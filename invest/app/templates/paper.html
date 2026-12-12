@@ -160,6 +160,9 @@ svg.chart { max-width: 100%; height: auto; display: block; }
       <div class="note warn" style="margin-top:8px">{{ d.nn_stale_warning }}</div>
       {% endif %}
       {% if a.strategy_ref == 'nn4_all' %}
+      {% if d.nn_auction_warning %}
+      <div class="note warn" style="margin-top:8px">{{ d.nn_auction_warning }}</div>
+      {% endif %}
       <div class="sub">
         {% if d.nn_meta %}名单调仓日 {{ d.nn_meta.basket_rebalance_day }} · 已沿用 {{ d.nn_meta.stale_days }} 个交易日。{% endif %}
         {% if d.small_cap_return is not none %}中证 1000 价格指数自 {{ d.small_cap_start }} 起 {{ d.small_cap_return|pct }}。{% endif %}

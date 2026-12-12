@@ -333,6 +333,8 @@ def paper_detail(account_id: str, device: dict = Depends(device_from_request)):
                                           "observation_series", "observation_benchmark_return", "benchmark_start",
                                           "floating_pnl", "other_pnl", "min5_pnl", "backtest_cost_pnl", "nn_stale_warning",
                                           "nn_meta", "small_cap_return", "small_cap_start")}
+    if detail.get("nn_auction_warning"):
+        payload["nn_stale_warning"] = " ".join(filter(None, (payload["nn_stale_warning"], detail["nn_auction_warning"])))
     payload["strategy_info"] = strategy_info
     return _plain(payload)
 
