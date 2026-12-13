@@ -224,6 +224,10 @@
   </div>
 </div>
 
+{% if data.cash_entries %}
+{% include "_cash_entries.html" %}
+{% endif %}
+
 {% if erp %}
 <section class="erp-strip {{ erp.tone }}" aria-label="全市场 PIT ERP 估值重力温度计">
   <div class="erp-head">

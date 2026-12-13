@@ -62,7 +62,8 @@ def _allocation(scheme: str, capital: float | str, sources: tuple | None = None,
         from invest.modules.portfolio.rebalance_diff import load_account_holdings
 
         held = load_account_holdings("real", account or "ALL")["holdings"]
-        return alloc.compute_live_allocation(scheme, capital=amount, held_codes=set(held))
+        data = alloc.compute_live_allocation(scheme, capital=amount, held_codes=set(held))
+        return {**data, 'cash_entries': alloc.fund_portfolios.cash_entries(scheme, amount)}
     if scheme != 'core_band_rebal':
         return alloc.compute_live_allocation(scheme, capital=amount)
     anchor = kit.cached_sig('alloc-main-anchor', sources if sources is not None else _allocation_sources(),

@@ -11,6 +11,7 @@ from invest.platform.runtime.paths import DATA_ROOT, STD_ROOT
 
 
 CURVES = DATA_ROOT / "回测" / "round73_portfolio_curves.parquet"
+ENTRY_WINDOWS = DATA_ROOT / "回测" / "monthly_entries"
 PROXY = DATA_ROOT / "回测" / "round73_portfolio_proxy.parquet"
 TARGETS = DATA_ROOT / "回测" / "round73_portfolio_targets.parquet"
 SELECTION = DATA_ROOT / "回测" / "round73_portfolio_selection.parquet"
@@ -184,6 +185,19 @@ def default_reason(scheme, capital):
 
 def tier(capital):
     return 3000000 if capital > 2000000 else 1000000
+
+
+def cash_entries(scheme, capital):
+    if scheme not in CATALOG:
+        return None
+    amount = tier(capital)
+    path = ENTRY_WINDOWS / f"{scheme}_{amount}.json"
+    if not path.is_file():
+        return None
+    data = json.loads(path.read_bytes())
+    if data["scheme"] != scheme or data["capital"] != amount:
+        return None
+    return data
 
 
 def basis(scheme, capital=1000000):

@@ -746,6 +746,7 @@ def mobile_allocation(
         "risk_gauge": data.get("risk_gauge"),
         "tax_cliff_advisory": None if plan else data.get("tax_cliff_advisory"),
         "backtest": bt_pack,
+        "cash_entries": data.get("cash_entries"),
         "scheme_compare": scheme_compare_11y,
         "scheme_compare_20y": scheme_compare_20y,
     })

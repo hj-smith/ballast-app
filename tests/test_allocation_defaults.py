@@ -1,4 +1,7 @@
 import inspect
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
@@ -11,6 +14,19 @@ from invest.modules.portfolio import rebalance_diff
 
 
 class AllocationDefaultsTest(unittest.TestCase):
+    def test_cash_entries_match_scheme_and_backtest_capital(self):
+        with TemporaryDirectory() as directory, patch.object(fund_portfolios, "ENTRY_WINDOWS", Path(directory)):
+            path = Path(directory) / "fund_public_core_1000000.json"
+            payload = {"scheme": "fund_public_core", "capital": 1000000, "windows": {}}
+            path.write_text(json.dumps(payload), encoding="utf8")
+            self.assertEqual(fund_portfolios.cash_entries("fund_public_core", 2000000), payload)
+            self.assertIsNone(fund_portfolios.cash_entries("fund_public_core", 2000001))
+            self.assertIsNone(fund_portfolios.cash_entries("fund_reference", 1000000))
+            self.assertIsNone(fund_portfolios.cash_entries("unknown", 1000000))
+            for fields in ({"scheme": "fund_reference"}, {"capital": 3000000}):
+                path.write_text(json.dumps({**payload, **fields}), encoding="utf8")
+                self.assertIsNone(fund_portfolios.cash_entries("fund_public_core", 1000000))
+
     def test_mobile_comparison_rebases_each_scheme_on_its_real_start(self):
         dates = ["2008-01-02", "2015-06-01", "2015-07-01", "2017-01-03", "2020-01-02", "2026-12-09"]
         names = ["fund_joint_three", "p_vm30_allweather", "short_history"]
