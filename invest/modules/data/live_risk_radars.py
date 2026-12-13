@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import re
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -315,10 +316,105 @@ def build_working_capital_forensic_radar(
     }
 
 
+ANN_RED_FLAG_RE = re.compile(
+    r"(?:立案调查|立案告知|行政处罚|监管函|问询函|关注函|警示函|减持计划|预披露减持|拟减持|"
+    r"业绩预亏|业绩预减|业绩向下修正|退市风险|无法表示意见|保留意见|债务违约|被申请破产)"
+)
+ANN_POSITIVE_RE = re.compile(
+    r"(?:回购.*进展|回购.*实施|注销.*回购|增持.*进展|增持.*计划|业绩预增|业绩快报.*增|"
+    r"重大合同|中标.*公告|权益分派实施|获得药品注册证书)"
+)
+
+
+def build_announcement_event_radar(
+    picks: list[dict] | None = None,
+    lookback_days: int = 21,
+) -> dict:
+    """丹青第 35 期蓝图二落地：基于本地日频公告归档的严格 15:00 因果左尾排雷与正面催化雷达。
+
+    严格遵守 15:00 因果界碑（15:00 后或无精确时分公告顺延至次日生效），仅作实盘持仓风控预警与事件透明展示，
+    不自动改动现役选股权重。
+    """
+    today, closed = radar_clock()
+    ann_root = paths.DATA_ROOT / "std" / "announcements"
+    if not ann_root.is_dir():
+        return {"available": False, "note": "本地尚未归档日频公告目录"}
+
+    files = sorted(ann_root.glob("*.parquet"))
+    if not files:
+        return {"available": False, "note": "日频公告归档为空"}
+
+    # Only read recent files within lookback_days + 5d buffer
+    cutoff_start = today - timedelta(days=lookback_days + 5)
+    frames = []
+    for f in files[-30:]:
+        df_f = pd.read_parquet(f, columns=["code", "name", "title", "category", "published_at", "trading_date"])
+        if not df_f.empty:
+            frames.append(df_f)
+    if not frames:
+        return {"available": False, "note": "近窗口日频公告为空"}
+
+    df = pd.concat(frames, ignore_index=True)
+    pub_ts = pd.to_datetime(df["published_at"], errors="coerce")
+    # Strict 15:00 BJ cutoff: announcements at/after 15:00 take effect on next calendar day
+    eff_date = pub_ts.dt.date
+    after_close = (pub_ts.dt.hour >= 15) | pub_ts.isna()
+    df["effective_date"] = [
+        (d + timedelta(days=1) if (pd.notna(d) and ac) else d)
+        for d, ac in zip(eff_date, after_close)
+    ]
+    df = df[df["effective_date"].notna()].copy()
+    max_eff = today if closed else today - timedelta(days=1)
+    df = df[(df["effective_date"] <= max_eff) & (df["effective_date"] >= cutoff_start)]
+    if df.empty:
+        return {"available": False, "note": "无满足 15:00 因果界碑的近期公告"}
+
+    df["code6"] = df["code"].astype(str).str.split(".").str[0].str.zfill(6)
+    df["title"] = df["title"].fillna("").astype(str)
+    df = df.drop_duplicates(["code6", "title"], keep="last")
+
+    market_red_flags = int(df["title"].str.contains(ANN_RED_FLAG_RE).sum())
+    pick_map = {str(p.get("code", "")).split(".")[0].zfill(6): str(p.get("name") or "") for p in (picks or [])}
+
+    red_alerts = []
+    positive_events = []
+    if pick_map:
+        sub = df[df["code6"].isin(pick_map)].sort_values("published_at", ascending=False)
+        for _, r in sub.iterrows():
+            title = r["title"]
+            rec = {
+                "code": r["code6"],
+                "name": pick_map.get(r["code6"]) or str(r.get("name") or ""),
+                "published_at": str(r["published_at"])[:16],
+                "effective_date": str(r["effective_date"]),
+                "title": title,
+            }
+            if ANN_RED_FLAG_RE.search(title):
+                red_alerts.append(rec)
+            elif ANN_POSITIVE_RE.search(title):
+                positive_events.append(rec)
+
+    latest_dt = str(df["trading_date"].max())[:10]
+    return {
+        "available": True,
+        "latest_trading_date": latest_dt,
+        "lookback_days": lookback_days,
+        "total_announcements": int(len(df)),
+        "market_red_flags": market_red_flags,
+        "checked_picks": len(pick_map),
+        "red_alert_count": len(red_alerts),
+        "positive_count": len(positive_events),
+        "red_alerts": red_alerts,
+        "positive_events": positive_events[:12],
+        "policy_note": "丹青第 35 期蓝图二（15:00 因果界碑）：立案/问询函/减持计划/业绩预亏触发左尾红灯预警，回购/增持/分红实施展示正面催化。",
+    }
+
+
 def build_all_live_radars(picks: list[dict] | None = None) -> dict:
     return {
         "schema": "ballast.live_radars.v1",
         "hk_sfc": build_hk_sfc_crowding_radar(),
         "etf_option_vrp": build_etf_option_vrp_radar(),
         "wc_forensic": build_working_capital_forensic_radar(picks=picks),
+        "announcements": build_announcement_event_radar(picks=picks),
     }

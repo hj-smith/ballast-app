@@ -138,3 +138,37 @@ class RiskRadarsTest(unittest.TestCase):
             self.assertEqual(res["latest_notice_date"], "2026-04-28")
             self.assertEqual(res["alert_count"], 1)
             self.assertEqual(res["alerts"][0]["code"], "000003")
+
+    def test_announcement_event_radar_1500_causal_cutoff_and_red_flag(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            ann_dir = root / "std" / "announcements"
+            ann_dir.mkdir(parents=True)
+            pd.DataFrame([
+                {
+                    "code": "000651", "name": "格力电器",
+                    "title": "关于股份回购进展情况的公告", "category": "回购进展情况",
+                    "published_at": "2026-12-09 17:38:00", "trading_date": "2026-12-10",
+                },
+                {
+                    "code": "000001", "name": "测试股A",
+                    "title": "关于收到中国证监会立案告知书的公告", "category": "监管",
+                    "published_at": "2026-12-10 14:30:00", "trading_date": "2026-12-10",
+                },
+                {
+                    "code": "000002", "name": "测试股B",
+                    "title": "关于收到交易所年报问询函的公告", "category": "监管",
+                    "published_at": "2026-12-10 16:10:00", "trading_date": "2026-12-11",
+                },
+            ]).to_parquet(ann_dir / "day=2026-12-10.parquet", index=False)
+
+            picks = [{"code": "000651", "name": "格力电器"}, {"code": "000001", "name": "测试股A"}, {"code": "000002", "name": "测试股B"}]
+            with patch.object(radar.paths, "DATA_ROOT", root), \
+                    patch.object(radar, "radar_clock", return_value=(date(2026, 12, 10), True)):
+                res = radar.build_announcement_event_radar(picks=picks)
+            self.assertTrue(res["available"])
+            # 000001 (14:30) active on 12-10; 000002 (16:10 >= 15:00) strictly deferred to 12-11!
+            self.assertEqual(res["red_alert_count"], 1)
+            self.assertEqual(res["red_alerts"][0]["code"], "000001")
+            self.assertEqual(res["positive_count"], 1)
+            self.assertEqual(res["positive_events"][0]["code"], "000651")
