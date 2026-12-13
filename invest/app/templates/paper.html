@@ -8,7 +8,7 @@
 .pp-group-head h2 { margin: 0; font-size: 16px; }
 .pp-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(260px, 100%), 1fr)); gap: 11px; }
 .pp-card { position: relative; transition: border-color .15s, transform .12s; min-width: 0; }
-.pp-card[hidden], .pp-list-group[hidden] { display: none; }
+.pp-list-group .pp-grid a.pp-card[hidden], .pp-list-group[hidden] { display: none !important; }
 .pp-filter { display:flex; align-items:center; flex-wrap:wrap; gap:10px; margin:16px 0 6px; }
 .pp-filter input { min-width:0; width:min(100%,330px); padding:9px 12px; }
 .pp-card:hover { transform: translateY(-1px); }
