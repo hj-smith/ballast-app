@@ -552,7 +552,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   const focusGroup = qs.get('group');
   const allocationDefault = {{ my.allocation_default|tojson }};
   const focusId = qs.get('focus') || (!focusGroup && allocationDefault);
-  const rotationFocus = /^fund_(?:iv|gvz)\d+$|^fund_main_/.test(focusId);
+  const rotationFocus = /^fund_(?:iv|gvz)\d+$|^fund_main_|^fund_v2_/.test(focusId);
   if (focusId && BY_ID[focusId]) {
     visible.clear();
     visible.add(focusId);

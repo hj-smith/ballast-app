@@ -208,9 +208,18 @@
       {% endfor %}
     </nav>
     {% endif %}
+    {% if data.v2_family_choices %}
+    <nav aria-label="全家族 2.0 研究观察" style="display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin:6px 0 10px">
+      <strong>全家族 2.0 · 观察</strong>
+      {% for option in data.v2_family_choices %}
+      <a class="alloc-pill{% if option.id == data.scheme_id %} on{% endif %}" {% if option.id == data.scheme_id %}aria-current="page"{% endif %}
+         href="{{ allocation_link(scheme=option.id) }}">{{ option.label }}</a>
+      {% endfor %}
+    </nav>
+    {% endif %}
     {% if mode == 'otc' %}
     <p class="sub">{{ otc_plan.description }}</p>
-    {% if (data.rotation_choices or data.mainline_choices) and data.scheme_id != 'fund_public_core' %}<p class="sub">{{ data.gate_note }}</p>{% endif %}
+    {% if (data.rotation_choices or data.mainline_choices or data.v2_family_choices) and data.scheme_id != 'fund_public_core' %}<p class="sub">{{ data.gate_note }}</p>{% endif %}
     {% elif data.equity_note and not data.default_reason %}
     <p class="sub">{{ data.equity_note }} {{ data.scheme.desc }}
       <a href="{{ url('/backtest', account=account, focus=data.scheme_id, capital=data.capital) }}#bt-main-chart">对比双轨与风险预算的收益和回撤</a>

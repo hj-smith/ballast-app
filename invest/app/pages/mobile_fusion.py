@@ -704,7 +704,7 @@ def mobile_allocation(
     ]
     if plan:
         banner_text = plan["description"]
-        if scheme_id in alloc.fund_portfolios.ROTATIONS or scheme_id in alloc.fund_portfolios.MAINLINE_OBS:
+        if scheme_id in alloc.fund_portfolios.ROTATIONS or scheme_id in alloc.fund_portfolios.MAINLINE_OBS or scheme_id in alloc.fund_portfolios.V2_FAMILY_OBS:
             banner_text = data["gate_note"] + "\n" + banner_text
         buckets = [{"name": row["name"], "weight": row["weight"], "amount": row["target_amount"]}
                    for row in plan["rows"] + plan["unmapped"]]
@@ -718,6 +718,7 @@ def mobile_allocation(
         "scheme_id": scheme_id,
         "rotation_choices": data.get("rotation_choices", []),
         "mainline_choices": data.get("mainline_choices", []),
+        "v2_family_choices": data.get("v2_family_choices", []),
         "scheme": {
             "name": sc.get("name"),
             "short": sc.get("short"),
@@ -1470,7 +1471,7 @@ def mobile_backtest_20y(device: dict = Depends(device_from_request),
 
     sig = tuple(kit.file_sig(path) for path in (*multi_year.multi_year_sources(), fund_study.SUMMARY,
                 fund_study.INTRADAY, fund_study.ALTERNATIVES, fund_study.FOCUS, fund_study.PEERS, fund_study.ORDERS,
-                fund_study.MARKET, fund_study.SHARED, fund_study.WEIGHTED, fund_study.MATCHED, fund_study.ROTATION, fund_study.MAINLINE))
+                fund_study.MARKET, fund_study.SHARED, fund_study.WEIGHTED, fund_study.MATCHED, fund_study.ROTATION, fund_study.MAINLINE, fund_study.V2_FAMILY))
     return kit.cached_sig(("mobile-backtest-20y-v2", tier(capital)), sig, _build)
 
 

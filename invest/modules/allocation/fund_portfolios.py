@@ -13,18 +13,18 @@ from invest.modules.allocation.signal_history import SignalUnavailable
 from invest.platform.runtime.paths import DATA_ROOT, STD_ROOT
 
 
-CURVES = DATA_ROOT / "回测" / "mainline_portfolio_curves.parquet"
+CURVES = DATA_ROOT / "回测" / "v2_portfolio_curves.parquet"
 ENTRY_WINDOWS = DATA_ROOT / "回测" / "monthly_entries"
 ENTRY_LABELS = ["股票", "标普500", "纳斯达克100", "黄金", "商品", "国债", "现金利息", "交易费用"]
 logger = logging.getLogger(__name__)
-PROXY = DATA_ROOT / "回测" / "mainline_portfolio_proxy.parquet"
-TARGETS = DATA_ROOT / "回测" / "mainline_portfolio_targets.parquet"
-SELECTION = DATA_ROOT / "回测" / "mainline_portfolio_selection.parquet"
+PROXY = DATA_ROOT / "回测" / "v2_portfolio_proxy.parquet"
+TARGETS = DATA_ROOT / "回测" / "v2_portfolio_targets.parquet"
+SELECTION = DATA_ROOT / "回测" / "v2_portfolio_selection.parquet"
 LOF = STD_ROOT / "other_assets" / "commodity_lofs.parquet"
 FINGERPRINTS = {
-    CURVES: "2460ef2b95e59311df0ed34b678d3707f7ecc7be8c98a26b3f31cf69770cc781",
-    PROXY: "22288dcd685991d0649ba00a892c771d5cf5227f63cd29b3e8cd4f29b3320b95",
-    TARGETS: "99345b82c0fdca6a386286cfbb04b34441605da8a6a4a6516a8c90fa5c173b6d",
+    CURVES: "c75dd7e5d2dd4b11b51f444232636fe1c4a21334a2d5b8974fb4c5b4d0eb5d63",
+    PROXY: "bc27a908a9e1ae7506c0a6bdcca72fde625d4a29f95f7b67ef3654a0253c37d8",
+    TARGETS: "6ad668c54783de9f2eabf99ec50e3508307be5cb92debe95b507a62bfd517260",
     SELECTION: "ae65ecee567e52c6a98d8fc5e3a3a7229c51786b10075c4a0099004fd99ef850",
 }
 CATALOG = {
@@ -183,6 +183,56 @@ for scheme, (title, short_label, description, color) in MAINLINE_OBS.items():
     MAINLINE_CHOICES.append({"id": scheme, "label": short_label})
 
 
+V2_FAMILY_OBS = {
+    "fund_v2_reserve": (
+        "商品留现金 2.0 · 观察",
+        "留现金 2.0",
+        "研究观察。在商品留现金底盘上对 30 年国债（511090）原始预算封顶 20%（余量转配 10 年国债，受 8 个百分点股仓缓冲缩放影响，实价段月度目标历史最高 22.1%、19 年代理历史最高 22.35%，按 2026-12-01 久期估算 +100bp 利率冲击较原版压降约 40%）；股票端升级为 75% 现役神经支柱 + 25% 63F 多模态 3D 跨股网络静态融合（折合进攻端选股总分约 7.5%）+ 状态自适应行业宽度门控 + 自适应下行换手 WDRO 配权（单月目标 7–15 只、月均约 10 只）。19 年全代理 9.92% / −7.34%，11.5 年实价 11.13% / −7.27%（100 万）、11.22% / −7.56%（300 万），尚未获前瞻验证。",
+        "#0d9488",
+    ),
+    "fund_v2_blend": (
+        "各半组合 2.0 · 观察",
+        "各半 2.0",
+        "研究观察。只调 A 股与商品留现金按各半合并，其中仅对商品留现金分支的 30 年国债原始预算封顶 20%（余量转配 10 年国债，合并后无总上限，实价段月度目标历史最高约 20.0%、19 年代理历史最高 30.4%）；股票端升级为 75% 现役神经支柱 + 25% 63F 多模态 3D 跨股网络静态融合（折合进攻端总分约 7.5%）+ 状态自适应行业宽度门控 + 自适应下行换手 WDRO 配权（单月目标 7–15 只、月均约 10 只）。19 年全代理 13.16% / −16.87%，11.5 年实价 15.16% / −11.22%（100 万）、15.34% / −11.19%（300 万），尚未获前瞻验证。",
+        "#0284c7",
+    ),
+    "fund_v2_three": (
+        "三比一组合 2.0 · 观察",
+        "三比一 2.0",
+        "研究观察。只调 A 股与商品留现金按三比一合并，其中仅对商品留现金分支的 30 年国债原始预算封顶 20%（余量转配 10 年国债，合并后无总上限，实价段月度目标历史最高约 20.0%、19 年代理历史最高 35.4%）；股票端升级为 75% 现役神经支柱 + 25% 63F 多模态 3D 跨股网络静态融合（折合进攻端总分约 7.5%）+ 状态自适应行业宽度门控 + 自适应下行换手 WDRO 配权（单月目标 7–15 只、月均约 10 只）。19 年全代理 14.68% / −23.90%，11.5 年实价 17.49% / −13.18%（100 万）、17.44% / −12.75%（300 万），尚未获前瞻验证。",
+        "#2563eb",
+    ),
+    "fund_v2_smooth": (
+        "主力平滑门控 2.0 · 观察",
+        "平滑门控 2.0",
+        "研究观察。以严格因果强势股票信号在只调 A 股与三比一（仅对商品留现金分支 30 年国债原始预算封顶 20%，合并后无总上限，实价段月度目标历史最高约 20.0%、19 年代理历史最高 36.2%）间零新增参数连续插值；股票端采用 75% 现役神经支柱 + 25% 63F 多模态 3D 跨股网络静态融合（折合进攻端总分约 7.5%）+ 状态自适应行业宽度门控 + 自适应下行换手 WDRO 配权（单月目标 7–15 只、月均约 10 只）。19 年全代理 15.53% / −26.32%，11.5 年实价 18.77% / −14.91%（100 万）、18.68% / −13.40%（300 万），尚未获前瞻验证。",
+        "#4f46e5",
+    ),
+    "fund_v2_mm63": (
+        "63F 多模态选股 2.0 · 观察",
+        "多模态选股 2.0",
+        "研究观察。保持公募重仓优先大类预算（未新增 30 年国债封顶）、行业支柱与 15 股规则不变，仅将双侧股票神经支柱升级为 75% 现役模型 + 25% 63F 多模态 3D 跨股网络静态融合（保留完整 Kronos 支柱，折合进攻端总分约 7.5%，单月固定 15 只）。19 年全代理 14.22% / −30.79%，11.5 年实价 17.53% / −13.86%（100 万）、17.74% / −13.26%（300 万），双档回撤浅于公募原方案，尚未获前瞻验证。",
+        "#7c3aed",
+    ),
+    "fund_v2_core": (
+        "核心全协同 2.0 · 观察",
+        "核心协同 2.0",
+        "研究观察。沿用只调 A 股原大类预算（未新增 30 年国债封顶），同步集成 75% 现役神经支柱 + 25% 63F 多模态 3D 跨股网络静态融合（折合进攻端总分约 7.5%）、状态自适应行业宽度门控与自适应下行换手 WDRO 配权（单月目标 7–15 只、月均约 10 只）。19 年全代理 16.01% / −31.68%，11.5 年实价 19.22% / −16.44%（100 万）、19.32% / −15.61%（300 万），实价回撤深于公募原方案且尚未获前瞻验证。",
+        "#9333ea",
+    ),
+    "fund_v2_boost": (
+        "进攻双平滑 2.0 · 观察",
+        "进攻平滑 2.0",
+        "研究观察。以严格因果强势股票信号在放宽股仓与三比一（仅对商品留现金分支 30 年国债原始预算封顶 20%，合并后无总上限，实价段月度目标历史最高 12.0%、19 年代理历史最高 36.0%）间连续插值；股票端采用 75% 现役神经支柱 + 25% 63F 多模态 3D 跨股网络静态融合（折合进攻端总分约 7.5%）+ 状态自适应行业宽度门控 + 自适应下行换手 WDRO 配权（单月目标 7–15 只、月均约 10 只）。19 年全代理 17.62% / −25.29%，11.5 年实价 20.70% / −17.05%（100 万）、20.51% / −15.49%（300 万），波动较高且尚未获前瞻验证。",
+        "#e11d48",
+    ),
+}
+V2_FAMILY_CHOICES = [{"id": "fund_public_core", "label": "公募原方案"}]
+for scheme, (title, short_label, description, color) in V2_FAMILY_OBS.items():
+    CATALOG[scheme] = (title, description, color)
+    V2_FAMILY_CHOICES.append({"id": scheme, "label": short_label})
+
+
 EXPOSURES = {
     "513500": ("标普500", ("513500", "513650", "159612", "159655")),
     "513100": ("纳斯达克100", ("513100", "159941", "513300", "513110")),
@@ -238,7 +288,7 @@ def _rank_defaults(curves, schemes):
 def _default_standings(path, modified):
     curves = _read(path, modified)
     comparable = [key for key in CATALOG if key not in LEARNED]
-    active = [key for key in comparable if key not in ROTATIONS and key not in MAINLINE_OBS]
+    active = [key for key in comparable if key not in ROTATIONS and key not in MAINLINE_OBS and key not in V2_FAMILY_OBS]
     return _rank_defaults(curves, active), _rank_defaults(curves, comparable)
 
 
@@ -369,7 +419,7 @@ def cash_entry_comparisons(windows):
 def basis(scheme, capital=1000000):
     execution = ("股票按开盘价模拟。" if scheme in ("fund_static", "fund_diagonal")
                  else "股票使用日均价和 14 个交易日的分时样本。")
-    if scheme in ROTATIONS or scheme in MAINLINE_OBS or scheme in {"fund_public_core", "fund_joint_three", "fund_public_three", "fund_public_boost",
+    if scheme in ROTATIONS or scheme in MAINLINE_OBS or scheme in V2_FAMILY_OBS or scheme in {"fund_public_core", "fund_joint_three", "fund_public_three", "fund_public_boost",
                   "fund_w147_boost", "fund_reference"}:
         execution += ("调仓信号后第一个交易日卖股，第二个交易日买股。买入限价为申报前收盘价上浮 5% 后按分向下取整。"
                       "日线回测要求全天最高价低于限价，分时样本按窗口最高价判断。模拟盘另按开盘价先卖后买。")
@@ -378,10 +428,10 @@ def basis(scheme, capital=1000000):
     if scheme in ROTATIONS:
         period += ("观察方案。隐波历史不足时沿用基础预算。回测含境外期权数据补缺，场内股票与基金佣金分别为万分之二点五、万分之二，"
                    "每笔最低五元，另计历史印花税、单边 12 个基点滑点和冲击成本。模拟盘从建户后开始撮合，按模拟账户费率计费。")
-    elif scheme in MAINLINE_OBS:
-        period += ("主线研究观察方案。场内股票与基金佣金分别为万分之二点五、万分之二，每笔最低五元，另计历史印花税、单边 12 个基点滑点和冲击成本。"
+    elif scheme in MAINLINE_OBS or scheme in V2_FAMILY_OBS:
+        period += ("研究观察方案。场内股票与基金佣金分别为万分之二点五、万分之二，每笔最低五元，另计历史印花税、单边 12 个基点滑点和冲击成本。"
                    "模拟盘从建户后开始撮合，按模拟账户费率计费。")
-    if scheme in WEIGHTED or scheme in MAINLINE_OBS or scheme in ("fund_reference", "fund_core", "fund_three", "fund_boost") or scheme.startswith(("fund_focus_", "fund_peer_", "fund_market_", "fund_shared_", "fund_hard_")):
+    if scheme in WEIGHTED or scheme in MAINLINE_OBS or scheme in V2_FAMILY_OBS or scheme in ("fund_reference", "fund_core", "fund_three", "fund_boost") or scheme.startswith(("fund_focus_", "fund_peer_", "fund_market_", "fund_shared_", "fund_hard_")):
         period += "代理段的股票统一按日均价模拟，旧版开盘价回放另存。"
     elif scheme not in LEARNED:
         period += "代理段的股票按开盘价模拟。"
@@ -404,9 +454,14 @@ def history():
 def schemes():
     stock_rule = ("A 股沿用 Alpha-Max 评分，模型预测占 50%，公司与交易特征占 25%，行业景气与估值占 25%。"
                   "股票资金分三组，每组 20 只，每月轮换一组。同一只股票入选几组，就占 60 个名额中的几份。")
+    wdro_stock_rule = ("A 股先以候选池生成初始排序与信念分，再经换手锚定 Wasserstein DRO 凸规划求解当月个股权重"
+                       "（低信念或高相关性标的权重可自然归零，单股目标不超过股票仓的 15%）。")
+    wdro_schemes = {"fund_main_towdro", "fund_main_synergy"} | (set(V2_FAMILY_OBS) - {"fund_v2_mm63"})
     return {key: dict(short=name, name=name, category="双轨与风险预算", style="月度调仓 · 场内基金与个股",
                       period_label="2017 年起" if key in LEARNED else "2008–2026 拼接",
-                      desc=description if key.endswith("_reference") else stock_rule + description, raw_note=basis(key),
+                      desc=(description if key.endswith("_reference")
+                            else (wdro_stock_rule + description if key in wdro_schemes else stock_rule + description)),
+                      raw_note=basis(key),
                       metrics_11y=dict(cagr=None, sharpe=None, calmar=None, max_dd=None,
                                        win_years="—", oos_cagr=None, oos_dd=None),
                       forward_expect="见历史区间与持有风险")
@@ -452,10 +507,13 @@ def rotation_note(plan):
 
 
 def mainline_note(scheme, plan):
-    if scheme not in MAINLINE_OBS:
+    if scheme not in MAINLINE_OBS and scheme not in V2_FAMILY_OBS:
         return ""
+    tag = "全家族 2.0 研究观察" if scheme in V2_FAMILY_OBS else "主线研究观察"
     replay = "本月目标按历史数据重算，模拟从建户后开始。" if plan["date"] <= "2026-12-01" else ""
-    return (f"主线研究观察。{replay}本期目标配置 {len(plan['stocks'])} 只个股，股票目标 {plan['equity']:.2%}、现金 {plan['cash']:.2%}。"
+    b30 = plan["funds"].get("511090", 0.0)
+    b30_txt = f"、30 年国债 {b30:.2%}" if b30 > 1e-6 else ""
+    return (f"{tag}。{replay}本期目标配置 {len(plan['stocks'])} 只个股，股票目标 {plan['equity']:.2%}、现金 {plan['cash']:.2%}{b30_txt}。"
             "盘中价格和整手取整会影响实际占比。")
 
 

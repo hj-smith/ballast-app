@@ -33,6 +33,8 @@ ROTATION = DATA_ROOT / "回测" / "rotation_study.parquet"
 ROTATION_VERIFIED = "eeb707cb4181745442bc96c4286f6ad8c3898b067e8d2f35e1d369cd836707de"
 MAINLINE = DATA_ROOT / "回测" / "mainline_obs_study.parquet"
 MAINLINE_VERIFIED = "283ea6e36cad2f916e83c3602c0ec97920eb461446837b82ec6b88af1851c210"
+V2_FAMILY = DATA_ROOT / "回测" / "v2_family_study.parquet"
+V2_FAMILY_VERIFIED = "cc76f7ee6530846db35059abe954d2d062155803f645d25290cd87cdd22a8acc"
 INTRADAY_METHODS = {
     "reference": "原双轨重建",
     "merged": "增强双轨重建",
@@ -121,6 +123,15 @@ def load():
     if frame is None:
         return None
     groups = _groups(frame, CASES, METHODS)
+    v2_family = _load_table(V2_FAMILY, V2_FAMILY_VERIFIED)
+    if v2_family is not None:
+        v2_methods = {scheme.removeprefix("fund_"): fund_portfolios.CATALOG[scheme][0]
+                      for scheme in ("fund_public_core", *fund_portfolios.V2_FAMILY_OBS)}
+        groups[:0] = _groups(v2_family, {
+            "normal": ("全家族 2.0 · 研究观察", "覆盖全家族 2.0 七档研究观察方案：其中含商品留现金分支的五档（商品留现金 2.0、各半组合 2.0、三比一组合 2.0、主力平滑门控 2.0、进攻双平滑 2.0）对该分支 30 年国债原始预算封顶 20%（合并后无总上限），63F 多模态选股 2.0 与核心全协同 2.0 沿用只调 A 股原预算，与公募原方案同起点对照。历史领先仍需前瞻检验。"),
+            "restart": ("全家族 2.0 · 2021 年重启", "2021 年 12 月从现金重新建仓，与全期样本重叠。"),
+            "double": ("全家族 2.0 · 双倍交易摩擦", "将滑点和冲击成本加倍。点击方案查看常规成本曲线。"),
+        }, v2_methods)
     mainline = _load_table(MAINLINE, MAINLINE_VERIFIED)
     if mainline is not None:
         m_methods = {scheme.removeprefix("fund_"): fund_portfolios.CATALOG[scheme][0]

@@ -420,11 +420,14 @@ def default_portfolios() -> tuple[dict, ...]:
             category = "美股与黄金 · 观察"
         elif ref in alloc_engine.fund_portfolios.MAINLINE_OBS:
             category = "主线前沿 · 观察"
-        for suffix, label in (("_core", "只调 A 股"), ("_three", "三比一组合"),
-                              ("_boost", "放宽股仓"), ("_reference", "原双轨重建")):
-            if ref.startswith("fund_") and ref.endswith(suffix):
-                category = label
-                break
+        elif ref in alloc_engine.fund_portfolios.V2_FAMILY_OBS:
+            category = "全家族 2.0 · 观察"
+        else:
+            for suffix, label in (("_core", "只调 A 股"), ("_three", "三比一组合"),
+                                  ("_boost", "放宽股仓"), ("_reference", "原双轨重建")):
+                if ref.startswith("fund_") and ref.endswith(suffix):
+                    category = label
+                    break
         period = 0 if ref in MONTHLY_ALLOCATIONS else 20
         additions.append(dict(account_id=f"PORT:{ref}", name=scheme["short"], category=category,
                               strategy_kind="allocation", strategy_ref=ref, opening_cash=DEFAULT_OPENING_CASH,
@@ -1538,7 +1541,7 @@ def ensure_default_portfolios(
     """按目录补建独立的百万模拟盘，复用原户，缺信号的方案单独重试。"""
     day = start_day or latest_bar_date()
     results = []
-    batch_only = set(alloc_engine.fund_portfolios.MAINLINE_OBS)
+    batch_only = set(alloc_engine.fund_portfolios.MAINLINE_OBS) | set(alloc_engine.fund_portfolios.V2_FAMILY_OBS)
     for spec in DEFAULT_PORTFOLIOS:
         if not include_batch_only and spec["strategy_ref"] in batch_only:
             continue
