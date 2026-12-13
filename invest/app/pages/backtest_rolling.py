@@ -33,7 +33,7 @@ def build_backtest_context() -> dict:
            kit.file_sig(fund_study.ALTERNATIVES), kit.file_sig(fund_study.FOCUS),
            kit.file_sig(fund_study.PEERS), kit.file_sig(fund_study.ORDERS), kit.file_sig(fund_study.MARKET),
            kit.file_sig(fund_study.SHARED), kit.file_sig(fund_study.WEIGHTED), kit.file_sig(fund_study.MATCHED),
-           kit.file_sig(fund_study.ROTATION))
+           kit.file_sig(fund_study.ROTATION), kit.file_sig(fund_study.MAINLINE))
     return kit.cached_sig("backtest-context-20y", sig, _build_context) if sig[0] else _build_context()
 
 

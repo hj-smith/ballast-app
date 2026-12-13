@@ -13,18 +13,18 @@ from invest.modules.allocation.signal_history import SignalUnavailable
 from invest.platform.runtime.paths import DATA_ROOT, STD_ROOT
 
 
-CURVES = DATA_ROOT / "回测" / "rotation_portfolio_curves.parquet"
+CURVES = DATA_ROOT / "回测" / "mainline_portfolio_curves.parquet"
 ENTRY_WINDOWS = DATA_ROOT / "回测" / "monthly_entries"
 ENTRY_LABELS = ["股票", "标普500", "纳斯达克100", "黄金", "商品", "国债", "现金利息", "交易费用"]
 logger = logging.getLogger(__name__)
-PROXY = DATA_ROOT / "回测" / "rotation_portfolio_proxy.parquet"
-TARGETS = DATA_ROOT / "回测" / "rotation_portfolio_targets.parquet"
-SELECTION = DATA_ROOT / "回测" / "rotation_portfolio_selection.parquet"
+PROXY = DATA_ROOT / "回测" / "mainline_portfolio_proxy.parquet"
+TARGETS = DATA_ROOT / "回测" / "mainline_portfolio_targets.parquet"
+SELECTION = DATA_ROOT / "回测" / "mainline_portfolio_selection.parquet"
 LOF = STD_ROOT / "other_assets" / "commodity_lofs.parquet"
 FINGERPRINTS = {
-    CURVES: "831fbe23e772fcfb69173639b8a68fd56b01dd98a77345a1446f452e337f15b8",
-    PROXY: "9ba13e320f2a138f01554ec7c75e67b6831a5695b6e2d1f2c3fb2b535673f2d9",
-    TARGETS: "52eba8c7df27045dd525fb06f297b04c4e6ddcbf2611146e3db76870ed228ac8",
+    CURVES: "2460ef2b95e59311df0ed34b678d3707f7ecc7be8c98a26b3f31cf69770cc781",
+    PROXY: "22288dcd685991d0649ba00a892c771d5cf5227f63cd29b3e8cd4f29b3320b95",
+    TARGETS: "99345b82c0fdca6a386286cfbb04b34441605da8a6a4a6516a8c90fa5c173b6d",
     SELECTION: "ae65ecee567e52c6a98d8fc5e3a3a7229c51786b10075c4a0099004fd99ef850",
 }
 CATALOG = {
@@ -139,6 +139,50 @@ for scheme, (kind, points, color) in ROTATIONS.items():
     ROTATION_CHOICES.append({"id": scheme, "label": f"{'联动' if kind == '美股黄金' else '黄金'} {points} 点"})
 
 
+MAINLINE_OBS = {
+    "fund_main_towdro": (
+        "换手锚定 WDRO · 观察",
+        "换手 WDRO",
+        "研究观察。沿用公募重仓优先选股规则（按本方案各自持仓优先级排序），在月度配权中以 60 日 Ledoit-Wolf 收缩协方差、动态波动 Wasserstein 模糊半径与前月实持股换手锚定凸规划求解最优权重（低信念或高相关性标的权重可自然归零，单月目标 7–15 只、月均约 10 只），换手率较公募原方案低约 10%、交易成本低约 8%–9%，近一年及 2021 重启段略落后于原方案。历史增益尚未获前瞻验证。",
+        "#0f766e",
+    ),
+    "fund_main_breadth": (
+        "行业宽度增强 · 观察",
+        "行业宽度",
+        "研究观察。在 25% 行业支柱原有动量、估值、景气三项基础上新增 60 日行业上涨宽度（行业内跑赢全市场中位数的股票占比）构成四维等权行业评分，其余股票打分、大类预算与月度 15 股规则同公募原方案。长周期 19 年代理与 2020–2026 占优，窄幅主题行情可能略弱，尚未获前瞻验证。",
+        "#1d4ed8",
+    ),
+    "fund_main_online": (
+        "在线双专家 · 观察",
+        "在线专家",
+        "研究观察。将股票机器学习支柱拆分为时序神经族（CNN+GRU+Transformer）与表格模型族（ResGate+TabM+LightGBM），以严格因果 6 个月半衰期 Discounted Hedge 在线动态调整两族权重，其余行业/估值支柱与 15 股规则同公募原方案。历史增益尚未获前瞻验证。",
+        "#0369a1",
+    ),
+    "fund_main_synergy": (
+        "宽度在线 WDRO 协同 · 观察",
+        "三引擎协同",
+        "研究观察。同步集成四维行业宽度增强、6 个月半衰期时序-表格在线双专家与换手锚定 Wasserstein DRO 凸规划配权（低信念标的权重可自然归零，单月目标 7–15 只、月均约 10 只），19 年代理历史年化高于公募原方案（15.02% 对 13.64%），但在近一年及 2024–2026 窄幅轮动期明显弱于原方案且尚未获前瞻验证。",
+        "#6d28d9",
+    ),
+    "fund_main_top12": (
+        "高信念 12 股精选 · 观察",
+        "12 股精选",
+        "研究观察。保持公募重仓优先的全部信号与大类预算不变，仅将月度选股集中至最高信念前 12 只个股，在保持同级回撤下放大头部共识弹性。集中度高于 15 股版，单票波动影响更大，尚未获前瞻验证。",
+        "#b45309",
+    ),
+    "fund_main_boost_gate": (
+        "进攻双平滑门控 · 观察",
+        "进攻门控",
+        "研究观察。保持公募重仓优先 15 股规则不变，以严格因果强势股票信号在放宽股仓（进攻）与三比一（稳健）两套跨资产预算间做零新增参数的连续线性插值，顺风释放股仓弹性、逆风平滑回撤。历史增益尚未获前瞻验证。",
+        "#be123c",
+    ),
+}
+MAINLINE_CHOICES = [{"id": "fund_public_core", "label": "公募原方案"}]
+for scheme, (title, short_label, description, color) in MAINLINE_OBS.items():
+    CATALOG[scheme] = (title, description, color)
+    MAINLINE_CHOICES.append({"id": scheme, "label": short_label})
+
+
 EXPOSURES = {
     "513500": ("标普500", ("513500", "513650", "159612", "159655")),
     "513100": ("纳斯达克100", ("513100", "159941", "513300", "513110")),
@@ -194,7 +238,7 @@ def _rank_defaults(curves, schemes):
 def _default_standings(path, modified):
     curves = _read(path, modified)
     comparable = [key for key in CATALOG if key not in LEARNED]
-    active = [key for key in comparable if key not in ROTATIONS]
+    active = [key for key in comparable if key not in ROTATIONS and key not in MAINLINE_OBS]
     return _rank_defaults(curves, active), _rank_defaults(curves, comparable)
 
 
@@ -210,7 +254,7 @@ def default_reason(scheme, capital):
         leaders = dict.fromkeys(stats["place"].idxmin() for stats in combined.values())
         names = "、".join(CATALOG[key][0] for key in leaders)
         position = (f"本方案在预填候选中两档分别排第 {int(ranks[0])}、第 {int(ranks[1])}。"
-                    f"计入隐波观察方案后共 {len(combined[amount])} 套，按同一条件，本方案分别排第 {overall[0]}、第 {overall[1]}。"
+                    f"计入研究观察方案后共 {len(combined[amount])} 套，按同一条件，本方案分别排第 {overall[0]}、第 {overall[1]}。"
                     f"历史领先方案为{names}。观察方案可手选和模拟，尚未切换预填。")
     selected = scores[amount].loc[scheme]
     old = scores[amount].loc["fund_reference"]
@@ -325,7 +369,7 @@ def cash_entry_comparisons(windows):
 def basis(scheme, capital=1000000):
     execution = ("股票按开盘价模拟。" if scheme in ("fund_static", "fund_diagonal")
                  else "股票使用日均价和 14 个交易日的分时样本。")
-    if scheme in ROTATIONS or scheme in {"fund_public_core", "fund_joint_three", "fund_public_three", "fund_public_boost",
+    if scheme in ROTATIONS or scheme in MAINLINE_OBS or scheme in {"fund_public_core", "fund_joint_three", "fund_public_three", "fund_public_boost",
                   "fund_w147_boost", "fund_reference"}:
         execution += ("调仓信号后第一个交易日卖股，第二个交易日买股。买入限价为申报前收盘价上浮 5% 后按分向下取整。"
                       "日线回测要求全天最高价低于限价，分时样本按窗口最高价判断。模拟盘另按开盘价先卖后买。")
@@ -334,7 +378,10 @@ def basis(scheme, capital=1000000):
     if scheme in ROTATIONS:
         period += ("观察方案。隐波历史不足时沿用基础预算。回测含境外期权数据补缺，场内股票与基金佣金分别为万分之二点五、万分之二，"
                    "每笔最低五元，另计历史印花税、单边 12 个基点滑点和冲击成本。模拟盘从建户后开始撮合，按模拟账户费率计费。")
-    if scheme in WEIGHTED or scheme in ("fund_reference", "fund_core", "fund_three", "fund_boost") or scheme.startswith(("fund_focus_", "fund_peer_", "fund_market_", "fund_shared_", "fund_hard_")):
+    elif scheme in MAINLINE_OBS:
+        period += ("主线研究观察方案。场内股票与基金佣金分别为万分之二点五、万分之二，每笔最低五元，另计历史印花税、单边 12 个基点滑点和冲击成本。"
+                   "模拟盘从建户后开始撮合，按模拟账户费率计费。")
+    if scheme in WEIGHTED or scheme in MAINLINE_OBS or scheme in ("fund_reference", "fund_core", "fund_three", "fund_boost") or scheme.startswith(("fund_focus_", "fund_peer_", "fund_market_", "fund_shared_", "fund_hard_")):
         period += "代理段的股票统一按日均价模拟，旧版开盘价回放另存。"
     elif scheme not in LEARNED:
         period += "代理段的股票按开盘价模拟。"
@@ -402,6 +449,14 @@ def rotation_note(plan):
     replay = "本月目标按历史数据重算，模拟从建户后开始。" if plan["date"] <= "2026-12-01" else ""
     return (f"研究观察。{replay}{change}。"
             f"目标为美股 {us:.2%}、黄金 {gold:.2%}。盘中价格和整手取整会影响实际占比。")
+
+
+def mainline_note(scheme, plan):
+    if scheme not in MAINLINE_OBS:
+        return ""
+    replay = "本月目标按历史数据重算，模拟从建户后开始。" if plan["date"] <= "2026-12-01" else ""
+    return (f"主线研究观察。{replay}本期目标配置 {len(plan['stocks'])} 只个股，股票目标 {plan['equity']:.2%}、现金 {plan['cash']:.2%}。"
+            "盘中价格和整手取整会影响实际占比。")
 
 
 def sleeve_weights(plan):

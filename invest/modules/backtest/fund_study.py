@@ -31,6 +31,8 @@ MATCHED = DATA_ROOT / "回测" / "round73_matched_study.parquet"
 MATCHED_VERIFIED = "fe96ad9d310115495985b6ee4bface7709fdbf181c90c1f17606e2c618ccad86"
 ROTATION = DATA_ROOT / "回测" / "rotation_study.parquet"
 ROTATION_VERIFIED = "eeb707cb4181745442bc96c4286f6ad8c3898b067e8d2f35e1d369cd836707de"
+MAINLINE = DATA_ROOT / "回测" / "mainline_obs_study.parquet"
+MAINLINE_VERIFIED = "283ea6e36cad2f916e83c3602c0ec97920eb461446837b82ec6b88af1851c210"
 INTRADAY_METHODS = {
     "reference": "原双轨重建",
     "merged": "增强双轨重建",
@@ -119,6 +121,15 @@ def load():
     if frame is None:
         return None
     groups = _groups(frame, CASES, METHODS)
+    mainline = _load_table(MAINLINE, MAINLINE_VERIFIED)
+    if mainline is not None:
+        m_methods = {scheme.removeprefix("fund_"): fund_portfolios.CATALOG[scheme][0]
+                     for scheme in ("fund_public_core", *fund_portfolios.MAINLINE_OBS)}
+        groups[:0] = _groups(mainline, {
+            "normal": ("主线前沿 · 研究观察", "与公募重仓优先同起点，对照换手锚定 WDRO、行业宽度、在线双专家、三引擎协同、12 股精选与进攻双平滑门控六套主线候选。历史领先仍需前瞻检验。"),
+            "restart": ("主线前沿 · 2021 年重启", "2021 年 12 月从现金重新建仓，与全期样本重叠。"),
+            "double": ("主线前沿 · 双倍交易摩擦", "将滑点和冲击成本加倍。点击方案查看常规成本曲线。"),
+        }, m_methods)
     rotation = _load_table(ROTATION, ROTATION_VERIFIED)
     if rotation is not None:
         methods = {scheme.removeprefix("fund_"): fund_portfolios.CATALOG[scheme][0]

@@ -1874,6 +1874,7 @@ def compute_live_allocation(scheme_id: str, capital: float = 1_000_000.0, as_of_
                      f"资金就近选用 {plan['tier']//10000} 万元档，调仓按当前金额计算。"
                      f"股票目标 {plan['equity']:.2%}，含月度 8 个百分点调仓缓冲，目标现金 {plan['cash']:.2%}。")
         gate_note += fund_portfolios.rotation_note(plan)
+        gate_note += fund_portfolios.mainline_note(scheme_id, plan)
         if "160216" in plan["funds"]:
             etfs = {**etfs, "160216": _commodity_quote(session)}
         if use_pool:
@@ -2536,6 +2537,7 @@ def compute_live_allocation(scheme_id: str, capital: float = 1_000_000.0, as_of_
         "scheme_id": scheme_id,
         "scheme": scheme,
         "rotation_choices": fund_portfolios.ROTATION_CHOICES if scheme_id == "fund_public_core" or scheme_id in fund_portfolios.ROTATIONS else [],
+        "mainline_choices": fund_portfolios.MAINLINE_CHOICES if scheme_id == "fund_public_core" or scheme_id in fund_portfolios.MAINLINE_OBS else [],
         "default_reason": fund_portfolios.default_reason(scheme_id, capital) if scheme_id == DEFAULT_SCHEME and as_of_day is None else None,
         "fund_choices": fund_choices,
         "equity_note": equity_note,

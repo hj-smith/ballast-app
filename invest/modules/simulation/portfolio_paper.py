@@ -417,6 +417,8 @@ def default_portfolios() -> tuple[dict, ...]:
         category = "月度配置" if ref in alloc_engine.fund_portfolios.CATALOG else "跨资产配置"
         if ref in alloc_engine.fund_portfolios.ROTATIONS:
             category = "美股与黄金 · 观察"
+        elif ref in alloc_engine.fund_portfolios.MAINLINE_OBS:
+            category = "主线前沿 · 观察"
         for suffix, label in (("_core", "只调 A 股"), ("_three", "三比一组合"),
                               ("_boost", "放宽股仓"), ("_reference", "原双轨重建")):
             if ref.startswith("fund_") and ref.endswith(suffix):
@@ -1530,11 +1532,15 @@ def ensure_default_portfolios(
     start_day: date | None = None,
     db_path: Path | str | None = None,
     target_provider: Callable | None = None,
+    include_batch_only: bool = True,
 ) -> list[dict]:
     """按目录补建独立的百万模拟盘，复用原户，缺信号的方案单独重试。"""
     day = start_day or latest_bar_date()
     results = []
+    batch_only = set(alloc_engine.fund_portfolios.MAINLINE_OBS)
     for spec in DEFAULT_PORTFOLIOS:
+        if not include_batch_only and spec["strategy_ref"] in batch_only:
+            continue
         try:
             res = create_portfolio(**spec, start_day=day, db_path=db_path, target_provider=target_provider)
         except alloc_engine.SignalUnavailable as exc:
@@ -2325,7 +2331,9 @@ def step_all_portfolios(
         return []
     waiting = []
     if (ready_provider or market_day_ready)(target_day):
-        registrations = ensure_default_portfolios(start_day=target_day, db_path=db_path, target_provider=target_provider)
+        registrations = ensure_default_portfolios(
+            start_day=target_day, db_path=db_path, target_provider=target_provider, include_batch_only=False
+        )
         waiting = [item for item in registrations if item.get("status") == "WAITING_SIGNAL"]
     with closing(_connect(db_path)) as conn:
         init_schema(conn)

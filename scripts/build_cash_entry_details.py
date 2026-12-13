@@ -13,6 +13,7 @@ SCHEMES = {
     "fund_public_boost": "boost", "fund_public_three": "three", "fund_joint_three": "joint",
 }
 ROTATION_SCHEMES = {f"fund_{key}": key for key in ("iv05", "iv10", "iv15", "iv20", "iv25", "gvz10", "gvz20")}
+MAINLINE_SCHEMES = {f"fund_{key}": key for key in ("main_towdro", "main_breadth", "main_online", "main_synergy", "main_top12", "main_boost_gate")}
 LABELS = ["股票", "标普500", "纳斯达克100", "黄金", "商品", "国债", "现金利息", "交易费用"]
 GAINS = {
     "real": ["gain513500", "gain513100", "gain518880", "gain160216", "gain511090", "gain511260", "gain511010"],
@@ -59,9 +60,11 @@ def build(source, path):
                 groups.setdefault(row["start"], []).append((term, index, row))
         values = {}
         for start, group in groups.items():
-            route = ROTATION_SCHEMES[scheme] if scheme in ROTATION_SCHEMES else SCHEMES[scheme]
+            route = (MAINLINE_SCHEMES[scheme] if scheme in MAINLINE_SCHEMES
+                     else ROTATION_SCHEMES[scheme] if scheme in ROTATION_SCHEMES else SCHEMES[scheme])
             book = f"{case}_{start[:7].replace('-', '')}_{capital}_{route}"
-            ledger = pd.read_parquet(source / "books" / f"{book}_ledger.parquet").set_index("date")
+            book_dir = "entry_books" if scheme in MAINLINE_SCHEMES else "books"
+            ledger = pd.read_parquet(source / book_dir / f"{book}_ledger.parquet").set_index("date")
             if str(ledger.index[0].date()) != start or ledger.nav.iat[0] != 1:
                 raise ValueError(f"建仓日或期初净值不符 {book}")
             parts = daily_parts(ledger, basis)
@@ -93,8 +96,10 @@ def main():
     parser.add_argument("catalog", type=Path, help="含各方案和本金 JSON 的月度建仓目录")
     parser.add_argument("output", type=Path, help="验收用的新输出目录")
     parser.add_argument("--rotation", action="store_true", help="复算美股与黄金隐波方案的建仓账")
+    parser.add_argument("--mainline", action="store_true", help="复算主线前沿研究观察方案的建仓账")
     args = parser.parse_args()
-    for scheme in ROTATION_SCHEMES if args.rotation else SCHEMES:
+    target_schemes = MAINLINE_SCHEMES if args.mainline else ROTATION_SCHEMES if args.rotation else SCHEMES
+    for scheme in target_schemes:
         for capital in (1000000, 3000000):
             path = args.catalog / f"{scheme}_{capital}.json"
             for kind, payload in build(args.source, path).items():
