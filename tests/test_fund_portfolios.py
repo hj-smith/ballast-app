@@ -13,6 +13,32 @@ from invest.modules.research import derivatives_hedging as hedging
 
 
 class PortfolioTests(unittest.TestCase):
+    def test_weighted_paths_distinguish_report_availability_and_holdings(self):
+        stamp = pd.Timestamp("2026-12-01")
+        plan = dict(date="2026-12-01", tier=3000000, stocks={"000001": 1.})
+        rows = pd.DataFrame([
+            dict(scheme="fund_" + variant + "_boost", capital=plan["tier"], date=stamp,
+                 code="000001", observed=pd.Timestamp("2026-11-27"), sessions=21, isolated=.15,
+                 existing=True, pool=1, taken=1, place=1, promoted=False, changed=True, previous="000002",
+                 shared=True, factor=4., capped=False, reports=0, latest=pd.NaT, fund_count=0,
+                 window=width, momentum=.035, count_group=3, rank_trend=1, seats=1)
+            for variant, width in (("public", 21), ("w126", 126), ("w147", 147))
+        ]).set_index(["scheme", "capital", "date"])
+        with patch.object(portfolios, "table", return_value=rows):
+            for scheme, width in (("fund_public_boost", 21), ("fund_w126_boost", 126), ("fund_w147_boost", 147)):
+                summary, notes = portfolios.selection_notes(scheme, plan)
+                self.assertIn("较21 日趋势均分版多选 000001", summary)
+                self.assertIn("各自模型原持仓", summary)
+                self.assertEqual("无符合规则的样本报告" in summary, width == 21)
+                self.assertIn(f"{width} 日涨幅 3.50%", notes["000001"])
+                self.assertNotIn("只样本基金重仓", notes["000001"])
+            rows["reports"], rows["latest"], rows["fund_count"] = 20, pd.Timestamp("2026-04-23"), 2
+            summary, notes = portfolios.selection_notes("fund_public_boost", plan)
+            self.assertIn("20 份样本报告", summary)
+            self.assertIn("2 只样本基金重仓", notes["000001"])
+        self.assertNotIn("fund_w147_core", portfolios.CATALOG)
+        self.assertNotIn("fund_public_reference", portfolios.CATALOG)
+
     def test_selection_uses_model_month_and_separates_list_changes(self):
         scheme = "fund_peer_three"
         rows = pd.DataFrame([

@@ -38,6 +38,16 @@ const __btDataPromise = fetchCurves(fundCapital).then(data => ({ data }), error 
 .fund-study th:first-child,.fund-study td:first-child { width:26%; text-align:left; }
 .fund-study .bt-row { justify-content:flex-start; margin:12px 0; }
 .fund-study .sub { line-height:1.65; }
+#bt-pair .bt-row { justify-content:flex-start; margin:8px 0; flex-wrap:wrap; }
+#bt-pair select { max-width:100%; width:auto; min-width:0; font-size:14px; }
+#bt-pair table { width:100%; font-variant-numeric:tabular-nums; table-layout:fixed; }
+#bt-pair td,#bt-pair th { text-align:right; white-space:normal; padding:6px 3px; }
+#bt-pair td:first-child,#bt-pair th:first-child { text-align:left; }
+#bt-pair tr:last-child { font-weight:600; }
+@media (max-width:640px) {
+  #bt-pair table { font-size:12px; }
+  #bt-pair select { width:100%; }
+}
 @media(max-width:590px) {
   .fund-study th,.fund-study td { font-size:11px; padding:8px 1px; overflow-wrap:anywhere; }
   .fund-study select { font-size:13px; padding:5px; }
@@ -179,6 +189,9 @@ const __btDataPromise = fetchCurves(fundCapital).then(data => ({ data }), error 
       const section = document.getElementById('fund-study');
       const groups = {{ my.fund_study.groups|tojson }};
       const [capital, scenario, view] = section.querySelectorAll('select');
+      const focused = new URLSearchParams(location.search).get('focus');
+      const match = focused && groups.find(group => group.capital === `${fundCapital / 10000} 万` && group.rows.some(row => row.scheme === focused));
+      if (match) scenario.value = match.case;
       function drawStudy() {
         capital.value = `${fundCapital / 10000} 万`;
         const group = groups.find(item => item.capital === capital.value && item.case === scenario.value);
@@ -316,6 +329,20 @@ const __btDataPromise = fetchCurves(fundCapital).then(data => ({ data }), error 
     </div>
     <div id="bt-fund-actions" class="sub" hidden></div>
     <div id="bt-main-chart" class="bt-chart-main"><div class="bt-loading">正在加载 20.8 年全周期日频净值曲线…</div></div>
+    <div id="bt-pair" hidden>
+      <h3>两方案同期对照</h3>
+      <div class="bt-row">
+        <select id="bt-pair-first" aria-label="方案甲"></select>
+        <select id="bt-pair-second" aria-label="对照乙"></select>
+        <button id="bt-pair-real" type="button">看场内实价段</button>
+      </div>
+      <div id="bt-pair-note" aria-live="polite" class="sub"></div>
+      <table aria-label="常规曲线同期收益与风险">
+        <thead><tr><th>方案</th><th>累计</th><th>年化</th><th>最大回撤</th><th>年化波动</th></tr></thead>
+        <tbody></tbody>
+      </table>
+      <div class="sub">差额为甲减乙，单位为百分点。回撤为负值，差额为正表示甲回撤较浅。波动按相邻交易日收益和每年 252 日折算。少于 30 个自然日只看累计收益和风险。</div>
+    </div>
   </section>
 
   <!-- 4. 全策略动态绩效排行榜（随时间轴实时刷新） -->
@@ -530,7 +557,9 @@ document.addEventListener('DOMContentLoaded', async () => {
     visible.add(BENCH_ID);
     if (focusId.startsWith('fund_')) {
       visible.add('fund_reference');
-      const weighted = /^fund_(depth|four|six|mix|joint|bound)_/;
+      const weighted = /^fund_(depth|four|six|mix|joint|bound|public|w126|w147)_/;
+      const trend = focusId.replace(/^fund_(public|w126|w147)_/, 'fund_mix_');
+      if (BY_ID[trend]) visible.add(trend);
       const market = focusId.replace(weighted, 'fund_hard_').replace(/^fund_(shared|hard)_/, 'fund_market_');
       if (weighted.test(focusId)) {
         for (const variant of ['fund_hard_', 'fund_four_']) {
@@ -623,11 +652,11 @@ document.addEventListener('DOMContentLoaded', async () => {
       const dd = vals[k] / peak - 1;
       if (dd < maxDd) maxDd = dd;
     }
-    let sharpe = null;
+    let sharpe = null, annVol = null;
     if (m >= 2) {
       const mean = sum / m;
       const variance = Math.max(0, (sum2 - m * mean * mean) / (m - 1));
-      const annVol = Math.sqrt(variance) * Math.sqrt(252);
+      annVol = Math.sqrt(variance) * Math.sqrt(252);
       if (annVol > 1e-8) sharpe = (mean * 252 - RF) / annVol;
     }
     const calmar = Math.abs(maxDd) > 1e-6 ? cagr / Math.abs(maxDd) : null;
@@ -661,7 +690,7 @@ document.addEventListener('DOMContentLoaded', async () => {
       start_date: DATES[first], end_date: DATES[last], trading_days: vals.length,
       total_return: total, cagr, sharpe, max_dd: maxDd, calmar,
       month_win_rate: monthWin, pos_months: posM, total_months: totM,
-      excess_total: excessTotal,
+      excess_total: excessTotal, volatility: annVol,
     };
   }
 
@@ -833,7 +862,73 @@ document.addEventListener('DOMContentLoaded', async () => {
     return STRATEGIES.filter(st => visible.has(st.id) && st.id !== BENCH_ID && st.available !== false);
   }
 
+  const pair = document.getElementById('bt-pair');
+  const [leftMenu, rightMenu] = pair.querySelectorAll('select');
+  const realSegment = document.getElementById('bt-pair-real');
+  let leftChoice = focusId, rightChoice = null;
+  function renderPair() {
+    const items = [...visible].filter(id => id.startsWith('fund_') && BY_ID[id] && BY_ID[id].available !== false).map(id => BY_ID[id]);
+    pair.hidden = items.length < 2;
+    if (pair.hidden) return;
+    const first = items.find(item => item.id === leftChoice) || items[0];
+    const others = items.filter(item => item !== first);
+    const preferred = first.id.replace(/^fund_(mix|joint|bound|six)_/, 'fund_four_')
+      .replace(/^fund_depth_/, 'fund_hard_').replace(/^fund_(public|w126|w147)_/, 'fund_mix_');
+    const second = [rightChoice, preferred, first.id.replace(/^fund_four_/, 'fund_hard_'), 'fund_reference']
+      .map(id => others.find(item => item.id === id)).find(Boolean) || others[0];
+    function fill(menu, options, value) {
+      const ids = options.map(item => item.id).join('|');
+      if (menu.dataset.ids !== ids) {
+        menu.replaceChildren(...options.map(item => new Option(item.name, item.id)));
+        menu.dataset.ids = ids;
+      }
+      menu.value = value;
+    }
+    fill(leftMenu, items, first.id);
+    fill(rightMenu, others, second.id);
+    const shared = new Set();
+    for (let index = loIdx; index <= hiIdx; index++) {
+      if ([first, second].every(item => Number.isFinite(item.nav[index]) && item.nav[index] > 0)) shared.add(index);
+    }
+    const note = document.getElementById('bt-pair-note');
+    const table = pair.querySelector('table');
+    table.hidden = shared.size < 2;
+    table.tBodies[0].replaceChildren();
+    if (table.hidden) {
+      note.textContent = '两条常规曲线在所选区间内共同净值不足两天，请调整日期。';
+      return;
+    }
+    const [left, right] = [first, second].map(item => calcMetrics(item, loIdx, hiIdx, shared));
+    const basis = left.start_date >= '2015-06-01' ? '场内实价' : left.end_date < '2015-06-01' ? '非股票用代理' : '含代理与场内实价';
+    note.textContent = `${fundCapital / 10000} 万元档常规曲线 · ${left.start_date} 至 ${left.end_date} · ${shared.size} 个共同净值日 · ${basis}`;
+    const short = Date.parse(left.end_date) - Date.parse(left.start_date) < 30 * 86400000;
+    const fields = ['total_return', 'cagr', 'max_dd', 'volatility'];
+    for (const [title, metrics] of [['甲',left], ['乙',right], ['甲减乙',null]]) {
+      const row = table.tBodies[0].insertRow();
+      row.insertCell().textContent = title;
+      for (const key of fields) {
+        const cell = row.insertCell();
+        if ((short && key === 'cagr') || left[key] == null || right[key] == null) cell.textContent = '—';
+        else if (metrics) cell.textContent = fmtPct(metrics[key], 2, false);
+        else cell.textContent = fmtPct(left[key] - right[key], 2, true).replace('%', '');
+      }
+    }
+  }
+  leftMenu.addEventListener('change', () => {
+    if (leftMenu.value === rightMenu.value) rightChoice = leftChoice;
+    leftChoice = leftMenu.value;
+    renderPair();
+  });
+  rightMenu.addEventListener('change', () => { rightChoice = rightMenu.value; renderPair(); });
+  realSegment.addEventListener('click', () => {
+    loIdx = DATES.findIndex(day => day >= '2015-06-01');
+    hiIdx = N - 1;
+    document.querySelectorAll('#bt-window-btns button').forEach(button => button.classList.remove('on'));
+    refreshAll();
+  });
+
   function renderMetricsAndKpis() {
+    renderPair();
     const actions = document.getElementById('bt-fund-actions');
     const selectedFunds = STRATEGIES.filter(item => visible.has(item.id) && item.id.startsWith('fund_'));
     actions.hidden = !selectedFunds.length;

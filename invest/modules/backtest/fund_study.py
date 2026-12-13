@@ -25,8 +25,10 @@ MARKET = DATA_ROOT / "回测" / "round70_index_summary.parquet"
 MARKET_VERIFIED = "3ba73922ea0e27b9772da0e4c86590fe3440c3472e488860453603aa720d2dfe"
 SHARED = DATA_ROOT / "回测" / "round71_choices_study.parquet"
 SHARED_VERIFIED = "546b78c9746d4d7d55427c781d581d0e72f3e9d46b243f1c5cdf4321e2a72a45"
-WEIGHTED = DATA_ROOT / "回测" / "round72_study.parquet"
-WEIGHTED_VERIFIED = "445983dc5d99c7e74439de58a9ae2897f522cf415ec6e4b9504892924ab5a9ca"
+WEIGHTED = DATA_ROOT / "回测" / "round73_study.parquet"
+WEIGHTED_VERIFIED = "fc0c67233b51e4cbf34708ec90e12b21a95e759e0d561ebe41e2a047e4d5915e"
+MATCHED = DATA_ROOT / "回测" / "round73_matched_study.parquet"
+MATCHED_VERIFIED = "fe96ad9d310115495985b6ee4bface7709fdbf181c90c1f17606e2c618ccad86"
 INTRADAY_METHODS = {
     "reference": "原双轨重建",
     "merged": "增强双轨重建",
@@ -196,7 +198,17 @@ def load():
             "risk10": ("集中度 · 目标 10%", "按过去波动重算仓位，实际风险仍有差异。仅限本表，配置与主图对应常规方案。"),
             "restart": ("集中度 · 2021 年重启", "从 2021 年 12 月空仓重算，与全期重叠。单股上限约束目标，持有中可能超出。"),
         }, methods))
-        evidence += "趋势混合和限额为事后补测。放宽股仓的趋势均分版在长窗代理中未稳定领先 2 倍版。"
+        evidence += ("公募优先在实价段 139 个月中有 62 个月可用一季报或四季报样本，每期 11 至 128 份，其余按 21 日涨幅排序。"
+                     "147 日、126 日的三比一和只调 A 股、公募优先的只调 A 股均为补测。"
+                     "126 日与 147 日各底仓实价回撤比对应 21 日均分版深 0.72 至 1.43 个百分点。")
+    matched = _load_table(MATCHED, MATCHED_VERIFIED)
+    if matched is not None:
+        matched.index = matched.capital.astype(str) + "_" + matched.case + "_" + matched.route + "_" + matched.method
+        methods = {key: fund_portfolios.CATALOG[f"fund_{key}"][0] for key in
+                   (variant + "_boost" for variant in ("hard", *fund_portfolios.WEIGHT_RULES))}
+        groups.extend(_groups(matched, {
+            "risk13": ("放宽股仓 · 目标 13%", "用各自滞后波动缩仓后重新成交。目标按 242 日折算，约合展示口径的 13.27%。实际波动另列。点击方案查看常规曲线。"),
+        }, methods))
     return {
         "groups": groups,
         "basis": "表格列出不同条件下的场内基金模拟。主图和区间排行采用所选本金档的常规情景，2008 年起非股票用指数和利率代理，2015-06-01 起接续基金实价。切换本金只影响双轨重建与风险预算系列，持仓回测和调仓建议按账户金额另算。",

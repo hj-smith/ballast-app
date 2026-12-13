@@ -10,16 +10,16 @@ from invest.modules.allocation.signal_history import SignalUnavailable
 from invest.platform.runtime.paths import DATA_ROOT, STD_ROOT
 
 
-CURVES = DATA_ROOT / "回测" / "round72_portfolio_curves.parquet"
-PROXY = DATA_ROOT / "回测" / "round72_portfolio_proxy.parquet"
-TARGETS = DATA_ROOT / "回测" / "round72_portfolio_targets.parquet"
-SELECTION = DATA_ROOT / "回测" / "round72_portfolio_selection.parquet"
+CURVES = DATA_ROOT / "回测" / "round73_portfolio_curves.parquet"
+PROXY = DATA_ROOT / "回测" / "round73_portfolio_proxy.parquet"
+TARGETS = DATA_ROOT / "回测" / "round73_portfolio_targets.parquet"
+SELECTION = DATA_ROOT / "回测" / "round73_portfolio_selection.parquet"
 LOF = STD_ROOT / "other_assets" / "commodity_lofs.parquet"
 FINGERPRINTS = {
-    CURVES: "c996947461462256ca02471ef19b87e801c588ebb89bdb279de592cd6b057cfc",
-    PROXY: "b59526c0c92989101b39808cbc820146a85521308618f83d4d737c4a465c61aa",
-    TARGETS: "17a5f2f01963ec797863f1bfc71f0076814bd87c01beec1f99ca1a3c68994fdc",
-    SELECTION: "2a35aca14a4226607c4b47e7ec87ca9252f5e0d346a5c26b0071c44583d542f9",
+    CURVES: "9177821e04b6883e8a338809b723511754844eb6f8212259d65df8dcd5f06d9d",
+    PROXY: "dc67cb6665ae725b0df646cfa565149a2fe12617900977f6c07d20990e4d2e07",
+    TARGETS: "b457bdf027cf5cf657b9d57062e8550c7da6af8bb51c1d028c147707b8b885d5",
+    SELECTION: "54d10a956853a32e635e7096ec1729e7ee788fdcba0dd2a9f21b67dd840936e9",
 }
 CATALOG = {
     "fund_core": ("只调 A 股", "按股票波动调节 A 股仓位，美股和黄金保持基础比例，余量配国债。", "#007d72"),
@@ -81,16 +81,28 @@ WEIGHT_RULES = {
     "bound": ("4 倍 · 单股限 10%", "共同入选先乘 4，单股目标最多占总资产 10%，多余权重按比例分给其他入选股。成交及涨跌后可能超出。", "#476cb3"),
     "mix": ("共同选股与趋势均分", "共同入选与趋势靠前各加 1.5 倍原权重，均满足时共乘 4。", "#138682"),
     "joint": ("共同选股与趋势相乘", "共同入选与趋势靠前分别乘 2，均满足时共乘 4。", "#864aa0"),
+    "public": ("公募重仓优先", "同原权重组内，先按样本基金前十大股票中持有该股的基金数从多到少排序，同数再看 21 日涨幅。只取季末后 126 个自然日内、公告后至少过一个交易日的一季报和四季报样本。实价段 139 个月有 62 个月可用，其余按 21 日涨幅排序。", "#2564a0"),
+    "w126": ("126 日趋势均分", "同原权重组内，按近 126 个交易日涨幅排序。三种底仓的实价回撤均比 21 日均分版深。", "#925a28"),
+    "w147": ("147 日趋势均分", "同原权重组内，按近 147 个交易日涨幅排序。此窗口为事后补测。", "#547424"),
 }
 TREND_RULE = "在入选股的同原权重组内，按近 21 日涨幅取前列，名额等于组内共同入选数。行情截至决策前第二个交易日，无成交日按零计。"
+PATH_RULES = ("public", "w126", "w147")
+PATH_WEIGHT = ("排序名额等于组内共同入选数。共同入选与排序靠前各加 1.5 倍原权重，同时满足共乘 4。"
+               "行情和公告可用日截至决策前第二个交易日，无成交日涨幅按零计。")
 WEIGHTED = {}
 for base in ("three", "boost", "core", "reference"):
     for variant, (label, rule, color) in WEIGHT_RULES.items():
-        if base == "reference" and variant in ("mix", "joint", "bound"):
+        if base == "reference" and variant in ("mix", "joint", "bound", *PATH_RULES):
+            continue
+        if variant == "w147" and base != "boost":
             continue
         name, description, _ = CATALOG[f"fund_{base}"]
         if variant in ("mix", "joint"):
             rule += TREND_RULE
+        if variant in PATH_RULES:
+            rule += PATH_WEIGHT
+        if (variant == "public" and base == "core") or (variant == "w126" and base != "boost"):
+            rule += "此底仓为看过首轮结果后的补测。"
         scheme = f"fund_{variant}_{base}"
         WEIGHTED[scheme] = variant
         CATALOG[scheme] = (f"{name} · {label}", description + "试验方案。沿用扣除大盘后比同跌的前 15 股规则，优先保留本模型持仓。"
@@ -198,6 +210,8 @@ def selection_notes(scheme, plan):
     multiplier = "2" if scheme.startswith("fund_hard_") else "1.5"
     adjusted = bool(variant) or shared or scheme.startswith("fund_market_")
     comparison = "共同选股 2 倍版" if variant else "扣除大盘版" if shared else "原同跌版" if adjusted else "原版"
+    if variant in PATH_RULES:
+        comparison = "21 日趋势均分版"
     missing = "本期逐股排序依据待核，仍按已发布的月度目标换算。"
     try:
         rows = table(SELECTION).loc[[(scheme, plan["tier"], pd.Timestamp(plan["date"]))]]
@@ -232,6 +246,11 @@ def selection_notes(scheme, plan):
                 reason += f"，防御侧命中 {int(row.defense_count)} 组"
             if variant in ("mix", "joint"):
                 reason += f"，21 日涨幅 {row.trend:.2%}，同权 {int(row.count_group)} 只排第 {int(row.rank_trend)}，趋势名额 {int(row.seats)}"
+            if variant in PATH_RULES:
+                if variant == "public" and row.reports:
+                    reason += f"，{int(row.fund_count)} 只样本基金重仓"
+                reason += (f"，{int(row.window)} 日涨幅 {row.momentum:.2%}，同权 {int(row.count_group)} 只排第 "
+                           f"{int(row.rank_trend)}，排序名额 {int(row.seats)}")
             reason += f"，分配前乘 {row.factor:.4g}。"
             if row.capped:
                 reason += "单股目标已调至本期总资产的 10%。"
@@ -249,6 +268,15 @@ def selection_notes(scheme, plan):
         note += f"两侧共同选中 {int(rows.shared.sum())} 只。{WEIGHT_RULES[variant][1]}"
         if variant in ("mix", "joint"):
             note += TREND_RULE
+        if variant in PATH_RULES:
+            note += PATH_WEIGHT
+            if variant == "public":
+                if rows.reports.iloc[0]:
+                    note += f"本期采用 {int(rows.reports.iloc[0])} 份样本报告，最晚可用日为 {rows.latest.iloc[0].date()}。"
+                else:
+                    note += "本期无符合规则的样本报告，按 21 日涨幅排序。"
+            if added:
+                note += "两方案按各自模型原持仓选股，名单差异在分配权重前已产生。"
         note += "按原股票预算分摊。另选精选清单会改为等权。"
     elif shared:
         note += f"两侧共同选中 {int(rows.shared.sum())} 只，原权重先乘 {multiplier}，再按股票总预算分摊。另选精选清单会改为等权。"
