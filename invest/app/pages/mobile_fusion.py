@@ -730,6 +730,8 @@ def mobile_allocation(
         banner_text = plan["description"]
         buckets = [{"name": row["name"], "weight": row["weight"], "amount": row["target_amount"]}
                    for row in plan["rows"] + plan["unmapped"]]
+    if data.get("default_reason"):
+        banner_text = "\n".join(part for part in (data["default_reason"], data.get("equity_note"), banner_text) if part)
     reserve = plan["reserved_cash"] if plan else round(max(0., cap - sum(row["amount"] for row in buckets)), 2)
     if reserve:
         buckets.append({"name": "策略留现", "weight": reserve / cap, "amount": reserve})

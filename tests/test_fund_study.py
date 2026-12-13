@@ -44,8 +44,9 @@ class FundStudyTest(TestCase):
             self.assertEqual(group["rows"][0]["worst_year"], "-3.40%")
             self.assertEqual(group["period"], "2023-08-01 至 2026-12-09")
 
-    def test_default_years_and_no_trading_actions(self):
-        scheme = SCHEMES[DEFAULT_SCHEME]
+    def test_archive_years_and_default_period_are_separate(self):
+        self.assertEqual(SCHEMES[DEFAULT_SCHEME]["period_label"], "2008–2026 拼接")
+        scheme = SCHEMES["dual_track_5050_v2"]
         self.assertEqual(scheme["period_label"], "10 年归档")
         self.assertIsNone(scheme["metrics_11y"]["oos_cagr"])
         self.assertIsNone(scheme["metrics_11y"]["oos_dd"])

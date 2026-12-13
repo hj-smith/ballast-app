@@ -16,7 +16,7 @@ class StockListTransferTest(TestCase):
                  for index in range(20)]
         names[1].update(price_date="2026-12-10")
         self.data = dict(scheme_id=self.scheme, capital=100000., stock_picks=names, stock_weight=1.,
-                         execution_summary={"stock_as_of":self.day}, as_of=self.day, etf_rows=[],
+                         execution_summary={"stock_as_of":self.day}, as_of=self.day, etf_rows=[], gate_note="合成月度目标", fund_choices=[],
                          rows=[dict(code="股票", weight=1., is_stock_sleeve=True)], scheme={"style":"样例"})
         self.enterContext(patch.object(rd, "list_strategy_catalog", return_value={
             "by_key": {self.strategy: dict(kind="alloc", ref=self.scheme, name="样例")}}))

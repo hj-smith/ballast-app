@@ -189,7 +189,7 @@ const __btDataPromise = fetchCurves(fundCapital).then(data => ({ data }), error 
       const section = document.getElementById('fund-study');
       const groups = {{ my.fund_study.groups|tojson }};
       const [capital, scenario, view] = section.querySelectorAll('select');
-      const focused = new URLSearchParams(location.search).get('focus');
+      const focused = btParams.get('focus') || (!btParams.has('group') && {{ my.allocation_default|tojson }});
       const match = focused && groups.find(group => group.capital === `${fundCapital / 10000} 万` && group.rows.some(row => row.scheme === focused));
       if (match) scenario.value = match.case;
       function drawStudy() {
@@ -549,14 +549,20 @@ document.addEventListener('DOMContentLoaded', async () => {
 
   // 解析 URL 聚焦参数：?focus=<rule_id> 或 ?group=<group>
   const qs = new URLSearchParams(location.search);
-  const focusId = qs.get('focus');
   const focusGroup = qs.get('group');
+  const allocationDefault = {{ my.allocation_default|tojson }};
+  const focusId = qs.get('focus') || (!focusGroup && allocationDefault);
   if (focusId && BY_ID[focusId]) {
     visible.clear();
     visible.add(focusId);
     visible.add(BENCH_ID);
     if (focusId.startsWith('fund_')) {
       visible.add('fund_reference');
+      if (focusId === allocationDefault) {
+        for (const id of ['fund_public_three', 'fund_w147_boost']) {
+          if (BY_ID[id]) visible.add(id);
+        }
+      }
       const weighted = /^fund_(depth|four|six|mix|joint|bound|public|w126|w147)_/;
       const trend = focusId.replace(/^fund_(public|w126|w147)_/, 'fund_mix_');
       if (BY_ID[trend]) visible.add(trend);
@@ -578,6 +584,7 @@ document.addEventListener('DOMContentLoaded', async () => {
       if (BY_ID[matched]) visible.add(matched);
       loIdx = DATES.indexOf(BY_ID[focusId].start_date);
       hiIdx = DATES.indexOf(BY_ID[focusId].end_date);
+      if (focusId === allocationDefault) loIdx = Math.max(loIdx, DATES.indexOf('2015-06-01'));
     } else {
       if (BY_ID['core_band_rebal']) visible.add('core_band_rebal');
       if (BY_ID['five_core_combo']) visible.add('five_core_combo');
@@ -865,7 +872,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   const pair = document.getElementById('bt-pair');
   const [leftMenu, rightMenu] = pair.querySelectorAll('select');
   const realSegment = document.getElementById('bt-pair-real');
-  let leftChoice = focusId, rightChoice = null;
+  let leftChoice = focusId, rightChoice = focusId === allocationDefault ? 'fund_reference' : null;
   function renderPair() {
     const items = [...visible].filter(id => id.startsWith('fund_') && BY_ID[id] && BY_ID[id].available !== false).map(id => BY_ID[id]);
     pair.hidden = items.length < 2;

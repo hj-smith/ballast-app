@@ -178,7 +178,7 @@
   <div>
     <h1>跨资产与核卫配置中心</h1>
     <p class="sub">
-      当前方案：<strong>{{ data.scheme.short }}</strong>（{{ data.scheme.category }}） ·
+      当前方案：<strong>{{ data.scheme.short }}</strong>（{{ data.scheme.category }}{% if data.scheme_id == default_scheme %} · 系统默认{% endif %}） ·
       {% if mode == 'otc' %}
       <strong>场外按金额申购（{{ share_class }} 类优先）</strong> · 净值日期 {{ otc_plan.nav_range }} · 原方案截至 {{ data.as_of }}
       {% else %}
@@ -186,9 +186,13 @@
       {% endif %}
       · 全页夏普统一按 <strong>rf = 2.0%</strong>
     </p>
+    {% if data.default_reason %}
+    <p class="sub">{{ data.default_reason }}</p>
+    <p class="sub">{{ data.equity_note }} <a href="{{ url('/backtest', account=account, focus=data.scheme_id, capital=data.capital) }}#bt-main-chart">与原双轨同区间比较</a></p>
+    {% endif %}
     {% if mode == 'otc' %}
     <p class="sub">{{ otc_plan.description }}</p>
-    {% elif data.equity_note %}
+    {% elif data.equity_note and not data.default_reason %}
     <p class="sub">{{ data.equity_note }} {{ data.scheme.desc }}
       <a href="{{ url('/backtest', account=account, focus='fund_core', capital=data.capital) }}#bt-main-chart">对比双轨与风险预算的收益和回撤</a>
     </p>
@@ -213,7 +217,7 @@
   </div>
   <div class="actions">
     {% if data.scheme_id != default_scheme %}
-    <a class="btn" href="{{ allocation_link(scheme=default_scheme, selected='full') }}">返回默认双轨 50/50</a>
+    <a class="btn" href="{{ allocation_link(scheme=default_scheme, selected='full') }}">返回默认方案 · {{ schemes[default_scheme].short }}</a>
     {% endif %}
     <a class="btn" download href="{{ export_url }}">导出{{ '场外参考' if mode == 'otc' else '今日场内' }}清单 CSV</a>
   </div>
@@ -399,7 +403,7 @@
       <select name="scheme" onchange="this.form.elements.concise.disabled=true;this.form.submit()">
         <optgroup label="双轨与风险预算">
           {% for sid, s in schemes.items() if s.category == '双轨与风险预算' %}
-          <option value="{{ sid }}" {% if sid == data.scheme_id %}selected{% endif %}>{{ s.short }}</option>
+          <option value="{{ sid }}" {% if sid == data.scheme_id %}selected{% endif %}>{{ s.short }}{% if sid == default_scheme %}（默认）{% endif %}</option>
           {% endfor %}
         </optgroup>
         <optgroup label="双轨确定性与进攻旗舰">

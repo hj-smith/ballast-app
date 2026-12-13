@@ -14,6 +14,7 @@ from fastapi import APIRouter, Query, Request, Response
 from fastapi.responses import JSONResponse
 
 from invest.app import kit
+from invest.modules.allocation.engine import DEFAULT_SCHEME
 from invest.modules.allocation.fund_portfolios import tier
 
 from invest.modules.backtest import fund_study, multi_year
@@ -30,7 +31,8 @@ def build_backtest_context() -> dict:
     """构建 `/backtest` 服务端首屏渲染所需的轻量摘要上下文（日频曲线由前端异步拉取 `/api/backtest/multi-year`）。"""
     sig = (*_backtest_sig(), kit.file_sig(fund_study.SUMMARY), kit.file_sig(fund_study.INTRADAY),
            kit.file_sig(fund_study.ALTERNATIVES), kit.file_sig(fund_study.FOCUS),
-           kit.file_sig(fund_study.PEERS), kit.file_sig(fund_study.ORDERS))
+           kit.file_sig(fund_study.PEERS), kit.file_sig(fund_study.ORDERS), kit.file_sig(fund_study.MARKET),
+           kit.file_sig(fund_study.SHARED), kit.file_sig(fund_study.WEIGHTED), kit.file_sig(fund_study.MATCHED))
     return kit.cached_sig("backtest-context-20y", sig, _build_context) if sig[0] else _build_context()
 
 
@@ -58,6 +60,7 @@ def _build_context() -> dict:
         "strategies": summary_rows,
         "classic_cost_rows": classic_cost_rows,
         "fund_study": fund_study.load(),
+        "allocation_default": DEFAULT_SCHEME,
     }
 
 

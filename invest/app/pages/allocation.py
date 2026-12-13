@@ -889,16 +889,16 @@ def compute_dual_track_cockpit(
         else alloc.SCHEMES[def_scheme]['short']
     )
     def_disclosure = (
-        '双长老一致放行可选收益增强防御腿（默认仍保留 Dual_v2）：19Y 同口径真预热 +12.46% / −17.0%（100W 真整手 +13.01% / 300W +13.42%），与进攻轨 20/20 蓝筹全合单消除 100W 分篮碎股拖累；须知悉其年单边换手高于 Dual_v2（240% vs 150%）、前三大行业更集中（48.5% vs 34.3%）且近 5 年整手最大回撤略深（−9.5% vs −7.0%）。'
+        '双轨试算可选 ValBoom4。19 年归档年化 12.46%，最大回撤 −17.0%。单边年换手约 240%，高于 Dual_v2 的 150%，近 5 年整手最大回撤为 −9.5%，Dual_v2 为 −7.0%。'
         if def_scheme == 'p_vm30_valboom4'
-        else '默认双轨防御腿：保留 Dual_v2 行业中性 30 股作为独立选股参考，近 5 年整手最大回撤更浅（−7.0%）、换手更低（150%）。若希望全账户只管 1 套 20 只大蓝筹并进一步抬升复利，可切换至「增强 ValBoom4」。'
+        else '原双轨的防御部分采用 Dual_v2 行业中性 30 股，近 5 年整手最大回撤 −7.0%，单边年换手约 150%。也可切换到 ValBoom4 比较。'
     )
     return {
         'schema': 'ballast.gbwm.dual_cockpit.v1.1',
         'def_scheme': def_scheme,
         'def_name': def_name,
         'def_options': [
-            {'id': 'p_vm30_dual_ai_v2', 'label': '默认 Dual_v2（两套选股·低换手）'},
+            {'id': 'p_vm30_dual_ai_v2', 'label': 'Dual_v2（两套选股·低换手）'},
             {'id': 'p_vm30_valboom4', 'label': '增强 ValBoom4（20股合单·高复利）'},
         ],
         'def_disclosure': def_disclosure,

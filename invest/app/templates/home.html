@@ -131,7 +131,7 @@
   <div class="panel" style="border-left: 4px solid var(--clay); display: flex; flex-direction: column; justify-content: space-between; gap: 10px;">
     <div>
       <h3 style="margin-bottom: 6px;"><a href="{{ url('/allocation', account=account) }}" style="color: var(--ink);">跨资产配置中心（{{ hm.scheme_count }} 套方案）</a></h3>
-      <p style="margin: 0 0 8px;">默认打开{{ hm.default_name }}。防御和进攻各占一半，重合的股票与 ETF 合并显示。可按本金查看整手清单或场外基金配比。</p>
+      <p style="margin: 0 0 8px;">默认打开{{ hm.default_name }}。按两档本金比较整手扣费收益和最大回撤。可按本金查看完整清单、场外基金配比或切换其他方案。</p>
     </div>
     <div class="actions">
       <a class="btn primary" href="{{ url('/allocation', account=account) }}">跨资产配置（{{ hm.scheme_count }} 套）</a>

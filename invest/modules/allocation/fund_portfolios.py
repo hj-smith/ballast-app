@@ -139,6 +139,49 @@ def table(path):
     return _read(path, path.stat().st_mtime_ns)
 
 
+def _rank_defaults(curves, schemes):
+    years = (curves.index[-1] - curves.index[0]).days / 365.2425
+    result = {}
+    for amount in (1000000, 3000000):
+        paths = curves[[f"{scheme}_{amount}" for scheme in schemes]].set_axis(schemes, axis=1)
+        recent = paths.loc[paths.index[-1] - pd.DateOffset(years=3):]
+        result[amount] = pd.DataFrame({
+            "annual": (paths.iloc[-1] / paths.iloc[0]) ** (1 / years) - 1,
+            "drawdown": (paths / paths.cummax() - 1).min(),
+            "recent": (recent / recent.cummax() - 1).min(),
+            "complete": paths.gt(0).all(),
+        })
+    eligible = pd.concat([
+        stats.complete & stats.drawdown.ge(stats.at["fund_reference", "drawdown"])
+        for stats in result.values()
+    ], axis=1).all(axis=1)
+    for stats in result.values():
+        stats["place"] = stats.annual.where(eligible).rank(method="min", ascending=False)
+    return result
+
+
+@lru_cache(maxsize=1)
+def _default_standings(path, modified):
+    return _rank_defaults(_read(path, modified), [key for key in CATALOG if key not in LEARNED])
+
+
+def default_reason(scheme, capital):
+    amount = tier(capital)
+    curves = table(CURVES)
+    scores = _default_standings(CURVES, CURVES.stat().st_mtime_ns)
+    ranks = [stats.at[scheme, "place"] for stats in scores.values()]
+    if any(pd.isna(place) for place in ranks):
+        position = "当前预填未满足最新双档条件。"
+    else:
+        position = f"本方案两档分别排第 {int(ranks[0])}、第 {int(ranks[1])}。"
+    selected = scores[amount].loc[scheme]
+    old = scores[amount].loc["fund_reference"]
+    return (f"默认依据为 {curves.index[0]:%Y-%m-%d} 至 {curves.index[-1]:%Y-%m-%d} 的场内实价回测。"
+            f"在 {len(scores[amount])} 套同起点方案中，要求 100 万和 300 万两档最大回撤都不深于同费重建的双轨，再比较扣费年化。{position}"
+            f"{amount // 10000} 万元档年化 {selected.annual:.2%}，最大回撤 {selected.drawdown:.2%}，双轨为 {old.annual:.2%}、{old.drawdown:.2%}。"
+            f"近三年回撤 {selected.recent:.2%}，双轨 {old.recent:.2%}。按历史结果筛选，未来排名可能变化。")
+
+
 def tier(capital):
     return 3000000 if capital > 2000000 else 1000000
 

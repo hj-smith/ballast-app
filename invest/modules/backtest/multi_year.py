@@ -3454,8 +3454,8 @@ def _augment_with_long_horizon_20y(data: dict) -> dict:
                 (
                     "DualTrack_50V2_50AM_Ref",
                     "dual_track_5050_v2",
-                    "双轨 50/50 默认 · Dual_v2 防御与 Alpha-Max 进攻各半",
-                    "双轨 50/50 默认",
+                    "双轨 50/50 · Dual_v2 防御与 Alpha-Max 进攻各半",
+                    "双轨 50/50（原基准）",
                     "long_20y",
                     "20年双审主力",
                     "#9f1239",
