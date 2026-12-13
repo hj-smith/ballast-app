@@ -9,6 +9,7 @@ import numpy as np
 import pandas as pd
 
 from invest.modules.allocation import fund_portfolios
+from invest.modules.allocation.engine import DEFAULT_SCHEME
 from invest.modules.backtest import multi_year, quant_stats
 from invest.modules.data.bars import ADJ_FACTOR_ROOT, DAILY_ROOT, _partition_paths
 from invest.modules.data.securities import resolve
@@ -536,9 +537,9 @@ def _monte_carlo(curves: np.ndarray, capital: float, years: int, monthly_dca: fl
 
 def run_holdings_backtest(
     holdings: list[dict],
-    target_scheme: str = "core_band_rebal",
+    target_scheme: str = DEFAULT_SCHEME,
     years: int = 5,
-    rebal_freq: str = "Q",
+    rebal_freq: str = "NONE",
     cash_amount: float = 0.0,
     mc_years: int = 10,
     monthly_dca: float = 0.0,

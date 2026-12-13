@@ -1,4 +1,4 @@
-"""OPS-1 全量前向模拟交易引擎：覆盖 9 套跨资产配置 + 7 条实证单规则 + 五项基本面合成 + 三小神经网络影子盘。
+"""前向模拟交易引擎，按配置目录同步可撮合的方案，保留各独立选股盘。
 
 独立表族 `port_paper_*` 存于 `业务.sqlite`（与旧短线 `strategy_*` 表族完全解耦）：
 - port_paper_account : 模拟账户定义与最新资金/推进状态
@@ -75,8 +75,7 @@ FIVE_CORE_RULE_IDS = (
     "fscore_deep_value@1",
 )
 
-# 全部 25 套未淘汰策略的默认 100 万前向模拟盘定义
-DEFAULT_PORTFOLIOS: tuple[dict, ...] = (
+_ESTABLISHED_PORTFOLIOS: tuple[dict, ...] = (
     # 最优先：20.8 年双长老盲审新方案实盘前瞻模拟盘（3 个）
     {
         "account_id": "PORT:p_vm30_allweather",
@@ -404,7 +403,64 @@ DEFAULT_PORTFOLIOS: tuple[dict, ...] = (
     },
 )
 
+DUAL_MONTHLY = frozenset(("dual_track_5050_v2", "dual_track_5050_vb4", "dual_track_7030_vb4"))
+MONTHLY_ALLOCATIONS = DUAL_MONTHLY.union(alloc_engine.fund_portfolios.CATALOG)
+
+
+def default_portfolios() -> tuple[dict, ...]:
+    established = {item["strategy_ref"] for item in _ESTABLISHED_PORTFOLIOS if item["strategy_kind"] == "allocation"}
+    additions = []
+    for ref, scheme in alloc_engine.SCHEMES.items():
+        if ref in established or scheme.get("paper_unavailable"):
+            continue
+        category = "月度配置" if ref in alloc_engine.fund_portfolios.CATALOG else "跨资产配置"
+        for suffix, label in (("_core", "只调 A 股"), ("_three", "三比一组合"),
+                              ("_boost", "放宽股仓"), ("_reference", "原双轨重建")):
+            if ref.startswith("fund_") and ref.endswith(suffix):
+                category = label
+                break
+        period = 0 if ref in MONTHLY_ALLOCATIONS else 20
+        additions.append(dict(account_id=f"PORT:{ref}", name=scheme["short"], category=category,
+                              strategy_kind="allocation", strategy_ref=ref, opening_cash=DEFAULT_OPENING_CASH,
+                              rebalance_days=period, band_threshold=0.05 if ref == "erp_gravity_balanced" else None))
+    return tuple(sorted((*_ESTABLISHED_PORTFOLIOS, *additions),
+                        key=lambda item: item["strategy_ref"] != alloc_engine.DEFAULT_SCHEME))
+
+
+DEFAULT_PORTFOLIOS = default_portfolios()
 DEFAULT_ORDER_INDEX = {item["account_id"]: idx for idx, item in enumerate(DEFAULT_PORTFOLIOS)}
+ALLOCATION_POLICIES = {item["strategy_ref"]: item for item in DEFAULT_PORTFOLIOS if item["strategy_kind"] == "allocation"}
+
+
+def rebalance_label(account: dict) -> str:
+    days = account["rebalance_days"]
+    band = account["band_threshold"]
+    if not days and not band and account["strategy_ref"] in alloc_engine.fund_portfolios.CATALOG:
+        return "每月首个交易日收盘核对，新目标发布后按差额调仓"
+    if not days and not band and account["strategy_ref"] in DUAL_MONTHLY:
+        return "每月首个交易日收盘核对两轨比例，合并相同证券后调仓"
+    if band:
+        trigger = f"大类权重偏离达 {band * 100:g} 个百分点"
+        if days and account["strategy_ref"] != "quadrant_permanent":
+            return f"{trigger}时调仓，股票每 {days} 个交易日轮换"
+        return f"每 {days} 个交易日或{trigger}时调仓" if days else f"{trigger}时调仓"
+    return f"每 {days} 个交易日检查调仓" if days else "按手动指令调仓"
+
+
+def scheme_rule(ref: str) -> str:
+    if ref in ALLOCATION_POLICIES:
+        return rebalance_label(ALLOCATION_POLICIES[ref])
+    if ref == "nn4_all":
+        return "回测按月选 25 只，前向盘每 20 个交易日检查名单"
+    return alloc_engine.SCHEMES.get(ref, {}).get("paper_unavailable", "")
+
+
+def allocation_coverage(portfolios: list[dict]) -> dict:
+    registered = {item["strategy_ref"] for item in portfolios
+                  if item["strategy_kind"] == "allocation" and item["account_id"] == "PORT:" + item["strategy_ref"]}
+    missing = [dict(scheme=ref, name=scheme["short"], reason=scheme.get("paper_unavailable") or "等待可用的收盘信号与行情")
+               for ref, scheme in alloc_engine.SCHEMES.items() if ref not in registered]
+    return dict(total=len(alloc_engine.SCHEMES), created=len(alloc_engine.SCHEMES)-len(missing), missing=missing)
 
 SCHEMA = (
     """CREATE TABLE IF NOT EXISTS port_paper_account (
@@ -1091,9 +1147,13 @@ def compute_target_basket(
     snapshot_meta: dict = {}
 
     if strategy_kind == "allocation":
-        if strategy_ref == "hk_connect_v2_lowbeta":
-            raise alloc_engine.SignalUnavailable("港股通仅提供配置估算，当前模拟盘使用内地行情和交易日历，不能撮合港股")
-        data = alloc_engine.compute_live_allocation(strategy_ref, capital=capital, as_of_day=day)
+        scheme = alloc_engine.SCHEMES[strategy_ref]
+        if scheme.get("paper_unavailable"):
+            raise alloc_engine.SignalUnavailable(scheme["paper_unavailable"])
+        data = alloc_engine.compute_live_allocation(strategy_ref, capital=capital, as_of_day=day,
+                                                    held_codes=held_codes, current_funds=True)
+        if strategy_ref in alloc_engine.fund_portfolios.CATALOG and data.get("gate_note"):
+            snapshot_meta = {"monthly": data["gate_note"].split("，按 ")[0]}
         pending_codes = {row["code"] for row in data["etf_rows"] + data["stock_picks"]
                          if row.get("pending_quote") or not row.get("close")}
         if data["has_nn_sleeve"]:
@@ -1115,7 +1175,7 @@ def compute_target_basket(
                 "weight": weight,
                 "close": float(row["close"]),
                 "qty": qty,
-                "note": f"目标权重 {weight * 100:.1f}%",
+                "note": f"目标权重 {weight * 100:.1f}%" + (f" · {row['note']}" if row.get("note") else ""),
             })
         stock_w_total = float(data["stock_weight"])
         if stock_w_total > 0:
@@ -1405,23 +1465,15 @@ def ensure_default_portfolios(
     db_path: Path | str | None = None,
     target_provider: Callable | None = None,
 ) -> list[dict]:
-    """幂等建齐全部 18 套未淘汰策略 100 万前向模拟账户，并排好次日开盘建仓委托。"""
+    """按目录补建独立的百万模拟盘，复用原户，缺信号的方案单独重试。"""
     day = start_day or latest_bar_date()
     results = []
     for spec in DEFAULT_PORTFOLIOS:
-        res = create_portfolio(
-            account_id=spec["account_id"],
-            name=spec["name"],
-            category=spec["category"],
-            strategy_kind=spec["strategy_kind"],
-            strategy_ref=spec["strategy_ref"],
-            opening_cash=spec["opening_cash"],
-            rebalance_days=spec["rebalance_days"],
-            band_threshold=spec["band_threshold"],
-            start_day=day,
-            db_path=db_path,
-            target_provider=target_provider,
-        )
+        try:
+            res = create_portfolio(**spec, start_day=day, db_path=db_path, target_provider=target_provider)
+        except alloc_engine.SignalUnavailable as exc:
+            res = dict(account_id=spec["account_id"], name=spec["name"], created=False, orders_queued=0,
+                       status="WAITING_SIGNAL", message=str(exc))
         results.append(res)
     # 对齐既有默认账户的命名与轮动周期配置（不动资金、净值、持仓与挂单）
     with closing(_connect(db_path)) as conn:
@@ -1463,8 +1515,10 @@ def create_custom_portfolio(
         scheme = alloc_engine.SCHEMES[strategy_ref]
         auto_name = scheme["short"]
         category = "跨资产配置"
-        default_rebal = 20
-        default_band = 0.05 if strategy_ref in ("core_band_rebal", "quadrant_permanent") else None
+        if scheme.get("paper_unavailable"):
+            raise alloc_engine.SignalUnavailable(scheme["paper_unavailable"])
+        default_rebal = ALLOCATION_POLICIES[strategy_ref]["rebalance_days"]
+        default_band = ALLOCATION_POLICIES[strategy_ref]["band_threshold"]
     elif strategy_kind == "alpha_rule":
         rule = alpha_rules.ALPHA_RULES[strategy_ref]
         auto_name = rule["name"]
@@ -1601,6 +1655,8 @@ def _snapshot_note(basket: dict) -> str:
     snap = basket.get("snapshot") or {}
     if not snap:
         return ""
+    if "monthly" in snap:
+        return " · " + snap["monthly"]
     if "decision_id" in snap:
         return f" · AI投委会决议 {snap['decision_id']}（盘前生效日 {snap.get('effective_from_day', '')}）"
     if "basket_rebalance_day" in snap:
@@ -1648,6 +1704,68 @@ def restore_position_costs(conn, account_id, positions):
         qty, cost = costs.get(position["code"], (0, 0.0))
         if qty == position["qty"] and qty > 0:
             position["avg_cost"] = cost / qty
+
+
+def _queue_differences(conn, account_id, day, positions, basket, reason, stock_only=False):
+    blocked = {row[0] for row in conn.execute(
+        "SELECT code FROM port_paper_order WHERE account_id=? AND status='PENDING'", (account_id,))}
+    blocked.update(basket.get("pending_codes", []))
+    day_str = day.isoformat()
+    created_at = _now_iso()
+    effective = str((basket.get("snapshot") or {}).get("effective_from_day") or "")
+    planned = max(effective, next_trading_day("SSE", day).isoformat())
+    execution = _executable_open(planned, created_at)
+    targets = {item["code"]: item for item in basket["items"] if item["qty"] > 0}
+    count = 0
+    for code in sorted((positions.keys() | targets.keys()) - blocked):
+        current = positions.get(code)
+        target = targets.get(code)
+        security = current or target
+        kind = security["instrument_type"]
+        if stock_only and kind != "STOCK":
+            continue
+        held = current["qty"] if current else 0
+        desired = target["qty"] if target else 0
+        if desired < held:
+            side = "SELL"
+            quantity = calc_sell_diff_lots(code, kind, held, desired)
+            action = "超配减仓" if desired else "清仓(跌出目标/缓冲区)"
+        else:
+            side = "BUY"
+            difference = desired - held
+            if kind == "STOCK" and code.startswith(("688", "689")):
+                quantity = difference if difference >= 200 else 0
+            else:
+                quantity = difference // 100 * 100
+            action = "低配补仓" if held else "新入选建仓"
+        if quantity:
+            note = f"{reason} · {action}{_snapshot_note(basket)}"
+            count += conn.execute(
+                """INSERT OR IGNORE INTO port_paper_order
+                   (order_id, account_id, signal_day, exec_day, code, name, side, qty, status, reason, created_at)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'PENDING', ?, ?)""",
+                (f"{account_id}:{day_str}:{side}:{code}", account_id, day_str, execution,
+                 code, security["name"], side, quantity, note, created_at)).rowcount
+    conn.execute("UPDATE port_paper_account SET last_rebal_day=? WHERE account_id=?", (day_str, account_id))
+    return count
+
+
+def _monthly_due(account, day):
+    return (account["strategy_kind"] == "allocation" and account["rebalance_days"] == 0
+            and account["strategy_ref"] in MONTHLY_ALLOCATIONS
+            and (account["last_rebal_day"] or account["start_day"])[:7] < day.isoformat()[:7])
+
+
+def _monthly_orders(conn, account, day, nav, positions, target_provider):
+    args = ("allocation", account["strategy_ref"], nav, day, set(positions))
+    try:
+        basket = (target_provider(*args) if target_provider else
+                  compute_target_basket(*args, held_values={code: pos["market_value"] for code, pos in positions.items()}))
+    except alloc_engine.SignalUnavailable as exc:
+        return dict(rebal_orders=0, rebal_reason=f"已估值，等待本月目标和行情。{exc}", waiting_signal=True)
+    reason = "本月新目标"
+    count = _queue_differences(conn, account["account_id"], day, positions, basket, reason)
+    return dict(rebal_orders=count, rebal_reason=reason, snapshot=basket.get("snapshot", {}), waiting_signal=False)
 
 
 def _advance_one_day(
@@ -1958,14 +2076,10 @@ def _advance_one_day(
         )
 
         # ③ 周期或偏离带触发再平衡：生成次一交易日差额委托（先卖超配/跌出缓冲区，再买低配/新入选）。
-        # 仍有被阻塞挂单的证券不再重复下单，其余证券照常调仓。
-        blocked_codes = {
-            r[0] for r in conn.execute(
-                "SELECT code FROM port_paper_order WHERE account_id = ? AND status = 'PENDING'", (account_id,))
-        }
         rebal_orders = 0
         rebal_reason = ""
         snapshot_meta: dict = {}
+        monthly = {}
 
         def basket_for(cap: float = nav):
             args = (acct["strategy_kind"], acct["strategy_ref"], cap, day, set(positions))
@@ -1984,7 +2098,9 @@ def _advance_one_day(
         trigger, rebal_mode, rebal_reason = _should_rebalance(acct, positions, nav, day, band_weights)
         if trigger and target_provider is None and acct["strategy_ref"] == "nn4_all" and not _nn_signal_ready(day):
             trigger, rebal_reason = False, "三小神经名单未就绪或已过期，继续估值，暂缓轮动。"
-        if trigger:
+        if _monthly_due(acct, day):
+            monthly = _monthly_orders(conn, acct, day, nav, positions, target_provider)
+        elif trigger:
             basket = pre_basket or basket_for()
             if rebal_mode == "stock_only":
                 stock_mv = sum(p["market_value"] for p in positions.values() if p["instrument_type"] == "STOCK")
@@ -1995,57 +2111,8 @@ def _advance_one_day(
                     stock_budget = min(nav * stock_target_w, stock_mv + max(0.0, cash - fee_buf)) if stock_mv < nav * stock_target_w else stock_mv
                     basket = basket_for(stock_budget / stock_target_w)
             snapshot_meta = basket.get("snapshot") or {}
-            eff_from = str(snapshot_meta.get("effective_from_day") or "")
-            order_exec_day = eff_from if (eff_from and eff_from > next_day_str) else next_day_str
-            note = _snapshot_note(basket)
-            blocked_codes.update(basket.get("pending_codes", []))
-            target_map = {
-                item["code"]: item for item in basket["items"]
-                if item["qty"] > 0 and (rebal_mode != "stock_only" or item["instrument_type"] == "STOCK")
-            }
-            now_iso = _now_iso()
-            order_exec_day = _executable_open(order_exec_day, now_iso)
-            for code, pos in sorted(positions.items()):
-                if code in blocked_codes:
-                    continue
-                if rebal_mode == "stock_only" and pos["instrument_type"] != "STOCK":
-                    continue
-                tgt = target_map.get(code)
-                tgt_qty = tgt["qty"] if tgt else 0
-                sell_qty = calc_sell_diff_lots(code, pos["instrument_type"], pos["qty"], tgt_qty)
-                if sell_qty > 0:
-                    why = f"{rebal_reason} · {'清仓(跌出目标/缓冲区)' if tgt_qty == 0 else '超配减仓'}{note}"
-                    conn.execute(
-                        """INSERT OR IGNORE INTO port_paper_order
-                           (order_id, account_id, signal_day, exec_day, code, name, side, qty, status, reason, created_at)
-                           VALUES (?, ?, ?, ?, ?, ?, 'SELL', ?, 'PENDING', ?, ?)""",
-                        (f"{account_id}:{day_str}:SELL:{code}", account_id, day_str, order_exec_day,
-                         code, pos["name"], sell_qty, why, now_iso),
-                    )
-                    rebal_orders += 1
-            for code, tgt in sorted(target_map.items()):
-                if code in blocked_codes:
-                    continue
-                held_qty = positions[code]["qty"] if code in positions else 0
-                diff = tgt["qty"] - held_qty
-                if diff <= 0:
-                    continue
-                if tgt["instrument_type"] == "STOCK" and code.startswith(("688", "689")):
-                    buy_qty = diff if diff >= 200 else 0
-                else:
-                    buy_qty = (diff // 100) * 100
-                if buy_qty > 0:
-                    why = f"{rebal_reason} · {'新入选建仓' if held_qty == 0 else '低配补仓'}{note}"
-                    conn.execute(
-                        """INSERT OR IGNORE INTO port_paper_order
-                           (order_id, account_id, signal_day, exec_day, code, name, side, qty, status, reason, created_at)
-                           VALUES (?, ?, ?, ?, ?, ?, 'BUY', ?, 'PENDING', ?, ?)""",
-                        (f"{account_id}:{day_str}:BUY:{code}", account_id, day_str, order_exec_day,
-                         code, tgt["name"], buy_qty, why, now_iso),
-                    )
-                    rebal_orders += 1
-            conn.execute(
-                "UPDATE port_paper_account SET last_rebal_day = ? WHERE account_id = ?", (day_str, account_id))
+            rebal_orders = _queue_differences(conn, account_id, day, positions, basket, rebal_reason,
+                                               rebal_mode == "stock_only")
 
     return {
         "account_id": account_id,
@@ -2071,6 +2138,7 @@ def _advance_one_day(
         "rebal_reason": rebal_reason,
         "signal_day": day_str,
         "snapshot": snapshot_meta,
+        **monthly,
     }
 
 
@@ -2107,8 +2175,14 @@ def step_portfolio(
             already = next((row for row in _performance(conn, account_id).get(account_id, [])
                             if row["trading_date"] == day_str), None)
             if already:
+                monthly = {}
+                if day == current and _monthly_due(acct, day):
+                    with conn:
+                        positions = {row["code"]: dict(row) for row in conn.execute(
+                            "SELECT * FROM port_paper_position WHERE account_id=? AND qty>0", (account_id,))}
+                        monthly = _monthly_orders(conn, acct, day, float(already["nav"]), positions, target_provider)
                 return {"account_id": account_id, "trading_date": day_str, "status": "ALREADY_STEPPED",
-                        "nav": float(already["nav"])}
+                        "nav": float(already["nav"]), **monthly}
             return {"account_id": account_id, "trading_date": day_str, "status": "BEFORE_CURRENT_DAY",
                     "current_day": current.isoformat()}
 
@@ -2147,12 +2221,14 @@ def step_all_portfolios(
     ready_provider: Callable[[date], bool] | None = None,
     actions_provider: Callable[[list[str], date], dict[str, dict]] | None = None,
 ) -> list[dict]:
-    """每日盘后统一推进全部运行中的组合模拟盘；目标日行情到账才补建默认 18 个账户。"""
+    """每日盘后补建可执行的方案，再推进运行中的模拟盘。"""
     target_day = day or latest_bar_date()
     if not is_trading_day("SSE", target_day):
         return []
+    waiting = []
     if (ready_provider or market_day_ready)(target_day):
-        ensure_default_portfolios(start_day=target_day, db_path=db_path, target_provider=target_provider)
+        registrations = ensure_default_portfolios(start_day=target_day, db_path=db_path, target_provider=target_provider)
+        waiting = [item for item in registrations if item.get("status") == "WAITING_SIGNAL"]
     with closing(_connect(db_path)) as conn:
         init_schema(conn)
         ids = [
@@ -2161,7 +2237,7 @@ def step_all_portfolios(
                 "SELECT account_id FROM port_paper_account WHERE status = 'RUNNING' ORDER BY rowid"
             ).fetchall()
         ]
-    return [
+    return waiting + [
         step_portfolio(aid, target_day, db_path=db_path, bars_provider=bars_provider,
                        target_provider=target_provider, ready_provider=ready_provider,
                        actions_provider=actions_provider)
@@ -2309,11 +2385,8 @@ def list_portfolios(db_path: Path | str | None = None) -> list[dict]:
                 "SELECT account_id, COUNT(*) FROM port_paper_position WHERE qty > 0 GROUP BY account_id"
             ).fetchall()
         )
-        pending_counts = dict(
-            conn.execute(
-                "SELECT account_id, COUNT(*) FROM port_paper_order WHERE status = 'PENDING' GROUP BY account_id"
-            ).fetchall()
-        )
+        pending = {row[0]: (row[1], row[2]) for row in conn.execute(
+            "SELECT account_id, COUNT(*), MIN(exec_day) FROM port_paper_order WHERE status='PENDING' GROUP BY account_id")}
         fill_counts = dict(
             conn.execute(
                 "SELECT account_id, COUNT(*) FROM port_paper_fill GROUP BY account_id"
@@ -2349,6 +2422,7 @@ def list_portfolios(db_path: Path | str | None = None) -> list[dict]:
             **_return_summary(history, a["start_day"]),
             "position_ratio": (mv / ending_nav) if ending_nav > 0 else 0.0,
             "rebalance_days": int(a["rebalance_days"]),
+            "rebalance_rule": rebalance_label(a),
             "band_threshold": a["band_threshold"],
             "status": a["status"],
             "start_day": a["start_day"],
@@ -2356,7 +2430,9 @@ def list_portfolios(db_path: Path | str | None = None) -> list[dict]:
             "last_rebal_day": a["last_rebal_day"],
             "created_at": a["created_at"],
             "position_count": int(pos_counts.get(aid, 0)),
-            "pending_count": int(pending_counts.get(aid, 0)),
+            "pending_count": pending.get(aid, (0, None))[0],
+            "next_exec_day": pending.get(aid, (0, None))[1],
+            "waiting_signal": _monthly_due(a, date.fromisoformat(a["current_day"] or a["start_day"])),
             "fill_count": int(fill_counts.get(aid, 0)),
             "is_default": is_default,
             "sort_key": (0, DEFAULT_ORDER_INDEX[aid]) if is_default else (1, a["created_at"]),

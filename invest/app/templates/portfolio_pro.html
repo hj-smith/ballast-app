@@ -94,10 +94,15 @@
     <div class="port-compare-controls">
       <label>对比方案 <select name="target_scheme">{% for key, item in schemes.items() %}<option value="{{ key }}" {% if key == default_scheme %}selected{% endif %}>{{ item.short }}</option>{% endfor %}</select></label>
       <label>加载历史长度 <select name="years"><option value="21" selected>全部可用历史</option><option value="11">近 11 年</option><option value="10">10 年</option><option value="5">5 年</option><option value="3">3 年</option><option value="1">1 年</option></select></label>
-      <label>现有持仓再平衡 <select name="rebal_freq">{% for key, label in rebalance_modes.items() %}<option value="{{ key }}" {% if key == 'Q' %}selected{% endif %}>{{ label }}</option>{% endfor %}</select></label>
       <label>推演年数 <select name="mc_years"><option value="5" selected>5 年</option><option value="10">10 年</option></select></label>
       <label>每月定投（元） <input name="monthly_dca" type="number" min="0" step=".01" value="0" required></label>
     </div>
+    <p class="port-note">目标方案使用原策略净值。我的持仓按今天的权重回推，默认不额外调仓。</p>
+    <details>
+      <summary>只调整“我的持仓”对照线</summary>
+      <label>持仓推演假设 <select name="rebal_freq">{% for key, label in rebalance_modes.items() %}<option value="{{ key }}" {% if key == 'NONE' %}selected{% endif %}>{{ label }}</option>{% endfor %}</select></label>
+      <p class="port-note">只影响持仓对照，不改变方案回测、调仓建议或模拟盘。历史价格覆盖变化时，按可用标的重算比例。</p>
+    </details>
     <div class="port-compare-actions"><button class="primary" type="submit">重新计算回测与推演</button><span id="portfolio-comparison-status" role="status"></span></div>
   </form>
   <div id="scheme-intro-card" class="scheme-intro-box"></div>
@@ -401,7 +406,7 @@ window.addEventListener('DOMContentLoaded', async () => {
       if (!m) { introCard.innerHTML = ''; return; }
       const tags = [m.category, m.period_label, m.style].filter(Boolean).map(t => `<span class="scheme-badge">${t}</span>`).join('');
       const exp = m.forward_expect ? `<span class="scheme-expect">前瞻预期：${m.forward_expect}</span>` : '';
-      introCard.innerHTML = `<div class="scheme-intro-head"><strong>${m.name}</strong>${tags}${exp}</div><p>${m.desc || m.raw_note || ''}</p>`;
+      introCard.innerHTML = `<div class="scheme-intro-head"><strong>${m.name}</strong>${tags}${exp}</div><p>模拟盘 · ${m.paper_rule}</p><p>${m.desc || m.raw_note || ''}</p>`;
     };
     const plotResults = () => {
       const [dates, ...curves] = read('history');

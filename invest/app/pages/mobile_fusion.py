@@ -782,6 +782,7 @@ def mobile_allocation(
 
 def _mobile_schemes_meta(only_ids: set[str] | None = None) -> list[dict]:
     from invest.modules.allocation import engine as alloc
+    from invest.modules.simulation.portfolio_paper import scheme_rule
 
     out = []
     for sid, info in alloc.portfolio_schemes().items():
@@ -792,6 +793,7 @@ def _mobile_schemes_meta(only_ids: set[str] | None = None) -> list[dict]:
         out.append({
             "id": sid,
             "short": info.get("short") or info.get("name"),
+            "paper_rule": scheme_rule(sid),
             "name": info.get("name") or info.get("short") or sid,
             "category": info.get("category"),
             "style": info.get("style"),
@@ -1020,7 +1022,7 @@ def mobile_portfolio_backtest(
     account: str = "",
     scheme: str = DEFAULT_SCHEME,
     years: int = 21,
-    rebal_freq: str = "Q",
+    rebal_freq: str = "NONE",
     device: dict = Depends(device_from_request),
 ):
     from invest.app import server
@@ -1053,7 +1055,7 @@ def mobile_portfolio_backtest(
         return _plain({"has_real_account": False, "message": "所选账户暂无有效估值持仓。"})
 
     yrs = max(1, min(25, int(years or 21)))
-    freq = rebal_freq if rebal_freq in ("NONE", "Q", "BAND5") else "Q"
+    freq = rebal_freq if rebal_freq in ("NONE", "Q", "BAND5") else "NONE"
     avail = hb.available_target_schemes()
     if scheme not in avail:
         raise HTTPException(422, "所选方案没有可用的历史净值，请重新选择。")

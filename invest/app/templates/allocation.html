@@ -199,6 +199,7 @@
     {% endif %}
     <p><a href="{{ url('/backtest', account=account, focus=data.scheme_id, capital=data.capital) }}#bt-main-chart">区间曲线</a> ·
       <a href="{{ url('/holdings-backtest', account=account, target_scheme=data.scheme_id) }}">原方案持仓回测</a> ·
+      {% if not data.scheme.paper_unavailable %}<a href="{{ url('/paper', account=account, port='PORT:' ~ data.scheme_id) }}#port-detail">本方案模拟盘</a> ·{% endif %}
       {% if carry_list %}
       <a id="allocation-plan-link" href="{{ url('/rebalance', account=account, strategy='alloc:' ~ data.scheme_id, concise=concise) }}">按{{ concise_modes[concise] }}看调仓建议</a>
       {% else %}

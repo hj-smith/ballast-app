@@ -77,7 +77,7 @@ DEFAULT_KEEP_CAP = 0.0
 DEFAULT_MAX_STOCKS = 0
 DEFAULT_MANUAL_HOLDINGS = "518880 10000\n600036 2000"
 DEFAULT_MANUAL_CASH = 100_000.0
-DEFAULT_MIN_TRADE_PCT = 0.005  # 0.5% 权重偏差以内保留不动，避免折腾小零头
+DEFAULT_MIN_TRADE_PCT = 0.0
 
 BOARD_LABELS = {
     "MAIN": "主板",
@@ -833,6 +833,8 @@ def build_target_weights(
     band_pct = None
 
     if kind == "alloc":
+        from invest.modules.simulation.portfolio_paper import ALLOCATION_POLICIES
+
         if ref == "hk_connect_v2_lowbeta":
             raise alloc_engine.SignalUnavailable("港股通仅提供配置估算，当前调仓单尚未支持港股手数、汇兑及费用")
         with _ALLOC_WARM_LOCK:
@@ -850,10 +852,10 @@ def build_target_weights(
         stock_as_of = str(data["execution_summary"].get("stock_as_of") or "")
         if stock_as_of > as_of:
             as_of = stock_as_of
-        if ref == "core_band_rebal":
-            is_band_scheme = True
-            band_pct = 0.05
-            strategy_note = "主锚方案自带 ±5% 大类偏离带纪律：按在投资产加主动新增资金判定偏离带，与模拟盘口径严格一致。"
+        band_pct = ALLOCATION_POLICIES.get(ref, {}).get("band_threshold")
+        is_band_scheme = band_pct is not None
+        if is_band_scheme:
+            strategy_note = f"本方案按在投资产和本次新增资金检查大类权重差，达到 {band_pct * 100:g} 个百分点时触发。"
         elif ref == "nn4_all":
             strategy_note = data["note"]
         elif ref in alloc_engine.fund_portfolios.CATALOG:
@@ -2694,7 +2696,7 @@ def compute_rebalance_plan(
             f"建议改用场外按金额申购模式（/allocation?mode=otc）。"
         )
 
-    check_band = band_pct or (0.05 if strategy_key.startswith("alloc:") else None)
+    check_band = band_pct if is_band_scheme else None
     if check_band and not small_capital_alert and policy == "invest_all" and not incremental_only:
         for cc in class_compare:
             if cc["key"] == "CASH":

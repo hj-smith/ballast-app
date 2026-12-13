@@ -13,6 +13,51 @@ from invest.modules.data.collect import jobs
 
 
 class PaperPerformanceTest(TestCase):
+    def test_allocation_registry_and_native_periods(self):
+        refs = paper.ALLOCATION_POLICIES
+        self.assertEqual(set(refs), {key for key, scheme in paper.alloc_engine.SCHEMES.items()
+                                     if not scheme.get("paper_unavailable")})
+        self.assertEqual(len(paper.DEFAULT_PORTFOLIOS), len(paper.DEFAULT_ORDER_INDEX))
+        self.assertEqual(paper.DEFAULT_PORTFOLIOS[0]["strategy_ref"], paper.alloc_engine.DEFAULT_SCHEME)
+        for key in paper.MONTHLY_ALLOCATIONS:
+            self.assertEqual(refs[key]["rebalance_days"], 0)
+            self.assertIsNone(refs[key]["band_threshold"])
+            self.assertIn("每月", paper.scheme_rule(key))
+        self.assertEqual(refs["erp_gravity_balanced"]["band_threshold"], .05)
+        self.assertEqual(refs["quadrant_permanent"]["rebalance_days"], 60)
+
+    def test_monthly_signal_retry_without_duplicate_valuation(self):
+        spec = paper.ALLOCATION_POLICIES["fund_public_core"]
+        prior = date(2026, 11, 30)
+        current = date(2026, 12, 1)
+        target = {"items": [{"code": "512890", "qty": 100, "instrument_type": "ETF", "name": "样例", "note": ""}]}
+        def delayed(*args):
+            raise paper.alloc_engine.SignalUnavailable("未更新")
+        with patch.object(paper, "_now_iso", return_value="2026-11-30T16:40:00+08:00"):
+            paper.create_portfolio(**spec, start_day=prior, db_path=self.path, target_provider=lambda *args: {"items": []})
+        def advance(provider):
+            return paper.step_portfolio(spec["account_id"], current, db_path=self.path, ready_provider=lambda day: True,
+                                        bars_provider=lambda codes, day: {}, target_provider=provider)
+        with patch.object(paper, "_now_iso", return_value="2026-12-01T18:20:00+08:00"):
+            self.assertTrue(advance(delayed)["waiting_signal"])
+            self.assertTrue(paper.list_portfolios(self.path)[0]["waiting_signal"])
+            self.assertEqual(advance(lambda *args: target)["rebal_orders"], 1)
+            self.assertEqual(advance(delayed)["status"], "ALREADY_STEPPED")
+        detail = paper.portfolio_detail(spec["account_id"], self.path)
+        self.assertEqual(len(detail["nav_series"]), 2)
+        self.assertEqual(len(detail["pending_orders"]), 1)
+        self.assertEqual(detail["pending_orders"][0]["exec_day"], "2026-12-02")
+        self.assertFalse(paper.list_portfolios(self.path)[0]["waiting_signal"])
+        self.assertEqual(detail["account"]["last_rebal_day"], "2026-12-01")
+
+    def test_no_monthly_order_after_twenty_sessions_in_same_month(self):
+        spec = paper.ALLOCATION_POLICIES["dual_track_5050_v2"]
+        prior = date(2026, 12, 1)
+        account = dict(spec, last_rebal_day=str(prior))
+        self.assertFalse(paper._monthly_due(account, date(2026, 12, 31)))
+        self.assertFalse(paper._should_rebalance(account, {}, 1e6, date(2026, 12, 31), None)[0])
+        self.assertTrue(paper._monthly_due(account, date(2027, 1, 4)))
+
     def setUp(self):
         folder = TemporaryDirectory()
         self.addCleanup(folder.cleanup)

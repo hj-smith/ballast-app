@@ -38,7 +38,7 @@ NAV = [
 ]
 ZERO = Decimal(0)
 DEMO_OPENING_CASH = Decimal("200000")
-REBALANCE_MODES = {"NONE": "不再平衡", "Q": "季度再平衡", "BAND5": "±5 个百分点偏离带"}
+REBALANCE_MODES = {"NONE": "不额外调仓", "Q": "每季恢复初始权重", "BAND5": "单只偏离超过 5 个百分点时再平衡"}
 COMPARISON_SERIES = (("user", "现有持仓"), ("target", "目标方案"), ("bench", "沪深 300"))
 
 
@@ -415,6 +415,7 @@ def _render(request, account, *, fragment=False, action=None, form=None, focus_b
                 "short": str(s.get("short") or key),
                 "category": str(s.get("category") or ""),
                 "period_label": str(s.get("period_label") or ""),
+                "paper_rule": portfolio_paper.scheme_rule(key),
                 "style": str(s.get("style") or ""),
                 "desc": str(s.get("desc") or ""),
                 "forward_expect": str(s.get("forward_expect") or ""),
@@ -474,7 +475,7 @@ def portfolio_backtest(
     account: str = "",
     target_scheme: str = DEFAULT_SCHEME,
     years: Literal["1", "3", "5", "10", "11", "21"] = "21",
-    rebal_freq: Literal["NONE", "Q", "BAND5"] = "Q",
+    rebal_freq: Literal["NONE", "Q", "BAND5"] = "NONE",
     mc_years: Literal["5", "10"] = "5",
     monthly_dca: FiniteFloat = Query(0, ge=0),
 ):

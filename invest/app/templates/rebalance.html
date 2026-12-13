@@ -235,14 +235,14 @@
       </label>
 
       <label class="f" data-rb-single {% if staged %}hidden{% endif %}>
-        免折腾保留容忍带（单只权重偏差）
+        额外忽略的小额差异（仅本次试算）
         <input type="number" name="min_trade_pct" step="any" min="0" list="rb-thresholds" value="{{ plan.min_trade_pct }}">
         <datalist id="rb-thresholds">
           {% for val, lbl in min_trade_options %}
           <option value="{{ val }}">{{ lbl }}</option>
           {% endfor %}
         </datalist>
-        <small>小数格式，例如 0.005 表示 0.5%</small>
+        <small>默认 0，按原目标计算。填 0.005 可忽略单只证券 0.5 个百分点以内的差额。</small>
       </label>
     </div>
 
@@ -461,7 +461,7 @@
 
 {% if plan.band_status %}
 <div class="note {{ 'ok' if not plan.band_status.triggered else '' }}">
-  <strong>核卫 ±5% 偏离带检查：</strong>{{ plan.band_status.summary }}
+  <strong>本方案的大类偏离检查</strong>　{{ plan.band_status.summary }}
 </div>
 {% elif plan.strategy_note %}
 <div class="note ok">

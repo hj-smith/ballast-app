@@ -260,6 +260,7 @@ SCHEMES = {
         },
     },
     "hk_connect_v2_lowbeta": {
+        "paper_unavailable": "港股通需按两地交易日、港股每手股数及港币汇率撮合。当前仅提供配置估算，未计入模拟收益。",
         "name": "港股通 2.0 双桶低Beta·零QDII（9免税回购+6高FCF红利 · 研究可选腿）",
         "short": "港股通2.0低Beta(零QDII)",
         "category": "零QDII港股研究腿",
@@ -1774,13 +1775,15 @@ def _commodity_quote(session):
 
 
 def compute_live_allocation(scheme_id: str, capital: float = 1_000_000.0, as_of_day: date | None = None,
-                            *, held_codes=()) -> dict:
+                            *, held_codes=(), current_funds=False) -> dict:
     """计算指定方案指定交易日（默认最新日）各资产目标权重、穿透个股整手买入清单与资金守恒汇总。"""
     clean_meta = _sync_schemes_from_clean_metrics()
     if scheme_id not in SCHEMES:
         scheme_id = "core_band_rebal"
     day_key = as_of_day.isoformat() if as_of_day is not None else "latest"
-    use_pool = scheme_id in fund_portfolios.CATALOG and as_of_day is None
+    from invest.modules.data.etf_premium import last_closed_session
+    use_pool = scheme_id in fund_portfolios.CATALOG and (
+        as_of_day is None or (current_funds and as_of_day.isoformat() == last_closed_session()))
     market = cached(("alloc-etf-snap", day_key, use_pool), 300,
                     lambda: _load_recent_etfs(as_of_day, include_peers=True) if use_pool else _load_recent_etfs(as_of_day))
     etfs = market["etfs"]
@@ -1852,8 +1855,6 @@ def compute_live_allocation(scheme_id: str, capital: float = 1_000_000.0, as_of_
         catalog = {**SCHEMES, **_fund_schemes(capital)}
     scheme = catalog[scheme_id]
     if scheme_id in fund_portfolios.CATALOG:
-        from invest.modules.data.etf_premium import last_closed_session
-
         session = as_of_day.isoformat() if as_of_day is not None else last_closed_session()
         if not session or session != market["as_of"]:
             raise SignalUnavailable(f"基金行情截至 {market['as_of']}，缺少 {session} 的完整收盘价。")

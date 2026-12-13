@@ -8,6 +8,9 @@
 .pp-group-head h2 { margin: 0; font-size: 16px; }
 .pp-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(260px, 100%), 1fr)); gap: 11px; }
 .pp-card { position: relative; transition: border-color .15s, transform .12s; min-width: 0; }
+.pp-card[hidden], .pp-list-group[hidden] { display: none; }
+.pp-filter { display:flex; align-items:center; flex-wrap:wrap; gap:10px; margin:16px 0 6px; }
+.pp-filter input { min-width:0; width:min(100%,330px); padding:9px 12px; }
 .pp-card:hover { transform: translateY(-1px); }
 .pp-result { display:flex; justify-content:space-between; gap:6px; flex-wrap:wrap; font-size:14px; margin-top:6px; font-variant-numeric:tabular-nums; }
 .pp-card .pp-result strong { white-space:nowrap; }
@@ -109,10 +112,10 @@ svg.chart { max-width: 100%; height: auto; display: block; }
   <div class="kpi">
     <div class="k">最新估值与信号日</div>
     <div class="v">{{ pp.latest_day or '—' }}</div>
-    <div class="n">每日 16:10 自动推进撮合与调仓</div>
+    <div class="n">交易日收盘行情齐备后逐户结算</div>
   </div>
   <div class="kpi">
-    <div class="k">次日开盘待执行委托</div>
+    <div class="k">开盘待执行委托</div>
     <div class="v">{{ pp.total_pending }} 笔</div>
     <div class="n">主板/ETF 100 股整手 · 科创板 200 股起</div>
   </div>
@@ -123,7 +126,16 @@ svg.chart { max-width: 100%; height: auto; display: block; }
   </div>
 </div>
 
+<div class="pp-filter">
+  <input id="paper-filter" type="search" placeholder="搜索组合名称或调仓规则" aria-label="搜索模拟盘">
+  <span class="sub" id="paper-matches" role="status">共 {{ pp.total_count }} 个组合盘</span>
+  {% if pp.detail %}<a href="#port-detail">查看当前组合的持仓和委托</a>{% endif %}
+</div>
+<div class="sub">配置方案已建盘 {{ pp.coverage.created }} / {{ pp.coverage.total }} 套。其余为独立选股、合成或自建盘。
+  {% for item in pp.coverage.missing %}<a href="{{ url('/allocation', account=account, scheme=item.scheme) }}">{{ item.name }}</a>　{{ item.reason }}{% endfor %}
+</div>
 {% for grp in pp.groups if grp.cards %}
+<div class="pp-list-group">
 <div class="pp-group-head">
   <h2>{{ grp.title }} <span class="hint">{{ grp.cards|length }} 个</span></h2>
   <span class="sub">{{ grp.desc }}</span>
@@ -131,10 +143,11 @@ svg.chart { max-width: 100%; height: auto; display: block; }
 <div class="pp-grid">
   {% for p in grp.cards %}
   <a class="kpi pick pp-card {{ 'lead' if p.account_id == pp.selected_id }}"
+     data-paper="{{ p.account_id }}" data-search="{{ p.name }} {{ p.category }} {{ p.rebal_label }} {{ p.strategy_ref }}"
      href="{{ url('/paper', account=account, port=p.account_id, book=(current.id if current else '')) }}#port-detail">
     <div class="pp-card-top">
       <div class="k">{{ p.name }}</div>
-      <span class="pp-pill {{ 'running' if p.status == 'RUNNING' else 'paused' }}">{{ '运行中' if p.status == 'RUNNING' else '已暂停' }}</span>
+      <span class="pp-pill {{ 'running' if p.status == 'RUNNING' else 'paused' }}">{{ '已暂停' if p.status != 'RUNNING' else '待本月信号' if p.waiting_signal else '待建仓' if p.pending_count and not p.fill_count else '运行中' }}</span>
     </div>
     <div class="pp-result"><span>{{ p.valuation_day ~ ' 收盘' if p.valuation_day else '待首次收盘' }}</span>
       <strong class="{{ p.daily_return|signed }}">{% if p.previous_day %}{{ p.daily_pnl|money }} 元 · {{ p.daily_return|pct }}{% elif p.valuation_day %}仅有起始净值{% else %}待结算{% endif %}</strong></div>
@@ -143,19 +156,37 @@ svg.chart { max-width: 100%; height: auto; display: block; }
     <div class="n">
       {{ p.observation_start }} 起 · {{ '总资产' if p.valuation_day else '初始本金' }} {{ p.ending_nav|money }} 元
       <br>{{ p.rebal_label }} · 持仓 {{ p.position_count }} 只 · 待执行 {{ p.pending_count }} 笔
+      {% if p.next_exec_day %}<br>最早 {{ p.next_exec_day }} 开盘模拟撮合{% endif %}
       {% if p.replay_count %}<br>原账含 {{ p.replay_count }} 笔开盘补算，观察期已扣除该段{% endif %}
     </div>
   </a>
   {% endfor %}
 </div>
+</div>
 {% endfor %}
+<script>
+  document.getElementById('paper-filter').addEventListener('input', event => {
+    const term = event.target.value.trim().toLowerCase();
+    let count = 0;
+    document.querySelectorAll('.pp-list-group').forEach(group => {
+      const before = count;
+      group.querySelectorAll('[data-paper]').forEach(card => {
+        card.hidden = !card.dataset.search.toLowerCase().includes(term);
+        if (!card.hidden) count++;
+      });
+      group.hidden = before === count;
+    });
+    document.getElementById('paper-matches').textContent = count ? `找到 ${count} 个组合盘` : '没有匹配的组合';
+  });
+</script>
 
 {% if pp.detail %}{% set d = pp.detail %}{% set a = d.account %}
 <section id="port-detail" class="panel" style="margin-top: 22px;">
   <div class="pp-detail-head">
     <div>
       <h2>{{ a.name }} <span class="hint">{{ a.category }} · {{ d.rebal_label }}</span></h2>
-      <div class="sub">起始资金 {{ a.opening_cash|money }} 元 · 起始日 {{ a.start_day }} · 最近估值日 {{ a.current_day or a.start_day }} · 最近调仓日 {{ a.last_rebal_day or a.start_day }}</div>
+      <div class="sub">起始资金 {{ a.opening_cash|money }} 元 · 起始估值日 {{ a.start_day }} · 最近估值日 {{ a.current_day or a.start_day }} · 最近目标核对日 {{ a.last_rebal_day or a.start_day }}</div>
+      {% if a.strategy_kind == 'allocation' %}<a href="{{ url('/allocation', account=account, scheme=a.strategy_ref) }}">查看本方案配置</a>{% endif %}
       {% if d.nn_stale_warning %}
       <div class="note warn" style="margin-top:8px">{{ d.nn_stale_warning }}</div>
       {% endif %}
@@ -307,7 +338,7 @@ svg.chart { max-width: 100%; height: auto; display: block; }
       </table>
     </div>
     {% else %}
-    <p class="muted">当前无待执行委托，下次到达调仓周期或触发偏离带时将自动生成差额指令。</p>
+    <p class="muted">当前无待执行委托。{{ d.rebal_label }}，有可执行差额时生成模拟委托。</p>
     {% endif %}
   </div>
 

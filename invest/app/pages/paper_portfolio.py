@@ -1,8 +1,4 @@
-"""OPS-1 全量 18+ 模拟盘插件路由：提供 API、HTML 片段、一键新建、启停与手动推进。
-
-遵循插件自动挂载机制（`NAV = []`，不重复追加侧栏菜单），同时向 `server.templates.env.globals`
-注册同步上下文加载函数，使 `/paper` 首次打开即可完整服务端直出全部 18 个新模拟盘与 4 个早期短线盘。
-"""
+"""组合模拟盘列表、明细、新建、启停与手动推进。"""
 from __future__ import annotations
 
 import math
@@ -24,6 +20,11 @@ STRATEGY_COLOR = "#1f5f8b"
 BENCH_COLOR = "#2b6cb0"
 
 GROUP_ORDER = (
+    ("只调 A 股", "只调 A 股", "按月度目标调整股票仓位"),
+    ("三比一组合", "三比一组合", "按月对照不同选股与加权方法"),
+    ("放宽股仓", "放宽股仓", "股票仓位较高，注意集中度和回撤"),
+    ("原双轨重建", "原双轨重建", "同一底仓下比较选股和加权方式"),
+    ("月度配置", "其他月度配置", "三类分调、完整风险预算与其他配置方案"),
     ("20.8年双审新方案", "20.8 年双审新方案与低利率增强模拟盘", "经 20.8 年（2006–2026）零未来函数与双长老盲审的 P-VM30、LVBAP-30 与低利率纯 PIT 转债温度计 100 万前向实盘跟踪"),
     ("时代自适应与AI", "时代自适应旗舰、对照与 AI 投委会模拟盘", "在线策略竞争五引擎旗舰、红利堡垒对照、AI 投委会（Neon 前向）与转债/利率实验对照"),
     ("跨资产配置", "跨资产与自适应配置模拟盘", "复用跨资产配置引擎穿透到 ETF 与个股整手权重，覆盖实盘主锚、活态辅助与静态经典"),
@@ -88,15 +89,7 @@ def _nav_svg(series: list[dict]) -> str | None:
 
 
 def _rebal_label(acct: dict) -> str:
-    days = int(acct.get("rebalance_days") or 0)
-    band = acct.get("band_threshold")
-    if band is not None and float(band) > 0 and days > 0:
-        if acct.get("strategy_ref") == "core_band_rebal":
-            return f"大类 ±{float(band) * 100:.0f}% 偏离带 · 股票每 {days} 日轮动"
-        return f"每 {days} 交易日或偏离 ±{float(band) * 100:.0f}%"
-    if band is not None and float(band) > 0:
-        return f"±{float(band) * 100:.0f}% 偏离带触发"
-    return f"每 {days} 交易日再平衡"
+    return pp.rebalance_label(acct)
 
 
 def build_portfolio_context(port: str = "", msg: str = "", account: str = "") -> dict:
@@ -146,6 +139,7 @@ def build_portfolio_context(port: str = "", msg: str = "", account: str = "") ->
 
     return {
         "portfolios": portfolios,
+        "coverage": pp.allocation_coverage(portfolios),
         "groups": groups,
         "selected_id": selected_id,
         "detail": detail,
@@ -156,7 +150,7 @@ def build_portfolio_context(port: str = "", msg: str = "", account: str = "") ->
         "paused_count": len(portfolios) - running_count,
         "total_pending": total_pending,
         "latest_day": latest_day,
-        "alloc_schemes": alloc_engine.SCHEMES,
+        "alloc_schemes": {key: alloc_engine.SCHEMES[key] for key in pp.ALLOCATION_POLICIES},
         "alpha_rules": alpha_rules.ALPHA_RULES,
     }
 
@@ -182,6 +176,7 @@ def api_paper_portfolios(account_id: str = ""):
     detail = pp.portfolio_detail(selected) if selected else None
     return {
         "count": len(portfolios),
+        "coverage": pp.allocation_coverage(portfolios),
         "portfolios": portfolios,
         "selected_id": selected,
         "detail": detail,
@@ -200,8 +195,10 @@ def paper_portfolio_create(
         raise HTTPException(422, "初始资金须为正数")
     if strategy_kind == "allocation" and strategy_ref in alloc_engine.SCHEMES:
         auto_name = alloc_engine.SCHEMES[strategy_ref]["short"]
-        category, rebalance_days = "跨资产配置", 20
-        band = 0.05 if strategy_ref in ("core_band_rebal", "quadrant_permanent") else None
+        if strategy_ref not in pp.ALLOCATION_POLICIES:
+            raise HTTPException(422, alloc_engine.SCHEMES[strategy_ref]["paper_unavailable"])
+        spec = pp.ALLOCATION_POLICIES[strategy_ref]
+        category, rebalance_days, band = spec["category"], spec["rebalance_days"], spec["band_threshold"]
     elif strategy_kind == "alpha_rule" and strategy_ref in alpha_rules.ALPHA_RULES:
         rule = alpha_rules.ALPHA_RULES[strategy_ref]
         auto_name, category, band = rule["name"], "实证选股", None
