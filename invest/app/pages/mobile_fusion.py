@@ -942,12 +942,14 @@ def mobile_cash_release(
     fraction: float | None = None,
     amount: float | None = None,
     device: dict = Depends(device_from_request),
+    min5: bool = False,
+    allow_excess: bool = True,
 ):
     from invest.modules.portfolio import cash_release
 
     source = _rebalance_source(_real_accounts(), account, DEFAULT_SCHEME)
     try:
-        return _plain(cash_release.plan(source, fraction=fraction, amount=amount))
+        return _plain(cash_release.plan(source, fraction=fraction, amount=amount, min5=min5, allow_excess=allow_excess))
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
 

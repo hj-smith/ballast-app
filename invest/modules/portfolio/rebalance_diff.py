@@ -1608,16 +1608,19 @@ def _account_sales(order, holders, exec_day):
         gross = round(position_value(quantity, price), 2)
         short_fee = _otc_short_fee(lots, quantity, price, exec_day) if kind == "OTC_FUND" else 0.0
         fee = calc_fee_detail(kind, "SELL", gross, short_fee=short_fee)
+        minimum = order.get("min5", False)
+        charged = fee.min5_total if minimum else fee.total
+        commission = round(charged - fee.stamp_duty, 2) if minimum else fee.commission
         tags = list(order["risk_tags"])
         if kind == "OTC_FUND":
             tags.append(f"7天内赎回费预计 {short_fee:,.2f} 元" if short_fee else "请核对各笔持有天数与赎回费")
         yield dict(order, account_id=account, held_qty=held, sellable_qty=available, target_qty=held-quantity,
-                   trade_qty=quantity, after_qty=held-quantity, trade_amount=gross, commission=fee.commission,
-                   stamp_duty=fee.stamp_duty, fee=fee.total, fee_min5=fee.min5_total,
-                   fee_min5_diff=fee.min5_diff, cash_impact=round(gross-fee.total, 2), risk_tags=tags)
+                   trade_qty=quantity, after_qty=held-quantity, trade_amount=gross, commission=commission,
+                   stamp_duty=fee.stamp_duty, fee=charged, fee_min5=fee.min5_total,
+                   fee_min5_diff=round(fee.min5_total-charged, 2), cash_impact=round(gross-charged, 2), risk_tags=tags)
 
 
-def _sale_for_net(code, kind, price, maximum, required, holders, exec_day):
+def _sale_for_net(code, kind, price, maximum, required, holders, exec_day, *, min5=False):
     if required <= 0:
         return 0
     if kind in FRACTIONAL_TYPES:
@@ -1627,7 +1630,7 @@ def _sale_for_net(code, kind, price, maximum, required, holders, exec_day):
     low, high = 1, math.ceil(maximum / step)
     while low < high:
         middle = (low + high) // 2
-        order = dict(position_key=code, instrument_type=kind, price=price, trade_qty=middle * step, risk_tags=[])
+        order = dict(position_key=code, instrument_type=kind, price=price, trade_qty=middle * step, risk_tags=[], min5=min5)
         net = sum(part["cash_impact"] for part in _account_sales(order, holders, exec_day))
         if round(net, 2) >= required:
             high = middle
@@ -1636,7 +1639,7 @@ def _sale_for_net(code, kind, price, maximum, required, holders, exec_day):
     return min(maximum, low * step)
 
 
-def _net_sale_additions(shortfall, choices, exec_day):
+def _net_sale_additions(shortfall, choices, exec_day, *, allow_excess=True):
     remaining = dict(enumerate(choices))
     partial, best = {}, None
     while shortfall > 0 and remaining:
@@ -1645,7 +1648,8 @@ def _net_sale_additions(shortfall, choices, exec_day):
             code, kind = base["position_key"], base["instrument_type"]
             proceeds = current["cash_impact"] if current else 0.
             required = round(proceeds + shortfall, 2)
-            quantity = _sale_for_net(code, kind, base["price"], holder[2], required, [holder], exec_day)
+            quantity = _sale_for_net(code, kind, base["price"], holder[2], required, [holder], exec_day,
+                                     min5=base.get("min5", False))
             sale = next(_account_sales(dict(base, trade_qty=quantity), [holder], exec_day), None)
             if not sale:
                 continue
@@ -1671,7 +1675,7 @@ def _net_sale_additions(shortfall, choices, exec_day):
         partial[index] = sale
         del remaining[index]
         shortfall = round(shortfall - gain, 2)
-    return best[1] if best else partial
+    return best[1] if best and allow_excess else partial
 
 
 def _complete_cash_reserve(shortfall, orders, plan_rows, holders_by_code, exec_day, final_qty, blocked, quotes):
