@@ -1,5 +1,6 @@
 import inspect
 import json
+from hashlib import sha256
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
@@ -14,6 +15,25 @@ from invest.modules.portfolio import rebalance_diff
 
 
 class AllocationDefaultsTest(unittest.TestCase):
+    def test_contribution_rows_belong_to_the_exact_history_version(self):
+        with TemporaryDirectory() as directory, patch.object(fund_portfolios, "ENTRY_WINDOWS", Path(directory)):
+            original = Path(directory) / "fund_public_core_1000000.json"
+            detail = original.parent / "contributions" / original.name
+            detail.parent.mkdir()
+            raw = dict(scheme="fund_public_core", capital=1000000, windows={"real": {"0": [{"start": "2020-01-02"}]}})
+            original.write_text(json.dumps(raw), encoding="utf8")
+            def current():
+                return fund_portfolios.cash_entries("fund_public_core", 1000000, with_details=True)
+
+            self.assertNotIn("contributions", current())
+            values = dict(labels=["股票", "交易费用"], windows={"real": {"0": [[123456, -500]]}})
+            detail.write_text(json.dumps(dict(values, source_sha256=sha256(original.read_bytes()).hexdigest())), encoding="utf8")
+            self.assertEqual(current()["contributions"], values)
+            self.assertEqual(fund_portfolios.cash_entries("fund_public_core", 1000000), raw)
+            original.write_text(json.dumps(dict(raw, end="2026-12-11")), encoding="utf8")
+            self.assertNotIn("contributions", current())
+            self.assertIn("comparisons", current())
+
     def test_entry_comparisons_pair_each_origin_and_preserve_ties(self):
         rows = [
             dict(start="2019-01-02", net=.30, dd=-.13, reference=.10, reference_dd=-.12),

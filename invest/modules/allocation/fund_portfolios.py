@@ -187,16 +187,24 @@ def tier(capital):
     return 3000000 if capital > 2000000 else 1000000
 
 
-def cash_entries(scheme, capital):
+def cash_entries(scheme, capital, *, with_details=False):
     if scheme not in CATALOG:
         return None
     amount = tier(capital)
     path = ENTRY_WINDOWS / f"{scheme}_{amount}.json"
     if not path.is_file():
         return None
-    data = json.loads(path.read_bytes())
+    source = path.read_bytes()
+    data = json.loads(source)
     if data["scheme"] != scheme or data["capital"] != amount:
         return None
+    if with_details:
+        data["comparisons"] = cash_entry_comparisons(data["windows"])
+        breakdown = ENTRY_WINDOWS / "contributions" / path.name
+        if breakdown.is_file():
+            parts = json.loads(breakdown.read_bytes())
+            if parts["source_sha256"] == sha256(source).hexdigest():
+                data["contributions"] = {"labels": parts["labels"], "windows": parts["windows"]}
     return data
 
 

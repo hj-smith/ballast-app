@@ -28,6 +28,18 @@
       </table>
     </div>
     <p><strong id="entry-final"></strong> · <span id="entry-gap"></span></p>
+    {% if data.cash_entries.contributions %}
+    <details id="entry-contributions">
+      <summary>现金建仓损益明细 · <strong id="entry-profit"></strong></summary>
+      <div class="tablewrap">
+        <table>
+          <thead><tr><th>来源</th><th>损益（元）</th><th>占本金</th></tr></thead>
+          <tbody id="entry-parts"></tbody>
+        </table>
+      </div>
+      <p class="sub">各资产含分红和持仓浮动。交易费用已从合计扣除。占本金为对组合累计收益的贡献。</p>
+    </details>
+    {% endif %}
     <p id="entry-vs"></p>
     <p id="entry-paired" class="sub"></p>
     <p class="sub" id="entry-distribution"></p>
@@ -39,13 +51,37 @@
   const panel = document.getElementById('cash-entry');
   const pick = name => panel.querySelector('#entry-' + name);
   const history = {{ data.cash_entries|tojson }};
-  const amount = value => value.toLocaleString('zh-CN', {minimumFractionDigits: 2, maximumFractionDigits: 2}) + ' 元';
+  const money = value => value.toLocaleString('zh-CN', {minimumFractionDigits: 2, maximumFractionDigits: 2});
+  const amount = value => money(value) + ' 元';
   const percent = value => (value * 100).toFixed(2) + '%';
   const start = pick('start'), slider = pick('slider'), series = pick('series'), term = pick('term');
   const set = (name, text) => { pick(name).textContent = text; };
   const benchmark = history.scheme === 'fund_reference';
   const difference = (value, up, down) => Math.abs(value) < .00005 ? '持平' :
     (value > 0 ? up : down) + ' ' + (Math.abs(value) * 100).toFixed(2) + ' 个百分点';
+  function showContributions(row, index) {
+    if (!history.contributions) return;
+    const cents = history.contributions.windows[series.value]?.[term.value]?.[index];
+    pick('contributions').hidden = !cents;
+    if (!cents) return;
+    const profit = Math.round(row.final * 100) - history.capital * 100;
+    const remainder = profit - cents.reduce((total, value) => total + value, 0);
+    const items = history.contributions.labels.map((label, position) => [label, cents[position]]);
+    if (remainder) items.push(['四舍五入尾差', remainder]);
+    items.push(['扣费后合计', profit]);
+    set('profit', amount(profit / 100));
+    pick('parts').replaceChildren(...items.map(([label, value]) => {
+      const line = document.createElement('tr');
+      const share = value / history.capital;
+      const percentage = share && Math.abs(share) < .005 ? '约 0%' : `${share.toFixed(2)}%`;
+      for (const text of [label, money(value / 100), percentage]) {
+        const cell = document.createElement('td');
+        cell.textContent = text;
+        line.append(cell);
+      }
+      return line;
+    }));
+  }
   let rows;
   function show(index) {
     start.selectedIndex = index;
@@ -62,6 +98,7 @@
     set('reference-dd', percent(Math.abs(row.reference_dd)));
     set('reference-fees', amount(row.reference_fees));
     set('final', '现金建仓期末资产 ' + amount(row.final));
+    showContributions(row, index);
     const gap = (row.net - row.held) * 100;
     set('gap', Math.abs(gap) < .005 ? '与沿用旧仓持平' : `比沿用旧仓${gap > 0 ? '高 ' : '低 '}${Math.abs(gap).toFixed(2)} 个百分点`);
     set('vs', benchmark ? '当前方案就是同费双轨基准。' :
