@@ -417,7 +417,7 @@ def step_paper(day, options):
     port_results = portfolio_paper.step_all_portfolios(day)
     waiting = [row["account_id"] for row in port_results if row.get("waiting_signal") or row["status"] == "WAITING_SIGNAL"]
     detail = {"账户数": len(results), "每账户": rows,
-              "待更新组合": waiting, "模型信号": portfolio_paper.model_status(day),
+              "待更新组合": waiting, "模型信号": portfolio_paper.model_status(day, latest=day == portfolio_paper.latest_bar_date()),
               "组合模拟盘数": len(port_results), "组合模拟盘": port_results,
               "组合盘状态计数": {status: sum(1 for r in port_results if r["status"] == status)
                           for status in sorted({r["status"] for r in port_results})}}

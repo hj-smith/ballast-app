@@ -228,6 +228,7 @@ def _staged_results(
             # 只买不卖：账户里原有的闲置现金和每期新增资金都可以分期投进去，只是不卖出现有持仓
             target_assets=plan["target_assets"], sleeve_budgets=budgets[index], new_cash_only=False,
             optimizer=eff_opt,
+            reserve_ratio=plan.get("reserve_ratio", 0.0),
         )
         for stage in result["stages"]:
             stage["stock_list"] = CONCISE_MODES.get(plan.get("concise"), "原方案")

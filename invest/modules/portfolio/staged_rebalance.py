@@ -270,11 +270,14 @@ def _fee_rate(asset: dict, side: str, stage_date) -> tuple[Decimal, bool]:
     return max(rate, Decimal("0.015")) if short else rate, short
 
 
-def _available_qty(asset, stage_date):
+def _locked_qty(asset, stage_date):
     day = stage_date.isoformat()
-    locked = sum((_dec(lot["qty"]) for lot in asset.get("lots", ())
-                  if not lot["sellable_from"] or lot["sellable_from"] > day), _ZERO)
-    return max(_ZERO, asset["qty"] - locked)
+    return sum((_dec(lot["qty"]) for lot in asset.get("lots", ())
+                if not lot["sellable_from"] or lot["sellable_from"] > day), _ZERO)
+
+
+def _available_qty(asset, stage_date):
+    return max(_ZERO, asset["qty"] - asset.get("undated_lock", _ZERO) - _locked_qty(asset, stage_date))
 
 
 def _order(asset: dict, side: str, limit: Decimal, stage_date, cash: Decimal | None = None) -> dict | None:
@@ -424,9 +427,12 @@ def _stock_alignment(assets, positions, target_amount, unknown, partial):
     return _pack(dict(shortfall=short, excess=excess, offset=min(short, excess), partial=partial, rows=rows))
 
 
-def _holding_lots(holding):
+def _holding_lots(holding, first_date):
+    undated = _ZERO
+    if holding.get("sellable_qty") is not None and holding.get("qty"):
+        undated = max(_ZERO, _dec(holding["qty"]) - _dec(holding["sellable_qty"]) - _locked_qty(holding, first_date))
     if holding["instrument_type"] != "OTC_FUND" or not holding.get("lots") or holding["market_value"] is None:
-        return [holding]
+        return [dict(holding, undated_lock=undated)]
     price = _dec(holding["price"])
     position_value = _dec(holding["market_value"])
     qty_so_far, assigned = _ZERO, _ZERO
@@ -434,8 +440,10 @@ def _holding_lots(holding):
     for index, lot in enumerate(holding["lots"], 1):
         qty_so_far += _dec(lot["qty"])
         cumulative = position_value if index == len(holding["lots"]) else min(position_value, _money(qty_so_far * price))
+        extra = min(undated, _dec(lot["qty"])) if lot["sellable_from"] and lot["sellable_from"] <= first_date.isoformat() else _ZERO
         positions.append({**holding, "qty": lot["qty"], "market_value": cumulative - assigned,
-                          "acquired_date": lot["acquired_date"], "lots": [lot]})
+                          "acquired_date": lot["acquired_date"], "lots": [lot], "undated_lock": extra})
+        undated -= extra
         assigned = cumulative
     return positions
 
@@ -470,6 +478,14 @@ def _stage_purchases(deltas, eligible, by_group, keep_same_sleeve, trade_cap, st
                 yield group, asset, order, bool(existing)
 
 
+def _stage_date(today, index):
+    planned = (pd.Timestamp(today) + pd.DateOffset(months=index)).date()
+    try:
+        return add_trading_days("SSE", planned, 0), True
+    except CalendarCoverageError:
+        return planned, False
+
+
 def build_staged_rebalance_plan(
     holdings: list[dict],
     cash: float,
@@ -485,6 +501,7 @@ def build_staged_rebalance_plan(
     new_cash_only: bool = False,
     optimizer: str = "convex",
     max_qdii_weight: float | None = 0.30,
+    reserve_ratio: float = 0.0,
 ) -> dict:
     """第一期从今天开始，每月一期，买单在卖出净回款到账后执行。
 
@@ -508,7 +525,8 @@ def build_staged_rebalance_plan(
     else:
         assets = []
     quotes = {_instrument(asset): asset for asset in assets if asset["instrument_type"] in ("STOCK", "ETF")}
-    for holding in (position for h in holdings for position in _holding_lots(_dated_instrument(h))):
+    first_date, _ = _stage_date(today, 0)
+    for holding in (position for item in holdings for position in _holding_lots(_dated_instrument(item), first_date)):
         if holding["market_value"] is None and holding.get("qty"):
             quote = quotes.get(_instrument(holding))
             if (quote and quote.get("price") and quote["price"] > 0 and not quote.get("pending_quote")
@@ -603,12 +621,7 @@ def build_staged_rebalance_plan(
     cash_now, stage_rows = opening_cash, []
     for index in range(stages):
         remaining = stages - index
-        stage_date = (pd.Timestamp(today) + pd.DateOffset(months=index)).date()
-        try:
-            stage_date = add_trading_days("SSE", stage_date, 0)
-            date_confirmed = True
-        except CalendarCoverageError:
-            date_confirmed = False
+        stage_date, date_confirmed = _stage_date(today, index)
         cash_start = cash_now
         cash_now += contribution
         capital = cash_now + sum((p["value"] for p in positions), _ZERO)
@@ -688,6 +701,8 @@ def build_staged_rebalance_plan(
         cash_target = target_sleeves.get("CASH", _ZERO) * target_capital
         if keep_same_sleeve:
             cash_target -= sum((p["value"] for p in by_group["CASH"]), _ZERO)
+        reserved = _money(_dec(reserve_ratio) * target_capital)
+        cash_target = max(cash_target, reserved)
         required_cash = None
         if previews:
             tentative = _stage_purchases(deltas, eligible, by_group, keep_same_sleeve, trade_cap, stage_date)
@@ -781,6 +796,7 @@ def build_staged_rebalance_plan(
             "date_confirmed": date_confirmed,
             "cash_start": float(cash_start), "cash_added": float(contribution), "cash_end": float(cash_now),
             "cash_target": float(cash_goal), "cash_equivalents": float(ending["CASH"] - cash_now),
+            "reserve_amount": float(reserved), "reserve_shortfall": float(max(_ZERO, reserved - cash_now)),
             "noncash_gap": float(shortfall),
             "stock_alignment": _stock_alignment(assets, positions, end_total * target_sleeves.get("STOCK", _ZERO),
                                                 unknown_stocks, bool(unknown)),

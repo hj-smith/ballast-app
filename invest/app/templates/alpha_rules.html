@@ -291,6 +291,9 @@
     </div>
 
     <h3>最新一期（{{ adaptive_ml.as_of_rebal }} 截面）三小神经网络影子盘观察清单 Top 25</h3>
+    {% if adaptive_ml.published_bj %}
+    <p class="sub">北京时间 {{ adaptive_ml.published_bj }} 发布。残差门控、时序卷积和循环网络各训练三次，使用截至 {{ adaptive_ml.trained_through }} 已兑现的收益。新版名单从发布后开始跟踪，历史曲线沿用当时版本。</p>
+    {% endif %}
     <p class="sub">仅供研究与 12 个月虚拟影子盘跟踪（暂不建议真金白银重仓）；单行业上限 3 只，收盘价截至 {{ adaptive_ml.as_of_close }}，点击股票名可看个股详情。</p>
     <div class="subtabs" role="tablist">
       <button type="button" class="subtab on" role="tab" aria-selected="true" data-ml-tab="nn4_all">全市场三小神经网络（Top 25 · 影子盘）</button>

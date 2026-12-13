@@ -1636,6 +1636,75 @@ def _sale_for_net(code, kind, price, maximum, required, holders, exec_day):
     return min(maximum, low * step)
 
 
+def _net_sale_additions(shortfall, choices, exec_day):
+    remaining = dict(enumerate(choices))
+    partial, best = {}, None
+    while shortfall > 0 and remaining:
+        under = None
+        for index, (holder, base, current) in remaining.items():
+            code, kind = base["position_key"], base["instrument_type"]
+            proceeds = current["cash_impact"] if current else 0.
+            required = round(proceeds + shortfall, 2)
+            quantity = _sale_for_net(code, kind, base["price"], holder[2], required, [holder], exec_day)
+            sale = next(_account_sales(dict(base, trade_qty=quantity), [holder], exec_day), None)
+            if not sale:
+                continue
+            excess = round(sale["cash_impact"] - required, 2)
+            if excess >= 0:
+                if best is None or excess < best[0]:
+                    best = excess, {**partial, index: sale}
+                if not excess:
+                    return best[1]
+                if kind in FRACTIONAL_TYPES:
+                    step = Decimal("0.0001" if kind == "GOLD_ACCUM" else "0.01")
+                else:
+                    step = 1
+                quantity = sale["trade_qty"] - step
+                sale = next(_account_sales(dict(base, trade_qty=quantity), [holder], exec_day), None)
+            if sale:
+                gain = round(sale["cash_impact"] - proceeds, 2)
+                if gain > 0 and (under is None or gain > under[0]):
+                    under = gain, index, sale
+        if under is None:
+            break
+        gain, index, sale = under
+        partial[index] = sale
+        del remaining[index]
+        shortfall = round(shortfall - gain, 2)
+    return best[1] if best else partial
+
+
+def _complete_cash_reserve(shortfall, orders, plan_rows, holders_by_code, exec_day, final_qty, blocked, quotes):
+    existing = {(item["position_key"], item["account_id"]): item for item in orders}
+    choices = []
+    for code, holders in holders_by_code.items():
+        row = plan_rows[code]
+        if code in blocked or row["price"] <= 0:
+            continue
+        meta = row["meta"]
+        kind = meta["instrument_type"]
+        for holder in holders:
+            account, _, sellable, _ = holder
+            current = existing.get((code, account))
+            if sellable <= (current["trade_qty"] if current else 0):
+                continue
+            base = current or dict(position_key=code, code=meta.get("code", code), name=meta["name"],
+                                   instrument_type=kind, price=row["price"], board_label=meta.get("board_label", kind),
+                                   price_date=quotes.get(code, {}).get("price_date"), current_weight=row["cur_w"],
+                                   target_weight=row["tgt_w"], source=row["source"], risk_tags=[])
+            choices.append((holder, base, current))
+    for index, sale in _net_sale_additions(shortfall, choices, exec_day).items():
+        _, base, current = choices[index]
+        code = base["position_key"]
+        final_qty[code] -= sale["trade_qty"] - (current["trade_qty"] if current else 0)
+        sale["reason"] = "补足预留现金，按可卖数量、整手和费用重算"
+        if current:
+            current.update(sale)
+        else:
+            _attach_risk_flags(sale, quotes.get(code), "SELL")
+            orders.append(sale)
+
+
 def compute_rebalance_plan(
     *,
     holdings: dict[str, Qty],
@@ -1849,7 +1918,8 @@ def compute_rebalance_plan(
         {**get_meta(code), "account_id": acct_tag, "code": get_meta(code).get("code", code),
          "sleeve": classes[code], "qty": qty, "price": prices.get(code) if code not in missing_price_codes else None,
          "price_date": price_dates.get(code, ""), "market_value": held_values[code] if code not in missing_price_codes else None,
-         "is_suspended": code in suspended_codes, "lots": (lots_by_code or {}).get(code, [])}
+         "sellable_qty": sellable_map[code], "is_suspended": code in suspended_codes,
+         "lots": (lots_by_code or {}).get(code, [])}
         for code, qty in clean_holdings.items()
     ] + [
         {**row, "sleeve": "OTHER", "qty": row["held_qty"]}
@@ -2016,7 +2086,8 @@ def compute_rebalance_plan(
         if sleeve_budgets is not None:
             cash_target = sleeve_budgets.get("CASH", 0.0) / target_capital
         cash_target -= sum(t["weight"] for c, t in eff_targets.items() if classes[c] == "CASH")
-    cash_floor = round(max(0.0, cash_target * target_capital), 2)
+    reserve_ratio = (strategy_meta or {}).get("reserve_ratio", 0.0)
+    cash_floor = round(max(0.0, cash_target, reserve_ratio) * target_capital, 2)
     reserved_cash = cur_cash if (policy == "residual_keep" and current_market_value > 0 and cur_cash > 0) else 0.0
     quote_previews = []
     blocked_codes = set()
@@ -2405,6 +2476,16 @@ def compute_rebalance_plan(
             if sale_budget is not None:
                 sale_budget = round(sale_budget - net_proceeds, 2)
 
+        if reserve_ratio:
+            needed = round(target_capital * reserve_ratio - cur_cash - add_cash - sum(item["cash_impact"] for item in sell_orders), 2)
+            if needed > 0:
+                holders = sale_accounts if sale_accounts is not None else {
+                    code: [(acct_tag, qty, sellable_map[code], (lots_by_code or {}).get(code, []))]
+                    for code, qty in clean_holdings.items()}
+                _complete_cash_reserve(needed, sell_orders, plan_rows, holders, exec_day, final_qty,
+                                       blocked_codes | suspended_codes | missing_price_codes, snaps)
+                sold_codes.update(item["position_key"] for item in sell_orders)
+                handled_as_trade.update(sold_codes)
         # 卖出净回笼 + 现有现金 + 新增转入 = 本户买单绝对现金上限
         total_sell_net = round(sum(o["cash_impact"] for o in sell_orders), 2)
         available_cash = round(cur_cash + add_cash + total_sell_net, 2)
@@ -2440,7 +2521,7 @@ def compute_rebalance_plan(
             inst = row["meta"]["instrument_type"]
             px = row["price"]
             pass1_desired_map[code] = desired_buy
-            buy_cash = max(0.0, round(remaining_cash - cash_floor, 2)) if use_sleeves else remaining_cash
+            buy_cash = max(0.0, round(remaining_cash - cash_floor, 2)) if use_sleeves or reserve_ratio else remaining_cash
             buy_qty = calc_buy_qty_for_cash(code, inst, px, desired_buy, buy_cash)
             if buy_qty > 0:
                 amt = round(position_value(buy_qty, px), 2)
@@ -3161,7 +3242,7 @@ def settlement_summary(plan: dict) -> dict:
         "otc_net_expected": pending,
         "gold_net_expected": gold,
         "cash_before_redemption": before_redemption,
-        "redemption_gap": round(max(0.0, summary["buy_total_cost"] - before_redemption), 2),
+        "redemption_gap": round(max(0.0, summary["buy_total_cost"] + plan.get("reserve_amount", 0.) - before_redemption), 2),
     }
 
 
@@ -3169,13 +3250,15 @@ def mark_buy_funding(plan: dict, accounts: list[dict]) -> None:
     settlement = settlement_summary(plan)
     available = {item["account_id"]: round(float(item["cash"]), 2) for item in accounts}
     opening = available.copy()
+    protected = plan.get("reserve_amount", 0.)
+    spendable = round(sum(opening.values()) - protected, 2)
     pending = 0
     for order in plan["buy_orders"]:
         account = order["account_id"]
         cost = round(order["trade_amount"] + order["fee"], 2)
         if plan.get("pooled_accounts"):
             account = max(available, key=available.get)
-        funded = cost <= available.get(account, 0)
+        funded = cost <= available.get(account, 0) and (not protected or cost <= spendable)
         if order.get("pending_quote"):
             order.update(cash_covered=funded, funding_status="待核价，份额仅预览", pending_funding=True)
             pending += 1
@@ -3186,6 +3269,7 @@ def mark_buy_funding(plan: dict, accounts: list[dict]) -> None:
             status = "账面现款覆盖，请核对交易权限"
             order["account_id"] = account
             available[account] = round(available[account] - cost, 2)
+            spendable = round(spendable - cost, 2)
         order["cash_covered"] = funded
         if order.get("is_cross_border") and order.get("premium") is None:
             status += "。按市价估算，溢价未知"
@@ -3307,7 +3391,7 @@ def apply_tranche_pacing(plan: dict, tranches: int, *, accounts: list[dict] | No
     # 若全量因场外限购或高溢价熔断预留了待配现金，本批按 1/n 同步预留，不把被熔断资金挤去买其他大类
     batch_buys: list[dict] = []
     full_buy_cap = round(full_buy_gross / n + float(summary.get("buy_fee") or 0.0) / n + 10.0, 2)
-    rem_cash = max(0.0, min(avail_cash, full_buy_cap))
+    rem_cash = max(0.0, min(avail_cash - plan.get("reserve_amount", 0.), full_buy_cap))
     if full_buys and rem_cash > 10.0 and full_buy_gross > 0:
         non_stock_buys = [o for o in full_buys if _order_class(o) != "STOCK"]
         stock_buys = [o for o in full_buys if _order_class(o) == "STOCK"]
@@ -3486,8 +3570,11 @@ def generate_rebalance_plan(
     keep_cap: float = DEFAULT_KEEP_CAP,
     max_stocks: int = DEFAULT_MAX_STOCKS,
     concise: str = "",
+    reserve_ratio: float = 0.0,
 ) -> dict:
     """端到端入口：解析分户持仓来源 → 拉取目标策略权重与逐券行情 → 生成完整《明日开盘调仓指令单》。"""
+    if not 0 <= reserve_ratio <= 1:
+        raise ValueError("预留比例应在 0% 到 100% 之间")
     sources = list_account_sources(db_path=db_path)
     real_accounts = sources["real_accounts"]
     sim_accounts = sources["sim_accounts"]
@@ -3557,7 +3644,8 @@ def generate_rebalance_plan(
         if c in held_snaps and held_snaps[c].get("close")
     )
     est_cash = sum(a["cash"] for a in accounts_list)
-    est_capital = max(10_000.0, est_mv + est_cash + max(0.0, float(extra_cash or 0.0)))
+    estimated = est_mv + est_cash + max(0.0, float(extra_cash or 0.0))
+    est_capital = max(10_000.0, estimated * (1. - reserve_ratio))
 
     target_pack = build_target_weights(
         strategy_key=strategy_key,
@@ -3565,6 +3653,10 @@ def generate_rebalance_plan(
         held_codes=set(all_held_codes),
         concise=concise,
     )
+    if reserve_ratio:
+        targets = {code: dict(asset, weight=asset["weight"] * (1. - reserve_ratio))
+                   for code, asset in target_pack["targets"].items()}
+        target_pack = dict(target_pack, targets=targets, strategy_meta=dict(target_pack["strategy_meta"], reserve_ratio=reserve_ratio))
 
     if strategy_key == "alloc:nn4_all" or strategy_key.removeprefix("alloc:") in alloc_engine.fund_portfolios.CATALOG:
         warnings.append(target_pack["strategy_note"])
@@ -3593,6 +3685,8 @@ def generate_rebalance_plan(
         keep_cap=keep_cap,
         max_stocks=max_stocks,
     )
+    plan["reserve_ratio"] = reserve_ratio
+    plan["reserve_amount"] = round(max(0., plan["summary"]["post_deposit_assets"]) * reserve_ratio, 2)
     tranches = 1 if incremental_only else max(1, min(12, int(tranches)))
     if tranches > 1:
         plan = apply_tranche_pacing(plan, tranches, accounts=accounts_list)
@@ -3602,6 +3696,11 @@ def generate_rebalance_plan(
     plan.update(rotate_stocks=rotate_stocks, tranches=tranches, concise=concise,
                 keep_cap=keep_cap if rotate_stocks else 0.0, max_stocks=max_stocks if rotate_stocks else 0)
     mark_buy_funding(plan, accounts_list)
+    if reserve_ratio:
+        summary = plan["summary"]
+        plan["reserve_shortfall"] = round(max(0., plan["reserve_amount"] - summary["ending_cash"]), 2)
+        if plan["reserve_shortfall"]:
+            plan["warnings"].append(f"按本批成交与费用估算，距离预留现金还差 {plan['reserve_shortfall']:,.2f} 元。请核对可卖量、到账日和整手限制。")
     plan["resolved_source_id"] = resolved_id
     plan["manual_holdings_text"] = manual_holdings
     plan["manual_cash"] = accounts_list[0]["cash"] if (resolved_mode == "manual" and accounts_list) else float(manual_cash or 0.0)

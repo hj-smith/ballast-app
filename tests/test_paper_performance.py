@@ -83,6 +83,72 @@ class PaperPerformanceTest(TestCase):
         self.assertFalse(paper._should_rebalance(account, {}, 1e6, date(2026, 12, 31), None)[0])
         self.assertTrue(paper._monthly_due(account, date(2027, 1, 4)))
 
+    def test_shadow_waits_for_release_then_retries_missing_prices(self):
+        spec = paper.DEFAULT_PORTFOLIOS[paper.DEFAULT_ORDER_INDEX["PORT:nn_shadow_12m"]]
+        self.assertEqual(spec["rebalance_days"], 0)
+        self.assertIn("每月", paper.scheme_rule("nn4_all"))
+        self.assertEqual(paper.ALLOCATION_POLICIES["dual_core_nn_balanced"]["rebalance_days"], 20)
+        prior = date(2026, 11, 30)
+        picks = [dict(rank=index + 1, code=str(600000 + index), name="样例", latest_close=4.) for index in range(25)]
+        doc = dict(as_of_rebal="2026-11-02", as_of_close="2026-11-26", latest_picks={"nn4_all": picks})
+        self.assertFalse(paper._nn_signal_ready(date(2026, 12, 1), doc))
+        bars = {item["code"]: {"close": 10., "volume": 12000} for item in picks}
+        bars["600001"]["volume"] = 0
+        with patch.object(paper, "_now_iso", return_value="2026-11-30T16:00:00+08:00"):
+            paper.create_portfolio(**spec, start_day=prior, db_path=self.path, target_provider=lambda *args: {"items": []})
+        def advance():
+            return paper.step_portfolio(spec["account_id"], date(2026, 12, 1), db_path=self.path,
+                                        ready_provider=lambda day: True, bars_provider=lambda codes, day: {})
+        with patch.object(paper, "_now_iso", return_value="2026-12-02T10:00:00+08:00"), \
+                patch.object(paper, "latest_bar_date", return_value=date(2026, 12, 1)), \
+                patch.object(paper.alloc_engine, "_load_adaptive_snapshot", return_value=doc), \
+                patch.object(paper, "load_bars_for_day", return_value=bars):
+            self.assertTrue(advance()["waiting_signal"])
+            doc.update(as_of_rebal="2026-12-01", as_of_close="2026-12-01", published_bj="2026-12-02 09:45")
+            first = advance()
+            self.assertTrue(first["waiting_signal"])
+            self.assertEqual(first["rebal_orders"], 24)
+            self.assertEqual(advance()["rebal_orders"], 0)
+            bars["600001"]["volume"] = 10000
+            self.assertEqual(advance()["rebal_orders"], 1)
+            self.assertEqual(advance()["status"], "ALREADY_STEPPED")
+        detail = paper.portfolio_detail(spec["account_id"], self.path)
+        self.assertEqual(len(detail["nav_series"]), 2)
+        self.assertEqual(len(detail["pending_orders"]), 25)
+        self.assertTrue(all(order["exec_day"] == "2026-12-03" and order["qty"] == 4000
+                            and "2026-12-02 09:45" in order["reason"] for order in detail["pending_orders"]))
+        self.assertFalse(paper._monthly_due(detail["account"], date(2026, 12, 31)))
+        self.assertTrue(paper._monthly_due(detail["account"], date(2027, 1, 4)))
+
+    def test_shadow_release_separates_price_day_from_publication(self):
+        update = dict(as_of_rebal="2026-12-01", as_of_close="2026-12-11", published_bj="2026-12-13 16:00")
+        def latest(path, day):
+            return update if day is None else None
+        with patch.object(paper.alloc_engine, "snapshot_as_of", side_effect=latest):
+            self.assertEqual(paper.alloc_engine._load_adaptive_snapshot(self.day)["as_of_rebal"], "2026-11-02")
+            self.assertEqual(paper.alloc_engine._load_adaptive_snapshot()["as_of_rebal"], "2026-12-01")
+
+    def test_shadow_retry_only_trades_the_missing_symbol(self):
+        spec = paper.DEFAULT_PORTFOLIOS[paper.DEFAULT_ORDER_INDEX["PORT:nn_shadow_12m"]]
+        prior = date(2026, 12, 1)
+        current = date(2026, 12, 2)
+        item = dict(code="600001", name="甲", instrument_type="STOCK", qty=100, note="")
+        first = dict(items=[item], pending_codes=["600002"])
+        with patch.object(paper, "_now_iso", return_value="2026-12-01T16:40:00+08:00"):
+            paper.create_portfolio(**spec, start_day=prior, db_path=self.path, target_provider=lambda *args: first)
+        self.assertTrue(paper.list_portfolios(self.path)[0]["waiting_signal"])
+        second = dict(items=[dict(item, qty=200), dict(item, code="600002", name="乙")])
+        def bars(codes, day):
+            return {"600001": dict(self.bar, code="600001", instrument_type="STOCK", name="甲")}
+        with patch.object(paper, "_now_iso", return_value="2026-12-02T16:40:00+08:00"):
+            result = paper.step_portfolio(spec["account_id"], current, db_path=self.path,
+                                          ready_provider=lambda day: True, bars_provider=bars,
+                                          actions_provider=lambda codes, day: {}, target_provider=lambda *args: second)
+        self.assertEqual(result["filled_buys"], 1)
+        self.assertFalse(result["waiting_signal"])
+        detail = paper.portfolio_detail(spec["account_id"], self.path)
+        self.assertEqual([order["code"] for order in detail["pending_orders"]], ["600002"])
+
     def setUp(self):
         folder = TemporaryDirectory()
         self.addCleanup(folder.cleanup)
@@ -220,6 +286,29 @@ class PaperPerformanceTest(TestCase):
         self.assertIsNone(closed["intraday_day"])
         self.assertEqual(closed["total_pnl"], 608.09)
         self.assertEqual(closed["pnl_by_security"]["total"], closed["total_pnl"])
+
+    def test_blocked_sale_defers_the_dependent_buy_across_retries(self):
+        self.create()
+        self.close_day()
+        self.day = date(2026, 12, 14)
+        with closing(paper._connect(self.path)) as conn, conn:
+            conn.executemany("""INSERT INTO port_paper_order VALUES
+                (?, 'test', '2026-12-11', '2026-12-14', ?, '测试', ?, ?, 'PENDING', '月度目标',
+                 '2026-12-11T17:00:00+08:00', 0)""",
+                [("buy", "510300", "BUY", 700000), ("sell", "512890", "SELL", 347200)])
+        quotes = {"510300": dict(self.bar, code="510300")}
+        with patch.object(paper.paths, "BUSINESS_DB", self.path), \
+                patch.object(paper, "fetch_live_morning_open_bars", return_value=quotes), \
+                patch.object(paper, "load_corporate_actions_for_day", return_value={}):
+            self.assertEqual(paper.fill_pending_orders_at_morning_open(self.day)["filled_buys"], 0)
+            quotes["512890"] = dict(self.bar, volume=0)
+            self.assertEqual(paper.fill_pending_orders_at_morning_open(self.day)["deferred"], 2)
+            self.assertEqual(paper.fill_pending_orders_at_morning_open(self.day)["filled_buys"], 0)
+        self.close_day()
+        detail = paper.portfolio_detail("test", self.path)
+        self.assertEqual([item["side"] for item in detail["pending_orders"]], ["SELL", "BUY"])
+        self.assertTrue(all(item["exec_day"] == "2026-12-15" and "月度目标" in item["reason"]
+                            for item in detail["pending_orders"]))
 
     def test_publication_after_morning_sale_uses_previous_close(self):
         self.create()

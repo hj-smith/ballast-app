@@ -130,7 +130,7 @@ svg.chart { max-width: 100%; height: auto; display: block; }
 <details class="pp-create-box">
   <summary>信号核对 · 截至 {{ pp.signals.as_of }} · 月度目标 {{ pp.signals.targets }} / {{ pp.signals.expected }} 组{% if pp.signals.alerts %} · {{ pp.signals.alerts|length }} 项提醒{% endif %}</summary>
   <p>两个本金档分别核对。已发布月度目标截至 {{ pp.signals.latest_target or '待核' }}。报价、名单、模型训练和模拟成交各有日期。</p>
-  {% for item in pp.signals.models %}<p>{{ item.name }} · 名单 {{ item.signal or '待核' }}{% if item.prices %} · 快照收盘价 {{ item.prices }}{% endif %}</p>{% endfor %}
+  {% for item in pp.signals.models %}<p>{{ item.name }} · 名单 {{ item.signal or '待核' }}{% if item.prices %} · 快照收盘价 {{ item.prices }}{% endif %}{% if item.trained_through %} · 训练标签截至 {{ item.trained_through }}{% endif %}{% if item.published %} · 北京时间 {{ item.published }} 发布{% endif %}</p>{% endfor %}
   {% for alert in pp.signals.alerts %}<p class="note warn">{{ alert }}</p>{% endfor %}
 </details>
 {% endif %}
@@ -203,7 +203,7 @@ svg.chart { max-width: 100%; height: auto; display: block; }
       <div class="note warn" style="margin-top:8px">{{ d.nn_auction_warning }}</div>
       {% endif %}
       <div class="sub">
-        {% if d.nn_meta %}名单调仓日 {{ d.nn_meta.basket_rebalance_day }} · 已沿用 {{ d.nn_meta.stale_days }} 个交易日。{% endif %}
+        {% if d.nn_meta %}最近成交使用 {{ d.nn_meta.basket_rebalance_day }} 名单，距估值日 {{ d.nn_meta.stale_days }} 个交易日。{% endif %}
         {% if d.small_cap_return is not none %}中证 1000 价格指数自 {{ d.small_cap_start }} 起 {{ d.small_cap_return|pct }}。{% endif %}
         持仓回测采用相同的纯排名选股，按月调仓，固定 100 万元起投。多年度研究的留任版另计。
         <a href="{{ url('/holdings-backtest', target_scheme='nn4_all') }}">与我的持仓同窗回测</a> ·

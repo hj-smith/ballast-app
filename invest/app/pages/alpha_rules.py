@@ -3,18 +3,16 @@ from datetime import date
 import csv
 import io
 import json
-from pathlib import Path
 
 from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import Response
 from starlette.concurrency import run_in_threadpool
 
 from invest.app.kit import cached_sig, clean_json, fragment, page
+from invest.modules.allocation import engine as allocation
 from invest.modules.backtest.multi_year import load_clean_11y_metrics
 from invest.modules.research import event_veto as ev
 from invest.modules.screening import alpha_rules as alpha
-
-ADAPTIVE_ML_SNAPSHOT_PATH = Path(__file__).resolve().parents[2] / "modules" / "screening" / "adaptive_ml_snapshot.json"
 
 router = APIRouter()
 NAV = [dict(group='线 2 · 选股', title='实证选股规则', path='/alpha-rules', section='alpha_rules', order=12,
@@ -38,10 +36,11 @@ FACTORS = dict(amt20='20 日均成交额（元）', cash_vol20='20 日波动', o
 def _adaptive_ml_snapshot() -> dict:
     clean = load_clean_11y_metrics(rebuild_if_missing=False)
     clean_tag = clean.get("generation_id") or clean.get("computed_at") if clean else None
-    snap_mtime = ADAPTIVE_ML_SNAPSHOT_PATH.stat().st_mtime
+    snap_mtime = tuple(path.stat().st_mtime_ns if path.is_file() else None
+                       for path in (allocation.ADAPTIVE_SNAPSHOT_PATH, allocation.NN_SHADOW_LIVE_PATH))
 
     def build():
-        data = json.loads(ADAPTIVE_ML_SNAPSHOT_PATH.read_text(encoding='utf-8'))
+        data = allocation._load_adaptive_snapshot()
         dc = ((clean or {}).get("schemes") or {}).get("dual_core_nn_balanced")
         if not dc:
             return data

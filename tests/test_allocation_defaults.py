@@ -1,5 +1,6 @@
 import inspect
 import unittest
+from unittest.mock import patch
 
 import pandas as pd
 
@@ -10,6 +11,25 @@ from invest.modules.portfolio import rebalance_diff
 
 
 class AllocationDefaultsTest(unittest.TestCase):
+    def test_mobile_comparison_rebases_each_scheme_on_its_real_start(self):
+        dates = ["2008-01-02", "2015-06-01", "2015-07-01", "2017-01-03", "2020-01-02", "2026-12-09"]
+        names = ["fund_joint_three", "p_vm30_allweather", "short_history"]
+        series = [1., 2., 1.5, 1.7, 2., 3.]
+        packed = dict(dates=dates, strategies=[
+            dict(id="benchmark_hs300", nav=[1., 2., 3., 4., 5., 6.]),
+            dict(id=names[0], nav=series), dict(id=names[1], nav=series),
+            dict(id=names[2], nav=[None, None, None, 1.7, 2., 3.]),
+        ])
+        with patch.object(mobile_fusion.kit, "cached", return_value=(packed, None, None)), \
+                patch.object(mobile_fusion, "_all_scheme_ids", return_value=names):
+            _, recent, long = mobile_fusion._allocation_backtest_pack(names[1])
+        self.assertEqual([item["start_date"] for item in recent], dates[1:4])
+        self.assertEqual([item["horizon_source"] for item in long], ["proxy", "proxy", "history"])
+        self.assertEqual(recent[0]["total_return"], .5)
+        self.assertEqual(recent[1]["total_return"], 1.)
+        self.assertEqual(long[0]["total_return"], 2.)
+        self.assertEqual(recent[2], long[2])
+
     def test_unparameterized_allocation_uses_comparable_net_return_winner(self):
         self.assertEqual(DEFAULT_SCHEME, "fund_public_core")
         self.assertIn(DEFAULT_SCHEME, SCHEMES)

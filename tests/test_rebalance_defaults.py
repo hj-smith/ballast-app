@@ -60,6 +60,77 @@ class RebalanceDefaultsTest(unittest.TestCase):
         self.assertEqual(incremental["tranches"], 1)
         self.assertFalse(incremental["sell_orders"])
 
+    def test_cash_reserve_applies_to_single_incremental_and_split_plans(self):
+        for options in ({}, {"tranches": 3}, {"incremental_only": True, "extra_cash": 10000.}):
+            result = mobile_fusion.mobile_rebalance(reserve_ratio=.25, device={}, **options)
+            summary = result["totals"]
+            self.assertEqual(result["reserve_amount"], summary["post_deposit_assets"] * .25)
+            self.assertGreaterEqual(summary["ending_cash"], result["reserve_amount"])
+            self.assertEqual(result["reserve_shortfall"], 0)
+            self.assertTrue(summary["cash_conserved"])
+        self.assertEqual(mobile_fusion.mobile_rebalance(reserve_ratio=1, device={})["buy_orders"], [])
+        self.assertEqual(mobile_fusion.mobile_rebalance(device={})["reserve_amount"], 0)
+        with self.assertRaises(HTTPException):
+            mobile_fusion.mobile_rebalance(reserve_ratio=1.2, device={})
+
+    def test_cash_reserve_retains_scheme_cash_and_applies_each_stage(self):
+        target = engine.build_target_weights.return_value
+        for asset in target["targets"].values():
+            asset["weight"] = .04
+        plan = mobile_fusion.mobile_rebalance(reserve_ratio=.25, device={})
+        self.assertGreaterEqual(plan["totals"]["ending_cash"], 400000)
+        for optimizer in ("linear","convex"):
+            staged_plan = mobile_fusion.mobile_staged_rebalance(
+                reserve_ratio=.25, device={}, stages=3, monthly_cash=2000, max_turnover_per_stage=.8, optimizer=optimizer)
+            self.assertEqual(staged_plan["reserve_ratio"], .25)
+            self.assertEqual(staged_plan["stages"][0]["reserve_amount"], 250500.)
+            for stage in staged_plan["stages"]:
+                self.assertGreaterEqual(stage["cash_end"], stage["reserve_amount"])
+
+    def test_reserve_uses_the_net_of_fees_without_rebuying(self):
+        assets = {"510300":dict(code="510300", name="沪深", instrument_type="ETF", sleeve="STOCK", close=4., weight=.6),
+                  "511010":dict(code="511010", name="国债", instrument_type="ETF", sleeve="BOND", close=100., weight=.4)}
+        engine.build_target_weights.return_value["targets"] = assets
+        engine._load_security_maps.return_value = (assets, {}, {})
+        engine.fetch_market_snapshots.return_value = ({code:{"close":item["close"]} for code,item in assets.items()}, "2026-12-11")
+        account = dict(account_id="A", cash=0., holdings={"510300":15000, "511010":400})
+        engine.load_account_holdings_by_account.return_value["accounts"] = [account]
+        result = engine.generate_rebalance_plan(reserve_ratio=.3)
+        summary = result["summary"]
+        self.assertTrue(summary["cash_conserved"])
+        self.assertEqual(result["reserve_shortfall"], 0.)
+        self.assertGreaterEqual(summary["ending_cash"], 30000.)
+        self.assertLess(summary["ending_cash"], 30400.)
+        self.assertFalse(result["buy_orders"])
+        self.assertEqual(len({item["code"] for item in result["sell_orders"]}), len(result["sell_orders"]))
+        self.assertAlmostEqual(summary["ending_cash"], sum(item["cash_impact"] for item in result["sell_orders"]))
+
+    def test_stages_respect_locked_shares_in_single_and_multiple_accounts(self):
+        for asset in engine.build_target_weights.return_value["targets"].values():
+            asset["weight"] = .04
+        locked = dict(account_id="B", cash=0., holdings={"600000":10000}, sellable_holdings={"600000":0})
+        for accounts in ([locked], [dict(account_id="A", cash=10000., holdings={}), locked]):
+            engine.load_account_holdings_by_account.return_value["accounts"] = accounts
+            for optimizer in ("linear", "convex"):
+                result = mobile_fusion.mobile_staged_rebalance(
+                    device={}, stages=3, reserve_ratio=.25, optimizer=optimizer)
+                stages = [stage for stage in result["stages"] if stage["account"] == "B"]
+                self.assertEqual(len(stages), 3)
+                for stage in stages:
+                    self.assertEqual(stage["sells"], [])
+                    self.assertEqual(stage["cash_end"], 0.)
+                    self.assertEqual(stage["reserve_shortfall"], 25000.)
+
+    def test_stages_release_only_dated_lots_once(self):
+        first = engine.date(2026, 12, 14)
+        account = dict(qty=1000, sellable_qty=200, instrument_type="STOCK",
+                       lots=[dict(qty=300, sellable_from="2027-01-11")])
+        position, = staged._holding_lots(account, first)
+        self.assertEqual(staged._available_qty(position, first), 200)
+        position["qty"] -= 200
+        self.assertEqual(staged._available_qty(position, first), 0)
+        self.assertEqual(staged._available_qty(position, engine.date(2027, 1, 12)), 300)
+
     def test_unknown_source_or_strategy_does_not_change_target(self):
         for options in ({"account": "未知"}, {"scheme": "missing"}):
             with self.assertRaises(HTTPException) as caught:

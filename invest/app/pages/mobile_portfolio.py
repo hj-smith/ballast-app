@@ -9,13 +9,15 @@ from __future__ import annotations
 
 import base64
 import threading
-from datetime import datetime
+from contextlib import closing
 from decimal import Decimal, InvalidOperation
+from hashlib import sha256
+from typing import Literal
+from uuid import uuid4
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
-from invest.app import kit
 from invest.app.pages.mobile import _plain, device_from_request
 from invest.modules.imports.position_edit import PositionEdit, adjust_position
 
@@ -110,6 +112,86 @@ def account_new(body: NewAccount, device: dict = Depends(device_from_request)):
     return _plain({"account_id": account_id, "accounts": _real_accounts()})
 
 
+class CashAdjustBody(BaseModel):
+    account_id: str | None
+    action: Literal["set", "deposit", "withdraw"]
+    amount: Decimal = Field(ge=0, max_digits=15, decimal_places=2)
+    preview: bool = True
+    revision: str | None = None
+
+
+def _cash_shares(delta, balances):
+    """按可用现金比例用最大余数法分摊，保留旧账本已有的分以下精度。"""
+    if len(balances) == 1:
+        return [delta]
+    scale = max(2, *(-value.normalize().as_tuple().exponent for value in balances))
+    weights = [max(0, int(value.scaleb(scale))) for value in balances]
+    if not any(weights):
+        weights = [1] * len(weights)
+    total = sum(weights)
+    units = int(abs(delta).scaleb(scale))
+    parts, remainders = map(list, zip(*(divmod(units * weight, total) for weight in weights)))
+    order = sorted(range(len(weights)), key=remainders.__getitem__, reverse=True)
+    for index in order[:units - sum(parts)]:
+        parts[index] += 1
+    return [Decimal(part if delta >= 0 else -part).scaleb(-scale) for part in parts]
+
+
+def _cash_change(account_id, action, amount, *, preview=False, revision=None, source="MOBILE"):
+    from invest.app import server
+
+    with closing(server._conn()) as conn, conn:
+        conn.execute("BEGIN" if preview else "BEGIN IMMEDIATE")
+        rows = conn.execute(
+            "SELECT a.account_id, COALESCE(NULLIF(p.name,''),a.account_id), a.cash, "
+            "(SELECT COALESCE(MAX(seq),-1)+1 FROM ledger_cash_movement WHERE account_id=a.account_id) "
+            "FROM ledger_account a LEFT JOIN account_profile p USING(account_id) "
+            "WHERE a.account_type='REAL' AND p.deleted_at IS NULL AND (? IS NULL OR a.account_id=?) "
+            "ORDER BY a.account_id", (account_id, account_id)
+        ).fetchall()
+        if not rows:
+            raise HTTPException(400, "请选择在用的实盘账户。")
+        day = server._today().isoformat()
+        token = sha256(repr((day, account_id, action, amount.normalize(), rows)).encode()).hexdigest()
+        if revision is not None and revision != token:
+            raise HTTPException(409, "账户或现金流水已变化，请重新核对余额。")
+        balances = [Decimal(row[2]) for row in rows]
+        before = sum(balances)
+        delta = {"set": amount - before, "deposit": amount, "withdraw": -amount}[action]
+        if action == "withdraw" and amount > before:
+            if not preview:
+                raise HTTPException(400, "出金金额超过当前现金余额。")
+            return _plain(dict(preview=True, before=before, shortfall=amount - before))
+        changes = []
+        reference = f"{source}:{uuid4().hex}"
+        for (identity, name, _, seq), cash, change in zip(rows, balances, _cash_shares(delta, balances)):
+            after = cash + change
+            changes.append(dict(account_id=identity, name=name, before=cash, delta=change, after=after))
+            if preview or not change:
+                continue
+            kind = "DEPOSIT" if change > 0 else "WITHDRAW"
+            if action == "set" and source == "MOBILE_CASH":
+                kind = "CASH_ADJUST"
+            conn.execute("UPDATE ledger_account SET cash=? WHERE account_id=?", (str(after), identity))
+            conn.execute(
+                "INSERT INTO ledger_cash_movement (account_id,seq,movement_type,signed_amount,effective_date,ref) "
+                "VALUES (?,?,?,?,?,?)", (identity, seq, kind, str(change), day, reference)
+            )
+        return _plain(dict(preview=preview, revision=token, before=before, delta=delta, after=before + delta,
+                           rows=changes, shortfall=0))
+
+
+@router.post("/api/m/cash/adjust")
+def cash_adjust(body: CashAdjustBody, device: dict = Depends(device_from_request)):
+    """account_id 为 null 代表全部实盘账户。确认时在同一写事务内校验预览、追加流水。"""
+    if not body.amount and body.action != "set":
+        raise HTTPException(400, "入金或出金金额须大于零。")
+    if not body.preview and not body.revision:
+        raise HTTPException(409, "请先核对现金变动。")
+    return _cash_change(body.account_id, body.action, body.amount, preview=body.preview,
+                        revision=body.revision, source="MOBILE_CASH")
+
+
 class SetCashBody(BaseModel):
     cash: str
 
@@ -117,29 +199,10 @@ class SetCashBody(BaseModel):
 @router.post("/api/m/accounts/{account_id}/cash")
 def account_set_cash(account_id: str, body: SetCashBody, device: dict = Depends(device_from_request)):
     """把该账户当前现金调整为指定金额（记录一笔资金调整，不丢历史）。"""
-    from invest.app import server
-    from invest.modules.ledger import CashMovement, load_seed, load_state, save_state
-    from invest.platform.runtime.paths import SEED_ROOT
-
     target = _to_decimal(body.cash)
     if target is None or target < 0:
         raise HTTPException(400, "请输入正确的非负现金金额")
-    conn = server._conn()
-    try:
-        state = load_state(conn, account_id, load_seed(SEED_ROOT / "A股交易规则种子.csv"))
-        diff = target - (state.cash or Decimal("0"))
-        if diff != 0:
-            now = datetime.now(kit.BJ)
-            state.cash_movements.append(CashMovement(
-                "DEPOSIT" if diff > 0 else "WITHDRAW",
-                diff,
-                server._today(),
-                f"MOBILE:{now.strftime('%Y%m%d%H%M%S%f')}",
-            ))
-            state.cash = target
-            save_state(conn, state)
-    finally:
-        conn.close()
+    _cash_change(account_id, "set", target)
     return _plain({"ok": True, "account_id": account_id, "cash": target, "accounts": _real_accounts()})
 
 
@@ -209,7 +272,7 @@ def _commit_rows_to_account(account_name: str, rows: list[CommitRow], mode: str 
     from invest.app import server
     from invest.modules.imports import add_manual_rows, batch_detail, confirm, edit_row
     from invest.modules.imports.staging import _snapshot_security, match_security, qty_of
-    from invest.modules.ledger import CashMovement, Lot, load_seed, load_state, save_state
+    from invest.modules.ledger import load_seed, load_state
     from invest.platform.runtime.paths import SEED_ROOT
 
     if not rows:
@@ -224,22 +287,7 @@ def _commit_rows_to_account(account_name: str, rows: list[CommitRow], mode: str 
     if cash is not None:
         target_cash = _to_decimal(cash)
         if target_cash is not None and target_cash >= 0:
-            conn = server._conn()
-            try:
-                state = load_state(conn, account_id, load_seed(SEED_ROOT / "A股交易规则种子.csv"))
-                diff = target_cash - (state.cash or Decimal("0"))
-                if diff != 0:
-                    now = datetime.now(kit.BJ)
-                    state.cash_movements.append(CashMovement(
-                        "DEPOSIT" if diff > 0 else "WITHDRAW",
-                        diff,
-                        today,
-                        f"IMPORT_CASH:{now.strftime('%Y%m%d%H%M%S%f')}",
-                    ))
-                    state.cash = target_cash
-                    save_state(conn, state)
-            finally:
-                conn.close()
+            _cash_change(account_id, "set", target_cash, source="IMPORT_CASH")
 
     # 若是 add 模式，先查当前账本里已有的同证券持仓，把数量与加权成本合并后再走标准快照确认
     existing_by_sid: dict[str, tuple[Decimal, Decimal | None, Decimal | None]] = {}

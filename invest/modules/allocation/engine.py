@@ -20,6 +20,7 @@ from invest.modules.screening.alpha_rules import scan_rule
 from invest.platform.runtime import paths
 
 ADAPTIVE_SNAPSHOT_PATH = Path(__file__).resolve().parents[1] / "screening" / "adaptive_ml_snapshot.json"
+NN_SHADOW_LIVE_PATH = paths.DATA_ROOT / "回测" / "nn_shadow_live_snapshot.json"
 NN_V2_LIVE_SNAPSHOT_PATH = paths.DATA_ROOT / "回测" / "nn_v2_live_snapshot.json"
 ROUND11B_RESULTS_PATH = paths.DATA_ROOT / "回测" / "round11b_nn_v2_20y_results.json"
 NN_V4_KM_LIVE_SNAPSHOT_PATH = paths.DATA_ROOT / "回测" / "nn_v4_km_live_snapshot.json"
@@ -774,8 +775,12 @@ _sync_schemes_from_clean_metrics()
 SCHEMES.update(fund_portfolios.schemes())
 
 
-def _load_adaptive_snapshot() -> dict:
-    return json.loads(ADAPTIVE_SNAPSHOT_PATH.read_text(encoding="utf-8"))
+def _load_adaptive_snapshot(as_of_day: date | None = None) -> dict:
+    data = json.loads(ADAPTIVE_SNAPSHOT_PATH.read_text(encoding="utf-8"))
+    update = snapshot_as_of(NN_SHADOW_LIVE_PATH, as_of_day)
+    if update and update["as_of_rebal"] > data["as_of_rebal"]:
+        data.update(update)
+    return data
 
 
 def portfolio_schemes():
@@ -813,8 +818,10 @@ def nn4_preview(capital):
     rows, stamp, _, _ = _penetrate_stock_picks(1., 0., capital, as_of_day=day, explicit_picks=targets)
     if len(rows) != 25 or any(row["price_date"] != day.isoformat() for row in rows):
         raise SignalUnavailable(f"三小神经 25 股缺少 {day} 的完整收盘价，暂不生成调仓单。")
+    published = snapshot.get("published_bj")
+    release = f"名单于北京时间 {published} 发布。" if published else ""
     return dict(as_of=stamp, stock_picks=rows, etf_rows=[], execution_summary={"stock_as_of": stamp},
-                note=f"纯股研究预览 · 名单调仓日 {rebal}，沿用 {age} 个交易日，参考价为 {stamp} 收盘。"
+                note=f"纯股研究预览 · 选股截面 {rebal}，距今 {age} 个交易日。{release}参考价为 {stamp} 收盘。"
                      "目标 25 股等权，请核对科创板、创业板权限。实际股数受整手和资金限制。短期模拟收益不代表未来表现。")
 
 
@@ -1679,7 +1686,7 @@ def _penetrate_stock_picks(
 
     effective_nn_weight = 0.0
     if nn_weight > 0:
-        snap = _load_adaptive_snapshot()
+        snap = _load_adaptive_snapshot(as_of_day)
         snap_rebal = str(snap.get("as_of_rebal") or "")
         snap_close = str(snap.get("as_of_close") or snap_rebal)
         req_str = as_of_day.isoformat() if as_of_day is not None else snap_close

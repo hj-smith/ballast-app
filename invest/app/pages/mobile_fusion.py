@@ -458,8 +458,8 @@ def _yearly_from_series(dates: list[str], nav: list[float]) -> dict[int, float]:
     return out
 
 
-def _allocation_backtest_pack(scheme_id: str, capital=1000000) -> tuple[dict | None, list[dict]]:
-    """读取落盘的 11 年多方案回测曲线，返回当前方案曲线/年度收益及 6 套主流方案横向对比表。"""
+def _allocation_backtest_pack(scheme_id: str, capital=1000000) -> tuple[dict | None, list[dict], list[dict]]:
+    """曲线保留完整历史，排行分别按场内起点和最长历史重新归一。"""
     from invest.modules.allocation import engine as alloc
     from invest.modules.backtest import multi_year
     from invest.modules.portfolio import holdings_backtest as hb
@@ -503,49 +503,21 @@ def _allocation_backtest_pack(scheme_id: str, capital=1000000) -> tuple[dict | N
 
     def _build_compare(use_lh: bool) -> list[dict]:
         rows: list[dict] = []
-        if use_lh:
-            if not lh or not lh_dates or "benchmark_hs300" not in lh_strats:
-                return rows
-            b_map = dict(zip(lh_dates, lh_strats["benchmark_hs300"].get("nav") or []))
-            for sid in scheme_ids:
-                lst = lh_strats.get(sid)
-                if lst and len(lst.get("nav") or []) == len(lh_dates):
-                    s_dates_i, s_nav_i, st_meta = lh_dates, list(lst.get("nav") or []), lst
-                else:
-                    # 自动无缝衔接 multi_year 动态挂载的新旗舰（19Y AI双核v2/v4+Beta、19Y Alpha-Max、11.4Y 港股通2.0），永不漏方案！
-                    s_dates_i, s_nav_i, st_meta = _get_series(sid)
-                if len(s_dates_i) < 2 or len(s_nav_i) != len(s_dates_i):
-                    continue
-                paired = [(d, float(v), float(b_map[d])) for d, v in zip(s_dates_i, s_nav_i) if d in b_map and v and b_map[d]]
-                if len(paired) < 2:
-                    continue
-                p_dates = [x[0] for x in paired]
-                p_nav = [x[1] / paired[0][1] for x in paired]
-                p_bench = [x[2] / paired[0][2] for x in paired]
-                m = multi_year.compute_interval_metrics(p_dates, p_nav, p_bench, rf=0.02)
-                yrs = sorted({int(d[:4]) for d in p_dates})
-                _, win_yrs = multi_year.compute_yearly_returns(p_dates, p_nav, yrs)
-                info = alloc.SCHEMES.get(sid) or {}
-                rows.append({
-                    "id": sid,
-                    "short": info.get("short") or st_meta.get("name") or sid,
-                    "category": info.get("category") or "",
-                    "style": info.get("style") or "",
-                    "cagr": m.get("cagr"),
-                    "total_return": m.get("total_return"),
-                    "max_dd": m.get("max_dd"),
-                    "sharpe": m.get("sharpe"),
-                    "win_years": win_yrs,
-                    "start_date": p_dates[0],
-                    "end_date": p_dates[-1],
-                })
-            return rows
-
+        long_benchmark = dict(zip(lh_dates, (lh_strats.get("benchmark_hs300") or {}).get("nav") or []))
+        splice = ((lh or {}).get("meta") or {}).get("splice_date") or "2015-07-01"
         for sid in scheme_ids:
-            s_dates, s_nav, st = _get_series(sid)
+            start = alloc.fund_portfolios.SWITCH if sid in alloc.fund_portfolios.CATALOG else splice
+            extended = lh_strats.get(sid)
+            if use_lh and extended and long_benchmark and len(extended.get("nav") or []) == len(lh_dates):
+                s_dates, s_nav, st = lh_dates, extended["nav"], extended
+                benchmark = long_benchmark
+            else:
+                s_dates, s_nav, st = _get_series(sid)
+                benchmark = bench_map
             if len(s_dates) < 2 or len(s_nav) != len(s_dates):
                 continue
-            paired = [(d, float(v), float(bench_map[d])) for d, v in zip(s_dates, s_nav) if d in bench_map and v and bench_map[d]]
+            paired = [(d, float(value), float(benchmark[d])) for d, value in zip(s_dates, s_nav)
+                      if (use_lh or d >= start) and value and benchmark.get(d)]
             if len(paired) < 2:
                 continue
             p_dates = [x[0] for x in paired]
@@ -567,6 +539,7 @@ def _allocation_backtest_pack(scheme_id: str, capital=1000000) -> tuple[dict | N
                 "win_years": win_yrs,
                 "start_date": p_dates[0],
                 "end_date": p_dates[-1],
+                "horizon_source": "proxy" if p_dates[0] < start else "history" if use_lh or p_dates[0] > start else "real",
             })
         return rows
 
@@ -831,7 +804,10 @@ def mobile_rebalance(
     device: dict = Depends(device_from_request),
     request: Request = None,
     concise: str = "",
+    reserve_ratio: float = 0.0,
 ):
+    if not 0 <= reserve_ratio <= 1:
+        raise HTTPException(422, "预留比例应在 0% 到 100% 之间")
     legacy_bundle = request is not None and {"rotate_stocks", "tranches", "keep_cap", "max_stocks",
                                               "account", "scheme", "extra_cash", "incremental_only"} <= request.query_params.keys()
     if (explicit_choices is None and legacy_bundle and rotate_stocks
@@ -858,6 +834,7 @@ def mobile_rebalance(
             keep_cap=eff_keep,
             max_stocks=eff_max_stocks,
             concise=concise,
+            reserve_ratio=reserve_ratio,
         )
     except SignalUnavailable as exc:
         raise HTTPException(422, str(exc)) from exc
@@ -946,6 +923,9 @@ def mobile_rebalance(
         "as_of": plan.get("as_of"),
         "exec_day": plan.get("exec_day"),
         "totals": totals,
+        "reserve_ratio": plan["reserve_ratio"],
+        "reserve_amount": plan["reserve_amount"],
+        "reserve_shortfall": plan.get("reserve_shortfall", 0.),
         "band_status": plan.get("band_status"),
         "bucket_diffs": plan.get("class_compare") or [],
         "sell_orders": sells,
@@ -954,6 +934,22 @@ def mobile_rebalance(
         "orders": orders,
         "notes": plan.get("warnings") or [],
     })
+
+
+@router.get("/api/m/portfolio/cash-release")
+def mobile_cash_release(
+    account: str = "",
+    fraction: float | None = None,
+    amount: float | None = None,
+    device: dict = Depends(device_from_request),
+):
+    from invest.modules.portfolio import cash_release
+
+    source = _rebalance_source(_real_accounts(), account, DEFAULT_SCHEME)
+    try:
+        return _plain(cash_release.plan(source, fraction=fraction, amount=amount))
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
 
 
 @router.get("/api/m/portfolio/staged-rebalance")
@@ -967,9 +963,12 @@ def mobile_staged_rebalance(
     optimizer: str = "convex",
     device: dict = Depends(device_from_request),
     concise: str = "",
+    reserve_ratio: float = 0.0,
 ):
     from invest.app.pages.rebalance import _staged_results
 
+    if not 0 <= reserve_ratio <= 1:
+        raise HTTPException(422, "预留比例应在 0% 到 100% 之间")
     accts = _real_accounts()
     if not accts:
         return _plain({"has_real_account": False, "message": "电脑账本里还没有实盘持仓，先在「持仓」页导入后再生成分期调仓计划。"})
@@ -983,6 +982,7 @@ def mobile_staged_rebalance(
             separate_accounts=True,
             incremental_only=bool(incremental_only),
             concise=concise,
+            reserve_ratio=reserve_ratio,
         )
         results = _staged_results(
             plan, max(1, min(12, int(stages))), max(0.0, monthly_cash), incremental_only,
@@ -1011,6 +1011,8 @@ def mobile_staged_rebalance(
         "stages": sorted([dict(row, account=item["account"]) for item in results for row in item["stages"]],
                          key=lambda row: row["stage"]),
         "stage_count": max(1, min(12, int(stages))),
+        "reserve_ratio": plan["reserve_ratio"],
+        "reserve_amount": plan["reserve_amount"],
         "max_turnover_per_stage": max_turnover_per_stage,
     })
 

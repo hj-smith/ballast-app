@@ -22,7 +22,6 @@
 from __future__ import annotations
 
 from contextlib import closing
-import copy
 from datetime import date, datetime, timedelta, timezone
 import importlib.util
 import json
@@ -398,7 +397,7 @@ _ESTABLISHED_PORTFOLIOS: tuple[dict, ...] = (
         "strategy_kind": "nn_shadow",
         "strategy_ref": "nn4_all",
         "opening_cash": DEFAULT_OPENING_CASH,
-        "rebalance_days": 20,
+        "rebalance_days": 0,
         "band_threshold": None,
     },
 )
@@ -435,6 +434,8 @@ ALLOCATION_POLICIES = {item["strategy_ref"]: item for item in DEFAULT_PORTFOLIOS
 def rebalance_label(account: dict) -> str:
     days = account["rebalance_days"]
     band = account["band_threshold"]
+    if not days and not band and account["strategy_ref"] == "nn4_all":
+        return "每月选 25 只，新名单发布后按持仓差额调仓"
     if not days and not band and account["strategy_ref"] in alloc_engine.fund_portfolios.CATALOG:
         return "每月首个交易日收盘核对，新目标发布后按差额调仓"
     if not days and not band and account["strategy_ref"] in DUAL_MONTHLY:
@@ -451,7 +452,7 @@ def scheme_rule(ref: str) -> str:
     if ref in ALLOCATION_POLICIES:
         return rebalance_label(ALLOCATION_POLICIES[ref])
     if ref == "nn4_all":
-        return "回测按月选 25 只，前向盘每 20 个交易日检查名单"
+        return rebalance_label(DEFAULT_PORTFOLIOS[DEFAULT_ORDER_INDEX["PORT:nn_shadow_12m"]])
     return alloc_engine.SCHEMES.get(ref, {}).get("paper_unavailable", "")
 
 
@@ -466,10 +467,10 @@ def allocation_coverage(portfolios: list[dict]) -> dict:
 def signal_files():
     return (alloc_engine.fund_portfolios.TARGETS, alloc_engine.fund_portfolios.SELECTION,
             alloc_engine.ALPHA_MAX_LIVE_SNAPSHOT_PATH, alloc_engine.NN_V2_LIVE_SNAPSHOT_PATH,
-            alloc_engine.NN_V4_KM_LIVE_SNAPSHOT_PATH, ADAPTIVE_ML_SNAPSHOT_PATH)
+            alloc_engine.NN_V4_KM_LIVE_SNAPSHOT_PATH, ADAPTIVE_ML_SNAPSHOT_PATH, alloc_engine.NN_SHADOW_LIVE_PATH)
 
 
-def model_status(day: date) -> dict:
+def model_status(day: date, *, latest: bool = False) -> dict:
     session = day.isoformat()
     monthly = alloc_engine.fund_portfolios
     expected = {(key, capital) for key in monthly.CATALOG for capital in (1000000, 3000000)}
@@ -502,9 +503,10 @@ def model_status(day: date) -> dict:
         if stamp[:7] != session[:7]:
             alerts.append(f"{title} 最近可核对名单为 {stamp or '暂无'}，未确认当月更新。")
     if ADAPTIVE_ML_SNAPSHOT_PATH.is_file():
-        doc = json.loads(ADAPTIVE_ML_SNAPSHOT_PATH.read_bytes())
+        doc = alloc_engine._load_adaptive_snapshot(None if latest else day)
         stamp = doc["as_of_rebal"]
-        snapshots.append(dict(name="三小神经", signal=stamp, prices=doc["as_of_close"]))
+        snapshots.append(dict(name="三小神经", signal=stamp, prices=doc["as_of_close"],
+                              published=doc.get("published_bj"), trained_through=doc.get("trained_through")))
         if stamp[:7] != session[:7]:
             alerts.append(f"三小神经仍沿用 {stamp} 名单，收盘价更新不代表模型重新打分。")
     else:
@@ -513,6 +515,12 @@ def model_status(day: date) -> dict:
                 missing=sorted(missing), models=snapshots, alerts=alerts)
 
 SCHEMA = (
+    """CREATE TABLE IF NOT EXISTS port_paper_quote_gap (
+        account_id TEXT NOT NULL,
+        month TEXT NOT NULL,
+        code TEXT NOT NULL,
+        PRIMARY KEY (account_id, month, code)
+    )""",
     """CREATE TABLE IF NOT EXISTS port_paper_account (
         account_id TEXT PRIMARY KEY,
         name TEXT NOT NULL,
@@ -1041,67 +1049,35 @@ def _ex_reference_close(bar: dict, event: dict) -> float:
     return round((bar["prev_close"] - event["cash_per_share"]) / (1.0 + event["share_ratio"]), digits)
 
 
-_ASOF_CACHE: dict = {}
-
-
-def _asof_memo(key, build):
-    """同一信号日 18 个账户共用一份点时快照；缓存很小，满了清空。"""
-    if key not in _ASOF_CACHE:
-        if len(_ASOF_CACHE) > 12:
-            _ASOF_CACHE.clear()
-        _ASOF_CACHE[key] = build()
-    return _ASOF_CACHE[key]
-
-
 def _nn_basket_age(rebal, day):
     return max(0, len(trading_days_between("SSE", rebal, day)) - 1)
 
 
-def _nn_signal_ready(day):
+def _nn_signal_ready(day, doc=None):
     if not ADAPTIVE_ML_SNAPSHOT_PATH.is_file():
         return False
-    doc = json.loads(ADAPTIVE_ML_SNAPSHOT_PATH.read_text(encoding="utf-8"))
+    if doc is None:
+        doc = alloc_engine._load_adaptive_snapshot(day)
     rebal = date.fromisoformat(doc["as_of_rebal"])
     picks = doc["latest_picks"].get("nn4_all", [])
-    return (rebal <= date.fromisoformat(doc["as_of_close"]) <= day
+    return (rebal.replace(day=1) == day.replace(day=1)
+            and rebal <= date.fromisoformat(doc["as_of_close"]) <= day
             and _nn_basket_age(rebal, day) <= NN_STALE_TRADING_DAYS
             and len(picks) == len({pick["code"] for pick in picks}) == 25)
 
 
-def adaptive_snapshot_asof(day: date) -> dict:
-    """神经网络影子篮子的点时快照。
-
-    快照里只有最近一次调仓篮子：调仓日晚于 `day` 就是未来信息，直接报错；
-    调仓日不晚于 `day` 则沿用该篮子（`snapshot_meta` 写明沿用的调仓日），
-    篮子里的 `latest_close` 换成 `day` 当日收盘，不带入快照制作日之后的价格。
-    """
-    snap = json.loads(ADAPTIVE_ML_SNAPSHOT_PATH.read_text(encoding="utf-8"))
+def _nn_snapshot_meta(day: date, snap: dict) -> dict:
     rebal = date.fromisoformat(str(snap["as_of_rebal"]))
     if rebal > day:
         raise ValueError(f"神经篮子快照调仓日 {rebal} 晚于信号日 {day}，历史重放不得使用未来篮子")
-    snap = copy.deepcopy(snap)
-    close_day = date.fromisoformat(str(snap["as_of_close"]))
-    if close_day != day:
-        picks = [p for plist in snap["latest_picks"].values() for p in plist]
-        bars = load_bars_for_day([str(p["code"]) for p in picks], day)
-        for p in picks:
-            bar = bars.get(str(p["code"]))
-            px = bar["close"] if bar and bar.get("close") else (bar or {}).get("prev_close")
-            if not px:
-                raise ValueError(f"神经篮子 {p['code']} 在信号日 {day} 没有收盘价，无法点时估价")
-            p["latest_close"] = float(px)
-    snap["snapshot_meta"] = {
+    return {
         "signal_day": day.isoformat(),
         "basket_rebalance_day": rebal.isoformat(),
         "carried": rebal != day,
-        "snapshot_close_day": close_day.isoformat(),
+        "snapshot_close_day": snap["as_of_close"],
+        "published_bj": snap.get("published_bj"),
         "stale_days": _nn_basket_age(rebal, day),
     }
-    if snap["snapshot_meta"]["stale_days"] > NN_STALE_TRADING_DAYS:
-        snap["snapshot_meta"]["stale_warning"] = (
-            f"神经篮子沿用 {rebal.isoformat()}（已超 {snap['snapshot_meta']['stale_days']} 个交易日无新推理篮子，建议停盘观察）"
-        )
-    return snap
 
 
 def _optimize_stock_sleeve(
@@ -1183,6 +1159,8 @@ def compute_target_basket(
     day: date,
     held_codes: set[str] | None = None,
     held_values: dict[str, float] | None = None,
+    *,
+    latest_release: bool = False,
 ) -> dict:
     """计算策略在信号日 `day` 收盘的目标持仓篮子（整手股数、目标权重与大类权重）。
 
@@ -1215,7 +1193,7 @@ def compute_target_basket(
         pending_codes = {row["code"] for row in data["etf_rows"] + data["stock_picks"]
                          if row.get("pending_quote") or not row.get("close")}
         if data["has_nn_sleeve"]:
-            snapshot_meta = _asof_memo(("nn", day), lambda: adaptive_snapshot_asof(day))["snapshot_meta"]
+            snapshot_meta = _nn_snapshot_meta(day, alloc_engine._load_adaptive_snapshot(day))
         elif strategy_ref == "ai_committee_neon" and data.get("ai_decision_meta"):
             snapshot_meta = dict(data["ai_decision_meta"])
         for row in data["etf_rows"]:
@@ -1357,11 +1335,11 @@ def compute_target_basket(
         items.extend(_optimize_stock_sleeve(raw_stocks, capital * 0.9995, 1.0, held_codes))
 
     elif strategy_kind == "nn_shadow":
-        if strategy_ref == "nn4_all" and not _nn_signal_ready(day):
-            raise ValueError("三小神经名单未就绪或已过期，等待新名单。")
-        snap = _asof_memo(("nn", day), lambda: adaptive_snapshot_asof(day))
-        snapshot_meta = snap["snapshot_meta"]
-        picks = snap["latest_picks"][strategy_ref]
+        doc = alloc_engine._load_adaptive_snapshot(None if latest_release else day)
+        if strategy_ref == "nn4_all" and not _nn_signal_ready(day, doc):
+            raise alloc_engine.SignalUnavailable("三小神经本月名单尚缺，等待新名单。")
+        snapshot_meta = _nn_snapshot_meta(day, doc)
+        picks = doc["latest_picks"][strategy_ref]
         codes = [str(p["code"]) for p in picks]
         bars = load_bars_for_day(codes, day)
         per_w = 1.0 / len(picks) if picks else 0.0
@@ -1369,7 +1347,10 @@ def compute_target_basket(
         for p in picks:
             code = str(p["code"])
             bar = bars.get(code)
-            close = float(bar["close"]) if (bar and bar["close"]) else float(p["latest_close"])
+            if not bar or not bar.get("close") or not bar.get("volume"):
+                pending_codes.add(code)
+                continue
+            close = float(bar["close"])
             qty = calc_buy_lots(code, "STOCK", close, capital * per_w)
             items.append({
                 "code": code,
@@ -1414,8 +1395,11 @@ def _queue_initial_orders(
     basket = (
         target_provider(strategy_kind, strategy_ref, opening_cash, start_day, set())
         if target_provider
-        else compute_target_basket(strategy_kind, strategy_ref, opening_cash, start_day, set())
+        else compute_target_basket(strategy_kind, strategy_ref, opening_cash, start_day, set(),
+                                   latest_release=strategy_kind == "nn_shadow" and start_day == latest_bar_date())
     )
+    if strategy_kind == "nn_shadow" and basket.get("pending_codes"):
+        _save_quote_gaps(conn, account_id, start_day, basket["pending_codes"])
     exec_day = next_trading_day("SSE", start_day).isoformat()
     eff_from = str((basket.get("snapshot") or {}).get("effective_from_day") or "")
     if eff_from and eff_from > exec_day:
@@ -1591,7 +1575,7 @@ def create_custom_portfolio(
     elif strategy_kind == "nn_shadow":
         auto_name = "三小神经网络12个月影子盘"
         category = "合成与影子盘"
-        default_rebal = 20
+        default_rebal = 0
         default_band = None
     else:
         raise ValueError(f"不支持的策略类型: {strategy_kind}")
@@ -1718,7 +1702,8 @@ def _snapshot_note(basket: dict) -> str:
     if "decision_id" in snap:
         return f" · AI投委会决议 {snap['decision_id']}（盘前生效日 {snap.get('effective_from_day', '')}）"
     if "basket_rebalance_day" in snap:
-        return f" · {'沿用' if snap.get('carried') else '当期'}{snap['basket_rebalance_day']}调仓篮子（信号日 {snap.get('signal_day', '')}）"
+        published = f"，北京时间 {snap['published_bj']} 发布" if snap.get("published_bj") else ""
+        return f" · {'沿用' if snap.get('carried') else '当期'}{snap['basket_rebalance_day']}调仓篮子（估值日 {snap.get('signal_day', '')}{published}）"
     return ""
 
 
@@ -1764,7 +1749,7 @@ def restore_position_costs(conn, account_id, positions):
             position["avg_cost"] = cost / qty
 
 
-def _queue_differences(conn, account_id, day, positions, basket, reason, stock_only=False):
+def _queue_differences(conn, account_id, day, positions, basket, reason, stock_only=False, *, complete=True):
     blocked = {row[0] for row in conn.execute(
         "SELECT code FROM port_paper_order WHERE account_id=? AND status='PENDING'", (account_id,))}
     blocked.update(basket.get("pending_codes", []))
@@ -1804,26 +1789,59 @@ def _queue_differences(conn, account_id, day, positions, basket, reason, stock_o
                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'PENDING', ?, ?)""",
                 (f"{account_id}:{day_str}:{side}:{code}", account_id, day_str, execution,
                  code, security["name"], side, quantity, note, created_at)).rowcount
-    conn.execute("UPDATE port_paper_account SET last_rebal_day=? WHERE account_id=?", (day_str, account_id))
+    if complete:
+        conn.execute("UPDATE port_paper_account SET last_rebal_day=? WHERE account_id=?", (day_str, account_id))
     return count
 
 
-def _monthly_due(account, day):
-    return (account["strategy_kind"] == "allocation" and account["rebalance_days"] == 0
-            and account["strategy_ref"] in MONTHLY_ALLOCATIONS
-            and (account["last_rebal_day"] or account["start_day"])[:7] < day.isoformat()[:7])
+def _quote_gaps(conn, account_id, day):
+    return {row[0] for row in conn.execute(
+        "SELECT code FROM port_paper_quote_gap WHERE account_id=? AND month=?",
+        (account_id, day.isoformat()[:7]))}
+
+
+def _save_quote_gaps(conn, account_id, day, codes):
+    month = day.isoformat()[:7]
+    conn.execute("DELETE FROM port_paper_quote_gap WHERE account_id=? AND month=?", (account_id, month))
+    conn.executemany("INSERT INTO port_paper_quote_gap (account_id,month,code) VALUES (?,?,?)",
+                     [(account_id, month, code) for code in codes])
+
+
+def _monthly_due(account, day, conn=None):
+    monthly = ((account["strategy_kind"] == "allocation" and account["strategy_ref"] in MONTHLY_ALLOCATIONS)
+               or (account["strategy_kind"] == "nn_shadow" and account["strategy_ref"] == "nn4_all"))
+    if not monthly or account["rebalance_days"] != 0:
+        return False
+    if (account["last_rebal_day"] or account["start_day"])[:7] < day.isoformat()[:7]:
+        return True
+    return (conn is not None and account["strategy_kind"] == "nn_shadow"
+            and bool(_quote_gaps(conn, account["account_id"], day)))
 
 
 def _monthly_orders(conn, account, day, nav, positions, target_provider):
-    args = ("allocation", account["strategy_ref"], nav, day, set(positions))
+    args = (account["strategy_kind"], account["strategy_ref"], nav, day, set(positions))
     try:
         basket = (target_provider(*args) if target_provider else
-                  compute_target_basket(*args, held_values={code: pos["market_value"] for code, pos in positions.items()}))
+                  compute_target_basket(*args, held_values={code: pos["market_value"] for code, pos in positions.items()},
+                                        latest_release=account["strategy_kind"] == "nn_shadow" and day == latest_bar_date()))
     except alloc_engine.SignalUnavailable as exc:
         return dict(rebal_orders=0, rebal_reason=f"已估值，等待本月目标和行情。{exc}", waiting_signal=True)
     reason = "本月新目标"
-    count = _queue_differences(conn, account["account_id"], day, positions, basket, reason)
-    return dict(rebal_orders=count, rebal_reason=reason, snapshot=basket.get("snapshot", {}), waiting_signal=False)
+    waiting = False
+    if account["strategy_kind"] == "nn_shadow":
+        gaps = _quote_gaps(conn, account["account_id"], day)
+        missing = set(basket.get("pending_codes", []))
+        if gaps:
+            basket = {**basket, "items": [item for item in basket["items"] if item["code"] in gaps]}
+            positions = {code: pos for code, pos in positions.items() if code in gaps}
+            missing &= gaps
+        if missing != gaps:
+            _save_quote_gaps(conn, account["account_id"], day, missing)
+        waiting = bool(missing)
+        if waiting:
+            reason += f" · {len(missing)} 只等待有效收盘价"
+    count = _queue_differences(conn, account["account_id"], day, positions, basket, reason, complete=not waiting)
+    return dict(rebal_orders=count, rebal_reason=reason, snapshot=basket.get("snapshot", {}), waiting_signal=waiting)
 
 
 def _advance_one_day(
@@ -1883,7 +1901,7 @@ def _advance_one_day(
     def defer(order, why: str) -> None:
         conn.execute(
             "UPDATE port_paper_order SET exec_day = ?, reason = ? WHERE order_id = ?",
-            (next_day_str, f"{day_str} {why}，顺延次日", order["order_id"]),
+            (next_day_str, f"{order['reason']} · {day_str} {why}，顺延次日", order["order_id"]),
         )
 
     def settle(order, exec_qty: int, why: str) -> str:
@@ -2156,7 +2174,7 @@ def _advance_one_day(
         trigger, rebal_mode, rebal_reason = _should_rebalance(acct, positions, nav, day, band_weights)
         if trigger and target_provider is None and acct["strategy_ref"] == "nn4_all" and not _nn_signal_ready(day):
             trigger, rebal_reason = False, "三小神经名单未就绪或已过期，继续估值，暂缓轮动。"
-        if _monthly_due(acct, day):
+        if _monthly_due(acct, day, conn):
             monthly = _monthly_orders(conn, acct, day, nav, positions, target_provider)
         elif trigger:
             basket = pre_basket or basket_for()
@@ -2234,7 +2252,7 @@ def step_portfolio(
                             if row["trading_date"] == day_str), None)
             if already:
                 monthly = {}
-                if day == current and _monthly_due(acct, day):
+                if day == current and _monthly_due(acct, day, conn):
                     with conn:
                         positions = {row["code"]: dict(row) for row in conn.execute(
                             "SELECT * FROM port_paper_position WHERE account_id=? AND qty>0", (account_id,))}
@@ -2438,6 +2456,8 @@ def list_portfolios(db_path: Path | str | None = None) -> list[dict]:
     with closing(_connect(db_path)) as conn:
         init_schema(conn)
         accts = conn.execute("SELECT * FROM port_paper_account ORDER BY rowid").fetchall()
+        waiting = {row["account_id"]: _monthly_due(row, date.fromisoformat(row["current_day"] or row["start_day"]), conn)
+                   for row in accts}
         pos_counts = dict(
             conn.execute(
                 "SELECT account_id, COUNT(*) FROM port_paper_position WHERE qty > 0 GROUP BY account_id"
@@ -2490,7 +2510,7 @@ def list_portfolios(db_path: Path | str | None = None) -> list[dict]:
             "position_count": int(pos_counts.get(aid, 0)),
             "pending_count": pending.get(aid, (0, None))[0],
             "next_exec_day": pending.get(aid, (0, None))[1],
-            "waiting_signal": _monthly_due(a, date.fromisoformat(a["current_day"] or a["start_day"])),
+            "waiting_signal": waiting[aid],
             "fill_count": int(fill_counts.get(aid, 0)),
             "is_default": is_default,
             "sort_key": (0, DEFAULT_ORDER_INDEX[aid]) if is_default else (1, a["created_at"]),
@@ -2897,6 +2917,7 @@ def fill_pending_orders_at_morning_open(day: date | None = None) -> dict:
             receivable_cash = float(acct["receivable_cash"] if "receivable_cash" in acct.keys() else 0.0)
             a_buys = a_sells = a_def = a_can = a_part = 0
             blocked_sells: list[str] = []
+            unquoted_sells: list[str] = []
 
             with conn:
                 # 幂等除权除息检查（与盘后共用同一唯一记录，不重复入账）
@@ -2926,6 +2947,8 @@ def fill_pending_orders_at_morning_open(day: date | None = None) -> dict:
                     if bar is None:
                         # 实时行情暂缺该标的，留 PENDING 交给 16:10 官方盘后撮合，绝不误取消
                         a_def += 1
+                        if side == "SELL":
+                            unquoted_sells.append(code)
                         continue
                     block_reason = _check_limit_blocked(side, bar)
                     if block_reason:
@@ -2934,7 +2957,7 @@ def fill_pending_orders_at_morning_open(day: date | None = None) -> dict:
                             blocked_sells.append(code)
                         conn.execute(
                             "UPDATE port_paper_order SET exec_day = ?, reason = ? WHERE order_id = ?",
-                            (next_day_str, f"{day_str} 09:35 {block_reason}，顺延次日", order["order_id"]),
+                            (next_day_str, f"{order['reason']} · {day_str} 09:35 {block_reason}，顺延次日", order["order_id"]),
                         )
                         continue
 
@@ -2980,8 +3003,13 @@ def fill_pending_orders_at_morning_open(day: date | None = None) -> dict:
                         a_sells += 1
                     else:
                         exec_qty = _affordable_buy_qty(code, inst_type, open_px, req_qty, cash)
-                        if exec_qty < req_qty and blocked_sells:
+                        if exec_qty < req_qty and (blocked_sells or unquoted_sells):
                             a_def += 1
+                            if not unquoted_sells:
+                                conn.execute(
+                                    "UPDATE port_paper_order SET exec_day = ?, reason = ? WHERE order_id = ?",
+                                    (next_day_str, f"{order['reason']} · {day_str} 09:35 卖出款待回笼，顺延次日", order["order_id"]),
+                                )
                             continue
                         if exec_qty <= 0:
                             conn.execute(
