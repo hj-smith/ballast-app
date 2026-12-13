@@ -553,6 +553,16 @@ class PaperPerformanceTest(TestCase):
         self.assertFalse(detail["recent_fills"])
         self.assertEqual(detail["pending_orders"][0]["exec_day"], "2026-12-14")
 
+    def test_half_cent_fee_uses_the_same_precision_for_pending_and_filled_buys(self):
+        order = dict(code="600887", instrument_type="STOCK", qty=1500, side="BUY", exec_day="2026-12-14")
+        with patch.object(paper, "load_bars_for_day", return_value={"600887": {"close": 34.70}}):
+            result, = paper._pending_estimates([order], [], 52065.62, "2026-12-11")
+        self.assertEqual(order["estimate_amount"], 52050.)
+        self.assertEqual(order["estimate_fee"], 15.62)
+        self.assertEqual(paper.calc_fee("STOCK", "BUY", 52050.), 15.62)
+        self.assertEqual((result["balance"], result["projected_balance"]), (0., 0.))
+        self.assertEqual(paper._affordable_buy_qty("600887", "STOCK", 34.70, 1500, 52065.61), 1400)
+
     def test_odd_etf_sale_matches_estimate_settlement_pnl_and_receipt(self):
         self.create()
         self.bar = dict(self.bar, open=1.245, close=1.245)

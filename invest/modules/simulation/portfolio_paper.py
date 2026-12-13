@@ -768,24 +768,21 @@ def calc_fee(instrument_type: str, side: str, amount: float) -> float:
         rate = ETF_FEE_RATE
     else:
         rate = STOCK_BUY_FEE_RATE if side == "BUY" else STOCK_SELL_FEE_RATE
-    return round(amount * rate, 2)
+    return trade_amount(amount, rate)
 
 
 def calc_fee_backtest_equiv(side: str, amount: float) -> float:
     """11 年回测含滑点口径（买 0.12% / 卖 0.23%）对应费用，用于与前向净值透明对照。"""
     if amount <= 0:
         return 0.0
-    return round(amount * (BACKTEST_BUY_FEE_RATE if side == "BUY" else BACKTEST_SELL_FEE_RATE), 2)
+    return trade_amount(amount, BACKTEST_BUY_FEE_RATE if side == "BUY" else BACKTEST_SELL_FEE_RATE)
 
 
 def calc_fee_min5_diff(instrument_type: str, side: str, amount: float) -> float:
     """单笔成交若改按 A 股传统“佣金最低 5 元”口径，比免五按比例口径多出的佣金（元）。"""
     if amount <= 0:
         return 0.0
-    if instrument_type == "ETF":
-        comm = round(amount * ETF_FEE_RATE, 2)
-    else:
-        comm = round(amount * STOCK_BUY_FEE_RATE, 2)
+    comm = calc_fee(instrument_type, "BUY", amount)
     return round(max(0.0, MIN_COMMISSION - comm), 2)
 
 
@@ -1782,7 +1779,7 @@ def restore_position_costs(conn, account_id, positions):
     ):
         held, cost = costs.get(code, (0, 0.0))
         if side == "BUY":
-            costs[code] = held + qty, cost + trade_amount(qty, price) + fee
+            costs[code] = held + qty, cost + round(trade_amount(qty, price) + fee, 2)
         elif side == "SELL":
             costs[code] = held - qty, cost * (held - qty) / held
         else:

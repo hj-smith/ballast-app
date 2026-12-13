@@ -47,8 +47,8 @@ def reference_auction(close_day: str, quotes: dict) -> tuple[dict[str, int], dic
     return matching, first, issues
 
 
-def trade_amount(qty: int, price: float) -> float:
-    return float((Decimal(str(price)) * qty).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP))
+def trade_amount(quantity: int | float, rate: float) -> float:
+    return float((Decimal(str(quantity)) * Decimal(str(rate))).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP))
 
 
 def _gross(row) -> Decimal:
