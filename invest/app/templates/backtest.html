@@ -530,7 +530,14 @@ document.addEventListener('DOMContentLoaded', async () => {
     visible.add(BENCH_ID);
     if (focusId.startsWith('fund_')) {
       visible.add('fund_reference');
-      const market = focusId.replace(/^fund_(shared|hard)_/, 'fund_market_');
+      const weighted = /^fund_(depth|four|six|mix|joint|bound)_/;
+      const market = focusId.replace(weighted, 'fund_hard_').replace(/^fund_(shared|hard)_/, 'fund_market_');
+      if (weighted.test(focusId)) {
+        for (const variant of ['fund_hard_', 'fund_four_']) {
+          const control = focusId.replace(weighted, variant);
+          if (BY_ID[control]) visible.add(control);
+        }
+      }
       const sibling = focusId.startsWith('fund_hard_') ? focusId.replace('fund_hard_', 'fund_shared_') : focusId.replace('fund_shared_', 'fund_hard_');
       if (BY_ID[sibling]) visible.add(sibling);
       if (BY_ID[market]) visible.add(market);

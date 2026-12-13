@@ -656,6 +656,18 @@ def allocation_export_csv(
              'ready':'已换算', 'zero':'目标为零'}[p['lot_status']],
         ])
 
+    concentration_notes = []
+    for key, label in (("target", "个股目标"), ("reference", "整手参考")):
+        metrics = (es.get("stock_concentration") or {}).get(key)
+        if metrics:
+            leader = metrics["largest_code"] if metrics["tied"] == 1 else f"{metrics['tied']} 只并列"
+            concentration_notes.append(
+                f"{label} {metrics['count']} 只，最大单股 {leader} {metrics['largest_amount']:.2f} 元"
+                f"（本金的 {metrics['largest_weight']:.2%}），前 {min(5, metrics['count'])} 只合计"
+                f" {metrics['top_five_amount']:.2f} 元（本金的 {metrics['top_five_weight']:.2%}），"
+                f"个股仓内等效 {metrics['effective_count']:.2f} 只")
+    if concentration_notes:
+        concentration_notes.append(f"整手参考未计入待核 {es['stock_pending_count']} 只及不足起买额 {es['stock_short_count']} 只")
     writer.writerow([
         '留存现金',
         'CASH',
@@ -668,7 +680,8 @@ def allocation_export_csv(
         '',
         f"{es['cash_residual']:.2f}",
         f"截至 {data['as_of']}，未扣费。策略留现 {es['strategic_cash']:.2f}，个股取整 {es['stock_rounding']:.2f}，"
-        f"基金取整 {es['etf_rounding']:.2f}，待核 {es['stock_pending_amount'] + es['stock_unassigned'] + es['etf_pending_amount']:.2f}",
+        f"基金取整 {es['etf_rounding']:.2f}，待核 {es['stock_pending_amount'] + es['stock_unassigned'] + es['etf_pending_amount']:.2f}"
+        + "".join(f"。{note}" for note in concentration_notes),
         '', '', '', '', '', '汇总',
     ])
 

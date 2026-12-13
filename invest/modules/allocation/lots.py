@@ -70,6 +70,27 @@ def stock_reference(row: dict, session: str | None) -> None:
                unallocated_amount=round(target - actual, 2), note="；".join(filter(None, (note, reason))))
 
 
+def _stock_concentration(stocks, capital, field):
+    amounts = {}
+    for row in stocks:
+        amount = row[field]
+        if amount > 0:
+            code = str(row["code"])
+            amounts[code] = amounts.get(code, 0.) + amount
+    if not amounts or capital <= 0:
+        return None
+    ordered = sorted(amounts, key=lambda code: (-round(amounts[code], 2), code))
+    total = sum(amounts.values())
+    largest = amounts[ordered[0]]
+    top = sum(amounts[code] for code in ordered[:5])
+    return dict(
+        count=len(ordered), largest_code=ordered[0], largest_amount=round(largest, 2),
+        tied=sum(round(value, 2) == round(largest, 2) for value in amounts.values()),
+        largest_weight=largest / capital, top_five_amount=round(top, 2), top_five_weight=top / capital,
+        effective_count=total ** 2 / sum(value ** 2 for value in amounts.values()),
+    )
+
+
 def execution_summary(capital, etfs, stocks, stock_as_of, session, stock_weight):
     for row in stocks:
         row["quote_session"] = session
@@ -97,4 +118,6 @@ def execution_summary(capital, etfs, stocks, stock_as_of, session, stock_weight)
         stock_short_count=sum(row["lot_status"] == "short" for row in stocks),
         stock_pending_count=len(pending), stock_pending_amount=stock_pending,
         stock_unassigned=unassigned, stock_rounding=stock_rounding,
+        stock_concentration=dict(target=_stock_concentration(stocks, capital, "target_amount"),
+                                 reference=_stock_concentration(stocks, capital, "actual_amount")),
     )

@@ -57,6 +57,32 @@ class AllocationLotsTest(TestCase):
             self.assertEqual(summary["strategic_cash"] + summary["stock_pending_amount"] + summary["stock_rounding"],
                              summary["cash_residual"])
 
+    def test_concentration_counts_only_priced_lots_and_preserves_targets(self):
+        sample = self.sample()
+        spread = sample["execution_summary"]["stock_concentration"]
+        self.assertEqual(spread["target"]["tied"], 5)
+        self.assertEqual(spread["target"]["top_five_weight"], .5)
+        self.assertEqual(spread["target"]["effective_count"], 5)
+        self.assertEqual(spread["reference"]["largest_code"], "600001")
+        self.assertEqual(spread["reference"]["effective_count"], 1)
+        self.assertEqual(spread["reference"]["largest_amount"], 436.)
+        self.assertEqual(spread["reference"]["top_five_weight"], 436. / 5000.)
+        small = stock_concise.resize_live_allocation(sample, 100.)
+        self.assertIsNone(small["execution_summary"]["stock_concentration"]["reference"])
+        self.assertEqual(small["execution_summary"]["stock_concentration"]["target"]["count"], 5)
+
+    def test_concentration_combines_codes_and_reorders_after_rounding(self):
+        rows = [dict(code=code, close=price, target_amount=amount, price_date="2026-12-11")
+                for code, price, amount in [("600001", 4., 470.), ("600001", 4., 70.), ("600002", 5., 510.),
+                                            ("600003", 1., 105.), ("600004", 1., 108.), ("600005", 1., 109.),
+                                            ("600006", 1., 60.)]]
+        spread = execution_summary(2000., [], rows, None, "2026-12-11", .716)["stock_concentration"]
+        self.assertEqual(spread["target"]["largest_code"], "600001")
+        self.assertEqual(spread["target"]["count"], 6)
+        self.assertEqual(spread["target"]["top_five_amount"], 1372.)
+        self.assertEqual(spread["reference"]["largest_code"], "600002")
+        self.assertAlmostEqual(spread["reference"]["effective_count"], 1200**2 / 440000)
+
     def test_pending_positions_keep_their_own_budget(self):
         with patch.object(engine, "compute_live_allocation", return_value=self.sample()):
             basket = portfolio_paper.compute_target_basket("allocation", engine.DEFAULT_SCHEME, 5000., date(2026, 12, 11))

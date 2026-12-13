@@ -10,16 +10,16 @@ from invest.modules.allocation.signal_history import SignalUnavailable
 from invest.platform.runtime.paths import DATA_ROOT, STD_ROOT
 
 
-CURVES = DATA_ROOT / "回测" / "round71_choices_curves.parquet"
-PROXY = DATA_ROOT / "回测" / "round71_choices_proxy.parquet"
-TARGETS = DATA_ROOT / "回测" / "round71_choices_targets.parquet"
-SELECTION = DATA_ROOT / "回测" / "round71_choices_selection.parquet"
+CURVES = DATA_ROOT / "回测" / "round72_portfolio_curves.parquet"
+PROXY = DATA_ROOT / "回测" / "round72_portfolio_proxy.parquet"
+TARGETS = DATA_ROOT / "回测" / "round72_portfolio_targets.parquet"
+SELECTION = DATA_ROOT / "回测" / "round72_portfolio_selection.parquet"
 LOF = STD_ROOT / "other_assets" / "commodity_lofs.parquet"
 FINGERPRINTS = {
-    CURVES: "6782f6e70e867739a4a42d625230e30212c642c956fd82201abf3feaa7f71ae3",
-    PROXY: "a34c0dcd50906f579842ed647db2b401a19a811ee4ff19405913133d06b1475f",
-    TARGETS: "09ef36dba02004d6301d1cfc683ea9181babe5c081b5bf880df3680b8fde0289",
-    SELECTION: "4a2adb777924835e7834ed1327b07815b0a57c3171b9ab355c3963963ada5232",
+    CURVES: "c996947461462256ca02471ef19b87e801c588ebb89bdb279de592cd6b057cfc",
+    PROXY: "b59526c0c92989101b39808cbc820146a85521308618f83d4d737c4a465c61aa",
+    TARGETS: "17a5f2f01963ec797863f1bfc71f0076814bd87c01beec1f99ca1a3c68994fdc",
+    SELECTION: "2a35aca14a4226607c4b47e7ec87ca9252f5e0d346a5c26b0071c44583d542f9",
 }
 CATALOG = {
     "fund_core": ("只调 A 股", "按股票波动调节 A 股仓位，美股和黄金保持基础比例，余量配国债。", "#007d72"),
@@ -74,6 +74,28 @@ for base, color in (("reference", "#1e5a78"), ("core", "#768020"), ("three", "#b
     name, description, _ = CATALOG[f"fund_{base}"]
     CATALOG[f"fund_hard_{base}"] = (f"{name} · 共同选股 2 倍", description + SHARED_RULE.format(factor="2"), color)
 
+WEIGHT_RULES = {
+    "depth": ("防御支持分级", "两侧共同入选时，按防御侧命中一至三组分别乘 5/3、7/3、3。", "#147d6d"),
+    "four": ("共同选股 4 倍", "两侧共同入选的股票先乘 4。", "#ac5729"),
+    "six": ("共同选股 6 倍", "两侧共同入选的股票先乘 6，集中度可能明显上升。", "#923c67"),
+    "bound": ("4 倍 · 单股限 10%", "共同入选先乘 4，单股目标最多占总资产 10%，多余权重按比例分给其他入选股。成交及涨跌后可能超出。", "#476cb3"),
+    "mix": ("共同选股与趋势均分", "共同入选与趋势靠前各加 1.5 倍原权重，均满足时共乘 4。", "#138682"),
+    "joint": ("共同选股与趋势相乘", "共同入选与趋势靠前分别乘 2，均满足时共乘 4。", "#864aa0"),
+}
+TREND_RULE = "在入选股的同原权重组内，按近 21 日涨幅取前列，名额等于组内共同入选数。行情截至决策前第二个交易日，无成交日按零计。"
+WEIGHTED = {}
+for base in ("three", "boost", "core", "reference"):
+    for variant, (label, rule, color) in WEIGHT_RULES.items():
+        if base == "reference" and variant in ("mix", "joint", "bound"):
+            continue
+        name, description, _ = CATALOG[f"fund_{base}"]
+        if variant in ("mix", "joint"):
+            rule += TREND_RULE
+        scheme = f"fund_{variant}_{base}"
+        WEIGHTED[scheme] = variant
+        CATALOG[scheme] = (f"{name} · {label}", description + "试验方案。沿用扣除大盘后比同跌的前 15 股规则，优先保留本模型持仓。"
+                           + rule + "分配后调回原股票总预算，倍数不代表杠杆。仅完整清单沿用该比例。尚未确认稳定增益。", color)
+
 
 EXPOSURES = {
     "513500": ("标普500", ("513500", "513650", "159612", "159655")),
@@ -114,7 +136,7 @@ def basis(scheme, capital=1000000):
                  else "股票使用日均价和 14 个交易日的分时样本。")
     period = ("2017-01-03 首次预测，按当天场内账户净值归一，股票目标最高 72%。"
               if scheme in LEARNED else "2008 年起非股票用指数与利率代理，2015-06-01 起按场内基金账户的扣费收益接续，两段独立建仓。")
-    if scheme in ("fund_reference", "fund_core", "fund_three", "fund_boost") or scheme.startswith(("fund_focus_", "fund_peer_", "fund_market_", "fund_shared_", "fund_hard_")):
+    if scheme in WEIGHTED or scheme in ("fund_reference", "fund_core", "fund_three", "fund_boost") or scheme.startswith(("fund_focus_", "fund_peer_", "fund_market_", "fund_shared_", "fund_hard_")):
         period += "代理段的股票统一按日均价模拟，旧版开盘价回放另存。"
     elif scheme not in LEARNED:
         period += "代理段的股票按开盘价模拟。"
@@ -169,12 +191,13 @@ def sleeve_weights(plan):
 
 
 def selection_notes(scheme, plan):
-    if not scheme.startswith(("fund_peer_", "fund_market_", "fund_shared_", "fund_hard_")):
+    variant = WEIGHTED.get(scheme)
+    if not variant and not scheme.startswith(("fund_peer_", "fund_market_", "fund_shared_", "fund_hard_")):
         return "", {}
     shared = scheme.startswith(("fund_shared_", "fund_hard_"))
     multiplier = "2" if scheme.startswith("fund_hard_") else "1.5"
-    adjusted = shared or scheme.startswith("fund_market_")
-    comparison = "扣除大盘版" if shared else "原同跌版" if adjusted else "原版"
+    adjusted = bool(variant) or shared or scheme.startswith("fund_market_")
+    comparison = "共同选股 2 倍版" if variant else "扣除大盘版" if shared else "原同跌版" if adjusted else "原版"
     missing = "本期逐股排序依据待核，仍按已发布的月度目标换算。"
     try:
         rows = table(SELECTION).loc[[(scheme, plan["tier"], pd.Timestamp(plan["date"]))]]
@@ -203,7 +226,17 @@ def selection_notes(scheme, plan):
             if row.sessions < 21:
                 score += "，同组内排在完整成交记录之后"
         notes[row.code] = f"{held}。{rule}。{dates}，{score}。"
-        if shared:
+        if variant:
+            reason = "防御与进攻共同选中" if row.shared else "仅一侧选中"
+            if variant == "depth" and row.shared:
+                reason += f"，防御侧命中 {int(row.defense_count)} 组"
+            if variant in ("mix", "joint"):
+                reason += f"，21 日涨幅 {row.trend:.2%}，同权 {int(row.count_group)} 只排第 {int(row.rank_trend)}，趋势名额 {int(row.seats)}"
+            reason += f"，分配前乘 {row.factor:.4g}。"
+            if row.capped:
+                reason += "单股目标已调至本期总资产的 10%。"
+            notes[row.code] = reason + notes[row.code]
+        elif shared:
             factor = f"防御与进攻共同选中，分配前乘 {multiplier}。" if row.shared else "仅一侧选中，分配前乘 1。"
             notes[row.code] = factor + notes[row.code]
     added = "、".join(rows.loc[rows.changed, "code"])
@@ -212,7 +245,12 @@ def selection_notes(scheme, plan):
                else "优先取同跌分值较低的股票")
     note = (f"本期模型前 15 股{diff}。同权先保留模型持仓。持有状态也相同时，{ranking}。"
             "模型持仓来自该本金档的回测账户，与个人持仓分开。")
-    if shared:
+    if variant:
+        note += f"两侧共同选中 {int(rows.shared.sum())} 只。{WEIGHT_RULES[variant][1]}"
+        if variant in ("mix", "joint"):
+            note += TREND_RULE
+        note += "按原股票预算分摊。另选精选清单会改为等权。"
+    elif shared:
         note += f"两侧共同选中 {int(rows.shared.sum())} 只，原权重先乘 {multiplier}，再按股票总预算分摊。另选精选清单会改为等权。"
     return note, notes
 

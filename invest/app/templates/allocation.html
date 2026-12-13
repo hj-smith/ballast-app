@@ -116,6 +116,16 @@
   background: var(--page); border: 1px solid var(--line); border-radius: 8px;
 }
 .mode-switch { display: flex; flex-wrap: wrap; gap: 8px; }
+.stock-spread { display: grid; gap: 10px; margin: 12px 0 16px; font-size: 13px; font-variant-numeric: tabular-nums; }
+.stock-spread .spread-line { display: grid; grid-template-columns: 7em minmax(0,1fr) minmax(0,1fr) 8em; gap: 12px; align-items: center; }
+.stock-spread small { display: block; color: var(--ink-2); font-size: 12px; line-height: 1.6; }
+.stock-spread .spread-track { display: flex; height: 5px; border-radius: 4px; background: var(--line-soft); overflow: hidden; margin-top: 5px; }
+.stock-spread .spread-track i { background: #198981; }
+.stock-spread .spread-track i + i { background: #8dc6c0; }
+@media(max-width: 720px) {
+  .stock-spread .spread-line { grid-template-columns: repeat(2, minmax(0,1fr)); gap: 5px 12px; padding: 9px 0; border-bottom: 1px solid var(--line-soft); }
+  .stock-spread .spread-line > :last-child { grid-area: 1/2; }
+}
 .mode-btn {
   display: inline-flex; flex-direction: column; gap: 1px; padding: 8px 14px;
   border-radius: 7px; border: 1px solid var(--line); background: var(--paper);
@@ -755,6 +765,25 @@
     </span>
   </div>
   {% if es.stock_pending_count is defined %}
+  {% if es.stock_concentration and es.stock_concentration.target %}
+  <section class="stock-spread" aria-label="个股集中度">
+    <strong>个股集中度 · 占总本金</strong>
+    {% for label, row in [('目标', es.stock_concentration.target), ('整手参考', es.stock_concentration.reference)] %}
+      {% if row %}
+      <div class="spread-line">
+        <b>{{ label }} {{ row.count }} 只</b>
+        <div>最大单股 {{ "%.2f"|format(row.largest_weight*100) }}%
+          <small>{% if row.tied > 1 %}{{ row.tied }} 只并列{% else %}{{ row.largest_code }}{% endif %} · {{ "{:,.2f}".format(row.largest_amount) }} 元</small></div>
+        <div>前 {{ [row.count, 5]|min }} 只 {{ "%.2f"|format(row.top_five_weight*100) }}%
+          <small>{{ "{:,.2f}".format(row.top_five_amount) }} 元</small>
+          <span class="spread-track" aria-hidden="true"><i style="width:{{ row.largest_weight*100 }}%"></i><i style="width:{{ (row.top_five_weight-row.largest_weight)*100 }}%"></i></span></div>
+        <div>等效 {{ "%.2f"|format(row.effective_count) }} 只</div>
+      </div>
+      {% else %}<small>尚无可换算的整手个股，保留目标金额。</small>{% endif %}
+    {% endfor %}
+    <small>按整份个股清单计算，不随筛选变化。整手参考不含待核 {{ es.stock_pending_count }} 只、目标不足起买额 {{ es.stock_short_count }} 只、基金和费用。等效只数按个股仓内权重平方和的倒数计算，越接近实际只数，分配越均匀。</small>
+  </section>
+  {% endif %}
   <div class="mode-switch" id="lot-filters" aria-label="按换算结果筛选个股">
     <button type="button" class="alloc-pill on" data-lot="all" aria-pressed="true">全部 {{ es.stock_count_total }}</button>
     <button type="button" class="alloc-pill" data-lot="short" aria-pressed="false">目标不足起买额 {{ es.stock_short_count }}</button>

@@ -25,6 +25,8 @@ MARKET = DATA_ROOT / "回测" / "round70_index_summary.parquet"
 MARKET_VERIFIED = "3ba73922ea0e27b9772da0e4c86590fe3440c3472e488860453603aa720d2dfe"
 SHARED = DATA_ROOT / "回测" / "round71_choices_study.parquet"
 SHARED_VERIFIED = "546b78c9746d4d7d55427c781d581d0e72f3e9d46b243f1c5cdf4321e2a72a45"
+WEIGHTED = DATA_ROOT / "回测" / "round72_study.parquet"
+WEIGHTED_VERIFIED = "445983dc5d99c7e74439de58a9ae2897f522cf415ec6e4b9504892924ab5a9ca"
 INTRADAY_METHODS = {
     "reference": "原双轨重建",
     "merged": "增强双轨重建",
@@ -182,6 +184,19 @@ def load():
                 "restart": ("共同选股 · 2021 年重启", "2021 年 12 月空仓起步。与全期重合，已用于研究。"),
             }, methods))
             evidence += "共同选股加权来自换股时点的事后补测，收益差仍需后续数据检验。"
+    weighted = _load_table(WEIGHTED, WEIGHTED_VERIFIED)
+    if weighted is not None:
+        weighted.index = weighted.capital.astype(str) + "_" + weighted.case + "_" + weighted.route + "_" + weighted.method
+        methods = {key: fund_portfolios.CATALOG[f"fund_{key}"][0]
+                   for base in ("three", "boost", "core", "reference")
+                   for key in (variant + "_" + base for variant in ("hard", *fund_portfolios.WEIGHT_RULES))
+                   if f"fund_{key}" in fund_portfolios.CATALOG}
+        groups.extend(_groups(weighted, {
+            "normal": ("集中度与趋势", "同一底仓按各自持仓取前 15 只，倍数仅改变股内比例。趋势在原权重相同的股票中比较。双轨重建的趋势与限额回放同 4 倍，合并展示。"),
+            "risk10": ("集中度 · 目标 10%", "按过去波动重算仓位，实际风险仍有差异。仅限本表，配置与主图对应常规方案。"),
+            "restart": ("集中度 · 2021 年重启", "从 2021 年 12 月空仓重算，与全期重叠。单股上限约束目标，持有中可能超出。"),
+        }, methods))
+        evidence += "趋势混合和限额为事后补测。放宽股仓的趋势均分版在长窗代理中未稳定领先 2 倍版。"
     return {
         "groups": groups,
         "basis": "表格列出不同条件下的场内基金模拟。主图和区间排行采用所选本金档的常规情景，2008 年起非股票用指数和利率代理，2015-06-01 起接续基金实价。切换本金只影响双轨重建与风险预算系列，持仓回测和调仓建议按账户金额另算。",
