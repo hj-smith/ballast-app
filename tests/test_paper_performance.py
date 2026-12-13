@@ -9,10 +9,57 @@ from unittest.mock import patch
 import pandas as pd
 
 from invest.modules.simulation import portfolio_paper as paper
+from invest.modules.simulation.opening_auction import first_buy_review
 from invest.modules.data.collect import jobs
 
 
 class PaperPerformanceTest(TestCase):
+    def test_first_buy_review_matches_execution_date_price_and_combined_quantity(self):
+        day = "2026-12-11"
+        buy = dict(trading_date=day, side="BUY", code="512890", price=1.243, qty=200)
+        sell = dict(buy, side="SELL", trading_date="2026-12-10")
+        later = dict(buy, trading_date="2026-12-14", qty=5000)
+        rows = [sell, later, buy, buy, dict(buy, code="513110", qty=100)]
+        archive = self.path.parent / "opening_auction"
+        (archive / "pending").mkdir(parents=True)
+        tick = dict(day=day, source="tdx", code="512890", time="09:25", price=1.243, auction_lots=3)
+        with patch.object(paper.paths, "STD_ROOT", self.path.parent):
+            self.assertEqual(first_buy_review([sell]), "")
+            self.assertIn("2 只缺有效记录，涉及 621.50 元", first_buy_review(rows))
+            pd.DataFrame([tick]).to_parquet(archive / f"{day}.parquet")
+            late = dict(tick, code="513110", time="10:30", auction_lots=None)
+            pd.DataFrame([tick, late]).to_parquet(archive / "pending" / f"{day}.parquet")
+            review = first_buy_review(rows)
+            self.assertIn("2026-12-11 首日模拟买入 2 只", review)
+            self.assertIn("1 只超量，超出显示量的部分合计 124.30 元", review)
+            self.assertIn("模拟买入 400，竞价显示 300，多 100", review)
+            self.assertIn("513110 首笔记录在 10:30", review)
+            self.assertIn("核对 0 只", first_buy_review([dict(buy, price=1.244)]))
+            self.assertIn("核对 0 只", first_buy_review([buy, dict(buy, price=1.244)]))
+            self.assertIn("均未超过显示量", first_buy_review([dict(buy, qty=300)]))
+            pd.DataFrame([dict(tick, auction_lots=4)]).to_parquet(archive / f"{day}.parquet")
+            self.assertIn("竞价记录冲突", first_buy_review([buy]))
+
+    def test_allocation_first_buy_review_uses_fills_and_reaches_phone_once(self):
+        from invest.app.pages.mobile import paper_detail
+
+        self.create()
+        self.assertEqual(paper.portfolio_detail("test", self.path)["nn_auction_warning"], "")
+        self.close_day()
+        archive = self.path.parent / "opening_auction"
+        archive.mkdir()
+        tick = dict(code="512890", day=str(self.day), price=1.243, time="09:25", source="tdx", auction_lots=3471)
+        pd.DataFrame([tick]).to_parquet(archive / f"{self.day}.parquet")
+        with patch.object(paper.paths, "STD_ROOT", self.path.parent), patch.object(paper, "load_index_daily", return_value=pd.DataFrame()):
+            detail = paper.portfolio_detail("test", self.path)
+        review = detail["nn_auction_warning"]
+        self.assertIn("2026-12-11 首日模拟买入 1 只", review)
+        self.assertIn("超出显示量的部分合计 124.30 元", review)
+        with patch.object(paper, "portfolio_detail", return_value=detail):
+            phone = paper_detail("test", {})
+        self.assertEqual(phone["nn_stale_warning"], review)
+        self.assertEqual(phone["ending_nav"], detail["ending_nav"])
+
     def test_pending_auction_reference_checks_day_source_price_and_duplicates(self):
         root = self.path.parent
         archive = root / "opening_auction"

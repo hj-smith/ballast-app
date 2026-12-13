@@ -38,6 +38,7 @@ from invest.modules.allocation import engine as alloc_engine
 from invest.modules.allocation.lots import domestic_qty, sell_qty as domestic_sell_qty
 from invest.modules.data.index_bars import load_index_daily
 from invest.modules.screening import alpha_rules
+from invest.modules.simulation.opening_auction import first_buy_review, reference_auction as _reference_auction
 from invest.platform.calendar.trading_calendar import (
     is_trading_day,
     next_trading_day,
@@ -2620,35 +2621,6 @@ def _pnl_by_security(positions, fills, dividends, account_pnl):
                 closed_pnl=round(sum(row["pnl"] for row in closed), 2), difference=round(account_pnl - total, 2))
 
 
-def _reference_auction(close_day: str, quotes: dict) -> tuple[dict[str, int], dict[str, str], dict[str, str]]:
-    if not close_day:
-        return {}, {}, {}
-    root = paths.STD_ROOT / "opening_auction"
-    sources = [root / f"{close_day}.parquet", root / "pending" / f"{close_day}.parquet"]
-    frames = [pd.read_parquet(path) for path in sources if path.is_file()]
-    if not frames:
-        return {}, {}, {}
-    tape = pd.concat(frames, ignore_index=True)
-    tape = tape.loc[tape.day.eq(close_day) & tape.source.eq("tdx")]
-    observed = tape.loc[tape.time.eq("09:25"), ["code", "price", "auction_lots"]].drop_duplicates()
-    later = tape.loc[tape.time.gt("09:25") & tape.auction_lots.isna(), ["code", "time"]].drop_duplicates()
-    observed_codes = set(observed.code)
-    first = {code: clock for code, clock in later.groupby("code").time.min().items() if code not in observed_codes}
-    issues = {code: "竞价记录冲突" for code in observed.loc[observed.code.duplicated(), "code"]}
-    matching = {}
-    for row in observed.drop_duplicates("code", keep=False).itertuples():
-        opening = quotes.get(row.code, {}).get("open")
-        if pd.isna(opening) or opening <= 0 or pd.isna(row.price) or row.price <= 0:
-            issues[row.code] = "开盘价待核"
-        elif round(abs(row.price - opening), 10) >= .0001:
-            issues[row.code] = "竞价与日线开盘价有差异"
-        elif pd.isna(row.auction_lots) or row.auction_lots <= 0 or not float(row.auction_lots).is_integer():
-            issues[row.code] = "竞价手数待核"
-        else:
-            matching[row.code] = int(row.auction_lots) * 100
-    return matching, first, issues
-
-
 def _pending_estimates(orders: list[dict], positions: list[dict], cash: float, close_day: str) -> list[dict]:
     if not orders:
         return []
@@ -2834,7 +2806,7 @@ def portfolio_detail(account_id: str, db_path: Path | str | None = None) -> dict
                     if intraday else ending_nav)
 
     nn_stale_warning = ""
-    nn_auction_warning = ""
+    nn_auction_warning = first_buy_review(all_fills) if acct["strategy_kind"] == "allocation" else ""
     nn_meta = None
     small_cap_return = None
     small_cap_start = None
