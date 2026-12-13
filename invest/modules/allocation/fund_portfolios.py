@@ -10,16 +10,16 @@ from invest.modules.allocation.signal_history import SignalUnavailable
 from invest.platform.runtime.paths import DATA_ROOT, STD_ROOT
 
 
-CURVES = DATA_ROOT / "回测" / "round70_portfolio_curves.parquet"
-PROXY = DATA_ROOT / "回测" / "round70_portfolio_proxy.parquet"
-TARGETS = DATA_ROOT / "回测" / "round70_portfolio_targets.parquet"
-SELECTION = DATA_ROOT / "回测" / "round70_portfolio_selection.parquet"
+CURVES = DATA_ROOT / "回测" / "round71_choices_curves.parquet"
+PROXY = DATA_ROOT / "回测" / "round71_choices_proxy.parquet"
+TARGETS = DATA_ROOT / "回测" / "round71_choices_targets.parquet"
+SELECTION = DATA_ROOT / "回测" / "round71_choices_selection.parquet"
 LOF = STD_ROOT / "other_assets" / "commodity_lofs.parquet"
 FINGERPRINTS = {
-    CURVES: "62b4f1156b074feaa2afffa5136754da40d7058ec4bb4302440a955b4ffb515c",
-    PROXY: "c21811a9056b6c5e68dc56003823dff0c8c2f4a97bcfea79738fe6f2d01bc246",
-    TARGETS: "058e1e12afb0b481abcf7a6efceb188f1cef901dece5f03a117908a4157b6469",
-    SELECTION: "7d3bee01f8a07950643b18c2339a0f537d53568b77392e4366f0e965ab824b93",
+    CURVES: "6782f6e70e867739a4a42d625230e30212c642c956fd82201abf3feaa7f71ae3",
+    PROXY: "a34c0dcd50906f579842ed647db2b401a19a811ee4ff19405913133d06b1475f",
+    TARGETS: "09ef36dba02004d6301d1cfc683ea9181babe5c081b5bf880df3680b8fde0289",
+    SELECTION: "4a2adb777924835e7834ed1327b07815b0a57c3171b9ab355c3963963ada5232",
 }
 CATALOG = {
     "fund_core": ("只调 A 股", "按股票波动调节 A 股仓位，美股和黄金保持基础比例，余量配国债。", "#007d72"),
@@ -64,6 +64,16 @@ for base, color in (("reference", "#396ea3"), ("core", "#478655"), ("three", "#c
     name, description, _ = CATALOG[f"fund_{base}"]
     CATALOG[f"fund_market_{base}"] = (f"{name} · 扣除大盘后比同跌", description + MARKET_RULE, color)
 
+SHARED_RULE = ("试验方案。沿用扣除大盘后比同跌的前 15 股选择规则和本方案自己的模型持仓。"
+               "防御和进攻两侧共同选中的股票先乘 {factor}，再把全部入选股按比例调回原股票总仓位。"
+               "可能提高单股集中度。仅完整清单沿用上述权重，历史补测尚未确认稳定增益。")
+for base, color in (("reference", "#227285"), ("core", "#54711b"), ("three", "#8056ad"), ("boost", "#ba4733")):
+    name, description, _ = CATALOG[f"fund_{base}"]
+    CATALOG[f"fund_shared_{base}"] = (f"{name} · 共同选股 1.5 倍", description + SHARED_RULE.format(factor="1.5"), color)
+for base, color in (("reference", "#1e5a78"), ("core", "#768020"), ("three", "#b43482"), ("boost", "#823d23")):
+    name, description, _ = CATALOG[f"fund_{base}"]
+    CATALOG[f"fund_hard_{base}"] = (f"{name} · 共同选股 2 倍", description + SHARED_RULE.format(factor="2"), color)
+
 
 EXPOSURES = {
     "513500": ("标普500", ("513500", "513650", "159612", "159655")),
@@ -104,7 +114,7 @@ def basis(scheme, capital=1000000):
                  else "股票使用日均价和 14 个交易日的分时样本。")
     period = ("2017-01-03 首次预测，按当天场内账户净值归一，股票目标最高 72%。"
               if scheme in LEARNED else "2008 年起非股票用指数与利率代理，2015-06-01 起按场内基金账户的扣费收益接续，两段独立建仓。")
-    if scheme in ("fund_reference", "fund_core", "fund_three", "fund_boost") or scheme.startswith(("fund_focus_", "fund_peer_", "fund_market_")):
+    if scheme in ("fund_reference", "fund_core", "fund_three", "fund_boost") or scheme.startswith(("fund_focus_", "fund_peer_", "fund_market_", "fund_shared_", "fund_hard_")):
         period += "代理段的股票统一按日均价模拟，旧版开盘价回放另存。"
     elif scheme not in LEARNED:
         period += "代理段的股票按开盘价模拟。"
@@ -159,10 +169,12 @@ def sleeve_weights(plan):
 
 
 def selection_notes(scheme, plan):
-    if not scheme.startswith(("fund_peer_", "fund_market_")):
+    if not scheme.startswith(("fund_peer_", "fund_market_", "fund_shared_", "fund_hard_")):
         return "", {}
-    adjusted = scheme.startswith("fund_market_")
-    comparison = "原同跌版" if adjusted else "原版"
+    shared = scheme.startswith(("fund_shared_", "fund_hard_"))
+    multiplier = "2" if scheme.startswith("fund_hard_") else "1.5"
+    adjusted = shared or scheme.startswith("fund_market_")
+    comparison = "扣除大盘版" if shared else "原同跌版" if adjusted else "原版"
     missing = "本期逐股排序依据待核，仍按已发布的月度目标换算。"
     try:
         rows = table(SELECTION).loc[[(scheme, plan["tier"], pd.Timestamp(plan["date"]))]]
@@ -191,12 +203,17 @@ def selection_notes(scheme, plan):
             if row.sessions < 21:
                 score += "，同组内排在完整成交记录之后"
         notes[row.code] = f"{held}。{rule}。{dates}，{score}。"
+        if shared:
+            factor = f"防御与进攻共同选中，分配前乘 {multiplier}。" if row.shared else "仅一侧选中，分配前乘 1。"
+            notes[row.code] = factor + notes[row.code]
     added = "、".join(rows.loc[rows.changed, "code"])
     diff = f"较{comparison}多选 {added}，少选 {rows.previous.iloc[0].replace(',', '、')}" if added else f"与{comparison}名单一致"
     ranking = ("先选 21 日均有成交的股票，再选扣除沪深 300 影响后同跌分值较低的股票" if adjusted
                else "优先取同跌分值较低的股票")
     note = (f"本期模型前 15 股{diff}。同权先保留模型持仓。持有状态也相同时，{ranking}。"
             "模型持仓来自该本金档的回测账户，与个人持仓分开。")
+    if shared:
+        note += f"两侧共同选中 {int(rows.shared.sum())} 只，原权重先乘 {multiplier}，再按股票总预算分摊。另选精选清单会改为等权。"
     return note, notes
 
 

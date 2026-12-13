@@ -23,6 +23,8 @@ ORDERS_VERIFIED = "6725de13a8684d1e752ef86581479a6905fcfe197cc396035f3a1a4c57396
 VOL_DISPLAY_FACTOR = sqrt(252 / 242)
 MARKET = DATA_ROOT / "回测" / "round70_index_summary.parquet"
 MARKET_VERIFIED = "3ba73922ea0e27b9772da0e4c86590fe3440c3472e488860453603aa720d2dfe"
+SHARED = DATA_ROOT / "回测" / "round71_choices_study.parquet"
+SHARED_VERIFIED = "546b78c9746d4d7d55427c781d581d0e72f3e9d46b243f1c5cdf4321e2a72a45"
 INTRADAY_METHODS = {
     "reference": "原双轨重建",
     "merged": "增强双轨重建",
@@ -169,6 +171,17 @@ def load():
             "restart": ("扣除大盘 · 2021 年重启", "2021 年 12 月空仓重建。与全期重叠，三比一与放宽股仓均落后原同跌版。"),
         }, methods))
         evidence += "扣除大盘的排序经过事后修订，合计 12,570 项检验校正后未确认稳定增益。"
+        shared = _load_table(SHARED, SHARED_VERIFIED)
+        if shared is not None:
+            shared.index = shared.capital.astype(str) + "_" + shared.case + "_" + shared.route + "_" + shared.method
+            methods = {key: fund_portfolios.CATALOG[f"fund_{key}"][0]
+                       for base in ("three", "boost", "core", "reference") for key in ("market_" + base, "shared_" + base, "hard_" + base)}
+            groups.extend(_groups(pd.concat([market, shared]), {
+                "normal": ("共同选股加权", "共同选中的股票先乘 1.5 或 2，随后分摊原股票预算。各版按自己的模拟持仓选股，名单可能不同。放宽股仓的单股最高目标分别为 10.55% 和 12.16%。"),
+                "risk10": ("共同选股 · 目标 10%", "使用同一风险目标逐月重新下单。实际波动、单只权重及回撤会有差异。"),
+                "restart": ("共同选股 · 2021 年重启", "2021 年 12 月空仓起步。与全期重合，已用于研究。"),
+            }, methods))
+            evidence += "共同选股加权来自换股时点的事后补测，收益差仍需后续数据检验。"
     return {
         "groups": groups,
         "basis": "表格列出不同条件下的场内基金模拟。主图和区间排行采用所选本金档的常规情景，2008 年起非股票用指数和利率代理，2015-06-01 起接续基金实价。切换本金只影响双轨重建与风险预算系列，持仓回测和调仓建议按账户金额另算。",

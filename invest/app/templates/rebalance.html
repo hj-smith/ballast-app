@@ -393,6 +393,7 @@
   {% for stage in result.stages %}
   <article class="rb-stage-result" data-stage="{{ stage.stage }}">
     <h3>第 {{ stage.stage }} 期 · {{ stage.date }}{% if not stage.date_confirmed %}（计划日期，交易日历尚未覆盖）{% endif %}</h3>
+    {% if stage.valued_from_target %}<p class="note">{{ stage.valued_from_target|join('、') }} 的期初市值按已有股数或份额与清单同日收盘价补算。</p>{% endif %}
     {% for item in stage.quote_previews %}<p class="note">{{ item.code }} {{ item.name }} · {{ item.reason }}，本期未计入买单。</p>{% endfor %}
     <p>新增 {{ "{:,.2f}".format(stage.cash_added) }} 元 · 预计费用 {{ "{:,.2f}".format(stage.est_fee) }} 元 · 换手 {{ "%.2f%%"|format(stage.turnover * 100) }} · 期后现金 {{ "{:,.2f}".format(stage.cash_end) }} 元</p>
     {% if stage.sells or stage.buys %}
@@ -412,6 +413,27 @@
       </table>
     </div>
     {% else %}<p class="muted">本期无买卖指令</p>{% endif %}
+    {% set alignment = stage.stock_alignment %}
+    {% if alignment %}
+    <details class="rb-stock-alignment">
+      <summary>股票类逐只核对 · 少配 {{ "{:,.2f}".format(alignment.shortfall) }} 元 · 超配 {{ "{:,.2f}".format(alignment.excess) }} 元</summary>
+      <p class="muted">期后持仓与最终清单按同一资产总额比较，含股票类基金。少配与超配中有 {{ "{:,.2f}".format(alignment.offset) }} 元可在大类内抵扣。分期按大类净差额买卖，大类配足后不自动换股。要按清单逐只换股，可切到单期调仓。下表差额不能与大类欠配相加。</p>
+      {% if alignment.partial %}<p class="note">部分持仓缺少市值。按已知资产估算，未知市值的证券不计入差额合计。</p>{% endif %}
+      {% if alignment.rows %}
+      <div class="tablewrap"><table>
+        <thead><tr><th class="l">证券</th><th>期后市值（元）</th><th>目标金额（元）</th><th>少配为正（元）</th></tr></thead>
+        <tbody>{% for row in alignment.rows %}
+          <tr>
+            <td class="l">{{ row.name }} {{ row.code }}{% if row.pending %}<span class="s">待核</span>{% endif %}{% if row.reason %}<span class="s">{{ row.reason }}</span>{% endif %}</td>
+            <td class="num">{{ "{:,.2f}".format(row.value) if row.value is not none else "待核" }}</td>
+            <td class="num">{{ "{:,.2f}".format(row.target) }}</td>
+            <td class="num">{{ "{:+,.2f}".format(row.difference) if row.difference is not none else "待核" }}</td>
+          </tr>
+        {% endfor %}</tbody>
+      </table></div>
+      {% else %}<p>已知持仓金额与清单一致。</p>{% endif %}
+    </details>
+    {% endif %}
     <p class="muted" style="margin-top:8px;">期后大类偏差（百分点）
       {% for key, weight in stage.end_sleeve_weights.items() %}
       {% set target = result.sleeve_summary[key].target_weight %}

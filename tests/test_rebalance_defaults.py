@@ -1,3 +1,5 @@
+import csv
+import io
 import unittest
 from decimal import Decimal
 from unittest.mock import patch
@@ -7,6 +9,7 @@ from fastapi.testclient import TestClient
 
 from invest.app.pages import mobile_fusion, rebalance
 from invest.modules.portfolio import rebalance_diff as engine
+from invest.modules.portfolio import staged_rebalance as staged
 
 
 class RebalanceDefaultsTest(unittest.TestCase):
@@ -104,6 +107,144 @@ class RebalanceDefaultsTest(unittest.TestCase):
                 self.assertEqual(cash, 1000000.)
             if limit == .125:
                 self.assertGreater(cash, 620000.)
+
+    def test_stock_alignment_without_sleeve_gap(self):
+        first = dict(code="600001", name="旧股", instrument_type="STOCK", sleeve="STOCK", price=10.)
+        second = dict(first, code="600002", name="新股")
+        plan = staged.build_staged_rebalance_plan(
+            [dict(first, qty=3500, market_value=35000), dict(first, qty=1500, market_value=15000)],
+            50000, target_assets=[dict(first, weight=.25), dict(second, weight=.25)],
+            stages=3, optimizer="linear", incremental_only=True)
+        for stage in plan["stages"]:
+            self.assertEqual(stage["noncash_gap"], 0.)
+            self.assertFalse(stage["buys"] or stage["sells"])
+            match = stage["stock_alignment"]
+            self.assertEqual((match["shortfall"], match["excess"], match["offset"]), (25000., 25000., 25000.))
+            self.assertEqual({row["code"]: row["difference"] for row in match["rows"]},
+                             {"600001": -25000., "600002": 25000.})
+        exported = list(csv.DictReader(io.StringIO(staged.export_staged_csv(plan).lstrip("\ufeff"))))
+        self.assertEqual(len(exported), 3)
+        self.assertEqual(exported[0]["stock_offset"], "25000.0")
+        self.assertIn("600002 目标25000.00 差+25000.00", exported[0]["stock_comparison"])
+
+    def test_stock_alignment_uses_account_budget_and_cents(self):
+        assets = [dict(code=str(600001+index), instrument_type="STOCK", sleeve="STOCK", price=10., weight=.25)
+                  for index in range(3)]
+        plan = staged.build_staged_rebalance_plan(
+            [], 100000, target_assets=assets, sleeve_budgets={"STOCK": 10000., "CASH": 90000.},
+            max_turnover_per_stage=0, stages=1, optimizer="linear")
+        match = plan["stages"][0]["stock_alignment"]
+        self.assertEqual(match["shortfall"], 10000.)
+        self.assertEqual(match["offset"], 0.)
+        self.assertEqual(sorted(row["target"] for row in match["rows"]), [3333.33, 3333.33, 3333.34])
+
+    def test_stock_alignment_keeps_missing_values_distinct_from_zero(self):
+        asset = dict(code="600001", instrument_type="STOCK", name="缺行情", sleeve="STOCK", weight=.4, price=None)
+        second = dict(asset, code="600002", price=10., pending_quote=True)
+        plan = staged.build_staged_rebalance_plan([dict(asset, qty=2000, market_value=None)], 100000,
+            target_assets=[asset, second], stages=1, optimizer="linear")
+        stage = plan["stages"][0]
+        self.assertFalse(stage["buys"])
+        match = stage["stock_alignment"]
+        self.assertTrue(match["partial"])
+        rows = {row["code"]: row for row in match["rows"]}
+        self.assertTrue(all(row["pending"] for row in rows.values()))
+        self.assertIsNone(rows["600001"]["value"])
+        self.assertIsNone(rows["600001"]["difference"])
+        self.assertEqual(rows["600002"]["target"], 40000.)
+        self.assertEqual(match["shortfall"], 40000.)
+
+    def test_stock_alignment_retains_unquoted_target_from_allocation(self):
+        sample = dict(rows=[dict(weight=.5, group="CN_EQ", is_stock_sleeve=True)],
+                      stock_picks=[dict(code="600001", name="待核", close=None, total_weight=.5)])
+        with patch.object(staged, "_allocation", return_value=sample):
+            plan = staged.build_staged_rebalance_plan([], 20000., stages=1, optimizer="linear")
+        stage = plan["stages"][0]
+        self.assertFalse(stage["buys"])
+        self.assertEqual(stage["stock_alignment"]["shortfall"], 10000.)
+        self.assertTrue(stage["stock_alignment"]["rows"][0]["pending"])
+
+    def test_staged_stock_valuation_requires_same_day(self):
+        asset = dict(code="600001", name="甲", instrument_type="STOCK", sleeve="STOCK", price=10., weight=.2)
+        position = dict(asset, market_value=None, qty=2000)
+        for date, expected in [(None, False), ("2026-12-10", False), ("2026-12-11", True)]:
+            with patch.object(staged, "last_closed_session", return_value="2026-12-11"):
+                plan = staged.build_staged_rebalance_plan([position], 80000., target_assets=[dict(asset,price_date=date)],
+                                                          stages=1, optimizer="linear")
+            stage = plan["stages"][0]
+            self.assertFalse(stage["buys"] or stage["sells"])
+            self.assertEqual(stage["valued_from_target"], ["600001"] if expected else [])
+            self.assertEqual(stage["stock_alignment"]["partial"], not expected)
+            self.assertEqual(bool(stage["quote_previews"]), not expected)
+
+    def test_staged_direct_allocation_values_known_quantity_before_sizing(self):
+        asset = dict(code="600001", name="甲", price_date="2026-12-11", close=10., total_weight=.2)
+        sample = dict(rows=[dict(weight=.4, group="CN_EQ", is_stock_sleeve=True)],
+                      stock_picks=[asset, dict(asset, code="600002", close=301.)])
+        holding = dict(code="600001", instrument_type="STOCK", qty=2000, market_value=None)
+        with patch.object(staged, "_allocation", return_value=sample) as compute, \
+                patch.object(staged, "last_closed_session", return_value="2026-12-11"):
+            plan = staged.build_staged_rebalance_plan([holding], 80000., stages=1, optimizer="linear")
+        self.assertEqual(compute.call_args.args[1], 100000.)
+        stage = plan["stages"][0]
+        self.assertEqual(stage["valued_from_target"], ["600001"])
+        self.assertFalse(stage["buys"])
+        row, = stage["stock_alignment"]["rows"]
+        self.assertEqual(row["target"], 20000.)
+        self.assertIn("30,100.00", row["reason"])
+        self.assertIn("不足一手", staged.export_staged_csv(plan))
+
+    def test_staged_estimates_normalize_quote_dates_and_flag_unknown_instruments(self):
+        asset = dict(code="600001", name="甲", instrument_type="STOCK", sleeve="STOCK", price=10., weight=.2)
+        position = dict(asset, qty=2000, market_value=None)
+        with patch.object(staged, "last_closed_session", return_value="2026-12-11"):
+            for day in ("20261211", staged.pd.Timestamp("2026-12-11"), "2026-12-10T17:00:00Z"):
+                plan = staged.build_staged_rebalance_plan([position], 80000., target_assets=[dict(asset, price_date=day)],
+                                                           stages=1, optimizer="linear")
+                self.assertEqual(plan["stages"][0]["valued_from_target"], ["600001"])
+        undefined = {key: value for key, value in asset.items() if key != "instrument_type"}
+        for targets,held in [([undefined], []), ([asset], [dict(position, instrument_type=None)])]:
+            plan = staged.build_staged_rebalance_plan(held, 80000., target_assets=targets, stages=1, optimizer="linear")
+            stage = plan["stages"][0]
+            self.assertFalse(stage["buys"])
+            self.assertTrue(stage["stock_alignment"]["rows"][0]["pending"])
+            self.assertIn("类型待核", stage["quote_previews"][0]["reason"])
+
+    def test_staged_same_stock_target_merges_before_buys(self):
+        first = dict(code="600001", name="甲", instrument_type="STOCK", sleeve="STOCK", price=10., weight=.2)
+        second = dict(first, code="600002")
+        holding = dict(first, qty=500, market_value=5000.)
+        def preview(assets):
+            return staged.build_staged_rebalance_plan([holding], 95000., target_assets=assets,
+                                                       stages=3, optimizer="linear")["stages"]
+        split = [dict(first, weight=.1), second, dict(first, weight=.1)]
+        self.assertEqual(preview(split), preview([first, second]))
+        split[-1]["price"] = 11.
+        for stage in preview(split):
+            self.assertNotIn("600001", [order["code"] for order in stage["buys"]])
+
+    def test_staged_stock_buys_only_fill_remaining_gaps(self):
+        first = dict(code="600001", name="甲", instrument_type="STOCK", sleeve="STOCK", price=10., weight=.2)
+        second = dict(first, code="600002", name="乙")
+        plan = staged.build_staged_rebalance_plan([dict(first, market_value=30000, qty=3000)], 70000.,
+                                                  target_assets=[first,second], stages=1, optimizer="linear")
+        stage = plan["stages"][0]
+        self.assertEqual([row["code"] for row in stage["buys"]], ["600002"])
+        self.assertEqual(stage["buys"][0]["amount"], 9000.)
+        differences = {row["code"]: row["difference"] for row in stage["stock_alignment"]["rows"]}
+        self.assertEqual(differences, {"600001": -10000.54, "600002": 10999.46})
+
+    def test_staged_stock_sales_prioritize_excluded_then_surplus(self):
+        first = dict(code="600001", name="甲", instrument_type="STOCK", sleeve="STOCK", price=10., weight=.2)
+        second = dict(first, code="600002", name="乙")
+        outside = dict(first, code="600003", name="丙", market_value=25000, qty=2500)
+        plan = staged.build_staged_rebalance_plan([dict(first, market_value=30000, qty=3000), outside], 45000.,
+                                                  target_assets=[first,second], stages=1, optimizer="linear")
+        self.assertEqual([(row["code"], row["amount"]) for row in plan["stages"][0]["sells"]], [("600003",15000.)])
+        frozen = staged.build_staged_rebalance_plan(
+            [dict(first, market_value=30000, qty=3000), dict(outside,is_suspended=True)], 45000.,
+            target_assets=[first,second], stages=1, optimizer="linear")
+        self.assertEqual([(row["code"], row["amount"]) for row in frozen["stages"][0]["sells"]], [("600001",10000.)])
 
     def test_stock_limit_preserves_selection_order(self):
         selected = engine.build_target_weights.return_value["targets"]

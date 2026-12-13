@@ -11,7 +11,7 @@ from time import perf_counter
 import numpy as np
 import pandas as pd
 
-from invest.modules.data.etf_premium import is_cross_border_etf
+from invest.modules.data.etf_premium import is_cross_border_etf, last_closed_session
 from invest.modules.portfolio.holdings_backtest import _allocation, _allocation_row_sleeve, _asset_prices, _sleeve
 from invest.modules.portfolio.rebalance_diff import (
     CROSS_BORDER_PREMIUM_BLOCK, DEFAULT_STRATEGY, ETF_FEE_RATE, FRACTIONAL_TYPES, STOCK_BUY_COMMISSION_RATE,
@@ -205,23 +205,29 @@ def _targets(allocation: dict) -> tuple[dict, list[dict]]:
         if not row["is_stock_sleeve"]:
             assets.append({
                 "code": row["code"], "name": row["name"], "instrument_type": "ETF",
-                "sleeve": sleeve, "price": _dec(row["close"]), "weight": weight,
+                "sleeve": sleeve, "price": _dec(row["close"]) if row.get("close") else None, "weight": weight,
+                "price_date": row.get("price_date"), "is_suspended": bool(row.get("is_suspended")),
+                "pending_quote": bool(row.get("pending_quote") and not row.get("premium_blocked")),
             })
     for row in allocation["stock_picks"]:
         assets.append({
             "code": row["code"], "name": row["name"], "instrument_type": "STOCK",
-            "sleeve": "STOCK", "price": _dec(row["close"]), "weight": _dec(row["total_weight"]),
+            "sleeve": "STOCK", "price": _dec(row["close"]) if row.get("close") else None,
+            "price_date": row.get("price_date"), "is_suspended": bool(row.get("is_suspended")),
+            "pending_quote": bool(row.get("pending_quote")), "weight": _dec(row["total_weight"]),
         })
     foreign = [item for item in assets if item["instrument_type"] == "ETF" and is_cross_border_etf(item["code"], item)]
     if foreign:
         snaps, _ = fetch_market_snapshots([item["code"] for item in foreign])
         for item in foreign:
             snap = snaps.get(item["code"], {})
-            item.update(price_date=snap.get("price_date"), nav_date=snap.get("nav_date"), premium=snap.get("premium"))
-            item["quote_ready"] = bool(snap.get("current_price") and not snap.get("is_suspended")
+            item.update(nav_date=snap.get("nav_date"), premium=snap.get("premium"))
+            item["quote_ready"] = bool(item["price"] and snap.get("current_price") and not snap.get("is_suspended")
                                        and snap.get("price_date") == allocation.get("as_of")
                                        and (snap["premium"] is None or snap["premium"] <= CROSS_BORDER_PREMIUM_BLOCK)
                                        and round(snap["close"], 4) == round(float(item["price"]), 4))
+            if item["quote_ready"]:
+                item["price_date"] = snap["price_date"]
     total = sum(weights.values(), _ZERO)
     if total > 1:
         weights = {key: value / total for key, value in weights.items()}
@@ -328,6 +334,96 @@ def _sleeve_amounts(positions: list[dict], cash: Decimal) -> dict:
     return amounts
 
 
+def _instrument(asset):
+    return asset["instrument_type"], asset["code"]
+
+
+def _dated_instrument(asset):
+    kind = asset.get("instrument_type")
+    if not kind:
+        asset = {**asset, "instrument_type": "UNKNOWN", "pending_quote": True, "quote_reason": "证券类型待核，保留目标金额"}
+    if asset.get("price_date") is not None:
+        stamp = pd.to_datetime(str(asset["price_date"]), errors="coerce")
+        if pd.notna(stamp) and stamp.tzinfo is not None:
+            stamp = stamp.tz_convert(_BJ)
+        asset = {**asset, "price_date": stamp.date().isoformat() if pd.notna(stamp) else None}
+    return asset
+
+
+def _merge_stock_targets(assets):
+    result, stocks = [], {}
+    for item in assets:
+        asset = _dated_instrument(item)
+        if asset["sleeve"] != "STOCK":
+            result.append(asset)
+            continue
+        key = _instrument(asset)
+        if key not in stocks:
+            stocks[key] = dict(asset)
+            result.append(stocks[key])
+            continue
+        first = stocks[key]
+        first["weight"] += asset["weight"]
+        if (first["price"] != asset["price"] or first.get("price_date") != asset.get("price_date")
+                or asset.get("pending_quote") or asset.get("is_suspended")):
+            first["pending_quote"] = True
+        if "quote_ready" in asset and not asset["quote_ready"]:
+            first["quote_ready"] = False
+    return result
+
+
+def _stock_alignment(assets, positions, target_amount, unknown, partial):
+    weights = defaultdict(Decimal)
+    amounts = defaultdict(Decimal)
+    names = {}
+    pending = set()
+    minimum = {}
+    for asset in assets:
+        if asset["sleeve"] != "STOCK" or asset["weight"] <= 0:
+            continue
+        key = _instrument(asset)
+        weights[key] += asset["weight"]
+        names[key] = asset.get("name") or key[1]
+        if not asset["price"] or asset.get("pending_quote") or asset.get("is_suspended"):
+            pending.add(key)
+        elif asset["instrument_type"] in ("STOCK", "ETF"):
+            minimum[key] = _money(asset["price"] * (200 if is_star_stock(asset["code"], asset["instrument_type"]) else 100))
+    for position in positions:
+        if position["sleeve"] != "STOCK" or not position["value"]:
+            continue
+        key = _instrument(position)
+        if position["instrument_type"] == "UNKNOWN":
+            pending.add(key)
+        names.setdefault(key, position.get("name") or key[1])
+        amounts[key] += position["value"]
+    if not names and not unknown:
+        return None
+    if target_amount and not weights:
+        return None
+    total = sum(weights.values(), _ZERO)
+    assigned = running = short = excess = _ZERO
+    rows = []
+    for key in sorted(set(names) | set(unknown)):
+        running += weights[key]
+        cumulative = _money(target_amount * running / total) if total else _ZERO
+        target = cumulative - assigned
+        assigned = cumulative
+        value = amounts[key] if key not in unknown else None
+        difference = target - value if value is not None else None
+        if difference == 0:
+            continue
+        if difference is not None:
+            short += max(_ZERO, difference)
+            excess += max(_ZERO, -difference)
+        reason = ""
+        if difference is not None and _ZERO < difference < minimum.get(key, _ZERO):
+            reason = f"差额不足一手，买入起点 {minimum[key]:,.2f} 元（未含费）"
+        rows.append(_pack(dict(code=key[1], instrument_type=key[0], name=names.get(key, key[1]), reason=reason,
+                               target=target, value=value, difference=difference, pending=key in pending or key in unknown)))
+    rows.sort(key=lambda row: -abs(row["difference"] or 0))
+    return _pack(dict(shortfall=short, excess=excess, offset=min(short, excess), partial=partial, rows=rows))
+
+
 def _holding_lots(holding):
     if holding["instrument_type"] != "OTC_FUND" or not holding.get("lots") or holding["market_value"] is None:
         return [holding]
@@ -400,10 +496,32 @@ def build_staged_rebalance_plan(
     scheme = target_scheme.removeprefix("alloc:")
     opening_cash = _money(_dec(cash))
     contribution = _money(_dec(monthly_cash))
-    positions, unpriced = [], []
-    for holding in (position for h in holdings for position in _holding_lots(h)):
+    positions, unpriced, valued_from_target = [], [], []
+    unknown_stocks, unknown = set(), set()
+    if target_assets is not None:
+        target_sleeves, assets = _target_mix(target_assets)
+        assets = _merge_stock_targets(assets)
+    elif any(holding["market_value"] is None and holding.get("qty") for holding in holdings):
+        known = sum((_dec(holding["market_value"]) for holding in holdings if holding["market_value"] is not None), _ZERO)
+        _, preliminary = _targets(_allocation(scheme, float(opening_cash + known + contribution * stages)))
+        assets = _merge_stock_targets(preliminary)
+    else:
+        assets = []
+    quotes = {_instrument(asset): asset for asset in assets if asset["instrument_type"] in ("STOCK", "ETF")}
+    for holding in (position for h in holdings for position in _holding_lots(_dated_instrument(h))):
+        if holding["market_value"] is None and holding.get("qty"):
+            quote = quotes.get(_instrument(holding))
+            if (quote and quote.get("price") and quote["price"] > 0 and not quote.get("pending_quote")
+                    and not quote.get("is_suspended") and quote.get("price_date")
+                    and str(quote["price_date"]) == last_closed_session()):
+                holding = {**holding, "price": quote["price"],
+                           "market_value": _money(_dec(holding["qty"]) * _dec(quote["price"]))}
+                valued_from_target.append(holding["code"])
         if holding["market_value"] is None:
             unpriced.append(holding["code"])
+            unknown.add(_instrument(holding))
+            if _sleeve(holding) == "STOCK":
+                unknown_stocks.add(_instrument(holding))
             continue
         value = _money(_dec(holding["market_value"]))
         if value < 0:
@@ -422,9 +540,13 @@ def build_staged_rebalance_plan(
     if target_assets is None:
         allocation = _allocation(scheme, float(opening_total + contribution * stages))
         target_sleeves, assets = _targets(allocation)
-    else:
-        target_sleeves, assets = _target_mix(target_assets)
+        assets = _merge_stock_targets(assets)
     planned_capital = opening_total + contribution * stages
+    ambiguous = {code for kind, code in unknown if kind == "UNKNOWN"}
+    ambiguous.update(item["code"] for item in [*assets, *positions] if item["instrument_type"] == "UNKNOWN")
+    for item in [*assets, *positions]:
+        if item["code"] in ambiguous:
+            item.update(is_suspended=True, pending_quote=True, quote_reason="证券类型待核，暂不买卖同码证券")
     if sleeve_budgets is not None and planned_capital > 0:
         target_sleeves = {sleeve: _dec(amount) / planned_capital for sleeve, amount in sleeve_budgets.items()}
     key = "sleeve" if keep_same_sleeve else "code"
@@ -509,6 +631,19 @@ def build_staged_rebalance_plan(
 
         eligible = defaultdict(list)
         previews = []
+        stock_limits = defaultdict(Decimal)
+        stock_frozen = set(unknown_stocks)
+        if keep_same_sleeve:
+            stock_assets = buy_candidates.get("STOCK", [])
+            stock_total = sum((asset["weight"] for asset in stock_assets), _ZERO)
+            for asset in stock_assets:
+                if asset["weight"] > 0:
+                    stock_limits[_instrument(asset)] += target_weights["STOCK"] * target_capital * asset["weight"] / stock_total
+                if asset.get("is_suspended") or asset.get("pending_quote") or not asset["price"]:
+                    stock_frozen.add(_instrument(asset))
+        stock_values = defaultdict(Decimal)
+        for position in by_group.get("STOCK", []):
+            stock_values[_instrument(position)] += position["value"]
         for group, candidates in buy_candidates.items():
             current = sum((pos["value"] for pos in by_group[group]), _ZERO)
             if deltas.get(group, _ZERO) <= 0 and target_weights[group] * target_capital <= current:
@@ -518,13 +653,19 @@ def build_staged_rebalance_plan(
             gaps = {}
             held_by_code = defaultdict(Decimal)
             for position in by_group[group]:
-                held_by_code[position["code"]] += position["value"]
+                held_by_code[_instrument(position)] += position["value"]
             for asset in candidates:
                 target = target_weights[group] * target_capital * asset["weight"] / total
-                gap = max(_ZERO, target - held_by_code[asset["code"]])
-                gaps[asset["code"]] = gap
+                gap = max(_ZERO, target - held_by_code[_instrument(asset)])
+                gaps[_instrument(asset)] = gap
                 cross = asset["instrument_type"] == "ETF" and is_cross_border_etf(asset["code"], asset)
-                if not asset["price"] or asset.get("is_suspended"):
+                if asset["code"] in ambiguous:
+                    reason = asset["quote_reason"]
+                elif _instrument(asset) in unknown:
+                    reason = "已有持仓市值待核，暂不追加同一证券"
+                elif asset.get("pending_quote"):
+                    reason = asset.get("quote_reason") or "报价待核，保留目标金额"
+                elif not asset["price"] or asset.get("is_suspended"):
                     reason = "停牌或缺价"
                 elif cross and not asset.get("quote_ready"):
                     reason = "缺有效市价或同日溢价超过 5%"
@@ -537,9 +678,9 @@ def build_staged_rebalance_plan(
                 if gap >= _CENT:
                     excluded += gap
                     previews.append({"code": asset["code"], "name": asset.get("name", asset["code"]), "reason": reason})
-            if len(eligible[group]) < len(candidates) and deltas.get(group, _ZERO) > 0:
-                eligible[group] = [dict(asset, weight=gaps[asset["code"]], buy_limit=gaps[asset["code"]])
-                                   for asset in eligible[group] if gaps[asset["code"]] >= _CENT]
+            if (group == "STOCK" or len(eligible[group]) < len(candidates)) and deltas.get(group, _ZERO) > 0:
+                eligible[group] = [dict(asset, weight=gaps[_instrument(asset)], buy_limit=gaps[_instrument(asset)])
+                                   for asset in eligible[group] if gaps[_instrument(asset)] >= _CENT]
                 ready = sum((asset["buy_limit"] for asset in eligible[group]), _ZERO)
                 deltas[group] = min(ready, deltas[group] * ready / (ready + excluded)) if ready else _ZERO
 
@@ -561,12 +702,21 @@ def build_staged_rebalance_plan(
                 budget = sell_budget * sell_scale
                 # 先动可替代的场内持仓，最后动同类场外基金或积存金。
                 ranked = sorted(by_group[group], key=lambda p: (
+                    group == "STOCK" and _instrument(p) in stock_limits,
                     p["instrument_type"] in FRACTIONAL_TYPES,
                     str(p.get("acquired_date") or ""),
                     -p["value"],
                 ))
                 for asset in ranked:
                     limit = _money(min(budget, asset["value"], sell_left), ROUND_DOWN)
+                    if group == "STOCK":
+                        instrument = _instrument(asset)
+                        if instrument in stock_frozen:
+                            continue
+                        surplus = stock_values[instrument] - stock_limits[instrument]
+                        if surplus < _CENT:
+                            continue
+                        limit = min(limit, _money(surplus, ROUND_DOWN))
                     if required_cash is not None and target_weights[group] > 0 and asset["price"]:
                         if cash_now >= required_cash:
                             break
@@ -580,6 +730,8 @@ def build_staged_rebalance_plan(
                         sell_left -= order["amount"]
                         asset["qty"] -= order["quantity"]
                         asset["value"] -= order["amount"]
+                        if group == "STOCK":
+                            stock_values[instrument] -= order["amount"]
                         cash_now += order["cash_flow"]
                         sells.append(order)
 
@@ -602,7 +754,7 @@ def build_staged_rebalance_plan(
             elif existing:
                 matched = asset
             else:
-                matched = next((pos for pos in by_group[group] if pos["code"] == asset["code"]), None)
+                matched = next((pos for pos in by_group[group] if _instrument(pos) == _instrument(asset)), None)
                 if matched is None:
                     matched = {**asset, "value": _ZERO, "qty": _ZERO}
                     positions.append(matched)
@@ -630,6 +782,9 @@ def build_staged_rebalance_plan(
             "cash_start": float(cash_start), "cash_added": float(contribution), "cash_end": float(cash_now),
             "cash_target": float(cash_goal), "cash_equivalents": float(ending["CASH"] - cash_now),
             "noncash_gap": float(shortfall),
+            "stock_alignment": _stock_alignment(assets, positions, end_total * target_sleeves.get("STOCK", _ZERO),
+                                                unknown_stocks, bool(unknown)),
+            "valued_from_target": list(dict.fromkeys(valued_from_target)),
             "sleeve_gaps": {group: float(gap) for group, gap in rounded.items() if gap > 0},
             "max_turnover_per_stage": float(max_turnover_per_stage),
             "sell_proceeds": float(sum((o["cash_flow"] for o in sells), _ZERO)),
@@ -667,11 +822,25 @@ def export_staged_csv(plan: dict) -> str:
     order_fields = ("side", "code", "name", "security_id", "instrument_type", "sleeve",
                     "unit", "quantity", "order_quantity", "price", "amount", "est_fee", "cash_flow", "short_hold_fee_warning",
                     "reason")
-    writer = csv.DictWriter(output, fieldnames=stage_fields + account_fields + ("stage_fee",) + order_fields)
+    alignment_fields = ("stock_shortfall", "stock_excess", "stock_offset", "stock_partial", "stock_comparison",
+                        "valued_from_target")
+    writer = csv.DictWriter(output, fieldnames=stage_fields + account_fields + ("stage_fee",) + order_fields + alignment_fields)
     writer.writeheader()
     for stage in plan["stages"]:
         summary = {key: stage.get(key) for key in stage_fields + account_fields}
         summary["stage_fee"] = stage["est_fee"]
+        summary["valued_from_target"] = "、".join(stage.get("valued_from_target", []))
+        alignment = stage.get("stock_alignment")
+        if alignment:
+            details = []
+            for row in alignment["rows"]:
+                gap = f"{row['difference']:+.2f}" if row["difference"] is not None else "市值未知"
+                status = " 待核" if row["pending"] else ""
+                reason = f" {row['reason']}" if row.get("reason") else ""
+                details.append(f"{row['instrument_type']} {row['code']} 目标{row['target']:.2f} 差{gap}{status}{reason}")
+            summary.update(stock_shortfall=alignment["shortfall"], stock_excess=alignment["excess"],
+                           stock_offset=alignment["offset"], stock_partial=alignment["partial"],
+                           stock_comparison=" | ".join(details))
         orders = stage["sells"] + stage["buys"]
         if not orders and not stage.get("quote_previews"):
             writer.writerow(summary)
