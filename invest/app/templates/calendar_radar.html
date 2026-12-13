@@ -222,11 +222,80 @@ table form { margin: 0; display: inline; }
   <p class="muted" style="margin-top:10px">最近 30 天没有命中负面关键词的公告。已落盘的公告日：{% for d in disclosure_days %}{{ d }}{{ '、' if not loop.last }}{% endfor %}{% if not disclosure_days %}无{% endif %}。</p>
   {% endif %}
   <div class="note" style="margin-top:12px">
-    <div>数据覆盖：<code>数据/std/disclosures</code> 只收定期报告与更正/补充公告，没有减持、监管函、立案等全量公告正文。
-      最近 30 天有落盘数据的共 {{ disclosure_days|length }} 天（{% for d in disclosure_days %}{{ d }}{{ '、' if not loop.last }}{% endfor %}{% if not disclosure_days %}无{% endif %}），
-      这 {{ disclosure_days|length }} 天合计 {{ disclosure_total }} 条公告、涉及 {{ disclosure_securities }} 只证券，不是全市场全量。</div>
-    <div>命中主要来自标题里的 ST 名称与"问询"类字样；空结果只能说明这些已落盘的公告里没命中关键词，不能当成"没有负面"。</div>
-    <div>要覆盖全量公告（减持、立案、冻结、违约）需要扩采集并新增公告正文解析，属另一张卡；本页不伪造公告。</div>
+    <div>数据覆盖：<code>数据/std/disclosures</code> 只收定期报告与更正/补充公告；全量日频公告（立案/问询函/减持/预亏/回购/增持）请看下方 15:00 因果公告雷达。
+      最近 30 天有定期公告落盘的共 {{ disclosure_days|length }} 天，合计 {{ disclosure_total }} 条公告、涉及 {{ disclosure_securities }} 只证券。</div>
+  </div>
+</div>
+
+{% set ann = quant_radars.ann if quant_radars else {} %}
+{% set wc = quant_radars.wc if quant_radars else {} %}
+<h2>15:00 因果全量公告事件雷达与财报法证排雷 <span class="hint">覆盖本账户持仓与关注池 · 仅作持仓风控预警，不改现役选股权重</span></h2>
+<div class="grid2">
+  <div class="panel">
+    <h3>15:00 因果公告排雷与正面催化{% if ann.available %}（截至 {{ ann.latest_trading_date }}）{% endif %}</h3>
+    {% if ann.available %}
+    <div class="kpis" style="margin-bottom:10px">
+      <div class="kpi"><div class="k">近 {{ ann.lookback_days }} 天有效公告</div><div class="v">{{ ann.total_announcements }}</div>
+        <div class="n">全市场左尾红灯 {{ ann.market_red_flags }} 条</div></div>
+      <div class="kpi{% if ann.red_alert_count %} lead{% endif %}"><div class="k">持仓/关注左尾红灯</div><div class="v">{{ ann.red_alert_count }}</div>
+        <div class="n">已核查 {{ ann.checked_picks }} 只 A 股</div></div>
+      <div class="kpi"><div class="k">正面催化事件</div><div class="v">{{ ann.positive_count }}</div>
+        <div class="n">回购 · 增持 · 业绩预增 · 分红</div></div>
+    </div>
+    {% if ann.red_alerts %}
+    <div class="tablewrap" style="max-height:260px;overflow:auto;margin-bottom:10px">
+      <table><thead><tr><th class="l">生效日</th><th class="l">证券</th><th class="l">红灯公告标题</th></tr></thead>
+      <tbody>{% for r in ann.red_alerts %}
+        <tr><td class="l">{{ r.effective_date }}</td><td class="l">{{ r.code|stock(r.name) }}</td>
+          <td class="l wrap"><span class="lt lt-red">红灯</span> {{ r.title }}<span class="s">{{ r.published_at }}</span></td></tr>
+      {% endfor %}</tbody></table>
+    </div>
+    {% elif ann.checked_picks %}
+    <p class="note ok">当前持仓与关注池 {{ ann.checked_picks }} 只 A 股在近 {{ ann.lookback_days }} 天 15:00 因果窗口内 0 条左尾红灯公告。</p>
+    {% else %}
+    <p class="muted">当前账户暂无 A 股持仓或关注池标的；加入持仓/关注池后自动对照立案、问询函、减持计划、业绩预亏等左尾红灯。</p>
+    {% endif %}
+    {% if ann.positive_events %}
+    <div class="tablewrap" style="max-height:220px;overflow:auto;margin-top:8px">
+      <table><thead><tr><th class="l">生效日</th><th class="l">证券</th><th class="l">正面催化</th></tr></thead>
+      <tbody>{% for r in ann.positive_events %}
+        <tr><td class="l">{{ r.effective_date }}</td><td class="l">{{ r.code|stock(r.name) }}</td>
+          <td class="l wrap"><span class="lt lt-green">催化</span> {{ r.title }}</td></tr>
+      {% endfor %}</tbody></table>
+    </div>
+    {% endif %}
+    <p class="muted" style="margin-top:8px">{{ ann.policy_note }}</p>
+    {% else %}
+    <p class="muted">{{ ann.note or '暂未启用全量公告事件雷达。' }}</p>
+    {% endif %}
+  </div>
+  <div class="panel">
+    <h3>严格 PIT 营运资金财报法证雷达{% if wc.available %}（最新公告日 {{ wc.latest_notice_date }}）{% endif %}</h3>
+    {% if wc.available %}
+    <div class="kpis" style="margin-bottom:10px">
+      <div class="kpi"><div class="k">覆盖 A 股</div><div class="v">{{ wc.covered_stocks }}</div>
+        <div class="n">按公告日 strict-PIT 行业分位</div></div>
+      <div class="kpi{% if wc.alert_count %} lead{% endif %}"><div class="k">法证预警（≥{{ wc.warn_threshold_pct|int }}%）</div><div class="v">{{ wc.alert_count }}</div>
+        <div class="n">已核查 {{ wc.checked_picks }} 只 A 股</div></div>
+    </div>
+    {% if wc.rows %}
+    <div class="tablewrap" style="max-height:300px;overflow:auto">
+      <table><thead><tr><th class="l">证券</th><th class="l">行业</th><th>应收/营收</th><th>存货/营收</th><th class="l">状态</th></tr></thead>
+      <tbody>{% for r in wc.rows|sort(attribute='warning', reverse=true) %}
+        <tr><td class="l">{{ r.code|stock(r.name) }}<span class="s">公告 {{ r.notice_date }}</span></td>
+          <td class="l">{{ r.industry }}</td>
+          <td>{{ num(r.ar_rev, 3) }}{% if r.ar_ind_pct is not none %}<span class="s">分位 {{ num(r.ar_ind_pct, 1, '%') }}</span>{% endif %}</td>
+          <td>{{ num(r.inv_rev, 3) }}{% if r.inv_ind_pct is not none %}<span class="s">分位 {{ num(r.inv_ind_pct, 1, '%') }}</span>{% endif %}</td>
+          <td class="l">{% if r.warning %}<span class="lt lt-yellow">偏高关注</span>{% else %}<span class="lt lt-green">正常</span>{% endif %}</td></tr>
+      {% endfor %}</tbody></table>
+    </div>
+    {% else %}
+    <p class="muted">当前账户暂无 A 股持仓或关注池标的；加入后自动按行业分位核查应收账款/存货占营收膨胀风险。</p>
+    {% endif %}
+    <p class="muted" style="margin-top:8px">{{ wc.policy_note }}</p>
+    {% else %}
+    <p class="muted">{{ wc.note or '暂未启用财报法证雷达。' }}</p>
+    {% endif %}
   </div>
 </div>
 

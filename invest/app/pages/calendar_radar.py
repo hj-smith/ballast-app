@@ -12,6 +12,7 @@ from fastapi import APIRouter, Form, Request
 from fastapi.responses import HTMLResponse, RedirectResponse
 
 from invest.app import kit
+from invest.modules.data import live_risk_radars
 from invest.modules.reporting import calendar_radar as radar
 from invest.modules.reporting import open_tools, store
 from invest.modules.portfolio.checkup import PRICE_LOOKBACK_DAYS
@@ -93,6 +94,24 @@ def _calendar_events(ids, start, end, names, custom):
     return kit.cached_sig("calendar-events", sig, lambda: radar.event_feed(ids, start, end, names, custom))
 
 
+def _live_quant_radars(picks: list[dict]) -> dict:
+    """缓存严格 PIT 财报营运资金法证雷达与 15:00 因果全量公告事件雷达。"""
+    pick_sig = tuple(sorted((p["code"], p["name"]) for p in picks))
+    ann_dir = STD_ROOT / "announcements"
+    ann_files = sorted(ann_dir.glob("*.parquet"))[-30:] if ann_dir.is_dir() else []
+    fin_dir = STD_ROOT / "financials"
+    fin_files = sorted(fin_dir.glob("year=*/financials.parquet"))[-2:] if fin_dir.is_dir() else []
+    sig = (live_risk_radars.radar_clock(), pick_sig, kit.files_sig(ann_files), kit.files_sig(fin_files))
+    return kit.cached_sig(
+        "calendar-live-quant-radars",
+        sig,
+        lambda: {
+            "wc": live_risk_radars.build_working_capital_forensic_radar(picks=picks),
+            "ann": live_risk_radars.build_announcement_event_radar(picks=picks),
+        },
+    )
+
+
 def _back(account, **params) -> RedirectResponse:
     return RedirectResponse(kit.page_url("/calendar", account=account, **params), status_code=303)
 
@@ -138,6 +157,17 @@ def calendar_page(request: Request, account: str = "", month: str = "", done: st
         notices.append({**row, "group": group, "notice_key": key, "mark": marks.get(key)})
     notices.sort(key=lambda row: (GROUP_ORDER[row["group"]], row["mark"] is not None, -row["day"].toordinal()))
 
+    # 严格 PIT 财报营运资金法证雷达 + 15:00 因果日频全量公告事件雷达（覆盖持仓与关注池）
+    radar_picks = []
+    seen_codes: set[str] = set()
+    for sid in [*held, *watch_ids]:
+        info = names.get(sid) or {}
+        code = str(info.get("code") or "").split(".")[0]
+        if len(code) == 6 and code.isdigit() and code not in seen_codes:
+            seen_codes.add(code)
+            radar_picks.append({"code": code, "name": str(info.get("name") or "")})
+    quant_radars = _live_quant_radars(radar_picks)
+
     # 证伪条件与红线
     rules = store.kill_switch_rules(account) if account else []
     holdings_map = {item["security_id"]: item for item in snapshot["holdings"]}
@@ -149,6 +179,7 @@ def calendar_page(request: Request, account: str = "", month: str = "", done: st
     red = sum(1 for row in checks if row["state"] == "TRIGGERED")
     red += sum(1 for row in status["rows"] if "RED" in (row["stop_light"], row["cap_light"]))
     red += status["account_light"] == "RED"
+    red += int((quant_radars.get("ann") or {}).get("red_alert_count") or 0)
 
     return kit.page(request, "calendar_radar.html", account,
                     day=day, month_value=f"{year:04d}-{month_number:02d}",
@@ -162,7 +193,8 @@ def calendar_page(request: Request, account: str = "", month: str = "", done: st
                     radar_limit=RADAR_LIMIT, keywords=keywords, latest_reports=latest_reports,
                     default_keywords=radar.DEFAULT_KEYWORDS,
                     disclosure_days=found["covered"], disclosure_total=found["total"],
-                    disclosure_securities=found["securities"], checks=checks,
+                    disclosure_securities=found["securities"],
+                    quant_radars=quant_radars, checks=checks,
                     status=status, series=series, KILL_FIELDS=store.KILL_FIELDS, KILL_OPS=store.KILL_OPS,
                     KILL_STATES=radar.KILL_STATES, EVENT_TYPES=store.EVENT_TYPES, LIGHTS=radar.LIGHTS,
                     llm=radar.llm_conditions(account) if account else {"day": None, "rows": []},
