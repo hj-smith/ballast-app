@@ -530,9 +530,11 @@ document.addEventListener('DOMContentLoaded', async () => {
     visible.add(BENCH_ID);
     if (focusId.startsWith('fund_')) {
       visible.add('fund_reference');
-      const original = focusId.replace(/^fund_(focus|peer)_/, 'fund_');
+      const original = focusId.replace(/^fund_(focus|peer|market)_/, 'fund_');
       if (BY_ID[original]) visible.add(original);
-      const matched = focusId.replace('fund_peer_', 'fund_focus_');
+      const peer = focusId.replace('fund_market_', 'fund_peer_');
+      if (BY_ID[peer]) visible.add(peer);
+      const matched = peer.replace('fund_peer_', 'fund_focus_');
       if (BY_ID[matched]) visible.add(matched);
       loIdx = DATES.indexOf(BY_ID[focusId].start_date);
       hiIdx = DATES.indexOf(BY_ID[focusId].end_date);

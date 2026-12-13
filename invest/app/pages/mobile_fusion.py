@@ -1453,7 +1453,8 @@ def mobile_backtest_20y(device: dict = Depends(device_from_request),
         })
 
     sig = tuple(kit.file_sig(path) for path in (*multi_year.multi_year_sources(), fund_study.SUMMARY,
-                fund_study.INTRADAY, fund_study.ALTERNATIVES, fund_study.FOCUS, fund_study.PEERS, fund_study.ORDERS))
+                fund_study.INTRADAY, fund_study.ALTERNATIVES, fund_study.FOCUS, fund_study.PEERS, fund_study.ORDERS,
+                fund_study.MARKET))
     return kit.cached_sig(("mobile-backtest-20y-v2", tier(capital)), sig, _build)
 
 

@@ -1888,7 +1888,11 @@ def compute_live_allocation(scheme_id: str, capital: float = 1_000_000.0, as_of_
         current = securities.loc[securities.instrument_type.eq("STOCK") &
                                  (pd.to_datetime(securities.valid_from) <= pd.Timestamp(session))]
         names = current.sort_values("valid_from").drop_duplicates("code", keep="last").set_index("code").name
-        explicit_picks = [dict(code=code, name=names.get(code, code), weight=weight, sources=[scheme["short"]])
+        selection_summary, selection_notes = fund_portfolios.selection_notes(scheme_id, plan)
+        if selection_summary:
+            gate_note += " " + selection_summary
+        explicit_picks = [dict(code=code, name=names.get(code, code), weight=weight, sources=[scheme["short"]],
+                               reason=selection_notes.get(code, ""))
                           for code, weight in plan["stocks"].items()]
         add_stock_sleeve(plan["equity"], gate_note, code="月度股票组合", name=scheme["short"],
                          href=f"/holdings-backtest?target_scheme={scheme_id}", ann_vol=None)

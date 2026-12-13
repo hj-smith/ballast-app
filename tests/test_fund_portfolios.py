@@ -13,6 +13,42 @@ from invest.modules.research import derivatives_hedging as hedging
 
 
 class PortfolioTests(unittest.TestCase):
+    def test_selection_uses_model_month_and_separates_list_changes(self):
+        scheme = "fund_peer_three"
+        rows = pd.DataFrame([
+            dict(scheme=scheme, capital=amount, date=pd.Timestamp("2026-12-01"),
+                 observed=pd.Timestamp("2026-11-27"), code=code, existing=True, sessions=days,
+                 isolated=amount/10000000, pool=4, taken=2, place=rank, promoted=rank==1,
+                 changed=rank==2, previous="000003")
+            for amount in (1000000, 3000000)
+            for code, rank, days in (("000001", 1, 21), ("000002", 2, 18))
+        ]).set_index(["scheme", "capital", "date"])
+        plan = dict(date="2026-12-01", tier=3000000, stocks={"000001": .5, "000002": .5})
+        with patch.object(portfolios, "table", return_value=rows):
+            summary, notes = portfolios.selection_notes(scheme, plan)
+            self.assertIn("多选 000002，少选 000003", summary)
+            self.assertIn("0.300", notes["000001"])
+            self.assertIn("会落选", notes["000001"])
+            self.assertNotIn("原版未入选", notes["000001"])
+            self.assertIn("原版未入选", notes["000002"])
+            self.assertNotIn("会落选", notes["000002"])
+            self.assertIn("有效成交 18/21 日", notes["000002"])
+            self.assertIn("缺失按零计", notes["000002"])
+            rows.loc[rows.code=="000002", ["taken","sessions"]] = [4, 0]
+            _, updated = portfolios.selection_notes(scheme, plan)
+            self.assertIn("优先保留模型持仓", updated["000002"])
+            self.assertIn("无需比较分值", updated["000002"])
+            self.assertIn("不能判断同跌程度", updated["000002"])
+            self.assertEqual(portfolios.selection_notes("fund_three", plan), ("", {}))
+            for changed in (dict(date="2027-01-04"), dict(stocks={"000003": 1.})):
+                notice, empty = portfolios.selection_notes(scheme, {**plan, **changed})
+                self.assertIn("待核", notice)
+                self.assertEqual(empty, {})
+        with patch.object(portfolios, "table", side_effect=portfolios.SignalUnavailable("缺文件")):
+            summary, empty = portfolios.selection_notes(scheme, plan)
+            self.assertIn("仍按已发布的月度目标换算", summary)
+            self.assertEqual(empty, {})
+
     def test_tier_and_carry(self):
         rows = pd.DataFrame([
             dict(scheme="fund_blend", capital=amount, date=pd.Timestamp("2026-12-01"),

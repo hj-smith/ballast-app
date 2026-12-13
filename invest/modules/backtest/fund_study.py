@@ -1,5 +1,6 @@
 from hashlib import sha256
 from io import BytesIO
+from math import sqrt
 
 import pandas as pd
 
@@ -19,6 +20,9 @@ PEERS = DATA_ROOT / "回测" / "round69_peer_summary.parquet"
 PEERS_VERIFIED = "8c547607c3a48f861951df7f983e6ae721348a6415a1d76690ae9316bcfa0fc8"
 ORDERS = DATA_ROOT / "回测" / "round69_extra_summary.parquet"
 ORDERS_VERIFIED = "6725de13a8684d1e752ef86581479a6905fcfe197cc396035f3a1a4c57396625"
+VOL_DISPLAY_FACTOR = sqrt(252 / 242)
+MARKET = DATA_ROOT / "回测" / "round70_index_summary.parquet"
+MARKET_VERIFIED = "3ba73922ea0e27b9772da0e4c86590fe3440c3472e488860453603aa720d2dfe"
 INTRADAY_METHODS = {
     "reference": "原双轨重建",
     "merged": "增强双轨重建",
@@ -90,7 +94,7 @@ def _groups(frame, cases, methods, *, intraday=False):
                     "below_peak": f"{row.longest} 日",
                     "quarter": f"{row.recent3:.2%}",
                     "year": f"{row.recent12:.2%}",
-                    "vol": f"{row.vol:.2%}",
+                    "vol": f"{row.vol * VOL_DISPLAY_FACTOR:.2%}",
                 })
             groups.append({
                 "capital": f"{capital // 10000} 万",
@@ -152,8 +156,21 @@ def load():
                 "restart": ("同跌排序 · 2021 年重启", "2021 年 12 月起空仓重建，与全期重叠。"),
             },methods))
             evidence += "同跌排序为事后补测，6,312 项比较校正后无显著差异。"
+    market = _load_table(MARKET, MARKET_VERIFIED)
+    if market is not None:
+        market = market[market.route.isin(["isolated", "residual"])].copy()
+        market.index = (market.capital.astype(str) + "_" + market.case + "_" +
+                        market.route.map({"isolated": "peer_", "residual": "market_"}) + market.method)
+        methods = {key: fund_portfolios.CATALOG[f"fund_{key}"][0]
+                   for base in ("three", "boost", "core", "reference") for key in ("peer_" + base, "market_" + base)}
+        groups.extend(_groups(market, {
+            "normal": ("扣除大盘后比同跌", "同权先保留模型持仓。新排序优先完整成交记录，再比较剔除沪深 300 影响后的共同下跌。"),
+            "risk10": ("扣除大盘 · 目标 10%", "原研究按 242 日年化设定目标，约合展示口径的 10.2%。实际波动随持仓而变。"),
+            "restart": ("扣除大盘 · 2021 年重启", "2021 年 12 月空仓重建。与全期重叠，三比一与放宽股仓均落后原同跌版。"),
+        }, methods))
+        evidence += "扣除大盘的排序经过事后修订，合计 12,570 项检验校正后未确认稳定增益。"
     return {
         "groups": groups,
         "basis": "表格列出不同条件下的场内基金模拟。主图和区间排行采用所选本金档的常规情景，2008 年起非股票用指数和利率代理，2015-06-01 起接续基金实价。切换本金只影响双轨重建与风险预算系列，持仓回测和调仓建议按账户金额另算。",
-        "risk": "最差一年按滚动十二个月计算。未回前高为连续低于此前最高净值的最长交易日数。简化预算不估计资产间相关性。基金按日均价模拟，含跨境折溢价。股票按整手，首组六项条件按开盘价模拟。" + evidence,
+        "risk": "年化波动与区间曲线均按 252 个交易日展示。历史仓位按研究时的 242 日年化口径计算，目标 6%、8.5%、10% 分别约合展示口径的 6.12%、8.67%、10.20%。最差一年按滚动十二个月计算。未回前高为连续低于此前最高净值的最长交易日数。简化预算不估计资产间相关性。基金按日均价模拟，含跨境折溢价。股票按整手，首组六项条件按开盘价模拟。" + evidence,
     }

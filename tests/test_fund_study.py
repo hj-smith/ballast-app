@@ -38,7 +38,8 @@ class FundStudyTest(TestCase):
         for index, group in enumerate(groups):
             self.assertEqual(len(group["rows"]), len(fund_study.METHODS))
             self.assertEqual(group["rows"][0]["annual"], "10.00%" if group["capital"] == "100 万" else "30.00%")
-            self.assertEqual(group["rows"][0]["vol"], f"{index % len(fund_study.CASES)}.00%")
+            daily_vol = (index % len(fund_study.CASES)) / 100 / 242**.5
+            self.assertEqual(group["rows"][0]["vol"], f"{daily_vol * 252**.5:.2%}")
             self.assertEqual(group["rows"][0]["below_peak"], "73 日")
             self.assertEqual(group["rows"][0]["worst_year"], "-3.40%")
             self.assertEqual(group["period"], "2023-08-01 至 2026-12-09")
