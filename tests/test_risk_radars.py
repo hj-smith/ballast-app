@@ -91,3 +91,50 @@ class RiskRadarsTest(unittest.TestCase):
         self.assertEqual(added["source"].iloc[0], refresh.SSE_SOURCE_TAG)
         self.assertGreater(added["iv_decimal"].iloc[0], 0.17)
         self.assertLess(added["iv_decimal"].iloc[0], 0.21)
+
+    def test_working_capital_forensic_radar_strict_pit_and_industry_alert(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            fin_dir = root / "std" / "financials" / "year=2026"
+            sec_dir = root / "std" / "securities"
+            sw_dir = root / "invest" / "modules" / "screening"
+            fin_dir.mkdir(parents=True)
+            sec_dir.mkdir(parents=True)
+            sw_dir.mkdir(parents=True)
+
+            pd.DataFrame([
+                {"security_id": "S1", "code": "000001", "name": "洁净股"},
+                {"security_id": "S2", "code": "000002", "name": "常态股"},
+                {"security_id": "S3", "code": "000003", "name": "应收膨胀股"},
+            ]).to_parquet(sec_dir / "securities.parquet", index=False)
+            pd.DataFrame([
+                {"证券代码": "000001", "证券名称": "洁净股", "industry": "制造"},
+                {"证券代码": "000002", "证券名称": "常态股", "industry": "制造"},
+                {"证券代码": "000003", "证券名称": "应收膨胀股", "industry": "制造"},
+            ]).to_csv(sw_dir / "sw_industry_map.csv", index=False)
+
+            rows = []
+            for sid, ar, inv in (("S1", 1e7, 1e7), ("S2", 5e7, 2e7), ("S3", 3e8, 2e7)):
+                for item, val in (("revenue", 1e8), ("accounts_receivable", ar), ("inventory", inv)):
+                    rows.append({
+                        "security_id": sid, "report_date": "2026-03-31",
+                        "std_item": item, "notice_date": "2026-04-28", "value": val,
+                    })
+            # Future notice_date record for S1 must be strictly ignored when today is 2026-05-01
+            rows.append({
+                "security_id": "S1", "report_date": "2026-06-30",
+                "std_item": "accounts_receivable", "notice_date": "2026-08-20", "value": 9e9,
+            })
+            pd.DataFrame(rows).to_parquet(fin_dir / "financials.parquet", index=False)
+
+            with patch.object(radar.paths, "DATA_ROOT", root), \
+                    patch.object(radar, "SW_INDUSTRY_CSV", sw_dir / "sw_industry_map.csv"), \
+                    patch.object(radar, "radar_clock", return_value=(date(2026, 5, 1), True)):
+                res = radar.build_working_capital_forensic_radar(
+                    picks=[{"code": "000001", "name": "洁净股"}, {"code": "000003", "name": "应收膨胀股"}],
+                    warn_pct=80.0,
+                )
+            self.assertTrue(res["available"])
+            self.assertEqual(res["latest_notice_date"], "2026-04-28")
+            self.assertEqual(res["alert_count"], 1)
+            self.assertEqual(res["alerts"][0]["code"], "000003")

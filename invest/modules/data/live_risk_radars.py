@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
 import numpy as np
 import pandas as pd
@@ -15,6 +16,7 @@ SFC_PARQUET = paths.DATA_ROOT / "std" / "hk_connect" / "sfc_short_positions_week
 HK_LIVE_JSON = paths.DATA_ROOT / "回测" / "hk_v2_lowbeta_live_snapshot.json"
 HK_OLD_JSON = HK_LIVE_JSON.with_name("hk_connect_v2_live_snapshot.json")
 VRP_PARQUET = paths.DATA_ROOT / "std" / "derivatives" / "pit_vol_vrp_curve.parquet"
+SW_INDUSTRY_CSV = Path(__file__).resolve().parents[1] / "screening" / "sw_industry_map.csv"
 
 
 def radar_clock():
@@ -201,9 +203,122 @@ def build_etf_option_vrp_radar() -> dict:
     }
 
 
-def build_all_live_radars() -> dict:
+def build_working_capital_forensic_radar(
+    picks: list[dict] | None = None,
+    warn_pct: float = 80.0,
+) -> dict:
+    """基于本地严格 PIT 季报（notice_date <= 今日）扫描营运资金膨胀（应收/存货占营收行业分位）。
+
+    第 97/97B 轮实证定案：营运资金膨胀确为真实财报风险信号（剔除倒数 20% 较随机剔除多赚 +1.32pp、
+    四档回撤浅 0.86~1.20pp），但因 2020–2026 硬剔除略拖累收益，不改选股权重，仅作持仓法证预警雷达。
+    """
+    today = radar_clock()[0]
+    fin_root = paths.DATA_ROOT / "std" / "financials"
+    sec_path = paths.DATA_ROOT / "std" / "securities" / "securities.parquet"
+    sw_path = SW_INDUSTRY_CSV
+    if not fin_root.is_dir() or not sec_path.is_file() or not sw_path.is_file():
+        return {"available": False, "note": "缺少标准财报、证券主表或申万行业映射"}
+
+    yr_files = sorted(
+        p for p in fin_root.glob("year=*/financials.parquet")
+        if p.parent.name.startswith("year=")
+        and p.parent.name.split("=", 1)[1].isdigit()
+        and int(p.parent.name.split("=", 1)[1]) >= today.year - 1
+    )
+    if not yr_files:
+        return {"available": False, "note": "近两年标准财报归档为空"}
+
+    items = ("revenue", "accounts_receivable", "inventory")
+    frames = []
+    for p in yr_files:
+        df_y = pd.read_parquet(p, columns=["security_id", "report_date", "std_item", "notice_date", "value"])
+        df_y = df_y[df_y["std_item"].isin(items)].dropna(subset=["notice_date", "value"])
+        if not df_y.empty:
+            frames.append(df_y)
+    if not frames:
+        return {"available": False, "note": "财报应收/存货字段缺失"}
+
+    fin = pd.concat(frames, ignore_index=True)
+    fin["notice_date"] = pd.to_datetime(fin["notice_date"]).dt.date
+    fin = fin[fin["notice_date"] <= today]
+    if fin.empty:
+        return {"available": False, "note": "无满足公告日约束的财报记录"}
+    fin["value"] = pd.to_numeric(fin["value"], errors="coerce").astype("float64")
+    fin = fin.dropna(subset=["value"]).sort_values("notice_date").drop_duplicates(
+        ["security_id", "report_date", "std_item"], keep="first"
+    )
+    piv = fin.pivot(index=["security_id", "report_date"], columns="std_item", values="value")
+    piv["notice_date"] = fin.groupby(["security_id", "report_date"])["notice_date"].max()
+    piv = piv.reset_index().sort_values(["security_id", "report_date"])
+    piv["report_date"] = pd.to_datetime(piv["report_date"])
+    piv["q"] = piv["report_date"].dt.month // 3
+    piv["yr"] = piv["report_date"].dt.year
+    prev_rev = piv.groupby(["security_id", "yr"])["revenue"].shift(1)
+    prev_q = piv.groupby(["security_id", "yr"])["q"].shift(1)
+    piv["rev_q"] = np.where(piv["q"] == 1, piv["revenue"], np.where(prev_q == piv["q"] - 1, piv["revenue"] - prev_rev, np.nan))
+    rev_ann = np.where(piv["rev_q"] > 1e5, piv["rev_q"] * 4.0, np.nan)
+    piv["ar_rev"] = piv["accounts_receivable"] / rev_ann if "accounts_receivable" in piv.columns else np.nan
+    piv["inv_rev"] = piv["inventory"] / rev_ann if "inventory" in piv.columns else np.nan
+
+    latest = piv.sort_values(["notice_date", "report_date"]).groupby("security_id", as_index=False).last()
+    sec = pd.read_parquet(sec_path, columns=["security_id", "code", "name"])
+    sw = pd.read_csv(sw_path)
+    code_col = "证券代码" if "证券代码" in sw.columns else sw.columns[0]
+    ind_col = "industry" if "industry" in sw.columns else sw.columns[-1]
+    s2c = dict(zip(sec["security_id"], sec["code"].astype(str).str.zfill(6)))
+    s2n = dict(zip(sec["security_id"], sec["name"].astype(str)))
+    c2ind = dict(zip(sw[code_col].astype(str).str.zfill(6), sw[ind_col].astype(str)))
+    latest["code"] = latest["security_id"].map(s2c)
+    latest["name"] = latest["security_id"].map(s2n)
+    latest["industry"] = latest["code"].map(c2ind).fillna("其他")
+    latest["ar_ind_pct"] = latest.groupby("industry")["ar_rev"].rank(pct=True) * 100.0
+    latest["inv_ind_pct"] = latest.groupby("industry")["inv_rev"].rank(pct=True) * 100.0
+    latest = latest.dropna(subset=["code"]).drop_duplicates("code", keep="last")
+    lk = latest.set_index("code")
+
+    rows = []
+    alerts = []
+    for p in (picks or []):
+        code = str(p.get("code", "")).split(".")[0].zfill(6)
+        if code not in lk.index:
+            continue
+        r = lk.loc[code]
+        ar_p = float(r["ar_ind_pct"]) if pd.notna(r["ar_ind_pct"]) else None
+        inv_p = float(r["inv_ind_pct"]) if pd.notna(r["inv_ind_pct"]) else None
+        is_warn = ((ar_p is not None and ar_p >= warn_pct) or (inv_p is not None and inv_p >= warn_pct))
+        item = {
+            "code": code,
+            "name": str(p.get("name") or r["name"]),
+            "industry": str(p.get("industry") or r["industry"]),
+            "notice_date": str(r["notice_date"])[:10],
+            "ar_rev": round(float(r["ar_rev"]), 3) if pd.notna(r["ar_rev"]) else None,
+            "ar_ind_pct": round(ar_p, 1) if ar_p is not None else None,
+            "inv_rev": round(float(r["inv_rev"]), 3) if pd.notna(r["inv_rev"]) else None,
+            "inv_ind_pct": round(inv_p, 1) if inv_p is not None else None,
+            "warning": is_warn,
+        }
+        rows.append(item)
+        if is_warn:
+            alerts.append(item)
+
+    max_notice = str(latest["notice_date"].max())[:10] if not latest.empty else ""
+    return {
+        "available": True,
+        "latest_notice_date": max_notice,
+        "covered_stocks": int(len(latest)),
+        "warn_threshold_pct": warn_pct,
+        "checked_picks": len(rows),
+        "alert_count": len(alerts),
+        "alerts": alerts,
+        "rows": rows,
+        "policy_note": "第 97/97B 轮实证定案：应收账款/存货占营收行业分位 ≥ 80% 仅作财报法证预警雷达（不改现役默认选股权重）。",
+    }
+
+
+def build_all_live_radars(picks: list[dict] | None = None) -> dict:
     return {
         "schema": "ballast.live_radars.v1",
         "hk_sfc": build_hk_sfc_crowding_radar(),
         "etf_option_vrp": build_etf_option_vrp_radar(),
+        "wc_forensic": build_working_capital_forensic_radar(picks=picks),
     }
