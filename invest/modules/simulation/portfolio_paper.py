@@ -462,6 +462,56 @@ def allocation_coverage(portfolios: list[dict]) -> dict:
                for ref, scheme in alloc_engine.SCHEMES.items() if ref not in registered]
     return dict(total=len(alloc_engine.SCHEMES), created=len(alloc_engine.SCHEMES)-len(missing), missing=missing)
 
+
+def signal_files():
+    return (alloc_engine.fund_portfolios.TARGETS, alloc_engine.fund_portfolios.SELECTION,
+            alloc_engine.ALPHA_MAX_LIVE_SNAPSHOT_PATH, alloc_engine.NN_V2_LIVE_SNAPSHOT_PATH,
+            alloc_engine.NN_V4_KM_LIVE_SNAPSHOT_PATH, ADAPTIVE_ML_SNAPSHOT_PATH)
+
+
+def model_status(day: date) -> dict:
+    session = day.isoformat()
+    monthly = alloc_engine.fund_portfolios
+    expected = {(key, capital) for key in monthly.CATALOG for capital in (1000000, 3000000)}
+    missing = expected.copy()
+    last = None
+    alerts = []
+    try:
+        table = monthly.table(monthly.TARGETS)
+        dates = table.index.get_level_values("date")
+        visible = dates <= pd.Timestamp(day)
+        if visible.any():
+            last = dates[visible].max().date().isoformat()
+        current = table.loc[visible & (dates >= pd.Timestamp(day.replace(day=1)))]
+        valid = current["last"] < current.index.get_level_values("date")
+        keys = current.index.droplevel("date")
+        missing -= set(keys[valid & ~keys.duplicated(keep=False)])
+    except alloc_engine.SignalUnavailable as exc:
+        alerts.append(str(exc))
+    if missing:
+        alerts.append(f"{session[:7]} 有 {len(missing)} 组方案与本金档尚缺有效月度目标。")
+    snapshots = []
+    for title, path, field in (
+        ("Alpha-Max", alloc_engine.ALPHA_MAX_LIVE_SNAPSHOT_PATH, "as_of_rebal_date"),
+        ("二代双核", alloc_engine.NN_V2_LIVE_SNAPSHOT_PATH, "rebal_date"),
+        ("四代双核", alloc_engine.NN_V4_KM_LIVE_SNAPSHOT_PATH, "rebal_date"),
+    ):
+        doc = alloc_engine.snapshot_as_of(path, day) or {}
+        stamp = str(doc.get(field) or "")[:10]
+        snapshots.append(dict(name=title, signal=stamp or None, generated=doc.get("generated_at_utc")))
+        if stamp[:7] != session[:7]:
+            alerts.append(f"{title} 最近可核对名单为 {stamp or '暂无'}，未确认当月更新。")
+    if ADAPTIVE_ML_SNAPSHOT_PATH.is_file():
+        doc = json.loads(ADAPTIVE_ML_SNAPSHOT_PATH.read_bytes())
+        stamp = doc["as_of_rebal"]
+        snapshots.append(dict(name="三小神经", signal=stamp, prices=doc["as_of_close"]))
+        if stamp[:7] != session[:7]:
+            alerts.append(f"三小神经仍沿用 {stamp} 名单，收盘价更新不代表模型重新打分。")
+    else:
+        alerts.append("三小神经名单缺失。")
+    return dict(as_of=session, targets=len(expected)-len(missing), expected=len(expected), latest_target=last,
+                missing=sorted(missing), models=snapshots, alerts=alerts)
+
 SCHEMA = (
     """CREATE TABLE IF NOT EXISTS port_paper_account (
         account_id TEXT PRIMARY KEY,
@@ -1150,6 +1200,14 @@ def compute_target_basket(
         scheme = alloc_engine.SCHEMES[strategy_ref]
         if scheme.get("paper_unavailable"):
             raise alloc_engine.SignalUnavailable(scheme["paper_unavailable"])
+        if strategy_ref in DUAL_MONTHLY:
+            required = [(alloc_engine.ALPHA_MAX_LIVE_SNAPSHOT_PATH, "as_of_rebal_date")]
+            if strategy_ref == "dual_track_5050_v2":
+                required.append((alloc_engine.NN_V2_LIVE_SNAPSHOT_PATH, "rebal_date"))
+            for path, field in required:
+                snapshot = alloc_engine.snapshot_as_of(path, day) or {}
+                if str(snapshot.get(field) or "")[:7] != day.isoformat()[:7]:
+                    raise alloc_engine.SignalUnavailable(f"双轨本月选股名单尚未更新，当前为 {snapshot.get(field) or '待核'}。")
         data = alloc_engine.compute_live_allocation(strategy_ref, capital=capital, as_of_day=day,
                                                     held_codes=held_codes, current_funds=True)
         if strategy_ref in alloc_engine.fund_portfolios.CATALOG and data.get("gate_note"):

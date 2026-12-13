@@ -126,6 +126,14 @@ svg.chart { max-width: 100%; height: auto; display: block; }
   </div>
 </div>
 
+{% if pp.signals %}
+<details class="pp-create-box">
+  <summary>信号核对 · 截至 {{ pp.signals.as_of }} · 月度目标 {{ pp.signals.targets }} / {{ pp.signals.expected }} 组{% if pp.signals.alerts %} · {{ pp.signals.alerts|length }} 项提醒{% endif %}</summary>
+  <p>两个本金档分别核对。已发布月度目标截至 {{ pp.signals.latest_target or '待核' }}。报价、名单、模型训练和模拟成交各有日期。</p>
+  {% for item in pp.signals.models %}<p>{{ item.name }} · 名单 {{ item.signal or '待核' }}{% if item.prices %} · 快照收盘价 {{ item.prices }}{% endif %}</p>{% endfor %}
+  {% for alert in pp.signals.alerts %}<p class="note warn">{{ alert }}</p>{% endfor %}
+</details>
+{% endif %}
 <div class="pp-filter">
   <input id="paper-filter" type="search" placeholder="搜索组合名称或调仓规则" aria-label="搜索模拟盘">
   <span class="sub" id="paper-matches" role="status">共 {{ pp.total_count }} 个组合盘</span>

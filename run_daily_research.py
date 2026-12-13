@@ -13,7 +13,7 @@
    18:00 起夜间回补在用，这一步要 18:00 前跑或 `--skip`；
 ⑤ 扫描：当天对全部已登记规则扫一次（`scan_range` 单日，mode=RANGE）并跑实证规则入库；WAITING_DATA 的规则
    由扫描自己跳过并记进 `excluded_json`。用 RANGE 而不是 DAY：模拟账户推进只认 mode=RANGE 的当日扫描（见 SIM-7）；
-⑥ 推进模拟账户：旧短线盘 `simulation.paper.step_all(day)` + 18 套组合盘 `portfolio_paper.step_all_portfolios(day)`；
+⑥ 推进模拟账户并核对已发布的月度目标和模型名单；
    组合盘当日行情没落盘（NO_MARKET_DATA）整步记失败，不推进、不写净值；
 ⑦ 持仓估值：正式账本里 account_type = 'REAL' 的账户的持仓 `value_many`；
 ⑧ 每日结论：每个 REAL 账户 `daily_view`（模型调用，记 token）；没有 REAL 账户记“未建真实户”，有账户无持仓记“无持仓”；
@@ -106,7 +106,8 @@ STEP_MODULE_FILES = {
     "index_bars": ("invest/modules/data/index_bars.py",),
     "disclosures": ("invest/modules/data/disclosures.py", "invest/modules/data/financials.py"),
     "scan": ("invest/modules/screening/alpha_rules.py", "invest/modules/screening/scan.py"),
-    "paper": ("invest/modules/simulation/portfolio_paper.py", "invest/modules/allocation/engine.py"),
+    "paper": ("invest/modules/simulation/portfolio_paper.py", "invest/modules/allocation/engine.py",
+              "invest/modules/allocation/fund_portfolios.py", "invest/modules/allocation/signal_history.py"),
     "candidate_review": ("invest/modules/research/candidate_review.py", "invest/modules/screening/alpha_rules.py"),
     "phase12_live_refresh": (
         "invest/modules/jobs/phase12_live_refresh.py",
@@ -404,7 +405,7 @@ def step_scan(day, options):
 
 
 def step_paper(day, options):
-    """推进所有运行中的模拟账户（旧短线形态模拟盘 + 新全量 18 套组合与实证模拟盘）。"""
+    """推进模拟账户并保留每个待更新方案和输入信号的状态。"""
     results = step_all(day)
     rows = [{"account": row.account_id, "交易日": row.trading_date.isoformat(),
              "新委托数": row.orders_created, "成交数": row.entries + row.exits,
@@ -414,7 +415,9 @@ def step_paper(day, options):
              "净值": None if row.nav is None else str(row.nav), "说明": row.note}
             for row in results]
     port_results = portfolio_paper.step_all_portfolios(day)
+    waiting = [row["account_id"] for row in port_results if row.get("waiting_signal") or row["status"] == "WAITING_SIGNAL"]
     detail = {"账户数": len(results), "每账户": rows,
+              "待更新组合": waiting, "模型信号": portfolio_paper.model_status(day),
               "组合模拟盘数": len(port_results), "组合模拟盘": port_results,
               "组合盘状态计数": {status: sum(1 for r in port_results if r["status"] == status)
                           for status in sorted({r["status"] for r in port_results})}}
@@ -639,6 +642,9 @@ def _input_stamp(key: str, day: date | None) -> str:
     parts = [day.isoformat()]
     if key in ("wait_collect", "scan", "paper", "phase12_live_refresh"):
         parts.append(f"bars={portfolio_paper.market_day_rows(day)}")
+    if key == "paper":
+        for path in portfolio_paper.signal_files():
+            parts.append(f"{path.name}={path.stat().st_mtime_ns if path.is_file() else 'missing'}")
     if key in ("index_bars", "scan", "phase12_live_refresh"):
         try:
             idx = load_index_daily("000300", day - timedelta(days=10), day)
@@ -744,7 +750,8 @@ def main():
             continue
         previous_step = previous_steps.get(key, {})
         if previous_step.get("status") in (STATUS_OK, STATUS_CARRIED):
-            if previous_step.get("fingerprint") == fingerprint:
+            waiting = key == "paper" and (previous_step.get("detail") or {}).get("待更新组合")
+            if previous_step.get("fingerprint") == fingerprint and not waiting:
                 step_statuses[key] = previous_step["status"]
                 record["steps"].append({**previous_step, "本次": "沿用上次成功记录"})
                 say(f"{label}：runlog 已成功且实现与输入未变，跳过")

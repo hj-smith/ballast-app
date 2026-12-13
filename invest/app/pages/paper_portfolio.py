@@ -140,6 +140,7 @@ def build_portfolio_context(port: str = "", msg: str = "", account: str = "") ->
     return {
         "portfolios": portfolios,
         "coverage": pp.allocation_coverage(portfolios),
+        "signals": pp.model_status(date.fromisoformat(latest_day)) if latest_day else None,
         "groups": groups,
         "selected_id": selected_id,
         "detail": detail,
@@ -181,6 +182,11 @@ def api_paper_portfolios(account_id: str = ""):
         "selected_id": selected,
         "detail": detail,
     }
+
+
+@router.get("/api/paper/signals")
+def api_paper_signals():
+    return pp.model_status(pp.latest_bar_date())
 
 
 @router.post("/paper/portfolio/create")

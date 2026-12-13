@@ -13,6 +13,31 @@ from invest.modules.data.collect import jobs
 
 
 class PaperPerformanceTest(TestCase):
+    def test_previous_month_freeze_does_not_trigger_dual_rebalance(self):
+        with patch.object(paper.alloc_engine, "snapshot_as_of", return_value={"as_of_rebal_date": "2026-11-02"}), \
+                patch.object(paper.alloc_engine, "compute_live_allocation") as compute:
+            with self.assertRaises(paper.alloc_engine.SignalUnavailable):
+                paper.compute_target_basket("allocation", "dual_track_5050_v2", 1e6, self.day)
+        compute.assert_not_called()
+
+    def test_model_status_checks_month_capital_and_signal_date(self):
+        monthly = paper.alloc_engine.fund_portfolios
+        index = pd.MultiIndex.from_tuples([
+            ("sample", 1000000, pd.Timestamp("2026-12-01")),
+            ("sample", 3000000, pd.Timestamp("2026-11-02")),
+            ("sample", 3000000, pd.Timestamp("2026-12-14")),
+        ], names=["scheme", "capital", "date"])
+        table = pd.DataFrame({"last": pd.to_datetime(["2026-11-27", "2026-10-29", "2026-12-10"])}, index=index)
+        with patch.object(monthly, "CATALOG", {"sample": None}), patch.object(monthly, "table", return_value=table), \
+                patch.object(paper.alloc_engine, "snapshot_as_of", return_value=None), \
+                patch.object(paper, "ADAPTIVE_ML_SNAPSHOT_PATH", self.path):
+            report = paper.model_status(self.day)
+            self.assertEqual(report["targets"], 1)
+            self.assertEqual(report["latest_target"], "2026-12-01")
+            self.assertEqual(report["missing"], [("sample", 3000000)])
+            table.iloc[0, 0] = pd.Timestamp("2026-12-01")
+            self.assertEqual(paper.model_status(self.day)["targets"], 0)
+
     def test_allocation_registry_and_native_periods(self):
         refs = paper.ALLOCATION_POLICIES
         self.assertEqual(set(refs), {key for key, scheme in paper.alloc_engine.SCHEMES.items()
