@@ -1896,12 +1896,35 @@ def compute_live_allocation(scheme_id: str, capital: float = 1_000_000.0, as_of_
         current = securities.loc[securities.instrument_type.eq("STOCK") &
                                  (pd.to_datetime(securities.valid_from) <= pd.Timestamp(session))]
         names = current.sort_values("valid_from").drop_duplicates("code", keep="last").set_index("code").name
+        sw_map_path = Path(__file__).resolve().parents[1] / "screening" / "sw_industry_map.csv"
+        sw_industries = cached(
+            ("sw-industry-map", int(sw_map_path.stat().st_mtime) if sw_map_path.is_file() else 0),
+            3600,
+            lambda: (
+                dict(
+                    zip(
+                        sw_df["证券代码"].astype(str).str.strip().str.zfill(6),
+                        sw_df["industry"].astype(str).str.strip(),
+                    )
+                )
+                if (sw_map_path.is_file() and (sw_df := pd.read_csv(sw_map_path, dtype=str)) is not None)
+                else {}
+            ),
+        )
         selection_summary, selection_notes = fund_portfolios.selection_notes(scheme_id, plan)
         if selection_summary:
             gate_note += " " + selection_summary
-        explicit_picks = [dict(code=code, name=names.get(code, code), weight=weight, sources=[scheme["short"]],
-                               reason=selection_notes.get(code, ""))
-                          for code, weight in plan["stocks"].items()]
+        explicit_picks = [
+            dict(
+                code=code,
+                name=names.get(code, code),
+                industry=sw_industries.get(str(code).strip().zfill(6), "未知"),
+                weight=weight,
+                sources=[scheme["short"]],
+                reason=selection_notes.get(code, ""),
+            )
+            for code, weight in plan["stocks"].items()
+        ]
         add_stock_sleeve(plan["equity"], gate_note, code="月度股票组合", name=scheme["short"],
                          href=f"/holdings-backtest?target_scheme={scheme_id}", ann_vol=None)
     elif scheme_id in ("p_vm30_allweather", "lvbap30_adaptive", "lowrate_cb_reserve", "p_vm30_allsec30", "lvbap30_allsec30", "p_vm30_dual_ai_v2", "p_vm30_dual_ai_v4_km"):
