@@ -13,6 +13,47 @@ from invest.modules.data.collect import jobs
 
 
 class PaperPerformanceTest(TestCase):
+    def test_pending_auction_reference_checks_day_source_price_and_duplicates(self):
+        root = self.path.parent
+        archive = root / "opening_auction"
+        (archive / "pending").mkdir(parents=True)
+        def row(code, lots, **changes):
+            return dict(dict(code=code, day="2026-12-11", time="09:25", price=1.234, source="tdx", auction_lots=lots), **changes)
+        prior = [row("510001", 5), row("510002", 7), row("510003", 1, price=1.2341)]
+        current = [row("510001", 5), row("510002", 10), row("510004", None, time="10:30"),
+                   row("510005", 5, source="other"), row("510006", 0), row("510007", 2, day="2026-12-14"),
+                   row("510008", 10), row("510009", 1.5)]
+        pd.DataFrame(prior).to_parquet(archive / "2026-12-11.parquet")
+        pd.DataFrame(current).to_parquet(archive / "pending/2026-12-11.parquet")
+        quotes = {item["code"]: {"close": 1.25, "open": 1.234} for item in prior + current}
+        orders = [dict(code=code, side="BUY", instrument_type="ETF", qty=1000, exec_day="2026-12-14") for code in quotes]
+        with patch.object(paper.paths, "STD_ROOT", root), patch.object(paper, "load_bars_for_day", return_value=quotes):
+            batch, = paper._pending_estimates(orders, [], 20000, "2026-12-11")
+            self.assertEqual((batch["auction_checked"], batch["auction_missing"], batch["auction_exceeded"]), (2, 7, 1))
+            self.assertEqual((orders[0]["reference_shares"], orders[0]["reference_fraction"]), (500, 2.))
+            self.assertEqual(orders[7]["reference_fraction"], 1.)
+            self.assertIsNone(orders[1]["reference_fraction"])
+            self.assertEqual(orders[1]["reference_issue"], "竞价记录冲突")
+            self.assertEqual(orders[2]["reference_issue"], "竞价与日线开盘价有差异")
+            self.assertEqual(orders[8]["reference_issue"], "竞价手数待核")
+            self.assertEqual(orders[3]["reference_first"], "10:30")
+            self.assertIsNone(orders[3]["reference_shares"])
+            self.assertEqual((batch["missing"], batch["buys"], batch["fees"]), (0, 11250, 2.25))
+            for date_string in ("2026-12-10", "2026-12-14"):
+                self.assertEqual(paper._pending_estimates(orders, [], 20000, date_string)[0]["auction_checked"], 0)
+            orders[0]["exec_day"] = "2026-12-11"
+            paper._pending_estimates(orders, [], 20000, "2026-12-11")
+            self.assertIsNone(orders[0]["reference_shares"])
+
+    def test_pending_auction_and_cash_can_be_verified_independently(self):
+        order = dict(exec_day="2026-12-14", side="SELL", code="000001", instrument_type="STOCK", qty=300)
+        with patch.object(paper, "_reference_auction", return_value=({"000001": 200}, {}, {})), \
+                patch.object(paper, "load_bars_for_day", return_value={"000001": {"close": None}}):
+            batch, = paper._pending_estimates([order], [{"code": "000001", "qty": 100}], 500, "2026-12-11")
+            self.assertEqual((batch["auction_exceeded"], batch["missing"]), (1, 1))
+            self.assertEqual((order["reference_fraction"], order["estimate_qty"]), (1.5, 100))
+            self.assertIsNone(batch["balance"])
+
     def test_portfolio_execution_disclosure_distinguishes_opening_models(self):
         funds = paper.alloc_engine.fund_portfolios
         for scheme in ("fund_public_core", "fund_joint_three", "fund_public_three", "fund_public_boost",

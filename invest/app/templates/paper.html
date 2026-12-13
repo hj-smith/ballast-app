@@ -329,15 +329,19 @@ svg.chart { max-width: 100%; height: auto; display: block; }
       {% elif batch.missing %} · {{ batch.missing }} 笔缺收盘价，余额待核{% else %} · 前批资金待核{% endif %}
       {% if batch.balance is not none and batch.balance < 0 %}<br>按实际可买数量重算，预计余 {{ batch.projected_balance|money }} 元。{% endif %}
       {% if batch.blocked_sales and batch.cash_only_reduced %}<br>模拟盘假设同一开盘的卖款可用于买入。若卖单全部受阻，{{ batch.cash_only_reduced }} 笔买单整笔顺延，预计余 {{ batch.cash_only_balance|money }} 元。{% endif %}
+      {% if batch.close_day and batch.close_day < batch.exec_day %}
+      <br>{{ batch.close_day }} 09:25 竞价量可对照 {{ batch.auction_checked }} 笔，缺有效参照 {{ batch.auction_missing }} 笔。
+      {% if batch.auction_exceeded %}<strong class="neg">{{ batch.auction_exceeded }} 笔委托超过参照日整场竞价量。</strong>{% endif %}
+      {% endif %}
     </p>
     {% endfor %}
-    <p class="muted">按预计执行日先卖后买，卖出以现有持仓为限，按比例计费。在途分红另列。开盘价、停牌和涨跌停会改变结果。月度公募组合历史回测采用分窗或全天均价。</p>
+    <p class="muted">占比按原委托量除以参照日 09:25 成交量计算。模拟盘仍按开盘价和可用资金撮合，参照量仅供比较。执行日停牌、涨跌停和成交量可能不同。先卖后买，在途分红另列。月度公募组合历史回测采用分窗或全天均价。</p>
     <div class="tablewrap">
       <table>
         <thead>
           <tr>
             <th class="l">方向</th><th class="l">代码</th><th class="l">名称</th><th class="l">类型</th>
-            <th>委托数量</th><th>收盘价</th><th>委托金额</th><th>预计费用</th><th>预计数量</th><th>仅用现金可买</th><th class="l">信号日</th><th class="l">预计执行日</th><th class="l">委托原因</th>
+            <th>委托数量</th><th>参照竞价量</th><th>数量占比</th><th>收盘价</th><th>委托金额</th><th>预计费用</th><th>预计数量</th><th>仅用现金可买</th><th class="l">信号日</th><th class="l">预计执行日</th><th class="l">委托原因</th>
           </tr>
         </thead>
         <tbody>
@@ -348,6 +352,8 @@ svg.chart { max-width: 100%; height: auto; display: block; }
             <td class="l"><strong>{{ x.name }}</strong></td>
             <td class="l"><span class="pp-kind">{{ 'LOF' if x.code == '160216' else 'ETF' if x.instrument_type == 'ETF' else 'A股' }}</span></td>
             <td class="num"><strong>{{ x.qty|qty }}</strong></td>
+            <td>{% if x.reference_shares %}{{ x.reference_shares|qty }}{% elif x.reference_first %}首笔 {{ x.reference_first }} · 缺 09:25 记录{% else %}{{ x.reference_issue or '缺竞价记录' }}{% endif %}</td>
+            <td>{% if x.reference_fraction is not none %}{% if x.reference_fraction > 1 %}<strong>超量 · </strong>{% endif %}{{ '%.2f%%'|format(x.reference_fraction * 100) }}{% else %}—{% endif %}</td>
             <td>{{ x.estimate_price if x.estimate_price is not none else '收盘价待补' }}</td>
             <td>{{ x.estimate_amount|money if x.estimate_amount is not none else '—' }}{% if x.estimate_qty != x.qty %}（按可卖 {{ x.estimate_qty|qty }}）{% endif %}</td>
             <td>{{ x.estimate_fee|money if x.estimate_fee is not none else '—' }}</td>

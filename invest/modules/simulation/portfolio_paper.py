@@ -2584,10 +2584,41 @@ def _pnl_by_security(positions, fills, dividends, account_pnl):
                 closed_pnl=round(sum(row["pnl"] for row in closed), 2), difference=round(account_pnl - total, 2))
 
 
+def _reference_auction(close_day: str, quotes: dict) -> tuple[dict[str, int], dict[str, str], dict[str, str]]:
+    if not close_day:
+        return {}, {}, {}
+    root = paths.STD_ROOT / "opening_auction"
+    sources = [root / f"{close_day}.parquet", root / "pending" / f"{close_day}.parquet"]
+    frames = [pd.read_parquet(path) for path in sources if path.is_file()]
+    if not frames:
+        return {}, {}, {}
+    tape = pd.concat(frames, ignore_index=True)
+    tape = tape.loc[tape.day.eq(close_day) & tape.source.eq("tdx")]
+    observed = tape.loc[tape.time.eq("09:25"), ["code", "price", "auction_lots"]].drop_duplicates()
+    later = tape.loc[tape.time.gt("09:25") & tape.auction_lots.isna(), ["code", "time"]].drop_duplicates()
+    observed_codes = set(observed.code)
+    first = {row.code: row.time for row in later.drop_duplicates("code", keep=False).itertuples()
+             if row.code not in observed_codes}
+    issues = {code: "竞价记录冲突" for code in observed.loc[observed.code.duplicated(), "code"]}
+    matching = {}
+    for row in observed.drop_duplicates("code", keep=False).itertuples():
+        opening = quotes.get(row.code, {}).get("open")
+        if pd.isna(opening) or opening <= 0 or pd.isna(row.price) or row.price <= 0:
+            issues[row.code] = "开盘价待核"
+        elif round(abs(row.price - opening), 10) >= .0001:
+            issues[row.code] = "竞价与日线开盘价有差异"
+        elif pd.isna(row.auction_lots) or row.auction_lots <= 0 or not float(row.auction_lots).is_integer():
+            issues[row.code] = "竞价手数待核"
+        else:
+            matching[row.code] = int(row.auction_lots) * 100
+    return matching, first, issues
+
+
 def _pending_estimates(orders: list[dict], positions: list[dict], cash: float, close_day: str) -> list[dict]:
     if not orders:
         return []
     quotes = load_bars_for_day({item["code"] for item in orders}, date.fromisoformat(close_day)) if close_day else {}
+    reference, first, issues = _reference_auction(close_day, quotes)
     held = {row["code"]: int(row["qty"]) for row in positions}
     estimates = []
     available = cash
@@ -2596,12 +2627,22 @@ def _pending_estimates(orders: list[dict], positions: list[dict], cash: float, c
     for exec_day, group in groupby(orders, key=lambda item: item["exec_day"]):
         buys = sells = fees = 0.
         missing = reduced = 0
+        checked = exceeded = total = 0
+        prior_day = close_day and close_day < exec_day
         projected = available
         bought = {}
         for item in group:
             code, side, kind = item["code"], item["side"], item["instrument_type"]
             price = quotes.get(code, {}).get("close")
             qty = int(item["qty"])
+            total += 1
+            volume = reference.get(code) if prior_day else None
+            item.update(reference_shares=volume, reference_fraction=qty / volume if volume else None,
+                        reference_first=first.get(code) if prior_day else None,
+                        reference_issue=issues.get(code) if prior_day else "缺少执行日前的估价日")
+            if volume:
+                checked += 1
+                exceeded += int(qty > volume)
             if side == "SELL":
                 qty = min(held.get(code, 0), qty)
                 held[code] = held.get(code, 0) - qty
@@ -2639,6 +2680,7 @@ def _pending_estimates(orders: list[dict], positions: list[dict], cash: float, c
                     reduced += int(affordable < qty)
         balance = round(available + sells - buys - fees, 2) if available is not None and not missing else None
         estimates.append(dict(exec_day=exec_day, close_day=close_day or None, starting_cash=available,
+                              auction_checked=checked, auction_missing=total - checked, auction_exceeded=exceeded,
                               buys=round(buys, 2), sells=round(sells, 2), fees=round(fees, 2), missing=missing,
                               balance=balance, projected_balance=projected, cash_only_balance=cash_only, blocked_sales=blocked_sales,
                               cash_only_reduced=reduced if cash_only is not None else None))
