@@ -38,7 +38,7 @@ from invest.modules.allocation import engine as alloc_engine
 from invest.modules.allocation.lots import domestic_qty, sell_qty as domestic_sell_qty
 from invest.modules.data.index_bars import load_index_daily
 from invest.modules.screening import alpha_rules
-from invest.modules.simulation.opening_auction import first_buy_review, reference_auction as _reference_auction
+from invest.modules.simulation.opening_auction import execution_review, reference_auction as _reference_auction
 from invest.platform.calendar.trading_calendar import (
     is_trading_day,
     next_trading_day,
@@ -2395,16 +2395,25 @@ def post_missing_dividend(conn, code, record_date, ex_date, pay_date, per_share)
     return posted
 
 
+_TIMED_FILLS = """
+    SELECT f.*, f.rowid AS sequence,
+           CASE WHEN julianday(a.created_at) <= julianday(o.created_at)
+                  AND julianday(o.created_at) < julianday(f.trading_date || 'T09:25:00+08:00')
+                THEN 0 ELSE 1 END AS replay
+    FROM port_paper_fill f
+    JOIN port_paper_account a ON a.account_id = f.account_id
+    LEFT JOIN port_paper_order o
+      ON o.account_id = f.account_id AND f.fill_id = 'FILL:' || o.order_id || ':' || f.trading_date
+"""
+
+
 def _performance(conn, account_id=None):
     rows = conn.execute(
-        """WITH fills AS (
-               SELECT f.account_id, f.trading_date, SUM(f.fee) AS fees, COUNT(*) AS trades,
-                      SUM(CASE WHEN o.created_at IS NULL OR julianday(o.created_at) >=
-                               julianday(f.trading_date || 'T09:25:00+08:00') THEN 1 ELSE 0 END) AS replay
-               FROM port_paper_fill f LEFT JOIN port_paper_order o
-                 ON o.account_id = f.account_id AND f.fill_id = 'FILL:' || o.order_id || ':' || f.trading_date
-               WHERE (? IS NULL OR f.account_id = ?)
-               GROUP BY f.account_id, f.trading_date
+        f"""WITH fills AS (
+               SELECT account_id, trading_date, SUM(fee) AS fees, COUNT(*) AS trades, SUM(replay) AS replay
+               FROM ({_TIMED_FILLS})
+               WHERE (? IS NULL OR account_id = ?)
+               GROUP BY account_id, trading_date
            )
            SELECT n.*, a.opening_cash, COALESCE(f.replay, 0) AS replay, COALESCE(f.fees, 0) AS fees,
                   COALESCE(f.trades, 0) AS trades
@@ -2764,8 +2773,7 @@ def portfolio_detail(account_id: str, db_path: Path | str | None = None) -> dict
         ]
         nav_rows = _performance(conn, account_id).get(account_id, [])
         all_fills = conn.execute(
-            """SELECT trading_date, code, name, side, qty, price, fee FROM port_paper_fill
-               WHERE account_id = ? ORDER BY trading_date DESC, rowid DESC""",
+            _TIMED_FILLS + " WHERE f.account_id = ? ORDER BY f.trading_date DESC, sequence DESC",
             (account_id,),
         ).fetchall()
         fills = [row for row in all_fills if nav_rows and row["trading_date"] <= nav_rows[-1]["trading_date"]]
@@ -2809,7 +2817,7 @@ def portfolio_detail(account_id: str, db_path: Path | str | None = None) -> dict
                     if intraday else ending_nav)
 
     nn_stale_warning = ""
-    nn_auction_warning = first_buy_review(all_fills) if acct["strategy_kind"] == "allocation" else ""
+    nn_auction_warning = execution_review(all_fills) if acct["strategy_kind"] == "allocation" else ""
     nn_meta = None
     small_cap_return = None
     small_cap_start = None

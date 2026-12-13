@@ -200,7 +200,7 @@ svg.chart { max-width: 100%; height: auto; display: block; }
       <div class="note warn" style="margin-top:8px">{{ d.nn_stale_warning }}</div>
       {% endif %}
       {% if d.nn_auction_warning %}
-      <div class="note warn" style="margin-top:8px">{{ d.nn_auction_warning }}</div>
+      <div class="note warn" style="margin-top:8px;white-space:pre-line">{{ d.nn_auction_warning }}</div>
       {% endif %}
       {% if a.strategy_ref == 'nn4_all' %}
       <div class="sub">

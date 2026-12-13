@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from decimal import Decimal
+
 import pandas as pd
 
 from invest.platform.runtime import paths
@@ -11,7 +13,7 @@ def _auction_files(day: str):
 
 
 def _same_price(left: float, right: float) -> bool:
-    return round(abs(left - right), 10) < .0001
+    return abs(Decimal(str(left)) - Decimal(str(right))) < Decimal("0.0001")
 
 
 def reference_auction(close_day: str, quotes: dict) -> tuple[dict[str, int], dict[str, str], dict[str, str]]:
@@ -45,20 +47,54 @@ def reference_auction(close_day: str, quotes: dict) -> tuple[dict[str, int], dic
     return matching, first, issues
 
 
-def first_buy_review(fills) -> str:
+def execution_review(fills) -> str:
+    timely = [row for row in fills if not row["replay"]]
+    historical = [row for row in fills if row["replay"]]
+    reports = []
+    if historical:
+        gross = sum(row["qty"] * row["price"] for row in historical)
+        fees = sum(row["fee"] for row in historical)
+        reports.append(f"原账有 {len(historical)} 笔开盘补算，成交额 {gross:,.2f} 元，费用 {fees:,.2f} 元。"
+                       "无法确认在建户后、成交日 09:25 前提交，已从竞价核对中排除。")
+    if not timely:
+        return "\n".join(reports)
+    latest = max(row["trading_date"] for row in timely)
+    today = [row for row in timely if row["trading_date"] == latest]
+    buys = sum(row["qty"] * row["price"] + row["fee"] for row in today if row["side"] == "BUY")
+    proceeds = sum(row["qty"] * row["price"] - row["fee"] for row in today if row["side"] == "SELL")
+    fees = sum(row["fee"] for row in today)
+    reports.append(f"{latest} 模拟成交（09:25 前已提交）买入支出 {buys:,.2f} 元，卖出到账 {proceeds:,.2f} 元，"
+                   f"交易现金净额 {proceeds - buys:+,.2f} 元。已计费用 {fees:,.2f} 元。")
+    reports.extend(_buy_reviews(timely))
+    sells = [row for row in timely if row["side"] == "SELL"]
+    if sells:
+        last_sale = max(row["trading_date"] for row in sells)
+        reports.append(_day_review(sells, last_sale, "最近一次", "卖出"))
+        if last_sale != latest:
+            received = sum(row["qty"] * row["price"] - row["fee"] for row in sells if row["trading_date"] == last_sale)
+            reports.append(f"{last_sale} 卖出扣费后到账 {received:,.2f} 元。")
+    return "\n".join(reports) + "显示量不代表可成交量，模拟收益按原账计算。"
+
+
+def _buy_reviews(fills) -> list[str]:
     buys = [row for row in fills if row["side"] == "BUY"]
     if not buys:
-        return ""
+        return []
     days = sorted({row["trading_date"] for row in buys})
-    reports = [_buy_day_review(buys, days[0], "首日")]
+    reports = [_day_review(buys, days[0], "首日", "买入")]
     if len(days) > 1:
-        reports.append(_buy_day_review(buys, days[-1], "最近一次"))
-    return "\n".join(reports) + "显示量不代表可买量，模拟收益按原账计算。"
+        reports.append(_day_review(buys, days[-1], "最近一次", "买入"))
+    return reports
 
 
-def _buy_day_review(buys, day: str, label: str) -> str:
+def first_buy_review(fills) -> str:
+    reports = _buy_reviews(fills)
+    return "\n".join(reports) + "显示量不代表可买量，模拟收益按原账计算。" if reports else ""
+
+
+def _day_review(fills, day: str, label: str, side: str) -> str:
     orders = {}
-    for row in buys:
+    for row in fills:
         if row["trading_date"] != day:
             continue
         price = row["price"]
@@ -79,19 +115,20 @@ def _buy_day_review(buys, day: str, label: str) -> str:
         share = "超过 99.99%"
     elif covered and share == "0.00%":
         share = "不足 0.01%"
-    text = (f"{day} {label}模拟买入 {len(orders)} 只，按当天 09:25 同价竞价记录核对 {checked} 只。"
-            f"买入额 {total:,.2f} 元，同价记录覆盖 {covered:,.2f} 元（{share}）。")
+    text = (f"{day} {label}模拟{side} {len(orders)} 只，按当天 09:25 同价竞价记录核对 {checked} 只。"
+            f"{side}额 {total:,.2f} 元，同价记录覆盖 {covered:,.2f} 元（{share}）。")
     if excess:
         excess_amounts = {code: round(extra * orders[code]["gross"] / orders[code]["qty"], 2)
                           for code, extra in excess.items()}
         largest = max(excess_amounts, key=excess_amounts.get)
         text += (f"{len(excess)} 只超量，超出显示量的部分合计 {sum(excess_amounts.values()):,.2f} 元。"
-                 f"{largest} 按股或份计，模拟买入 {orders[largest]['qty']:,}，"
+                 f"{largest} 按股或份计，模拟{side} {orders[largest]['qty']:,}，"
                  f"竞价显示 {volume[largest]:,}，多 {excess[largest]:,}。")
-        if largest.startswith(("688", "689")) and excess[largest] < 100:
-            text += "这笔科创板差额不足一手，分笔只显示整手，无法据此确认超出实际成交量。"
+        partial = [code for code, shares in excess.items() if code.startswith(("688", "689")) and shares < 100]
+        if partial:
+            text += f"科创板差额不足一手的有 {'、'.join(sorted(partial))}。分笔只显示整手，无法据此确认超出实际成交量。"
     elif checked:
-        text += "已核对的买入量均未超过显示量。"
+        text += f"已核对的{side}量均未超过显示量。"
     if missing:
         text += f"{len(missing)} 只缺有效记录，涉及 {sum(missing.values()):,.2f} 元。"
         if not checked and not _auction_files(day):

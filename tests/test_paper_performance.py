@@ -382,6 +382,31 @@ class PaperPerformanceTest(TestCase):
         self.assertEqual(paper._executable_open("2026-12-11", "2026-12-11T09:24:59+08:00"), "2026-12-11")
         self.assertEqual(paper._executable_open("2026-12-11", "2026-12-11T09:25:00+08:00"), "2026-12-14")
 
+    def test_open_review_uses_the_same_order_clock_as_observation(self):
+        from invest.app.pages.mobile import paper_detail
+
+        self.create()
+        self.close_day()
+        stamps = [("2026-12-11T01:24:59+00:00", 0), ("2026-12-11T09:25:00+08:00", 1),
+                  ("2026-12-10T17:59:59+08:00", 1), ("无时间", 1)]
+        for timestamp, replay in stamps:
+            with self.subTest(timestamp=timestamp):
+                with closing(paper._connect(self.path)) as conn, conn:
+                    conn.execute("UPDATE port_paper_order SET created_at=?", (timestamp,))
+                detail = paper.portfolio_detail("test", self.path)
+                notice = detail["nn_auction_warning"]
+                self.assertEqual(detail["replay_count"], replay)
+                self.assertEqual("首日模拟买入" in notice, not replay)
+                self.assertEqual("已从竞价核对中排除" in notice, bool(replay))
+                self.assertEqual(detail["total_pnl"], 608.09)
+                with patch.object(paper, "portfolio_detail", return_value=detail):
+                    self.assertEqual(paper_detail("test", {})["nn_stale_warning"], notice)
+        with closing(paper._connect(self.path)) as conn, conn:
+            conn.execute("DELETE FROM port_paper_order")
+        detail = paper.portfolio_detail("test", self.path)
+        self.assertEqual(detail["replay_count"], 1)
+        self.assertNotIn("首日模拟买入", detail["nn_auction_warning"])
+
     def test_cost_replay_and_same_open_benchmark(self):
         self.create()
         self.close_day()
@@ -480,6 +505,9 @@ class PaperPerformanceTest(TestCase):
             card = paper.list_portfolios(self.path)[0]
             self.assertEqual(detail["valuation_day"], valuation)
             self.assertEqual(detail["intraday_day"], "2026-12-11")
+            self.assertIn("买入支出 431,655.91 元", detail["nn_auction_warning"])
+            self.assertIn("已计费用 86.31 元", detail["nn_auction_warning"])
+            self.assertEqual(detail["total_fees"], 0.)
             self.assertEqual(detail["pnl_by_security"]["total"], 608.09)
             self.assertEqual(detail["pnl_by_security"]["difference"], 0.)
             self.assertEqual(detail["ending_nav"], 1000000.)
@@ -488,6 +516,8 @@ class PaperPerformanceTest(TestCase):
         self.close_day()
         closed = paper.portfolio_detail("test", self.path)
         self.assertIsNone(closed["intraday_day"])
+        self.assertEqual(closed["nn_auction_warning"], detail["nn_auction_warning"])
+        self.assertEqual(closed["total_fees"], 86.31)
         self.assertEqual(closed["total_pnl"], 608.09)
         self.assertEqual(closed["pnl_by_security"]["total"], closed["total_pnl"])
 
@@ -528,6 +558,8 @@ class PaperPerformanceTest(TestCase):
             self.assertEqual(paper.fill_pending_orders_at_morning_open(self.day)["filled_sells"], 1)
         intraday = paper.portfolio_detail("test", self.path)
         self.assertEqual(intraday["intraday_day"], "2026-12-14")
+        self.assertIn("卖出到账 431,483.29 元，交易现金净额 +431,483.29 元", intraday["nn_auction_warning"])
+        self.assertIn("2026-12-14 最近一次模拟卖出 1 只", intraday["nn_auction_warning"])
         self.assertEqual(intraday["total_pnl"], 608.09)
         self.assertEqual(intraday["pnl_by_security"]["closed_count"], 1)
         self.assertEqual(intraday["pnl_by_security"]["difference"], 0.)
