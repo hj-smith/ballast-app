@@ -22,7 +22,7 @@ class PaperPerformanceTest(TestCase):
         prior = [row("510001", 5), row("510002", 7), row("510003", 1, price=1.2341)]
         current = [row("510001", 5), row("510002", 10), row("510004", None, time="10:30"),
                    row("510005", 5, source="other"), row("510006", 0), row("510007", 2, day="2026-12-14"),
-                   row("510008", 10), row("510009", 1.5)]
+                   row("510008", 10), row("510009", 1.5), row("510004", None, time="10:31")]
         pd.DataFrame(prior).to_parquet(archive / "2026-12-11.parquet")
         pd.DataFrame(current).to_parquet(archive / "pending/2026-12-11.parquet")
         quotes = {item["code"]: {"close": 1.25, "open": 1.234} for item in prior + current}
@@ -37,8 +37,11 @@ class PaperPerformanceTest(TestCase):
             self.assertEqual(orders[2]["reference_issue"], "竞价与日线开盘价有差异")
             self.assertEqual(orders[8]["reference_issue"], "竞价手数待核")
             self.assertEqual(orders[3]["reference_first"], "10:30")
+            self.assertEqual(batch["auction_first_times"], [{"time": "10:30", "count": 1}])
             self.assertIsNone(orders[3]["reference_shares"])
             self.assertEqual((batch["missing"], batch["buys"], batch["fees"]), (0, 11250, 2.25))
+            self.assertEqual((batch["auction_checked_amount"], batch["auction_missing_amount"], batch["auction_excess_amount"]),
+                             (2500, 8750, 625))
             for date_string in ("2026-12-10", "2026-12-14"):
                 self.assertEqual(paper._pending_estimates(orders, [], 20000, date_string)[0]["auction_checked"], 0)
             orders[0]["exec_day"] = "2026-12-11"
@@ -52,7 +55,30 @@ class PaperPerformanceTest(TestCase):
             batch, = paper._pending_estimates([order], [{"code": "000001", "qty": 100}], 500, "2026-12-11")
             self.assertEqual((batch["auction_exceeded"], batch["missing"]), (1, 1))
             self.assertEqual((order["reference_fraction"], order["estimate_qty"]), (1.5, 100))
+            self.assertEqual(order["reference_excess_qty"], 100)
+            self.assertIsNone(order["reference_excess_amount"])
+            self.assertIsNone(batch["auction_checked_amount"])
+            self.assertIsNone(batch["auction_excess_amount"])
             self.assertIsNone(batch["balance"])
+
+    def test_pending_auction_values_use_original_size_and_only_priced_orders_per_day(self):
+        orders = [dict(exec_day="2026-12-14", side=side, code=code, instrument_type="STOCK", qty=qty)
+                  for side, code, qty in [("SELL", "000001", 300), ("BUY", "000002", 100),
+                                          ("BUY", "000003", 200), ("BUY", "000004", 400)]]
+        orders.append(dict(orders[1], exec_day="2026-12-15"))
+        quotes = {"000001": {"close": 5.23}, "000002": {"close": 8.01}, "000003": {"close": 4.89},
+                  "000004": {"close": pd.NA}}
+        volume = {"000001": 200, "000002": 100, "000004": 100}
+        with patch.object(paper, "_reference_auction", return_value=(volume, {}, {})), \
+                patch.object(paper, "load_bars_for_day", return_value=quotes):
+            first, second = paper._pending_estimates(orders, [{"code": "000001", "qty": 100}], 500, "2026-12-11")
+        self.assertEqual((first["sells"], first["missing"], first["auction_exceeded"]), (523, 1, 2))
+        self.assertEqual(first["auction_excess_priced"], 1)
+        self.assertEqual((first["auction_checked_amount"], first["auction_missing_amount"], first["auction_excess_amount"]),
+                         (2370, 978, 523))
+        self.assertEqual((orders[3]["reference_excess_qty"], orders[3]["reference_excess_amount"]), (300, None))
+        self.assertEqual((second["auction_checked_amount"], second["auction_missing_amount"], second["auction_excess_amount"]),
+                         (801, None, None))
 
     def test_portfolio_execution_disclosure_distinguishes_opening_models(self):
         funds = paper.alloc_engine.fund_portfolios
@@ -108,6 +134,25 @@ class PaperPerformanceTest(TestCase):
             self.assertEqual((bought["balance"], bought["projected_balance"]), (-500.60, 499.70))
             self.assertEqual(orders[0]["projected_qty"], 100)
             self.assertEqual((sold["starting_cash"], sold["sells"], sold["balance"]), (499.70, 1000., 1498.90))
+
+    def test_known_buys_carry_over_when_a_later_price_is_missing(self):
+        orders = [dict(exec_day="2026-12-14", side="BUY", code=code, instrument_type="STOCK", qty=200)
+                  for code in ("000001", "000002")]
+        orders.append(dict(orders[0], exec_day="2026-12-15", side="SELL"))
+        with patch.object(paper, "load_bars_for_day", return_value={"000001": {"close": 10}}):
+            bought, sold = paper._pending_estimates(orders, [], 1500, "2026-12-11")
+        self.assertEqual((bought["missing"], orders[0]["projected_qty"], orders[2]["estimate_qty"]), (1, 100, 100))
+        self.assertEqual((sold["starting_cash"], sold["sells"], sold["balance"]), (None, 1000., None))
+
+    def test_unpriced_sell_without_holdings_preserves_buying_power(self):
+        orders = [dict(exec_day=day, side=side, code=code, instrument_type="STOCK", qty=200)
+                  for day, side, code in [("2026-12-14", "SELL", "000002"), ("2026-12-14", "BUY", "000001"),
+                                          ("2026-12-15", "SELL", "000001")]]
+        with patch.object(paper, "load_bars_for_day", return_value={"000001": {"close": 10}}):
+            bought, sold = paper._pending_estimates(orders, [], 1500, "2026-12-11")
+        self.assertEqual((orders[0]["estimate_amount"], orders[0]["estimate_fee"], orders[0]["projected_qty"]), (0, 0, 0))
+        self.assertEqual((bought["auction_unpriced"], bought["missing"], bought["projected_balance"]), (1, 0, 499.70))
+        self.assertEqual((orders[1]["projected_qty"], orders[2]["estimate_qty"], sold["balance"]), (100, 100, 1498.90))
 
     def test_missing_close_keeps_priced_orders_without_inventing_final_cash(self):
         orders = [dict(exec_day="2026-12-14", side="BUY", code=code, instrument_type="STOCK", qty=100)

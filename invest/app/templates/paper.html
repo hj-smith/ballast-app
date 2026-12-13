@@ -331,7 +331,15 @@ svg.chart { max-width: 100%; height: auto; display: block; }
       {% if batch.blocked_sales and batch.cash_only_reduced %}<br>模拟盘假设同一开盘的卖款可用于买入。若卖单全部受阻，{{ batch.cash_only_reduced }} 笔买单整笔顺延，预计余 {{ batch.cash_only_balance|money }} 元。{% endif %}
       {% if batch.close_day and batch.close_day < batch.exec_day %}
       <br>{{ batch.close_day }} 09:25 竞价量可对照 {{ batch.auction_checked }} 笔，缺有效参照 {{ batch.auction_missing }} 笔。
+      {% for first in batch.auction_first_times %}{{ first.count }} 笔的首笔成交记录在 {{ first.time }}。{% endfor %}
       {% if batch.auction_exceeded %}<strong class="neg">{{ batch.auction_exceeded }} 笔委托超过参照日整场竞价量。</strong>{% endif %}
+      {% if batch.auction_unpriced %}<br>{{ batch.auction_unpriced }} 笔缺收盘价，金额仅合计有价委托。{% if batch.auction_exceeded %}超量委托中 {{ batch.auction_excess_priced }} 笔有价。{% endif %}{% endif %}
+      {% if batch.auction_checked_amount is not none or batch.auction_missing_amount is not none %}
+      <br>按原委托量和已知收盘价计算
+      {% if batch.auction_checked_amount is not none %} · 有参照 {{ batch.auction_checked_amount|money }} 元{% endif %}
+      {% if batch.auction_missing_amount is not none %} · 缺参照 {{ batch.auction_missing_amount|money }} 元{% endif %}
+      {% if batch.auction_excess_amount is not none %} · <strong class="neg">有参照委托中超量部分 {{ batch.auction_excess_amount|money }} 元</strong>{% endif %}
+      {% endif %}
       {% endif %}
     </p>
     {% endfor %}
@@ -353,7 +361,10 @@ svg.chart { max-width: 100%; height: auto; display: block; }
             <td class="l"><span class="pp-kind">{{ 'LOF' if x.code == '160216' else 'ETF' if x.instrument_type == 'ETF' else 'A股' }}</span></td>
             <td class="num"><strong>{{ x.qty|qty }}</strong></td>
             <td>{% if x.reference_shares %}{{ x.reference_shares|qty }}{% elif x.reference_first %}首笔 {{ x.reference_first }} · 缺 09:25 记录{% else %}{{ x.reference_issue or '缺竞价记录' }}{% endif %}</td>
-            <td>{% if x.reference_fraction is not none %}{% if x.reference_fraction > 1 %}<strong>超量 · </strong>{% endif %}{{ '%.2f%%'|format(x.reference_fraction * 100) }}{% else %}—{% endif %}</td>
+            <td>{% if x.reference_fraction is not none %}{% if x.reference_fraction > 1 %}<strong>超量 · </strong>{% endif %}{{ '%.2f%%'|format(x.reference_fraction * 100) }}{% else %}—{% endif %}
+              {% if x.reference_excess_qty %}<br><strong class="neg">原委托超出 {{ x.reference_excess_qty|qty }} 股/份{% if x.reference_excess_amount is not none %} · {{ x.reference_excess_amount|money }} 元{% endif %}</strong>
+              {% if x.estimate_qty < x.qty %}<br>按可卖量超出 {{ [0, x.estimate_qty - x.reference_shares]|max|qty }} 股/份{% endif %}{% endif %}
+            </td>
             <td>{{ x.estimate_price if x.estimate_price is not none else '收盘价待补' }}</td>
             <td>{{ x.estimate_amount|money if x.estimate_amount is not none else '—' }}{% if x.estimate_qty != x.qty %}（按可卖 {{ x.estimate_qty|qty }}）{% endif %}</td>
             <td>{{ x.estimate_fee|money if x.estimate_fee is not none else '—' }}</td>

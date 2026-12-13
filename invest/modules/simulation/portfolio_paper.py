@@ -2597,8 +2597,7 @@ def _reference_auction(close_day: str, quotes: dict) -> tuple[dict[str, int], di
     observed = tape.loc[tape.time.eq("09:25"), ["code", "price", "auction_lots"]].drop_duplicates()
     later = tape.loc[tape.time.gt("09:25") & tape.auction_lots.isna(), ["code", "time"]].drop_duplicates()
     observed_codes = set(observed.code)
-    first = {row.code: row.time for row in later.drop_duplicates("code", keep=False).itertuples()
-             if row.code not in observed_codes}
+    first = {code: clock for code, clock in later.groupby("code").time.min().items() if code not in observed_codes}
     issues = {code: "竞价记录冲突" for code in observed.loc[observed.code.duplicated(), "code"]}
     matching = {}
     for row in observed.drop_duplicates("code", keep=False).itertuples():
@@ -2629,27 +2628,44 @@ def _pending_estimates(orders: list[dict], positions: list[dict], cash: float, c
         missing = reduced = 0
         checked = exceeded = total = 0
         prior_day = close_day and close_day < exec_day
+        checked_amounts, missing_amounts, excess_amounts = [], [], []
+        first_times = {}
         projected = available
         bought = {}
         for item in group:
             code, side, kind = item["code"], item["side"], item["instrument_type"]
             price = quotes.get(code, {}).get("close")
+            priced = pd.notna(price) and isfinite(price) and price > 0
             qty = int(item["qty"])
             total += 1
             volume = reference.get(code) if prior_day else None
+            excess = max(0, qty - volume) if volume else None
             item.update(reference_shares=volume, reference_fraction=qty / volume if volume else None,
+                        reference_excess_qty=excess, reference_excess_amount=None,
                         reference_first=first.get(code) if prior_day else None,
                         reference_issue=issues.get(code) if prior_day else "缺少执行日前的估价日")
+            if prior_day and priced:
+                amounts = checked_amounts if volume else missing_amounts
+                amounts.append(round(qty * price, 2))
+                if excess:
+                    item["reference_excess_amount"] = round(excess * price, 2)
+                    excess_amounts.append(item["reference_excess_amount"])
             if volume:
                 checked += 1
                 exceeded += int(qty > volume)
+            elif item["reference_first"]:
+                clock = item["reference_first"]
+                first_times[clock] = first_times.get(clock, 0) + 1
             if side == "SELL":
                 qty = min(held.get(code, 0), qty)
                 held[code] = held.get(code, 0) - qty
                 blocked_sales = blocked_sales or qty > 0
             item.update(estimate_qty=qty, estimate_price=None, estimate_amount=None, estimate_fee=None,
                         projected_qty=None, cash_only_qty=None)
-            if not price or not isfinite(price) or price <= 0:
+            if not priced:
+                if side == "SELL" and qty == 0:
+                    item.update(estimate_amount=0., estimate_fee=0., projected_qty=0)
+                    continue
                 missing += 1
                 projected = None
                 if side == "BUY":
@@ -2681,13 +2697,18 @@ def _pending_estimates(orders: list[dict], positions: list[dict], cash: float, c
         balance = round(available + sells - buys - fees, 2) if available is not None and not missing else None
         estimates.append(dict(exec_day=exec_day, close_day=close_day or None, starting_cash=available,
                               auction_checked=checked, auction_missing=total - checked, auction_exceeded=exceeded,
+                              auction_checked_amount=round(sum(checked_amounts), 2) if checked_amounts else None,
+                              auction_missing_amount=round(sum(missing_amounts), 2) if missing_amounts else None,
+                              auction_excess_amount=round(sum(excess_amounts), 2) if excess_amounts else None,
+                              auction_excess_priced=len(excess_amounts),
+                              auction_unpriced=total - len(checked_amounts) - len(missing_amounts) if prior_day else 0,
+                              auction_first_times=[dict(time=clock, count=count) for clock, count in sorted(first_times.items())],
                               buys=round(buys, 2), sells=round(sells, 2), fees=round(fees, 2), missing=missing,
                               balance=balance, projected_balance=projected, cash_only_balance=cash_only, blocked_sales=blocked_sales,
                               cash_only_reduced=reduced if cash_only is not None else None))
         available = projected
-        if available is not None:
-            for code, qty in bought.items():
-                held[code] = held.get(code, 0) + qty
+        for code, qty in bought.items():
+            held[code] = held.get(code, 0) + qty
     return estimates
 
 
