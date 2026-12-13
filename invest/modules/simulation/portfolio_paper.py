@@ -1541,7 +1541,8 @@ def ensure_default_portfolios(
     """按目录补建独立的百万模拟盘，复用原户，缺信号的方案单独重试。"""
     day = start_day or latest_bar_date()
     results = []
-    batch_only = set(alloc_engine.fund_portfolios.MAINLINE_OBS) | set(alloc_engine.fund_portfolios.V2_FAMILY_OBS)
+    catalog = alloc_engine.fund_portfolios
+    batch_only = {catalog.NASDAQ_TILT, *catalog.MAINLINE_OBS, *catalog.V2_FAMILY_OBS}
     for spec in DEFAULT_PORTFOLIOS:
         if not include_batch_only and spec["strategy_ref"] in batch_only:
             continue
@@ -2817,7 +2818,9 @@ def portfolio_detail(account_id: str, db_path: Path | str | None = None) -> dict
                     if intraday else ending_nav)
 
     nn_stale_warning = ""
-    nn_auction_warning = execution_review(all_fills) if acct["strategy_kind"] == "allocation" else ""
+    nn_auction_warning = ""
+    if acct["strategy_kind"] == "allocation":
+        nn_auction_warning = execution_review(all_fills, intraday_cash=acct["cash"] if intraday else None)
     nn_meta = None
     small_cap_return = None
     small_cap_start = None
@@ -3094,7 +3097,7 @@ def fill_pending_orders_at_morning_open(day: date | None = None) -> dict:
                     side = order["side"]
                     req_qty = int(order["qty"])
                     bar = bars.get(code)
-                    if bar is None:
+                    if bar is None or bar.get("volume", 0) <= 0:
                         # 实时行情暂缺该标的，留 PENDING 交给 16:10 官方盘后撮合，绝不误取消
                         a_def += 1
                         if side == "SELL":

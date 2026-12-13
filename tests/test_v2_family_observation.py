@@ -24,7 +24,8 @@ class V2FamilyObservationTest(unittest.TestCase):
         scores, combined = fp._default_standings(fp.CURVES, fp.CURVES.stat().st_mtime_ns)
         for cap in (1000000, 3000000):
             self.assertEqual(len(scores[cap]), 66)
-            self.assertEqual(len(combined[cap]), 86)
+            observations = set(fp.ROTATIONS) | set(fp.MAINLINE_OBS) | set(fp.V2_FAMILY_OBS)
+            self.assertEqual(set(combined[cap].index) - set(scores[cap].index), observations)
             self.assertEqual(int(scores[cap].at["fund_public_core", "place"]), 1)
             for sid in fp.V2_FAMILY_OBS:
                 self.assertNotIn(sid, scores[cap].index)
@@ -32,7 +33,7 @@ class V2FamilyObservationTest(unittest.TestCase):
 
         reason = fp.default_reason("fund_public_core", 1000000)
         self.assertIn("两档分别排第 1、第 1", reason)
-        self.assertIn("共 86 套", reason)
+        self.assertIn(f"共 {len(combined[1000000])} 套", reason)
 
     def test_targets_bond_cap_study_and_cash_entries(self):
         study = fund_study.load()

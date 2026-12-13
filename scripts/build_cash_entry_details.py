@@ -12,7 +12,7 @@ SCHEMES = {
     "fund_reference": "reference", "fund_public_core": "core", "fund_w147_boost": "strong",
     "fund_public_boost": "boost", "fund_public_three": "three", "fund_joint_three": "joint",
 }
-ROTATION_SCHEMES = {f"fund_{key}": key for key in ("iv05", "iv10", "iv15", "iv20", "iv25", "gvz10", "gvz20")}
+ROTATION_SCHEMES = {f"fund_{key}": key for key in ("iv05", "iv10", "iv15", "iv20", "iv25", "gvz10", "gvz20", "iv2015")}
 MAINLINE_SCHEMES = {f"fund_{key}": key for key in ("main_towdro", "main_breadth", "main_online", "main_synergy", "main_top12", "main_boost_gate")}
 V2_FAMILY_SCHEMES = {f"fund_{key}": key for key in ("v2_reserve", "v2_blend", "v2_three", "v2_smooth", "v2_mm63", "v2_core", "v2_boost")}
 LABELS = ["股票", "标普500", "纳斯达克100", "黄金", "商品", "国债", "现金利息", "交易费用"]

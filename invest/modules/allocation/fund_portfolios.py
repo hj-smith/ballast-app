@@ -13,19 +13,19 @@ from invest.modules.allocation.signal_history import SignalUnavailable
 from invest.platform.runtime.paths import DATA_ROOT, STD_ROOT
 
 
-CURVES = DATA_ROOT / "回测" / "v2_portfolio_curves.parquet"
+CURVES = DATA_ROOT / "回测" / "tilt_portfolio_curves.parquet"
 ENTRY_WINDOWS = DATA_ROOT / "回测" / "monthly_entries"
 ENTRY_LABELS = ["股票", "标普500", "纳斯达克100", "黄金", "商品", "国债", "现金利息", "交易费用"]
 logger = logging.getLogger(__name__)
-PROXY = DATA_ROOT / "回测" / "v2_portfolio_proxy.parquet"
-TARGETS = DATA_ROOT / "回测" / "v2_portfolio_targets.parquet"
-SELECTION = DATA_ROOT / "回测" / "v2_portfolio_selection.parquet"
+PROXY = DATA_ROOT / "回测" / "tilt_portfolio_proxy.parquet"
+TARGETS = DATA_ROOT / "回测" / "tilt_portfolio_targets.parquet"
+SELECTION = DATA_ROOT / "回测" / "tilt_portfolio_selection.parquet"
 LOF = STD_ROOT / "other_assets" / "commodity_lofs.parquet"
 FINGERPRINTS = {
-    CURVES: "c75dd7e5d2dd4b11b51f444232636fe1c4a21334a2d5b8974fb4c5b4d0eb5d63",
-    PROXY: "bc27a908a9e1ae7506c0a6bdcca72fde625d4a29f95f7b67ef3654a0253c37d8",
-    TARGETS: "6ad668c54783de9f2eabf99ec50e3508307be5cb92debe95b507a62bfd517260",
-    SELECTION: "ae65ecee567e52c6a98d8fc5e3a3a7229c51786b10075c4a0099004fd99ef850",
+    CURVES: "086bd1f15231b7730e2e7e243b7099e7dc1cf484607419d1f7ff71c4c8b1512b",
+    PROXY: "73f8f418d63d165464e11287f7affe2a70b46d510a1279741745b52994b2b542",
+    TARGETS: "f02abd721d2a75eee43c04796d09a53e4255d0ab5566e423cd4c16eea813ae79",
+    SELECTION: "0be7fb9914c4656cde69c60a73d02d2e081822b18a58e75f9f75529d3ff3f673",
 }
 CATALOG = {
     "fund_core": ("只调 A 股", "按股票波动调节 A 股仓位，美股和黄金保持基础比例，余量配国债。", "#007d72"),
@@ -115,6 +115,7 @@ for base in ("three", "boost", "core", "reference"):
                            + rule + "分配后调回原股票总预算，倍数不代表杠杆。仅完整清单沿用该比例。尚未确认稳定增益。", color)
 
 
+NASDAQ_TILT = "fund_iv2015"
 ROTATIONS = {
     "fund_iv05": ("美股黄金", 5, "#427992"),
     "fund_iv10": ("美股黄金", 10, "#007f88"),
@@ -123,20 +124,29 @@ ROTATIONS = {
     "fund_iv25": ("美股黄金", 25, "#b34877"),
     "fund_gvz10": ("黄金单项", 10, "#ae7020"),
     "fund_gvz20": ("黄金单项", 20, "#ab452d"),
+    NASDAQ_TILT: ("美股黄金", 20, "#315895"),
 }
 ROTATION_CHOICES = [{"id": "fund_public_core", "label": "公募原方案"}]
 for scheme, (kind, points, color) in ROTATIONS.items():
     formula = "标普三个月隐波（VIX3M）分位减去黄金隐波（GVZ）分位" if kind == "美股黄金" else "50% 减去黄金隐波（GVZ）分位"
+    title = f"{kind}隐波 {points} 点 · 观察"
+    label = f"{'联动' if kind == '美股黄金' else '黄金'} {points} 点"
+    split = "保留标普和纳指的相对比例。"
+    if scheme == NASDAQ_TILT:
+        title = "联动 20 点 · 纳指增配观察"
+        label = "联动 20 点 · 增配纳指"
+        split = ("美股总预算与联动 20 点相同。每月把美股预算的 15% 从标普 500 转给纳指 100，"
+                 "纳指在美股中的占比由 70.18% 提高至 85.18%。持仓更集中，纳指落后时可能亏得更多。")
     CATALOG[scheme] = (
-        f"{kind}隐波 {points} 点 · 观察",
+        title,
         f"研究观察。A 股沿用公募重仓优先的前 15 股规则，按本方案模型持仓选股。每月取{formula}，"
         f"用近三个月均值乘 {points} 个百分点，再按美股与黄金总预算等比缩放。正值从美股转向黄金，负值反向，"
-        "保留标普和纳指的相对比例，调整以可用份额为限，极端月份黄金目标可降至零。分位按 252 个共同交易日计算，只用境内观察日之前的海外收盘。"
+        f"调整以可用份额为限，极端月份黄金目标可降至零。{split}分位按 252 个共同交易日计算，只用境内观察日之前的海外收盘。"
         "系数不是固定仓位，历史增益尚未获前瞻验证。",
         color,
     )
     WEIGHTED[scheme] = "public"
-    ROTATION_CHOICES.append({"id": scheme, "label": f"{'联动' if kind == '美股黄金' else '黄金'} {points} 点"})
+    ROTATION_CHOICES.append({"id": scheme, "label": label})
 
 
 MAINLINE_OBS = {
@@ -426,8 +436,10 @@ def basis(scheme, capital=1000000):
     period = ("2017-01-03 首次预测，按当天场内账户净值归一，股票目标最高 72%。"
               if scheme in LEARNED else "2008 年起非股票用指数与利率代理，2015-06-01 起按场内基金账户的扣费收益接续，两段独立建仓。")
     if scheme in ROTATIONS:
-        period += ("观察方案。隐波历史不足时沿用基础预算。回测含境外期权数据补缺，场内股票与基金佣金分别为万分之二点五、万分之二，"
+        period += ("观察方案。隐波历史不足时不调整美股与黄金之间的比例。回测含境外期权数据补缺，场内股票与基金佣金分别为万分之二点五、万分之二，"
                    "每笔最低五元，另计历史印花税、单边 12 个基点滑点和冲击成本。模拟盘从建户后开始撮合，按模拟账户费率计费。")
+        if scheme == NASDAQ_TILT:
+            period += "美股预算中，纳指 100 占 85.18%，标普 500 占 14.82%。纳指比联动 20 点多 15 个百分点，集中度更高。"
     elif scheme in MAINLINE_OBS or scheme in V2_FAMILY_OBS:
         period += ("研究观察方案。场内股票与基金佣金分别为万分之二点五、万分之二，每笔最低五元，另计历史印花税、单边 12 个基点滑点和冲击成本。"
                    "模拟盘从建户后开始撮合，按模拟账户费率计费。")
@@ -459,7 +471,7 @@ def schemes():
     wdro_schemes = {"fund_main_towdro", "fund_main_synergy"} | (set(V2_FAMILY_OBS) - {"fund_v2_mm63"})
     return {key: dict(short=name, name=name, category="双轨与风险预算", style="月度调仓 · 场内基金与个股",
                       period_label="2017 年起" if key in LEARNED else "2008–2026 拼接",
-                      desc=(description if key.endswith("_reference")
+                      desc=(description if key.endswith("_reference") or key in ROTATIONS
                             else (wdro_stock_rule + description if key in wdro_schemes else stock_rule + description)),
                       raw_note=basis(key),
                       metrics_11y=dict(cagr=None, sharpe=None, calmar=None, max_dd=None,
@@ -487,6 +499,8 @@ def target(scheme, session, capital=1000000):
         if not (row["last"] < row.name and rotation_ready(row)):
             raise SignalUnavailable(f"{CATALOG[scheme][0]} 暂缺有效的境外观察数据。")
         observation = dict(us_day=row.us_day.date().isoformat(), gold_shift=float(row["shift"]))
+        if scheme == NASDAQ_TILT:
+            observation["nasdaq_tilt"] = True
     return dict(date=row.name.date().isoformat(), last=row["last"].date().isoformat(),
                 carried=row.name.to_period("M") != stamp.to_period("M"), tier=tier(capital),
                 equity=float(row.equity), cash=float(row.cash),
@@ -502,8 +516,13 @@ def rotation_note(plan):
     us = sum(plan["funds"].get(code, 0.) for code in ("513500", "513100"))
     change = f"黄金较公募原方案{'增加' if shift > 0 else '减少'} {abs(shift) * 100:.3f} 个百分点" if shift else "黄金比例不变"
     replay = "本月目标按历史数据重算，模拟从建户后开始。" if plan["date"] <= "2026-12-01" else ""
+    split = ""
+    if plan.get("nasdaq_tilt") and us:
+        nasdaq = plan["funds"]["513100"]
+        split = (f"纳指占美股预算的 {nasdaq / us:.2%}。按整个账户计算，纳指占 {nasdaq:.2%}，"
+                 f"标普占 {us - nasdaq:.2%}，较联动 20 点向纳指转移 {us * 15:.2f} 个百分点。")
     return (f"研究观察。{replay}{change}。"
-            f"目标为美股 {us:.2%}、黄金 {gold:.2%}。盘中价格和整手取整会影响实际占比。")
+            f"目标为美股 {us:.2%}、黄金 {gold:.2%}。{split}盘中价格和整手取整会影响实际占比。")
 
 
 def mainline_note(scheme, plan):
@@ -644,6 +663,9 @@ def choose_funds(funds, quotes, session, held=()):
                   else f"按市价估算，净值日 {chosen['nav_date'] or '暂无'}，当日溢价未知" if foreign and chosen["premium"] is None
                   else "沿用持仓" if chosen["held"]
                   else "同日溢价较低" if foreign else "近 20 日成交额优先")
+        if foreign and chosen["premium"] is None and chosen["historical_premium"] is not None:
+            reason = (f"按 {session} 市价估算，当日溢价未知。"
+                      f"{chosen['nav_date']} 收盘价与同日净值相比为 {chosen['historical_premium']:+.2%}，仅作历史参考")
         results.append(dict(exposure=exposure, anchor=anchor, weight=weight, code=chosen["code"],
                             reason=reason, choices=choices))
     return results

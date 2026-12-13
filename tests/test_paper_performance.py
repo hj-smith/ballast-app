@@ -492,6 +492,8 @@ class PaperPerformanceTest(TestCase):
         self.assertEqual(result["difference"], 0.)
 
     def test_morning_trade_before_first_close_with_and_without_initial_snapshot(self):
+        from invest.app.pages.mobile import paper_detail
+
         self.create()
         with patch.object(paper.paths, "BUSINESS_DB", self.path), \
                 patch.object(paper, "fetch_live_morning_open_bars", return_value={"512890": self.bar}), \
@@ -505,6 +507,10 @@ class PaperPerformanceTest(TestCase):
             card = paper.list_portfolios(self.path)[0]
             self.assertEqual(detail["valuation_day"], valuation)
             self.assertEqual(detail["intraday_day"], "2026-12-11")
+            self.assertIn("盘中成交后，模拟账户现金为 568,344.09 元", detail["nn_auction_warning"])
+            self.assertIn("现金、累计费用和净值将在收盘结算后更新", detail["nn_auction_warning"])
+            with patch.object(paper, "portfolio_detail", return_value=detail):
+                self.assertEqual(paper_detail("test", {})["nn_stale_warning"], detail["nn_auction_warning"])
             self.assertIn("买入支出 431,655.91 元", detail["nn_auction_warning"])
             self.assertIn("已计费用 86.31 元", detail["nn_auction_warning"])
             self.assertEqual(detail["total_fees"], 0.)
@@ -516,10 +522,32 @@ class PaperPerformanceTest(TestCase):
         self.close_day()
         closed = paper.portfolio_detail("test", self.path)
         self.assertIsNone(closed["intraday_day"])
-        self.assertEqual(closed["nn_auction_warning"], detail["nn_auction_warning"])
+        self.assertNotIn("盘中成交后", closed["nn_auction_warning"])
+        self.assertEqual(closed["nn_auction_warning"], detail["nn_auction_warning"].split("\n", 1)[1])
+        self.assertEqual(closed["cash"], 568344.09)
         self.assertEqual(closed["total_fees"], 86.31)
         self.assertEqual(closed["total_pnl"], 608.09)
         self.assertEqual(closed["pnl_by_security"]["total"], closed["total_pnl"])
+
+    def test_zero_volume_at_morning_check_allows_a_later_open_on_the_same_day(self):
+        self.create()
+        quotes = {"512890": dict(self.bar, volume=0)}
+        with patch.object(paper.paths, "BUSINESS_DB", self.path), \
+                patch.object(paper, "fetch_live_morning_open_bars", return_value=quotes), \
+                patch.object(paper, "load_corporate_actions_for_day", return_value={}):
+            self.assertEqual(paper.fill_pending_orders_at_morning_open(self.day)["deferred"], 1)
+            pending = paper.portfolio_detail("test", self.path)
+            self.assertEqual(pending["pending_orders"][0]["exec_day"], self.day.isoformat())
+            self.assertFalse(pending["recent_fills"])
+            self.assertEqual(pending["account"]["cash"], 1000000.)
+            quotes["512890"] = self.bar
+            self.assertEqual(paper.fill_pending_orders_at_morning_open(self.day)["filled_buys"], 1)
+            self.assertEqual(paper.fill_pending_orders_at_morning_open(self.day)["filled_buys"], 0)
+        self.close_day()
+        detail = paper.portfolio_detail("test", self.path)
+        self.assertEqual(len(detail["recent_fills"]), 1)
+        self.assertEqual(detail["total_fees"], 86.31)
+        self.assertFalse(detail["pending_orders"])
 
     def test_blocked_sale_defers_the_dependent_buy_across_retries(self):
         self.create()
@@ -538,6 +566,9 @@ class PaperPerformanceTest(TestCase):
             quotes["512890"] = dict(self.bar, volume=0)
             self.assertEqual(paper.fill_pending_orders_at_morning_open(self.day)["deferred"], 2)
             self.assertEqual(paper.fill_pending_orders_at_morning_open(self.day)["filled_buys"], 0)
+        orders = paper.portfolio_detail("test", self.path)["pending_orders"]
+        self.assertEqual([order["exec_day"] for order in orders], ["2026-12-14", "2026-12-14"])
+        self.bar = quotes["512890"]
         self.close_day()
         detail = paper.portfolio_detail("test", self.path)
         self.assertEqual([item["side"] for item in detail["pending_orders"]], ["SELL", "BUY"])
@@ -558,6 +589,8 @@ class PaperPerformanceTest(TestCase):
             self.assertEqual(paper.fill_pending_orders_at_morning_open(self.day)["filled_sells"], 1)
         intraday = paper.portfolio_detail("test", self.path)
         self.assertEqual(intraday["intraday_day"], "2026-12-14")
+        self.assertIn("模拟账户现金为 999,827.38 元", intraday["nn_auction_warning"])
+        self.assertEqual(intraday["cash"], 568344.09)
         self.assertIn("卖出到账 431,483.29 元，交易现金净额 +431,483.29 元", intraday["nn_auction_warning"])
         self.assertIn("2026-12-14 最近一次模拟卖出 1 只", intraday["nn_auction_warning"])
         self.assertEqual(intraday["total_pnl"], 608.09)

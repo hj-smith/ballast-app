@@ -47,22 +47,28 @@ def reference_auction(close_day: str, quotes: dict) -> tuple[dict[str, int], dic
     return matching, first, issues
 
 
-def execution_review(fills) -> str:
+def _gross(row) -> Decimal:
+    return round(Decimal(str(row["price"])) * row["qty"], 2)
+
+
+def execution_review(fills, *, intraday_cash: float | None = None) -> str:
     timely = [row for row in fills if not row["replay"]]
     historical = [row for row in fills if row["replay"]]
     reports = []
+    if intraday_cash is not None:
+        reports.append(f"盘中成交后，模拟账户现金为 {intraday_cash:,.2f} 元。摘要中的现金、累计费用和净值将在收盘结算后更新。")
     if historical:
-        gross = sum(row["qty"] * row["price"] for row in historical)
-        fees = sum(row["fee"] for row in historical)
+        gross = sum(_gross(row) for row in historical)
+        fees = sum(Decimal(str(row["fee"])) for row in historical)
         reports.append(f"原账有 {len(historical)} 笔开盘补算，成交额 {gross:,.2f} 元，费用 {fees:,.2f} 元。"
                        "无法确认在建户后、成交日 09:25 前提交，已从竞价核对中排除。")
     if not timely:
         return "\n".join(reports)
     latest = max(row["trading_date"] for row in timely)
     today = [row for row in timely if row["trading_date"] == latest]
-    buys = sum(row["qty"] * row["price"] + row["fee"] for row in today if row["side"] == "BUY")
-    proceeds = sum(row["qty"] * row["price"] - row["fee"] for row in today if row["side"] == "SELL")
-    fees = sum(row["fee"] for row in today)
+    buys = sum(_gross(row) + Decimal(str(row["fee"])) for row in today if row["side"] == "BUY")
+    proceeds = sum(_gross(row) - Decimal(str(row["fee"])) for row in today if row["side"] == "SELL")
+    fees = sum(Decimal(str(row["fee"])) for row in today)
     reports.append(f"{latest} 模拟成交（09:25 前已提交）买入支出 {buys:,.2f} 元，卖出到账 {proceeds:,.2f} 元，"
                    f"交易现金净额 {proceeds - buys:+,.2f} 元。已计费用 {fees:,.2f} 元。")
     reports.extend(_buy_reviews(timely))
@@ -71,7 +77,7 @@ def execution_review(fills) -> str:
         last_sale = max(row["trading_date"] for row in sells)
         reports.append(_day_review(sells, last_sale, "最近一次", "卖出"))
         if last_sale != latest:
-            received = sum(row["qty"] * row["price"] - row["fee"] for row in sells if row["trading_date"] == last_sale)
+            received = sum(_gross(row) - Decimal(str(row["fee"])) for row in sells if row["trading_date"] == last_sale)
             reports.append(f"{last_sale} 卖出扣费后到账 {received:,.2f} 元。")
     return "\n".join(reports) + "显示量不代表可成交量，模拟收益按原账计算。"
 
@@ -98,12 +104,12 @@ def _day_review(fills, day: str, label: str, side: str) -> str:
         if row["trading_date"] != day:
             continue
         price = row["price"]
-        order = orders.setdefault(row["code"], dict(fill_prices=[], qty=0, gross=0.))
+        order = orders.setdefault(row["code"], dict(fill_prices=[], qty=0, gross=Decimal(0)))
         order["fill_prices"].append(price)
         order["qty"] += row["qty"]
-        order["gross"] += row["qty"] * price
+        order["gross"] += _gross(row)
     volume, first, issues = reference_auction(day, orders)
-    amounts = {code: round(order["gross"], 2) for code, order in orders.items()}
+    amounts = {code: order["gross"] for code, order in orders.items()}
     missing = {code: value for code, value in amounts.items() if code not in volume}
     excess = {code: order["qty"] - volume[code] for code, order in orders.items()
               if code in volume and order["qty"] > volume[code]}

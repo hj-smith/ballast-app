@@ -45,6 +45,27 @@ class RotationTests(unittest.TestCase):
             self.assertFalse(paper._monthly_due(current, date(2026, 12, 14)))
             self.assertTrue(paper._monthly_due(current, date(2027, 1, 4)))
 
+    def test_nasdaq_tilt_uses_the_us_budget_and_keeps_the_rotation_clock(self):
+        scheme = funds.NASDAQ_TILT
+        rows = pd.DataFrame([
+            dict(scheme=scheme, capital=1000000, date=pd.Timestamp("2026-12-01"),
+                 last=pd.Timestamp("2026-11-27"), us_day=pd.Timestamp("2026-11-25"), shift=-.00529100529100527,
+                 equity=.565, cash=0., funds=json.dumps({"513500": .043034368328227976, "513100": .24725663696277728,
+                                                       "518880": .14470899470899473}),
+                 stocks='{"600000":1}')
+        ]).set_index(["scheme", "capital", "date"])
+        with patch.object(funds, "table", return_value=rows):
+            plan = funds.target(scheme, "2026-12-11")
+            note = funds.rotation_note(plan)
+            self.assertIn("纳指占美股预算的 85.18%", note)
+            self.assertIn("按整个账户计算，纳指占 24.73%，标普占 4.30%", note)
+            self.assertIn("向纳指转移 4.35 个百分点", note)
+            self.assertIn("黄金较公募原方案减少 0.529 个百分点", note)
+            self.assertTrue(funds.target(scheme, "2027-01-04")["carried"])
+            rows["us_day"] = rows["last"]
+            with self.assertRaises(funds.SignalUnavailable):
+                funds.target(scheme, "2026-12-11")
+
     def test_signal_cutoff_and_preview_respect_the_account_tier(self):
         scheme = "fund_iv10"
         rows = pd.DataFrame([
@@ -65,6 +86,20 @@ class RotationTests(unittest.TestCase):
                 rows["us_day"] = pd.Timestamp(invalid) if invalid else pd.NaT
                 with self.assertRaises(funds.SignalUnavailable):
                     funds.target(scheme, "2026-12-11")
+
+    def test_previous_premium_is_dated_and_does_not_block_a_current_price(self):
+        latest = "2026-12-11"
+        quote = dict(price_date=latest, close=2.26, nav_date="2026-12-10", historical_premium=.173105870547)
+        result, = funds.choose_funds({"513100": .247}, {"513110": quote}, latest)
+        self.assertTrue(result["choices"][0]["ready"])
+        self.assertIsNone(result["choices"][0]["premium"])
+        self.assertIn("2026-12-11 市价估算，当日溢价未知", result["reason"])
+        self.assertIn("2026-12-10 收盘价与同日净值相比为 +17.31%", result["reason"])
+        quoted = dict(quote, nav_date=latest, premium=.06)
+        current, = funds.choose_funds({"513100": .247}, {"513110": quoted}, latest)
+        self.assertFalse(current["choices"][0]["ready"])
+        self.assertIn("同日溢价超过 5%", current["reason"])
+        self.assertNotIn("17.31%", current["reason"])
 
     def test_new_account_retries_only_unpriced_items_even_on_same_day(self):
         spec = paper.ALLOCATION_POLICIES["fund_iv10"]
@@ -89,6 +124,16 @@ class RotationTests(unittest.TestCase):
             with closing(paper._connect(path)) as connection:
                 orders = dict(connection.execute("SELECT code,qty FROM port_paper_order"))
                 self.assertEqual(orders, {"600001": 100, "600002": 100})
+
+    def test_end_of_day_registration_leaves_the_tilt_for_explicit_creation(self):
+        spec = paper.ALLOCATION_POLICIES[funds.NASDAQ_TILT]
+        with TemporaryDirectory() as directory, patch.object(paper, "DEFAULT_PORTFOLIOS", (spec,)):
+            path = Path(directory) / "paper.sqlite"
+            with closing(paper._connect(path)) as connection:
+                paper.init_schema(connection)
+            self.assertEqual(paper.ensure_default_portfolios(date(2026, 12, 11), db_path=path,
+                                                             include_batch_only=False), [])
+            self.assertFalse(paper.list_portfolios(path))
 
     def test_partial_month_protects_fund_peers_and_only_retries_the_missing_exposure(self):
         spec = paper.ALLOCATION_POLICIES["fund_iv20"]

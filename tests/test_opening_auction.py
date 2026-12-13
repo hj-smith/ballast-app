@@ -107,6 +107,19 @@ class BuyCoverageTest(TestCase):
         self.assertIn(f"{self.day} 最近一次模拟卖出", text)
         self.assertNotIn("模拟买入", auction.execution_review([sale]))
 
+    def test_amounts_round_each_fill_before_adding_cash_and_auction_coverage(self):
+        self.tape(self.day, ("688001", "09:25", 1.234, 5))
+        buy = dict(self.buy("688001", 201, 1.234), replay=0, fee=.07)
+        sale = dict(buy, side="SELL", fee=.20)
+        replay = dict(buy, replay=1)
+        text = auction.execution_review([buy, sale, replay] * 2, intraday_cash=0.)
+        self.assertIn("模拟账户现金为 0.00 元", text)
+        self.assertIn("成交额 496.06 元，费用 0.14 元", text)
+        self.assertIn("买入支出 496.20 元，卖出到账 495.66 元，交易现金净额 -0.54 元", text)
+        self.assertEqual(text.count("额 496.06 元，同价记录覆盖 496.06 元"), 2)
+        later = dict(buy, trading_date=self.latest)
+        self.assertIn("卖出扣费后到账 495.66 元", auction.execution_review([sale, sale, later]))
+
     def test_smaller_star_board_excess_visible_beside_larger_main_board_trade(self):
         self.tape(self.day, ("600001", "09:25", 25., 1), ("688001", "09:25", 1.2, 2),
                   ("689001", "09:25", 3., 2), ("688002", "09:25", 8., 2))

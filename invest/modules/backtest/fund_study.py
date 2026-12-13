@@ -29,8 +29,8 @@ WEIGHTED = DATA_ROOT / "回测" / "round73_study.parquet"
 WEIGHTED_VERIFIED = "fc0c67233b51e4cbf34708ec90e12b21a95e759e0d561ebe41e2a047e4d5915e"
 MATCHED = DATA_ROOT / "回测" / "round73_matched_study.parquet"
 MATCHED_VERIFIED = "fe96ad9d310115495985b6ee4bface7709fdbf181c90c1f17606e2c618ccad86"
-ROTATION = DATA_ROOT / "回测" / "rotation_study.parquet"
-ROTATION_VERIFIED = "eeb707cb4181745442bc96c4286f6ad8c3898b067e8d2f35e1d369cd836707de"
+ROTATION = DATA_ROOT / "回测" / "tilt_rotation_study.parquet"
+ROTATION_VERIFIED = "a9973aedc684886c988567522eaecf2b5d1e64bea5bf94f810be6bbb3fb9e5a7"
 MAINLINE = DATA_ROOT / "回测" / "mainline_obs_study.parquet"
 MAINLINE_VERIFIED = "283ea6e36cad2f916e83c3602c0ec97920eb461446837b82ec6b88af1851c210"
 V2_FAMILY = DATA_ROOT / "回测" / "v2_family_study.parquet"
@@ -146,7 +146,7 @@ def load():
         methods = {scheme.removeprefix("fund_"): fund_portfolios.CATALOG[scheme][0]
                    for scheme in ("fund_public_core", *fund_portfolios.ROTATIONS)}
         groups[:0] = _groups(rotation, {
-            "normal": ("美股与黄金 · 隐波观察", "公募优先的股票规则相同。联动比较美股与黄金隐波分位，黄金单项只用黄金分位。点数是调整系数，历史领先仍需前瞻检验。"),
+            "normal": ("美股与黄金 · 隐波观察", "股票采用公募优先规则。联动比较美股与黄金隐波分位，黄金单项只用黄金分位。纳指增配沿用联动 20 点，将美股预算的 15% 从标普转给纳指。"),
             "restart": ("美股与黄金 · 2021 年重启", "2021 年 12 月从现金重新建仓，与全期样本重叠。"),
             "double": ("美股与黄金 · 双倍交易摩擦", "将滑点和冲击成本加倍。点击方案查看常规成本曲线。"),
         }, methods)
