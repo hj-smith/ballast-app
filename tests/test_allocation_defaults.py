@@ -15,24 +15,68 @@ from invest.modules.portfolio import rebalance_diff
 
 
 class AllocationDefaultsTest(unittest.TestCase):
+    def test_drawdowns_are_optional_and_match_the_history_independently(self):
+        with TemporaryDirectory() as directory, patch.object(fund_portfolios, "ENTRY_WINDOWS", Path(directory)):
+            original = Path(directory) / "fund_public_core_1000000.json"
+            row = dict(start="2020-01-02", end="2020-01-09", dd=-.01)
+            raw = dict(scheme="fund_public_core", capital=1000000, windows={"real": {"0": [row]}})
+            original.write_text(json.dumps(raw), encoding="utf8")
+            detail = original.parent / "drawdowns" / original.name
+            detail.parent.mkdir()
+            windows = {"real": {"0": [dict(peak="2020-01-02", trough="2020-01-03", recovery=None, days=7, loss_cents=4250)]}}
+            detail.write_text(json.dumps(dict(source_sha256=sha256(original.read_bytes()).hexdigest(), windows=windows)), encoding="utf8")
+            entry = fund_portfolios.cash_entries("fund_public_core", 1000000, with_details=True)
+            self.assertEqual(entry["drawdowns"], {"windows": windows})
+            self.assertNotIn("contributions", entry)
+            self.assertEqual(fund_portfolios.cash_entries("fund_public_core", 1000000), raw)
+            original.write_text(json.dumps(dict(raw, end="2026-12-11")), encoding="utf8")
+            with self.assertLogs(fund_portfolios.logger, "WARNING"):
+                self.assertNotIn("drawdowns", fund_portfolios.cash_entries("fund_public_core", 1000000, with_details=True))
+
     def test_contribution_rows_belong_to_the_exact_history_version(self):
         with TemporaryDirectory() as directory, patch.object(fund_portfolios, "ENTRY_WINDOWS", Path(directory)):
             original = Path(directory) / "fund_public_core_1000000.json"
             detail = original.parent / "contributions" / original.name
             detail.parent.mkdir()
-            raw = dict(scheme="fund_public_core", capital=1000000, windows={"real": {"0": [{"start": "2020-01-02"}]}})
+            row = dict(start="2020-01-02", final=1001229.56, fees=5)
+            raw = dict(scheme="fund_public_core", capital=1000000, windows={"real": {"0": [row]}})
             original.write_text(json.dumps(raw), encoding="utf8")
             def current():
                 return fund_portfolios.cash_entries("fund_public_core", 1000000, with_details=True)
 
             self.assertNotIn("contributions", current())
-            values = dict(labels=["股票", "交易费用"], windows={"real": {"0": [[123456, -500]]}})
+            values = dict(labels=fund_portfolios.ENTRY_LABELS, windows={"real": {"0": [[123456, 0, 0, 0, 0, 0, 0, -500]]}})
             detail.write_text(json.dumps(dict(values, source_sha256=sha256(original.read_bytes()).hexdigest())), encoding="utf8")
             self.assertEqual(current()["contributions"], values)
             self.assertEqual(fund_portfolios.cash_entries("fund_public_core", 1000000), raw)
             original.write_text(json.dumps(dict(raw, end="2026-12-11")), encoding="utf8")
-            self.assertNotIn("contributions", current())
+            with self.assertLogs(fund_portfolios.logger, "WARNING"):
+                self.assertNotIn("contributions", current())
             self.assertIn("comparisons", current())
+
+    def test_damaged_details_do_not_hide_returns_or_other_rows(self):
+        with TemporaryDirectory() as directory, patch.object(fund_portfolios, "ENTRY_WINDOWS", Path(directory)):
+            path = Path(directory) / "fund_public_core_1000000.json"
+            detail = path.parent / "contributions" / path.name
+            detail.parent.mkdir()
+            rows = [dict(start=date, final=1000001, fees=5) for date in ("2020-01-02", "2020-02-03")]
+            path.write_text(json.dumps(dict(scheme="fund_public_core", capital=1000000, windows={"real": {"0": rows}})), encoding="utf8")
+            detail.write_text("{", encoding="utf8")
+
+            def current():
+                return fund_portfolios.cash_entries("fund_public_core", 1000000, with_details=True)
+
+            with self.assertLogs(fund_portfolios.logger, "WARNING"):
+                self.assertEqual(current()["windows"]["real"]["0"], rows)
+            valid = [596, 0, 0, 0, 0, 0, 0, -500]
+            invalid = [595, 0, 0, 0, 0, 0, 0, -500]
+            detail.write_text(json.dumps(dict(source_sha256=sha256(path.read_bytes()).hexdigest(),
+                                              labels=fund_portfolios.ENTRY_LABELS, windows={"real": {"0": [valid, invalid]}})), encoding="utf8")
+            with self.assertLogs(fund_portfolios.logger, "WARNING"):
+                self.assertEqual(current()["contributions"]["windows"]["real"]["0"], [valid, None])
+            with patch.object(Path, "read_bytes", autospec=True, return_value=path.read_bytes()) as reads:
+                self.assertEqual(current()["windows"]["real"]["0"], rows)
+                reads.assert_called_once_with(path)
 
     def test_entry_comparisons_pair_each_origin_and_preserve_ties(self):
         rows = [

@@ -2,6 +2,7 @@ from functools import lru_cache
 from hashlib import sha256
 from io import BytesIO
 import json
+import logging
 from math import isfinite
 
 import pandas as pd
@@ -12,6 +13,8 @@ from invest.platform.runtime.paths import DATA_ROOT, STD_ROOT
 
 CURVES = DATA_ROOT / "回测" / "round73_portfolio_curves.parquet"
 ENTRY_WINDOWS = DATA_ROOT / "回测" / "monthly_entries"
+ENTRY_LABELS = ["股票", "标普500", "纳斯达克100", "黄金", "商品", "国债", "现金利息", "交易费用"]
+logger = logging.getLogger(__name__)
 PROXY = DATA_ROOT / "回测" / "round73_portfolio_proxy.parquet"
 TARGETS = DATA_ROOT / "回测" / "round73_portfolio_targets.parquet"
 SELECTION = DATA_ROOT / "回测" / "round73_portfolio_selection.parquet"
@@ -187,6 +190,47 @@ def tier(capital):
     return 3000000 if capital > 2000000 else 1000000
 
 
+def _entry_detail(path, fingerprint, history):
+    detail = json.loads(path.read_bytes())
+    if detail["source_sha256"] != fingerprint:
+        raise ValueError("明细与建仓历史版本不符，请重新生成")
+    contributions = path.parent.name == "contributions"
+    if contributions and detail["labels"] != ENTRY_LABELS:
+        raise ValueError("损益项目或顺序不符")
+    for basis, periods in history["windows"].items():
+        for term, rows in periods.items():
+            parts = detail["windows"][basis][term]
+            for index, (row, part) in enumerate(zip(rows, parts, strict=True)):
+                if contributions:
+                    profit = round(row["final"] * 100) - history["capital"] * 100
+                    if (len(part) != len(ENTRY_LABELS) or not all(type(value) is int for value in part)
+                            or part[-1] != -round(row["fees"] * 100) or abs(profit - sum(part)) > 4):
+                        logger.warning("建仓损益与原账不符 %s %s %s %s", path, basis, term, row["start"])
+                        parts[index] = None
+                elif part is None:
+                    if row["dd"] != 0:
+                        raise ValueError("缺少回撤区间")
+                elif not (row["start"] <= part["peak"] < part["trough"] <= row["end"]
+                          and (part["recovery"] is None or part["trough"] < part["recovery"] <= row["end"])
+                          and part["loss_cents"] > 0 and part["days"] > 0):
+                    raise ValueError("回撤日期或金额与建仓区间不符")
+    return {"windows": detail["windows"], "labels": detail["labels"]} if contributions else {"windows": detail["windows"]}
+
+
+@lru_cache(maxsize=24)
+def _entry_history(source, details):
+    data = json.loads(source)
+    if details is not None:
+        data["comparisons"] = cash_entry_comparisons(data["windows"])
+        fingerprint = sha256(source).hexdigest()
+        for detail, _stamp in details:
+            try:
+                data[detail.parent.name] = _entry_detail(detail, fingerprint, data)
+            except (OSError, ValueError, TypeError, KeyError, IndexError) as error:
+                logger.warning("无法读取建仓明细 %s %s", detail, error)
+    return data
+
+
 def cash_entries(scheme, capital, *, with_details=False):
     if scheme not in CATALOG:
         return None
@@ -194,18 +238,25 @@ def cash_entries(scheme, capital, *, with_details=False):
     path = ENTRY_WINDOWS / f"{scheme}_{amount}.json"
     if not path.is_file():
         return None
-    source = path.read_bytes()
-    data = json.loads(source)
-    if data["scheme"] != scheme or data["capital"] != amount:
-        return None
+    details = []
     if with_details:
-        data["comparisons"] = cash_entry_comparisons(data["windows"])
-        breakdown = ENTRY_WINDOWS / "contributions" / path.name
-        if breakdown.is_file():
-            parts = json.loads(breakdown.read_bytes())
-            if parts["source_sha256"] == sha256(source).hexdigest():
-                data["contributions"] = {"labels": parts["labels"], "windows": parts["windows"]}
-    return data
+        for key in ("contributions", "drawdowns"):
+            detail = ENTRY_WINDOWS / key / path.name
+            try:
+                stat = detail.stat()
+            except FileNotFoundError:
+                continue
+            except OSError as error:
+                logger.warning("无法读取建仓明细 %s %s", detail, error)
+            else:
+                details.append((detail, (stat.st_mtime_ns, stat.st_size, stat.st_ino)))
+    try:
+        data = _entry_history(path.read_bytes(), tuple(details) if with_details else None)
+        if data["scheme"] == scheme and data["capital"] == amount:
+            return data
+    except (OSError, ValueError, TypeError, KeyError, IndexError) as error:
+        logger.warning("无法读取建仓历史 %s %s", path, error)
+    return None
 
 
 def cash_entry_comparisons(windows):
