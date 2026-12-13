@@ -38,7 +38,7 @@ from invest.modules.allocation import engine as alloc_engine
 from invest.modules.allocation.lots import domestic_qty, sell_qty as domestic_sell_qty
 from invest.modules.data.index_bars import load_index_daily
 from invest.modules.screening import alpha_rules
-from invest.modules.simulation.opening_auction import execution_review, reference_auction as _reference_auction
+from invest.modules.simulation.opening_auction import execution_review, reference_auction as _reference_auction, trade_amount
 from invest.platform.calendar.trading_calendar import (
     is_trading_day,
     next_trading_day,
@@ -1651,13 +1651,18 @@ def toggle_portfolio(account_id: str, db_path: Path | str | None = None) -> str:
     return new_status
 
 
+def _has_open(bar: dict | None) -> bool:
+    price = bar.get("open") if bar else None
+    return price is not None and isfinite(price) and price > 0 and bar.get("volume", 0) > 0
+
+
 def _check_limit_blocked(side: str, bar: dict) -> str | None:
     """检查停牌、无参考价、开盘一字涨停不买、开盘一字跌停不卖。
 
     `bar["prev_close"]` 应已是除权除息后的参考价；复牌首日取停牌前最后收盘价，
     连参考价都没有（新上市首日或行情缺失）就不撮合，等有参考价再成交。
     """
-    if bar is None or bar.get("open") is None or bar.get("volume", 0) <= 0:
+    if not _has_open(bar):
         return "停牌/无行情"
     prev_close = bar.get("prev_close")
     open_px = float(bar["open"])
@@ -1742,15 +1747,19 @@ def _snapshot_note(basket: dict) -> str:
     return ""
 
 
+def _buy_cost(kind: str, qty: int, price: float) -> float:
+    gross = trade_amount(qty, price)
+    return round(gross + calc_fee(kind, "BUY", gross), 2)
+
+
 def _affordable_buy_qty(code: str, inst_type: str, price: float, req_qty: int, cash: float) -> int:
     """现金能买到的股数（不超过委托数，含手续费，按整手取整）。"""
     fee_rate = ETF_FEE_RATE if inst_type == "ETF" else STOCK_BUY_FEE_RATE
-    if req_qty * price * (1.0 + fee_rate) <= cash + 1e-6:
-        qty = req_qty
-    else:
-        qty = min(req_qty, calc_buy_lots(code, inst_type, price, cash / (1.0 + fee_rate)))
+    if _buy_cost(inst_type, req_qty, price) <= cash:
+        return req_qty
+    qty = min(req_qty, calc_buy_lots(code, inst_type, price, (cash + .01) / (1.0 + fee_rate)))
     star = inst_type == "STOCK" and code.startswith(("688", "689"))
-    while qty > 0 and qty * price + calc_fee(inst_type, "BUY", qty * price) > cash + 1e-6:
+    while qty > 0 and _buy_cost(inst_type, qty, price) > cash:
         qty -= 1 if star else 100   # 费用四舍五入差几分钱时少买一手，保证现金非负
         if star and qty < 200:
             qty = 0
@@ -1773,7 +1782,7 @@ def restore_position_costs(conn, account_id, positions):
     ):
         held, cost = costs.get(code, (0, 0.0))
         if side == "BUY":
-            costs[code] = held + qty, cost + round(price * qty + fee, 2)
+            costs[code] = held + qty, cost + trade_amount(qty, price) + fee
         elif side == "SELL":
             costs[code] = held - qty, cost * (held - qty) / held
         else:
@@ -2072,7 +2081,7 @@ def _advance_one_day(
                     cancelled_count += 1
                     continue
                 exec_qty = min(req_qty, pos["qty"])
-                gross = exec_qty * open_px
+                gross = trade_amount(exec_qty, open_px)
                 fee = calc_fee(inst_type, "SELL", gross)
                 cash = round(cash + gross - fee, 2)
                 total_fees += fee
@@ -2084,7 +2093,7 @@ def _advance_one_day(
                 else:
                     pos["qty"] = remain
                     pos["last_price"] = open_px
-                    pos["market_value"] = round(remain * open_px, 2)
+                    pos["market_value"] = trade_amount(remain, open_px)
                     pos["updated_day"] = day_str
                 conn.execute(
                     """INSERT OR REPLACE INTO port_paper_fill
@@ -2109,7 +2118,7 @@ def _advance_one_day(
                     )
                     cancelled_count += 1
                     continue
-                gross = exec_qty * open_px
+                gross = trade_amount(exec_qty, open_px)
                 fee = calc_fee(inst_type, "BUY", gross)
                 cash = round(cash - gross - fee, 2)
                 total_fees += fee
@@ -2122,7 +2131,7 @@ def _advance_one_day(
                     pos["qty"] = new_qty
                     pos["avg_cost"] = total_cost / new_qty
                     pos["last_price"] = open_px
-                    pos["market_value"] = round(new_qty * open_px, 2)
+                    pos["market_value"] = trade_amount(new_qty, open_px)
                     pos["updated_day"] = day_str
                 else:
                     positions[code] = {
@@ -2132,7 +2141,7 @@ def _advance_one_day(
                         "qty": exec_qty,
                         "avg_cost": (gross + fee) / exec_qty,
                         "last_price": open_px,
-                        "market_value": round(exec_qty * open_px, 2),
+                        "market_value": gross,
                         "updated_day": day_str,
                     }
                 conn.execute(
@@ -2159,7 +2168,7 @@ def _advance_one_day(
             else:
                 close_px = float(pos["last_price"])
             pos["last_price"] = close_px
-            pos["market_value"] = round(pos["qty"] * close_px, 2)
+            pos["market_value"] = trade_amount(pos["qty"], close_px)
             pos["updated_day"] = day_str
             total_mv += pos["market_value"]
             conn.execute(
@@ -2618,7 +2627,7 @@ def _pnl_by_security(positions, fills, dividends, account_pnl):
     for trade in fills:
         row = entry(trade["code"], trade["name"])
         field = "bought" if trade["side"] == "BUY" else "sold"
-        row[field] += round(trade["price"] * trade["qty"], 2)
+        row[field] += trade_amount(trade["qty"], trade["price"])
         row["fees"] += trade["fee"]
         row["trades"] += 1
     for event in dividends:
@@ -2667,9 +2676,9 @@ def _pending_estimates(orders: list[dict], positions: list[dict], cash: float, c
                         reference_issue=issues.get(code) if prior_day else "缺少执行日前的估价日")
             if prior_day and priced:
                 amounts = checked_amounts if volume else missing_amounts
-                amounts.append(round(qty * price, 2))
+                amounts.append(trade_amount(qty, price))
                 if excess:
-                    item["reference_excess_amount"] = round(excess * price, 2)
+                    item["reference_excess_amount"] = trade_amount(excess, price)
                     excess_amounts.append(item["reference_excess_amount"])
             if volume:
                 checked += 1
@@ -2692,28 +2701,28 @@ def _pending_estimates(orders: list[dict], positions: list[dict], cash: float, c
                 if side == "BUY":
                     cash_only = None
                 continue
-            gross = round(qty * price, 2)
-            charge = calc_fee(kind, side, qty * price)
+            gross = trade_amount(qty, price)
+            charge = calc_fee(kind, side, gross)
             item.update(estimate_price=price, estimate_amount=gross, estimate_fee=charge)
             fees += charge
             if side == "SELL":
                 sells += gross
                 item["projected_qty"] = qty
                 if projected is not None:
-                    projected = round(projected + qty * price - charge, 2)
+                    projected = round(projected + gross - charge, 2)
             else:
                 buys += gross
                 if projected is not None:
                     filled = _affordable_buy_qty(code, kind, price, qty, projected)
                     item["projected_qty"] = filled
                     bought[code] = bought.get(code, 0) + filled
-                    projected = round(projected - filled * price - calc_fee(kind, side, filled * price), 2)
+                    projected = round(projected - _buy_cost(kind, filled, price), 2)
                 if cash_only is not None:
                     affordable = _affordable_buy_qty(code, kind, price, qty, cash_only)
                     if blocked_sales and affordable < qty:
                         affordable = 0
                     item["cash_only_qty"] = affordable
-                    cash_only = round(cash_only - affordable * price - calc_fee(kind, side, affordable * price), 2)
+                    cash_only = round(cash_only - _buy_cost(kind, affordable, price), 2)
                     reduced += int(affordable < qty)
         balance = round(available + sells - buys - fees, 2) if available is not None and not missing else None
         estimates.append(dict(exec_day=exec_day, close_day=close_day or None, starting_cash=available,
@@ -2848,9 +2857,9 @@ def portfolio_detail(account_id: str, db_path: Path | str | None = None) -> dict
 
     observed_series, benchmark_start = observation_series(nav_rows)
     bench_map = {row["date"]: row["benchmark_normalized"] for row in observed_series}
-    min5_extra = sum(calc_fee_min5_diff(_instrument_type_of(row["code"]), row["side"], row["qty"] * row["price"])
+    min5_extra = sum(calc_fee_min5_diff(_instrument_type_of(row["code"]), row["side"], trade_amount(row["qty"], row["price"]))
                      for row in fills)
-    backtest_extra = sum(calc_fee_backtest_equiv(row["side"], row["qty"] * row["price"]) - row["fee"]
+    backtest_extra = sum(calc_fee_backtest_equiv(row["side"], trade_amount(row["qty"], row["price"])) - row["fee"]
                          for row in fills)
 
     nav_series = [
@@ -3097,7 +3106,7 @@ def fill_pending_orders_at_morning_open(day: date | None = None) -> dict:
                     side = order["side"]
                     req_qty = int(order["qty"])
                     bar = bars.get(code)
-                    if bar is None or bar.get("volume", 0) <= 0:
+                    if not _has_open(bar):
                         # 实时行情暂缺该标的，留 PENDING 交给 16:10 官方盘后撮合，绝不误取消
                         a_def += 1
                         if side == "SELL":
@@ -3128,7 +3137,7 @@ def fill_pending_orders_at_morning_open(day: date | None = None) -> dict:
                             a_can += 1
                             continue
                         exec_qty = min(req_qty, pos["qty"])
-                        gross = exec_qty * open_px
+                        gross = trade_amount(exec_qty, open_px)
                         fee = calc_fee(inst_type, "SELL", gross)
                         cash = round(cash + gross - fee, 2)
                         remain = pos["qty"] - exec_qty
@@ -3137,7 +3146,7 @@ def fill_pending_orders_at_morning_open(day: date | None = None) -> dict:
                         else:
                             pos["qty"] = remain
                             pos["last_price"] = float(bar["close"])
-                            pos["market_value"] = round(remain * float(bar["close"]), 2)
+                            pos["market_value"] = trade_amount(remain, float(bar["close"]))
                             pos["updated_day"] = day_str
                         conn.execute(
                             """INSERT OR REPLACE INTO port_paper_fill
@@ -3171,7 +3180,7 @@ def fill_pending_orders_at_morning_open(day: date | None = None) -> dict:
                             )
                             a_can += 1
                             continue
-                        gross = exec_qty * open_px
+                        gross = trade_amount(exec_qty, open_px)
                         fee = calc_fee(inst_type, "BUY", gross)
                         cash = round(cash - gross - fee, 2)
                         pos = positions.get(code)
@@ -3182,7 +3191,7 @@ def fill_pending_orders_at_morning_open(day: date | None = None) -> dict:
                             pos["qty"] = new_qty
                             pos["avg_cost"] = total_cost / new_qty
                             pos["last_price"] = mark_px
-                            pos["market_value"] = round(new_qty * mark_px, 2)
+                            pos["market_value"] = trade_amount(new_qty, mark_px)
                             pos["updated_day"] = day_str
                         else:
                             positions[code] = {
@@ -3192,7 +3201,7 @@ def fill_pending_orders_at_morning_open(day: date | None = None) -> dict:
                                 "qty": exec_qty,
                                 "avg_cost": (gross + fee) / exec_qty,
                                 "last_price": mark_px,
-                                "market_value": round(exec_qty * mark_px, 2),
+                                "market_value": trade_amount(exec_qty, mark_px),
                                 "updated_day": day_str,
                             }
                         conn.execute(
@@ -3218,7 +3227,7 @@ def fill_pending_orders_at_morning_open(day: date | None = None) -> dict:
                         b = bars.get(code)
                         if b and b.get("close"):
                             pos["last_price"] = float(b["close"])
-                            pos["market_value"] = round(pos["qty"] * pos["last_price"], 2)
+                            pos["market_value"] = trade_amount(pos["qty"], pos["last_price"])
                             pos["updated_day"] = day_str
                         conn.execute(
                             """INSERT INTO port_paper_position

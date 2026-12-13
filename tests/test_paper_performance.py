@@ -529,6 +529,54 @@ class PaperPerformanceTest(TestCase):
         self.assertEqual(closed["total_pnl"], 608.09)
         self.assertEqual(closed["pnl_by_security"]["total"], closed["total_pnl"])
 
+    def test_unpriced_open_cannot_create_free_etf_positions(self):
+        target = {"items": [{"code": "513110", "qty": 109400, "name": "纳指", "note": "模拟"}]}
+        with patch.object(paper, "_now_iso", return_value="2026-12-10T18:00:00+08:00"):
+            paper.create_portfolio("test", "测试", "测试", "allocation", "test", db_path=self.path,
+                                   start_day=date(2026, 12, 10), target_provider=lambda *args: target)
+        bar = dict(self.bar, code="513110", prev_close=2.26, close=2.26, open=0.)
+        for price in (0., -1., float("nan"), float("inf"), None):
+            with self.subTest(price=price):
+                self.assertTrue(paper._check_limit_blocked("BUY", dict(bar, open=price)))
+                self.assertTrue(paper._check_limit_blocked("SELL", dict(bar, open=price)))
+        with patch.object(paper.paths, "BUSINESS_DB", self.path), \
+                patch.object(paper, "fetch_live_morning_open_bars", return_value={"513110": bar}), \
+                patch.object(paper, "load_corporate_actions_for_day", return_value={}):
+            self.assertEqual(paper.fill_pending_orders_at_morning_open(self.day)["filled_buys"], 0)
+        self.assertEqual(paper.portfolio_detail("test", self.path)["pending_orders"][0]["exec_day"], "2026-12-11")
+        paper.step_portfolio("test", self.day, db_path=self.path, ready_provider=lambda day: True,
+                             bars_provider=lambda codes, day: {"513110": bar}, actions_provider=lambda codes, day: {})
+        detail = paper.portfolio_detail("test", self.path)
+        self.assertEqual(detail["ending_nav"], 1000000.)
+        self.assertEqual(detail["cash"], 1000000.)
+        self.assertFalse(detail["holdings"])
+        self.assertFalse(detail["recent_fills"])
+        self.assertEqual(detail["pending_orders"][0]["exec_day"], "2026-12-14")
+
+    def test_odd_etf_sale_matches_estimate_settlement_pnl_and_receipt(self):
+        self.create()
+        self.bar = dict(self.bar, open=1.245, close=1.245)
+        with closing(paper._connect(self.path)) as conn, conn:
+            conn.execute("UPDATE port_paper_account SET opening_cash=10250.30,cash=10000")
+            conn.execute("UPDATE port_paper_nav SET nav=10250.25,cash=10000,market_value=250.25")
+            conn.execute("INSERT INTO port_paper_position VALUES ('test','512890','测试','ETF',201,?,1.245,250.25,'2026-12-10')",
+                         (250.30 / 201,))
+            conn.execute("UPDATE port_paper_order SET side='SELL',qty=201")
+            conn.execute("""INSERT INTO port_paper_fill VALUES
+                ('initial','test','2026-12-10','512890','测试','BUY',201,1.245,.05,'期初')""")
+        with patch.object(paper, "load_bars_for_day", return_value={"512890": self.bar}):
+            estimate, = paper.portfolio_detail("test", self.path)["pending_estimates"]
+        self.assertEqual((estimate["sells"], estimate["fees"]), (250.25, .05))
+        self.assertEqual((estimate["balance"], estimate["projected_balance"]), (10250.20, 10250.20))
+        self.close_day()
+        result = paper.portfolio_detail("test", self.path)
+        self.assertEqual(result["cash"], 10250.20)
+        self.assertEqual(result["ending_nav"], 10250.20)
+        self.assertIn("卖出到账 250.20 元，交易现金净额 +250.20 元", result["nn_auction_warning"])
+        self.assertIn("不含上述补算", result["nn_auction_warning"])
+        self.assertEqual(result["pnl_by_security"]["rows"][0]["sold"], 250.25)
+        self.assertEqual(result["pnl_by_security"]["difference"], 0.)
+
     def test_zero_volume_at_morning_check_allows_a_later_open_on_the_same_day(self):
         self.create()
         quotes = {"512890": dict(self.bar, volume=0)}

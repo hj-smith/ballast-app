@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from decimal import Decimal
+from decimal import Decimal, ROUND_HALF_UP
 
 import pandas as pd
 
@@ -47,8 +47,12 @@ def reference_auction(close_day: str, quotes: dict) -> tuple[dict[str, int], dic
     return matching, first, issues
 
 
+def trade_amount(qty: int, price: float) -> float:
+    return float((Decimal(str(price)) * qty).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP))
+
+
 def _gross(row) -> Decimal:
-    return round(Decimal(str(row["price"])) * row["qty"], 2)
+    return Decimal(str(trade_amount(row["qty"], row["price"])))
 
 
 def execution_review(fills, *, intraday_cash: float | None = None) -> str:
@@ -64,6 +68,8 @@ def execution_review(fills, *, intraday_cash: float | None = None) -> str:
                        "无法确认在建户后、成交日 09:25 前提交，已从竞价核对中排除。")
     if not timely:
         return "\n".join(reports)
+    if historical:
+        reports.append("交易现金净额只统计成交日 09:25 前已提交的模拟成交，不含上述补算。")
     latest = max(row["trading_date"] for row in timely)
     today = [row for row in timely if row["trading_date"] == latest]
     buys = sum(_gross(row) + Decimal(str(row["fee"])) for row in today if row["side"] == "BUY")
