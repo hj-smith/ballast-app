@@ -1,3 +1,5 @@
+from copy import deepcopy
+from datetime import date
 from functools import lru_cache
 from hashlib import sha256
 from io import BytesIO
@@ -11,19 +13,19 @@ from invest.modules.allocation.signal_history import SignalUnavailable
 from invest.platform.runtime.paths import DATA_ROOT, STD_ROOT
 
 
-CURVES = DATA_ROOT / "回测" / "round73_portfolio_curves.parquet"
+CURVES = DATA_ROOT / "回测" / "rotation_portfolio_curves.parquet"
 ENTRY_WINDOWS = DATA_ROOT / "回测" / "monthly_entries"
 ENTRY_LABELS = ["股票", "标普500", "纳斯达克100", "黄金", "商品", "国债", "现金利息", "交易费用"]
 logger = logging.getLogger(__name__)
-PROXY = DATA_ROOT / "回测" / "round73_portfolio_proxy.parquet"
-TARGETS = DATA_ROOT / "回测" / "round73_portfolio_targets.parquet"
-SELECTION = DATA_ROOT / "回测" / "round73_portfolio_selection.parquet"
+PROXY = DATA_ROOT / "回测" / "rotation_portfolio_proxy.parquet"
+TARGETS = DATA_ROOT / "回测" / "rotation_portfolio_targets.parquet"
+SELECTION = DATA_ROOT / "回测" / "rotation_portfolio_selection.parquet"
 LOF = STD_ROOT / "other_assets" / "commodity_lofs.parquet"
 FINGERPRINTS = {
-    CURVES: "9177821e04b6883e8a338809b723511754844eb6f8212259d65df8dcd5f06d9d",
-    PROXY: "dc67cb6665ae725b0df646cfa565149a2fe12617900977f6c07d20990e4d2e07",
-    TARGETS: "b457bdf027cf5cf657b9d57062e8550c7da6af8bb51c1d028c147707b8b885d5",
-    SELECTION: "54d10a956853a32e635e7096ec1729e7ee788fdcba0dd2a9f21b67dd840936e9",
+    CURVES: "831fbe23e772fcfb69173639b8a68fd56b01dd98a77345a1446f452e337f15b8",
+    PROXY: "9ba13e320f2a138f01554ec7c75e67b6831a5695b6e2d1f2c3fb2b535673f2d9",
+    TARGETS: "52eba8c7df27045dd525fb06f297b04c4e6ddcbf2611146e3db76870ed228ac8",
+    SELECTION: "ae65ecee567e52c6a98d8fc5e3a3a7229c51786b10075c4a0099004fd99ef850",
 }
 CATALOG = {
     "fund_core": ("只调 A 股", "按股票波动调节 A 股仓位，美股和黄金保持基础比例，余量配国债。", "#007d72"),
@@ -113,6 +115,30 @@ for base in ("three", "boost", "core", "reference"):
                            + rule + "分配后调回原股票总预算，倍数不代表杠杆。仅完整清单沿用该比例。尚未确认稳定增益。", color)
 
 
+ROTATIONS = {
+    "fund_iv05": ("美股黄金", 5, "#427992"),
+    "fund_iv10": ("美股黄金", 10, "#007f88"),
+    "fund_iv15": ("美股黄金", 15, "#4364b0"),
+    "fund_iv20": ("美股黄金", 20, "#7444ae"),
+    "fund_iv25": ("美股黄金", 25, "#b34877"),
+    "fund_gvz10": ("黄金单项", 10, "#ae7020"),
+    "fund_gvz20": ("黄金单项", 20, "#ab452d"),
+}
+ROTATION_CHOICES = [{"id": "fund_public_core", "label": "公募原方案"}]
+for scheme, (kind, points, color) in ROTATIONS.items():
+    formula = "标普三个月隐波（VIX3M）分位减去黄金隐波（GVZ）分位" if kind == "美股黄金" else "50% 减去黄金隐波（GVZ）分位"
+    CATALOG[scheme] = (
+        f"{kind}隐波 {points} 点 · 观察",
+        f"研究观察。A 股沿用公募重仓优先的前 15 股规则，按本方案模型持仓选股。每月取{formula}，"
+        f"用近三个月均值乘 {points} 个百分点，再按美股与黄金总预算等比缩放。正值从美股转向黄金，负值反向，"
+        "保留标普和纳指的相对比例，调整以可用份额为限，极端月份黄金目标可降至零。分位按 252 个共同交易日计算，只用境内观察日之前的海外收盘。"
+        "系数不是固定仓位，历史增益尚未获前瞻验证。",
+        color,
+    )
+    WEIGHTED[scheme] = "public"
+    ROTATION_CHOICES.append({"id": scheme, "label": f"{'联动' if kind == '美股黄金' else '黄金'} {points} 点"})
+
+
 EXPOSURES = {
     "513500": ("标普500", ("513500", "513650", "159612", "159655")),
     "513100": ("纳斯达克100", ("513100", "159941", "513300", "513110")),
@@ -166,22 +192,30 @@ def _rank_defaults(curves, schemes):
 
 @lru_cache(maxsize=1)
 def _default_standings(path, modified):
-    return _rank_defaults(_read(path, modified), [key for key in CATALOG if key not in LEARNED])
+    curves = _read(path, modified)
+    comparable = [key for key in CATALOG if key not in LEARNED]
+    active = [key for key in comparable if key not in ROTATIONS]
+    return _rank_defaults(curves, active), _rank_defaults(curves, comparable)
 
 
 def default_reason(scheme, capital):
     amount = tier(capital)
     curves = table(CURVES)
-    scores = _default_standings(CURVES, CURVES.stat().st_mtime_ns)
+    scores, combined = _default_standings(CURVES, CURVES.stat().st_mtime_ns)
     ranks = [stats.at[scheme, "place"] for stats in scores.values()]
     if any(pd.isna(place) for place in ranks):
         position = "当前预填未满足最新双档条件。"
     else:
-        position = f"本方案两档分别排第 {int(ranks[0])}、第 {int(ranks[1])}。"
+        overall = [int(stats.at[scheme, "place"]) for stats in combined.values()]
+        leaders = dict.fromkeys(stats["place"].idxmin() for stats in combined.values())
+        names = "、".join(CATALOG[key][0] for key in leaders)
+        position = (f"本方案在预填候选中两档分别排第 {int(ranks[0])}、第 {int(ranks[1])}。"
+                    f"计入隐波观察方案后共 {len(combined[amount])} 套，按同一条件，本方案分别排第 {overall[0]}、第 {overall[1]}。"
+                    f"历史领先方案为{names}。观察方案可手选和模拟，尚未切换预填。")
     selected = scores[amount].loc[scheme]
     old = scores[amount].loc["fund_reference"]
     return (f"默认依据为 {curves.index[0]:%Y-%m-%d} 至 {curves.index[-1]:%Y-%m-%d} 的场内实价回测。"
-            f"在 {len(scores[amount])} 套同起点方案中，要求 100 万和 300 万两档最大回撤都不深于同费重建的双轨，再比较扣费年化。{position}"
+            f"在 {len(scores[amount])} 套同起点预填候选中，要求 100 万和 300 万两档最大回撤都不深于同费重建的双轨，再比较扣费年化。{position}"
             f"{amount // 10000} 万元档年化 {selected.annual:.2%}，最大回撤 {selected.drawdown:.2%}，双轨为 {old.annual:.2%}、{old.drawdown:.2%}。"
             f"近三年回撤 {selected.recent:.2%}，双轨 {old.recent:.2%}。按历史结果筛选，未来排名可能变化。")
 
@@ -212,7 +246,10 @@ def _entry_detail(path, fingerprint, history):
                         raise ValueError("缺少回撤区间")
                 elif not (row["start"] <= part["peak"] < part["trough"] <= row["end"]
                           and (part["recovery"] is None or part["trough"] < part["recovery"] <= row["end"])
-                          and part["loss_cents"] > 0 and part["days"] > 0):
+                          and type(part["loss_cents"]) is int and part["loss_cents"] > 0
+                          and type(part["days"]) is int and part["days"] > 0
+                          and part["days"] == (date.fromisoformat(part["recovery"] or row["end"])
+                                               - date.fromisoformat(part["peak"])).days):
                     raise ValueError("回撤日期或金额与建仓区间不符")
     return {"windows": detail["windows"], "labels": detail["labels"]} if contributions else {"windows": detail["windows"]}
 
@@ -220,6 +257,14 @@ def _entry_detail(path, fingerprint, history):
 @lru_cache(maxsize=24)
 def _entry_history(source, details):
     data = json.loads(source)
+    if not isinstance(data, dict) or not isinstance(data.get("windows"), dict):
+        raise ValueError("建仓区间格式不符")
+    for periods in data["windows"].values():
+        if not isinstance(periods, dict) or not periods:
+            raise ValueError("建仓期限格式不符")
+        for rows in periods.values():
+            if not isinstance(rows, list) or not rows or not all(isinstance(row, dict) for row in rows):
+                raise ValueError("建仓明细缺失")
     if details is not None:
         data["comparisons"] = cash_entry_comparisons(data["windows"])
         fingerprint = sha256(source).hexdigest()
@@ -253,7 +298,7 @@ def cash_entries(scheme, capital, *, with_details=False):
     try:
         data = _entry_history(path.read_bytes(), tuple(details) if with_details else None)
         if data["scheme"] == scheme and data["capital"] == amount:
-            return data
+            return deepcopy(data)
     except (OSError, ValueError, TypeError, KeyError, IndexError) as error:
         logger.warning("无法读取建仓历史 %s %s", path, error)
     return None
@@ -280,12 +325,15 @@ def cash_entry_comparisons(windows):
 def basis(scheme, capital=1000000):
     execution = ("股票按开盘价模拟。" if scheme in ("fund_static", "fund_diagonal")
                  else "股票使用日均价和 14 个交易日的分时样本。")
-    if scheme in {"fund_public_core", "fund_joint_three", "fund_public_three", "fund_public_boost",
+    if scheme in ROTATIONS or scheme in {"fund_public_core", "fund_joint_three", "fund_public_three", "fund_public_boost",
                   "fund_w147_boost", "fund_reference"}:
         execution += ("调仓信号后第一个交易日卖股，第二个交易日买股。买入限价为申报前收盘价上浮 5% 后按分向下取整。"
                       "日线回测要求全天最高价低于限价，分时样本按窗口最高价判断。模拟盘另按开盘价先卖后买。")
     period = ("2017-01-03 首次预测，按当天场内账户净值归一，股票目标最高 72%。"
               if scheme in LEARNED else "2008 年起非股票用指数与利率代理，2015-06-01 起按场内基金账户的扣费收益接续，两段独立建仓。")
+    if scheme in ROTATIONS:
+        period += ("观察方案。隐波历史不足时沿用基础预算。回测含境外期权数据补缺，场内股票与基金佣金分别为万分之二点五、万分之二，"
+                   "每笔最低五元，另计历史印花税、单边 12 个基点滑点和冲击成本。模拟盘从建户后开始撮合，按模拟账户费率计费。")
     if scheme in WEIGHTED or scheme in ("fund_reference", "fund_core", "fund_three", "fund_boost") or scheme.startswith(("fund_focus_", "fund_peer_", "fund_market_", "fund_shared_", "fund_hard_")):
         period += "代理段的股票统一按日均价模拟，旧版开盘价回放另存。"
     elif scheme not in LEARNED:
@@ -318,6 +366,13 @@ def schemes():
             for key, (name, description, color) in CATALOG.items()}
 
 
+def rotation_ready(row):
+    observed = row.get("us_day")
+    shift = row.get("shift")
+    return (pd.notna(observed) and pd.notna(shift) and isfinite(shift)
+            and 1 <= (row["last"] - observed).days <= 7)
+
+
 def target(scheme, session, capital=1000000):
     available = table(TARGETS).loc[scheme, tier(capital)]
     stamp = pd.Timestamp(session)
@@ -325,11 +380,28 @@ def target(scheme, session, capital=1000000):
     if index < 0 or (scheme in LEARNED and stamp < pd.Timestamp("2017-01-03")):
         raise SignalUnavailable(f"{CATALOG[scheme][0]} 暂无 {session[:7]} 的月度目标。")
     row = available.iloc[index]
+    observation = {}
+    if scheme in ROTATIONS:
+        if not (row["last"] < row.name and rotation_ready(row)):
+            raise SignalUnavailable(f"{CATALOG[scheme][0]} 暂缺有效的境外观察数据。")
+        observation = dict(us_day=row.us_day.date().isoformat(), gold_shift=float(row["shift"]))
     return dict(date=row.name.date().isoformat(), last=row["last"].date().isoformat(),
                 carried=row.name.to_period("M") != stamp.to_period("M"), tier=tier(capital),
                 equity=float(row.equity), cash=float(row.cash),
                 funds={key: value for key, value in json.loads(row.funds).items() if value > 1e-12},
-                stocks=json.loads(row.stocks))
+                stocks=json.loads(row.stocks), **observation)
+
+
+def rotation_note(plan):
+    if "gold_shift" not in plan:
+        return ""
+    shift = plan["gold_shift"]
+    gold = plan["funds"].get("518880", 0.)
+    us = sum(plan["funds"].get(code, 0.) for code in ("513500", "513100"))
+    change = f"黄金较公募原方案{'增加' if shift > 0 else '减少'} {abs(shift) * 100:.3f} 个百分点" if shift else "黄金比例不变"
+    replay = "本月目标按历史数据重算，模拟从建户后开始。" if plan["date"] <= "2026-12-01" else ""
+    return (f"研究观察。{replay}{change}。"
+            f"目标为美股 {us:.2%}、黄金 {gold:.2%}。盘中价格和整手取整会影响实际占比。")
 
 
 def sleeve_weights(plan):

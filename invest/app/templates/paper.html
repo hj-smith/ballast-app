@@ -155,8 +155,9 @@ svg.chart { max-width: 100%; height: auto; display: block; }
      href="{{ url('/paper', account=account, port=p.account_id, book=(current.id if current else '')) }}#port-detail">
     <div class="pp-card-top">
       <div class="k">{{ p.name }}</div>
-      <span class="pp-pill {{ 'running' if p.status == 'RUNNING' else 'paused' }}">{{ '已暂停' if p.status != 'RUNNING' else '待本月信号' if p.waiting_signal else '待建仓' if p.pending_count and not p.fill_count else '运行中' }}</span>
+      <span class="pp-pill {{ 'running' if p.status == 'RUNNING' else 'paused' }}">{{ '已暂停' if p.status != 'RUNNING' else '待行情或溢价恢复' if p.waiting_codes else '待本月信号' if p.waiting_signal else '待建仓' if p.pending_count and not p.fill_count else '运行中' }}</span>
     </div>
+    {% if p.waiting_codes %}<div class="sub">本月待补 {{ p.waiting_codes|join('、') }}，其余目标不重复申报。</div>{% endif %}
     <div class="pp-result"><span>{{ p.valuation_day ~ ' 收盘' if p.valuation_day else '待首次收盘' }}</span>
       <strong class="{{ p.daily_return|signed }}">{% if p.previous_day %}{{ p.daily_pnl|money }} 元 · {{ p.daily_return|pct }}{% elif p.valuation_day %}仅有起始净值{% else %}待结算{% endif %}</strong></div>
     <div class="pp-result"><span>观察期 {{ p.observation_days }} 日</span>

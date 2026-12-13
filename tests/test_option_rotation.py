@@ -1,0 +1,196 @@
+from contextlib import closing
+from datetime import date
+from hashlib import sha256
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
+import unittest
+from unittest.mock import patch
+
+import pandas as pd
+
+from invest.modules.allocation import engine, fund_portfolios as funds
+from invest.modules.data import refresh_risk_radars as radars
+from invest.modules.simulation import portfolio_paper as paper
+
+
+class RotationTests(unittest.TestCase):
+    def test_observation_rankings_remain_visible_alongside_the_default_pool(self):
+        schemes = ["fund_reference", "fund_public_core", "fund_iv25"]
+        curves = pd.DataFrame(index=pd.to_datetime(["2024-01-02", "2025-01-02"]))
+        for amount in (1000000, 3000000):
+            for index, scheme in enumerate(schemes):
+                curves[f"{scheme}_{amount}"] = [1., 1.1 + index / 10]
+        with patch.object(funds, "CATALOG", {key: funds.CATALOG[key] for key in schemes}), \
+                patch.object(funds, "_read", return_value=curves):
+            active, combined = funds._default_standings(Path("sample"), 0)
+        for amount in (1000000, 3000000):
+            self.assertNotIn("fund_iv25", active[amount].index)
+            self.assertEqual(active[amount].at["fund_public_core", "place"], 1)
+            self.assertEqual(combined[amount].at["fund_public_core", "place"], 2)
+            self.assertEqual(combined[amount].at["fund_iv25", "place"], 1)
+
+    def test_options_have_monthly_accounts_and_do_not_override_defaults(self):
+        shortcuts = [entry["id"] for entry in funds.ROTATION_CHOICES]
+        self.assertEqual(shortcuts, ["fund_public_core", *funds.ROTATIONS])
+        self.assertNotIn(engine.DEFAULT_SCHEME, funds.ROTATIONS)
+        for scheme in funds.ROTATIONS:
+            self.assertIn("观察", engine.SCHEMES[scheme]["short"])
+            self.assertEqual(funds.WEIGHTED[scheme], "public")
+            account = paper.ALLOCATION_POLICIES[scheme]
+            self.assertEqual(account["account_id"], "PORT:" + scheme)
+            self.assertEqual(account["opening_cash"], 1000000)
+            self.assertIn("每月首个交易日", paper.rebalance_label(account))
+            current = dict(account, last_rebal_day="2026-12-11")
+            self.assertFalse(paper._monthly_due(current, date(2026, 12, 14)))
+            self.assertTrue(paper._monthly_due(current, date(2027, 1, 4)))
+
+    def test_signal_cutoff_and_preview_respect_the_account_tier(self):
+        scheme = "fund_iv10"
+        rows = pd.DataFrame([
+            dict(scheme=scheme, capital=capital, date=pd.Timestamp("2026-12-01"),
+                 last=pd.Timestamp("2026-11-27"), us_day=pd.Timestamp("2026-11-25"), shift=delta,
+                 equity=.5, cash=.1, funds=json.dumps({"513500": .25-delta, "518880": .15+delta}), stocks='{"600000":1}')
+            for capital, delta in [(1000000, -.01), (3000000, .02)]
+        ]).set_index(["scheme", "capital", "date"])
+        with patch.object(funds, "table", return_value=rows):
+            first = funds.target(scheme, "2026-12-11", 2000000)
+            second = funds.target(scheme, "2026-12-11", 2000001)
+            self.assertIn("减少 1.000 个百分点", funds.rotation_note(first))
+            self.assertIn("增加 2.000 个百分点", funds.rotation_note(second))
+            self.assertAlmostEqual(funds.sleeve_weights(first)["GOLD"], .14)
+            self.assertFalse(first["carried"])
+            self.assertTrue(funds.target(scheme, "2027-01-04")["carried"])
+            for invalid in ("2026-11-27", "2026-12-02", "2026-11-19", None):
+                rows["us_day"] = pd.Timestamp(invalid) if invalid else pd.NaT
+                with self.assertRaises(funds.SignalUnavailable):
+                    funds.target(scheme, "2026-12-11")
+
+    def test_new_account_retries_only_unpriced_items_even_on_same_day(self):
+        spec = paper.ALLOCATION_POLICIES["fund_iv10"]
+        day = date(2026, 12, 11)
+        priced = dict(code="600001", instrument_type="STOCK", qty=100, name="甲", note="")
+        missing = dict(priced, code="600002", name="乙")
+        with TemporaryDirectory() as directory:
+            path = Path(directory) / "paper.sqlite"
+            first = dict(items=[priced, missing], pending_codes=[missing["code"]])
+            paper.create_portfolio(**spec, start_day=day, db_path=path, target_provider=lambda *args: first)
+            row, = paper.list_portfolios(path)
+            self.assertTrue(row["waiting_signal"])
+            self.assertEqual(row["waiting_codes"], ["600002"])
+            self.assertEqual(row["pending_count"], 1)
+            updated = dict(items=[dict(priced, qty=200), missing])
+            result = paper.step_portfolio(spec["account_id"], day, db_path=path, target_provider=lambda *args: updated)
+            self.assertFalse(result["waiting_signal"])
+            self.assertEqual(result["rebal_orders"], 1)
+            row, = paper.list_portfolios(path)
+            self.assertEqual(row["waiting_codes"], [])
+            self.assertFalse(row["waiting_signal"])
+            with closing(paper._connect(path)) as connection:
+                orders = dict(connection.execute("SELECT code,qty FROM port_paper_order"))
+                self.assertEqual(orders, {"600001": 100, "600002": 100})
+
+    def test_partial_month_protects_fund_peers_and_only_retries_the_missing_exposure(self):
+        spec = paper.ALLOCATION_POLICIES["fund_iv20"]
+        stock = dict(code="600001", instrument_type="STOCK", qty=100, name="甲", note="")
+        held = dict(code="513650", instrument_type="ETF", qty=500, name="原持仓", note="")
+        positions = {held["code"]: held}
+        with closing(paper._connect(":memory:")) as connection:
+            paper.init_schema(connection)
+            connection.execute("""INSERT INTO port_paper_account
+                (account_id,name,category,strategy_kind,strategy_ref,opening_cash,cash,rebalance_days,
+                 status,start_day,last_rebal_day,created_at) VALUES (?,?,?,?,?,1000000,1000000,0,
+                 'RUNNING','2026-11-02','2026-11-02','2026-11-02')""",
+                [spec[key] for key in ("account_id", "name", "category", "strategy_kind", "strategy_ref")])
+
+            def advance(day, basket):
+                account = connection.execute("SELECT * FROM port_paper_account").fetchone()
+                return paper._monthly_orders(connection, account, day, 1e6, positions, lambda *args: basket)
+
+            first = advance(date(2026, 12, 1), dict(items=[stock], pending_codes=["513500"]))
+            self.assertEqual(first["rebal_orders"], 1)
+            self.assertTrue(first["waiting_signal"])
+            self.assertEqual(connection.execute("SELECT last_rebal_day FROM port_paper_account").fetchone()[0],
+                             "2026-11-02")
+            connection.execute("UPDATE port_paper_order SET status='FILLED'")
+            second = advance(date(2026, 12, 2), dict(items=[stock], pending_codes=["159612", "600003"]))
+            self.assertTrue(second["waiting_signal"])
+            self.assertEqual(second["rebal_orders"], 0)
+            self.assertEqual(paper._quote_gaps(connection, spec["account_id"], date(2026, 12, 2)), {"159612"})
+            third = advance(date(2026, 12, 3), dict(items=[dict(stock, qty=300), dict(held, qty=700)]))
+            self.assertEqual(third["rebal_orders"], 1)
+            self.assertFalse(third["waiting_signal"])
+            self.assertEqual(dict(connection.execute("SELECT code,qty FROM port_paper_order WHERE status='PENDING'")),
+                             {"513650": 200})
+            self.assertEqual(connection.execute("SELECT last_rebal_day FROM port_paper_account").fetchone()[0],
+                             "2026-12-03")
+
+    def test_archive_only_adds_common_days_and_preserves_first_print(self):
+        dates = pd.bdate_range("2020-01-02", periods=254).strftime("%m/%d/%Y")
+
+        def source(_source, symbol, _url):
+            if symbol == "VIX3M":
+                return ("DATE,OPEN,HIGH,LOW,CLOSE\n" + "".join(
+                    f"{day},11,12,10,{close}\n" for day in dates)).encode(), None
+            return ("DATE,GVZ\n" + "".join(f"{day},22\n" for day in dates[:limit])).encode(), None
+
+        with TemporaryDirectory() as directory, patch.object(radars, "fetch", side_effect=source), \
+                patch.object(radars, "latest_close", return_value=None), \
+                patch.object(radars, "CBOE_PAIRS", Path(directory) / "archive.parquet"):
+            close, limit = 11, 252
+            self.assertEqual(radars.refresh_cboe()["added"], 252)
+            initial = pd.read_parquet(radars.CBOE_PAIRS)
+            close, limit = 12, 253
+            result = radars.refresh_cboe()
+            self.assertEqual((result["added"], result["revisions"]), (1, 252))
+            updated = pd.read_parquet(radars.CBOE_PAIRS)
+            pd.testing.assert_frame_equal(updated.iloc[:252], initial)
+            self.assertEqual(updated.VIX3M.iat[-1], 12)
+            self.assertEqual(len(updated), 253)
+            self.assertTrue(result["stale"])
+            with self.assertRaises(ValueError):
+                radars.cboe_history(b"DATE,GVZ\n01/01/2026,5\n01/01/2026,6\n", "GVZ")
+
+    def test_monthly_input_excludes_late_backfills_and_the_cutoff_day(self):
+        dates = pd.bdate_range("2024-01-02", "2026-12-11")
+        pairs = pd.DataFrame(dict(VIX3M=range(1, len(dates)+1), GVZ=range(len(dates), 0, -1),
+                                  first_seen=dates.tz_localize(radars.BJ)), index=dates)
+        days = list(dates[-90:].date)
+        with patch.object(radars, "trading_days_between", return_value=days):
+            report = radars.monthly_rotation_input(pairs, days[-1])
+            self.assertEqual(report["decision"], date(2026, 12, 1))
+            self.assertEqual(report["observations"][-1]["us_day"], date(2026, 11, 26))
+            self.assertAlmostEqual(report["pair_mean"], 1 - 1 / 252)
+            pairs.loc["2026-11-26", "first_seen"] = pd.Timestamp("2026-12-01 15:01", tz=radars.BJ)
+            self.assertEqual(radars.monthly_rotation_input(pairs, days[-1])["observations"][-1]["us_day"],
+                             date(2026, 11, 25))
+            pairs["first_seen"] = pd.Timestamp("2026-12-02", tz=radars.BJ)
+            self.assertFalse(radars.monthly_rotation_input(pairs, days[-1])["available"])
+
+    def test_cash_windows_do_not_share_mutable_rows_or_invalid_drawdowns(self):
+        with TemporaryDirectory() as directory, patch.object(funds, "ENTRY_WINDOWS", Path(directory)):
+            path = Path(directory) / "fund_iv10_1000000.json"
+            detail = path.parent / "drawdowns" / path.name
+            detail.parent.mkdir()
+            raw = dict(scheme="fund_iv10", capital=1000000)
+
+            def read():
+                return funds.cash_entries("fund_iv10", 1000000, with_details=True)
+
+            for windows in ([], {"real": []}, {"real": {"36": []}}):
+                path.write_text(json.dumps(dict(raw, windows=windows)), encoding="utf8")
+                with self.assertLogs(funds.logger, "WARNING"):
+                    self.assertIsNone(read())
+            row = dict(start="2024-02-28", end="2024-03-01", dd=-.02)
+            path.write_text(json.dumps(dict(raw, windows={"real": {"0": [row]}})), encoding="utf8")
+            episode = dict(peak=row["start"], trough=row["end"], recovery=None, loss_cents=10000, days=2)
+            for change in (dict(days=1), dict(days=2.), dict(loss_cents=True)):
+                payload = dict(source_sha256=sha256(path.read_bytes()).hexdigest(),
+                               windows={"real": {"0": [dict(episode, **change)]}})
+                detail.write_text(json.dumps(payload), encoding="utf8")
+                funds._entry_history.cache_clear()
+                with self.assertLogs(funds.logger, "WARNING"):
+                    self.assertNotIn("drawdowns", read())
+            detail.unlink()
+            read()["windows"]["real"]["0"].clear()
+            self.assertEqual(read()["windows"]["real"]["0"], [row])

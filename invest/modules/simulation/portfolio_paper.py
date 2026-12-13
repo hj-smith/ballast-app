@@ -415,6 +415,8 @@ def default_portfolios() -> tuple[dict, ...]:
         if ref in established or scheme.get("paper_unavailable"):
             continue
         category = "月度配置" if ref in alloc_engine.fund_portfolios.CATALOG else "跨资产配置"
+        if ref in alloc_engine.fund_portfolios.ROTATIONS:
+            category = "美股与黄金 · 观察"
         for suffix, label in (("_core", "只调 A 股"), ("_three", "三比一组合"),
                               ("_boost", "放宽股仓"), ("_reference", "原双轨重建")):
             if ref.startswith("fund_") and ref.endswith(suffix):
@@ -487,6 +489,9 @@ def model_status(day: date, *, latest: bool = False) -> dict:
             last = dates[visible].max().date().isoformat()
         current = table.loc[visible & (dates >= pd.Timestamp(day.replace(day=1)))]
         valid = current["last"] < current.index.get_level_values("date")
+        rotation = current.index.get_level_values("scheme").isin(monthly.ROTATIONS)
+        if rotation.any():
+            valid.loc[rotation] &= current.loc[rotation].apply(monthly.rotation_ready, axis=1)
         keys = current.index.droplevel("date")
         missing -= set(keys[valid & ~keys.duplicated(keep=False)])
     except alloc_engine.SignalUnavailable as exc:
@@ -1385,6 +1390,20 @@ def _executable_open(planned_day: str, created_at: str) -> str:
     return next_trading_day("SSE", earliest).isoformat()
 
 
+def _monthly_scheme(kind, ref):
+    return ((kind == "allocation" and ref in MONTHLY_ALLOCATIONS)
+            or (kind == "nn_shadow" and ref == "nn4_all"))
+
+
+def _quote_scope(codes, ref):
+    scope = set(codes)
+    if scope and ref in alloc_engine.fund_portfolios.CATALOG:
+        for _name, peers in alloc_engine.fund_portfolios.EXPOSURES.values():
+            if not scope.isdisjoint(peers):
+                scope.update(peers)
+    return scope
+
+
 def _queue_initial_orders(
     conn: sqlite3.Connection,
     account_id: str,
@@ -1400,8 +1419,11 @@ def _queue_initial_orders(
         else compute_target_basket(strategy_kind, strategy_ref, opening_cash, start_day, set(),
                                    latest_release=strategy_kind == "nn_shadow" and start_day == latest_bar_date())
     )
-    if strategy_kind == "nn_shadow" and basket.get("pending_codes"):
-        _save_quote_gaps(conn, account_id, start_day, basket["pending_codes"])
+    missing = basket.get("pending_codes", [])
+    if _monthly_scheme(strategy_kind, strategy_ref) and missing:
+        _save_quote_gaps(conn, account_id, start_day, missing)
+        conn.execute("UPDATE port_paper_account SET last_rebal_day=NULL WHERE account_id=?", (account_id,))
+    blocked = _quote_scope(missing, strategy_ref)
     exec_day = next_trading_day("SSE", start_day).isoformat()
     eff_from = str((basket.get("snapshot") or {}).get("effective_from_day") or "")
     if eff_from and eff_from > exec_day:
@@ -1411,7 +1433,7 @@ def _queue_initial_orders(
     exec_day = _executable_open(exec_day, now_iso)
     created = 0
     for item in basket["items"]:
-        if item["qty"] <= 0:
+        if item["qty"] <= 0 or item["code"] in blocked:
             continue
         order_id = f"{account_id}:{signal_day}:BUY:{item['code']}"
         conn.execute(
@@ -1810,14 +1832,11 @@ def _save_quote_gaps(conn, account_id, day, codes):
 
 
 def _monthly_due(account, day, conn=None):
-    monthly = ((account["strategy_kind"] == "allocation" and account["strategy_ref"] in MONTHLY_ALLOCATIONS)
-               or (account["strategy_kind"] == "nn_shadow" and account["strategy_ref"] == "nn4_all"))
-    if not monthly or account["rebalance_days"] != 0:
+    if not _monthly_scheme(account["strategy_kind"], account["strategy_ref"]) or account["rebalance_days"] != 0:
         return False
     if (account["last_rebal_day"] or account["start_day"])[:7] < day.isoformat()[:7]:
         return True
-    return (conn is not None and account["strategy_kind"] == "nn_shadow"
-            and bool(_quote_gaps(conn, account["account_id"], day)))
+    return conn is not None and bool(_quote_gaps(conn, account["account_id"], day))
 
 
 def _monthly_orders(conn, account, day, nav, positions, target_provider):
@@ -1828,20 +1847,21 @@ def _monthly_orders(conn, account, day, nav, positions, target_provider):
                                         latest_release=account["strategy_kind"] == "nn_shadow" and day == latest_bar_date()))
     except alloc_engine.SignalUnavailable as exc:
         return dict(rebal_orders=0, rebal_reason=f"已估值，等待本月目标和行情。{exc}", waiting_signal=True)
+    gaps = _quote_gaps(conn, account["account_id"], day)
+    missing = set(basket.get("pending_codes", []))
     reason = "本月新目标"
-    waiting = False
-    if account["strategy_kind"] == "nn_shadow":
-        gaps = _quote_gaps(conn, account["account_id"], day)
-        missing = set(basket.get("pending_codes", []))
-        if gaps:
-            basket = {**basket, "items": [item for item in basket["items"] if item["code"] in gaps]}
-            positions = {code: pos for code, pos in positions.items() if code in gaps}
-            missing &= gaps
-        if missing != gaps:
-            _save_quote_gaps(conn, account["account_id"], day, missing)
-        waiting = bool(missing)
-        if waiting:
-            reason += f" · {len(missing)} 只等待有效收盘价"
+    if gaps:
+        reason = "补齐本月待定目标"
+        scope = _quote_scope(gaps, account["strategy_ref"])
+        basket = {**basket, "items": [item for item in basket["items"] if item["code"] in scope]}
+        positions = {code: pos for code, pos in positions.items() if code in scope}
+        missing &= scope
+    if missing != gaps:
+        _save_quote_gaps(conn, account["account_id"], day, missing)
+    waiting = bool(missing)
+    if waiting:
+        basket = {**basket, "pending_codes": _quote_scope(missing, account["strategy_ref"])}
+        reason += f" · {len(missing)} 只等待行情或溢价恢复"
     count = _queue_differences(conn, account["account_id"], day, positions, basket, reason, complete=not waiting)
     return dict(rebal_orders=count, rebal_reason=reason, snapshot=basket.get("snapshot", {}), waiting_signal=waiting)
 
@@ -2458,8 +2478,15 @@ def list_portfolios(db_path: Path | str | None = None) -> list[dict]:
     with closing(_connect(db_path)) as conn:
         init_schema(conn)
         accts = conn.execute("SELECT * FROM port_paper_account ORDER BY rowid").fetchall()
-        waiting = {row["account_id"]: _monthly_due(row, date.fromisoformat(row["current_day"] or row["start_day"]), conn)
+        waiting = {row["account_id"]: _monthly_due(row, date.fromisoformat(row["current_day"] or row["start_day"]))
                    for row in accts}
+        gaps = {}
+        for account, code in conn.execute(
+            """SELECT g.account_id, g.code FROM port_paper_quote_gap g
+               JOIN port_paper_account a ON a.account_id=g.account_id
+               WHERE g.month=substr(COALESCE(a.current_day, a.start_day),1,7) ORDER BY g.code"""
+        ):
+            gaps.setdefault(account, []).append(code)
         pos_counts = dict(
             conn.execute(
                 "SELECT account_id, COUNT(*) FROM port_paper_position WHERE qty > 0 GROUP BY account_id"
@@ -2512,7 +2539,8 @@ def list_portfolios(db_path: Path | str | None = None) -> list[dict]:
             "position_count": int(pos_counts.get(aid, 0)),
             "pending_count": pending.get(aid, (0, None))[0],
             "next_exec_day": pending.get(aid, (0, None))[1],
-            "waiting_signal": waiting[aid],
+            "waiting_signal": waiting[aid] or aid in gaps,
+            "waiting_codes": gaps.get(aid, []),
             "fill_count": int(fill_counts.get(aid, 0)),
             "is_default": is_default,
             "sort_key": (0, DEFAULT_ORDER_INDEX[aid]) if is_default else (1, a["created_at"]),

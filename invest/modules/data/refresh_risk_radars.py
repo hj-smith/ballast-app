@@ -1,4 +1,4 @@
-"""增量归档 SFC 周报及第三方 ETF 波动率，保留上游原文与逐次回执。"""
+"""增量归档 SFC 周报、ETF 波动率和美股黄金隐波，保留上游原文与逐次回执。"""
 import json
 import re
 from datetime import date, datetime, timedelta, timezone
@@ -14,7 +14,9 @@ from invest.modules.research.derivatives_hedging import QVIX_PATH, build_pit_vol
 from invest.platform.calendar import trading_days_between
 from invest.platform.persistence.files import write_parquet
 from invest.platform.persistence.raw import write_http_bytes
-from invest.platform.runtime.paths import DATA_ROOT
+from invest.platform.runtime.paths import DATA_ROOT, STD_ROOT
+
+CBOE_PAIRS = STD_ROOT / "other_assets" / "cboe_rotation.parquet"
 
 SFC_INDEX = ("https://www.sfc.hk/en/Regulatory-functions/Market/Short-position-reporting/"
              "Aggregated-reportable-short-positions-of-specified-shares")
@@ -216,17 +218,83 @@ def refresh_qvix():
             "duplicate_keys": int(updated.duplicated(keys).sum())}
 
 
+def cboe_history(raw, symbol):
+    frame = pd.read_csv(BytesIO(raw))
+    dates = pd.to_datetime(frame["DATE"], format="%m/%d/%Y")
+    values = frame["CLOSE" if symbol == "VIX3M" else symbol].to_numpy(dtype=float)
+    if (dates.isna().any() or not dates.is_monotonic_increasing or not dates.is_unique
+            or not np.isfinite(values).all() or (values <= 0).any()):
+        raise ValueError(f"{symbol} 日期或收盘值异常")
+    return pd.Series(values, index=dates, name=symbol)
+
+
+def monthly_rotation_input(pairs, through):
+    if through is None:
+        return {"available": False, "reason": "等待境内交易日历"}
+    days = trading_days_between("SSE", through - timedelta(days=130), through)
+    first = [index for index in range(2, len(days)) if days[index].month != days[index-1].month][-3:]
+    if len(first) < 3:
+        return {"available": False, "reason": "未覆盖三个境内月首交易日"}
+    decision = days[first[-1]]
+    cutoff = datetime(decision.year, decision.month, decision.day, 15, tzinfo=BJ)
+    visible = pairs.loc[pairs.first_seen <= cutoff, ["VIX3M", "GVZ"]].sort_index()
+    observations = []
+    for index in first:
+        observed = days[index-2]
+        window = visible.loc[visible.index < pd.Timestamp(observed)].tail(252)
+        if len(window) < 252 or (observed - window.index[-1].date()).days > 7:
+            return {"available": False, "decision": decision, "reason": "决策前归档的有效共同交易日不足，未补造信号"}
+        ranks = window.rank(pct=True).iloc[-1]
+        observations.append({"month": days[index], "cut": observed, "us_day": window.index[-1].date(),
+                             "pair": float(ranks.VIX3M - ranks.GVZ), "gold": float(.5 - ranks.GVZ)})
+    return {"available": True, "decision": decision, "observations": observations,
+            "pair_mean": sum(item["pair"] for item in observations) / 3,
+            "gold_mean": sum(item["gold"] for item in observations) / 3}
+
+
+def refresh_cboe():
+    series = []
+    for symbol in ("VIX3M", "GVZ"):
+        url = f"https://cdn.cboe.com/api/global/us_indices/daily_prices/{symbol}_History.csv"
+        raw, _modified = fetch("cboe", symbol, url)
+        series.append(cboe_history(raw, symbol))
+    received = datetime.now(BJ)
+    pair = pd.concat(series, axis=1, join="inner").rename_axis("date")
+    pair = pair.loc[pair.index < pd.Timestamp(received.date())]
+    if len(pair) < 252:
+        raise ValueError("美股和黄金隐波共同交易日不足 252 天")
+    pair["first_seen"] = received
+    revisions = 0
+    merged = pair
+    additions = pair
+    if CBOE_PAIRS.is_file():
+        old = pd.read_parquet(CBOE_PAIRS).set_index("date")
+        if not old.index.is_unique:
+            raise ValueError("原隐波档案含重复交易日")
+        overlap = pair.index.intersection(old.index)
+        fields = ["VIX3M", "GVZ"]
+        revisions = int(pair.loc[overlap, fields].ne(old.loc[overlap, fields]).any(axis=1).sum())
+        additions = pair.loc[~pair.index.isin(old.index)]
+        merged = pd.concat([old, additions]).sort_index()
+    if len(additions):
+        write_parquet(merged.reset_index(), CBOE_PAIRS)
+    last = pair.index[-1].date()
+    return {"last_common": last, "received": received, "added": len(additions), "revisions": revisions,
+            "monthly_input": monthly_rotation_input(merged, latest_close()),
+            "stale": (received.date() - last).days > 7 or last < merged.index[-1].date()}
+
+
 def main():
     started = datetime.now(BJ)
     result = {"started": started}
     failed = []
-    for key, action in (("sfc", refresh_sfc), ("qvix", refresh_qvix)):
+    for key, action in (("sfc", refresh_sfc), ("qvix", refresh_qvix), ("cboe", refresh_cboe)):
         try:
             result[key] = action()
         except Exception as error:
             result[key] = {"error": f"{type(error).__name__}: {error}"}
             failed.append(error)
-    result["status"] = "failed" if failed else "stale" if result["qvix"]["stale"] else "ok"
+    result["status"] = "failed" if failed else "stale" if result["qvix"]["stale"] or result["cboe"]["stale"] else "ok"
     log = DATA_ROOT / "runlog" / f"risk_radars_{started:%Y%m%d_%H%M%S_%f}.json"
     output = json.dumps(result, default=str, ensure_ascii=False, indent=2)
     log.write_text(output, encoding="utf8")

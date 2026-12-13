@@ -552,11 +552,13 @@ document.addEventListener('DOMContentLoaded', async () => {
   const focusGroup = qs.get('group');
   const allocationDefault = {{ my.allocation_default|tojson }};
   const focusId = qs.get('focus') || (!focusGroup && allocationDefault);
+  const rotationFocus = /^fund_(iv|gvz)\d+$/.test(focusId);
   if (focusId && BY_ID[focusId]) {
     visible.clear();
     visible.add(focusId);
     visible.add(BENCH_ID);
     if (focusId.startsWith('fund_')) {
+      if (rotationFocus && BY_ID.fund_public_core) visible.add('fund_public_core');
       visible.add('fund_reference');
       if (focusId === allocationDefault) {
         for (const id of ['fund_public_three', 'fund_w147_boost']) {
@@ -584,7 +586,7 @@ document.addEventListener('DOMContentLoaded', async () => {
       if (BY_ID[matched]) visible.add(matched);
       loIdx = DATES.indexOf(BY_ID[focusId].start_date);
       hiIdx = DATES.indexOf(BY_ID[focusId].end_date);
-      if (focusId === allocationDefault) loIdx = Math.max(loIdx, DATES.indexOf('2015-06-01'));
+      if (focusId === allocationDefault || rotationFocus) loIdx = Math.max(loIdx, DATES.indexOf('2015-06-01'));
     } else {
       if (BY_ID['core_band_rebal']) visible.add('core_band_rebal');
       if (BY_ID['five_core_combo']) visible.add('five_core_combo');
@@ -872,7 +874,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   const pair = document.getElementById('bt-pair');
   const [leftMenu, rightMenu] = pair.querySelectorAll('select');
   const realSegment = document.getElementById('bt-pair-real');
-  let leftChoice = focusId, rightChoice = focusId === allocationDefault ? 'fund_reference' : null;
+  let leftChoice = focusId, rightChoice = rotationFocus ? 'fund_public_core' : focusId === allocationDefault ? 'fund_reference' : null;
   function renderPair() {
     const items = [...visible].filter(id => id.startsWith('fund_') && BY_ID[id] && BY_ID[id].available !== false).map(id => BY_ID[id]);
     pair.hidden = items.length < 2;

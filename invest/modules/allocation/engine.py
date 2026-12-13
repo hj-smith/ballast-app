@@ -1868,10 +1868,12 @@ def compute_live_allocation(scheme_id: str, capital: float = 1_000_000.0, as_of_
         plan = fund_portfolios.target(scheme_id, session, capital)
         if plan["carried"] and as_of_day is not None:
             raise SignalUnavailable(f"当月尚无新目标，最近一期为 {plan['date']}。")
+        overseas = f"，海外隐波截至 {plan['us_day']}" if "us_day" in plan else ""
         gate_note = ("沿用上期目标预览，尚未更新。" if plan["carried"] else "") + (
-                     f"月度目标 {plan['date']}，大类信号截至 {plan['last']}，按 {session} 收盘价换算。"
+                     f"月度目标 {plan['date']}，大类信号截至 {plan['last']}{overseas}，按 {session} 收盘价换算。"
                      f"资金就近选用 {plan['tier']//10000} 万元档，调仓按当前金额计算。"
                      f"股票目标 {plan['equity']:.2%}，含月度 8 个百分点调仓缓冲，目标现金 {plan['cash']:.2%}。")
+        gate_note += fund_portfolios.rotation_note(plan)
         if "160216" in plan["funds"]:
             etfs = {**etfs, "160216": _commodity_quote(session)}
         if use_pool:
@@ -2533,6 +2535,7 @@ def compute_live_allocation(scheme_id: str, capital: float = 1_000_000.0, as_of_
     return {
         "scheme_id": scheme_id,
         "scheme": scheme,
+        "rotation_choices": fund_portfolios.ROTATION_CHOICES if scheme_id == "fund_public_core" or scheme_id in fund_portfolios.ROTATIONS else [],
         "default_reason": fund_portfolios.default_reason(scheme_id, capital) if scheme_id == DEFAULT_SCHEME and as_of_day is None else None,
         "fund_choices": fund_choices,
         "equity_note": equity_note,

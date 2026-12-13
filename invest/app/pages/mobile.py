@@ -248,7 +248,7 @@ def today(device: dict = Depends(device_from_request)):
             "coverage": pp.allocation_coverage(ports),
             "anchor": anchor,
             "portfolios": [{k: p.get(k) for k in ("account_id", "name", "category", "unit_nav", "total_return",
-                                                    "rebalance_rule", "pending_count", "next_exec_day", "waiting_signal", "status",
+                                                    "rebalance_rule", "pending_count", "next_exec_day", "waiting_signal", "waiting_codes", "status",
                                                     "ending_nav", "current_day", "position_count", "is_default",
                                                     "valuation_day", "previous_day", "observation_start", "observation_days",
                                                     "daily_return", "daily_pnl", "observation_return", "observation_pnl",

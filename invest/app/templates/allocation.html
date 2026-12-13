@@ -190,11 +190,21 @@
     <p class="sub">{{ data.default_reason }}</p>
     <p class="sub">{{ data.equity_note }} <a href="{{ url('/backtest', account=account, focus=data.scheme_id, capital=data.capital) }}#bt-main-chart">与原双轨同区间比较</a></p>
     {% endif %}
+    {% if data.rotation_choices %}
+    <nav aria-label="美股与黄金隐波观察" style="display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin:10px 0">
+      <strong>美股与黄金 · 观察</strong>
+      {% for option in data.rotation_choices %}
+      <a class="alloc-pill{% if option.id == data.scheme_id %} on{% endif %}" {% if option.id == data.scheme_id %}aria-current="page"{% endif %}
+         href="{{ allocation_link(scheme=option.id) }}">{{ option.label }}</a>
+      {% endfor %}
+    </nav>
+    {% endif %}
     {% if mode == 'otc' %}
     <p class="sub">{{ otc_plan.description }}</p>
+    {% if data.rotation_choices and data.scheme_id != 'fund_public_core' %}<p class="sub">{{ data.gate_note }}</p>{% endif %}
     {% elif data.equity_note and not data.default_reason %}
     <p class="sub">{{ data.equity_note }} {{ data.scheme.desc }}
-      <a href="{{ url('/backtest', account=account, focus='fund_core', capital=data.capital) }}#bt-main-chart">对比双轨与风险预算的收益和回撤</a>
+      <a href="{{ url('/backtest', account=account, focus=data.scheme_id, capital=data.capital) }}#bt-main-chart">对比双轨与风险预算的收益和回撤</a>
     </p>
     {% endif %}
     <p><a href="{{ url('/backtest', account=account, focus=data.scheme_id, capital=data.capital) }}#bt-main-chart">区间曲线</a> ·
@@ -214,7 +224,7 @@
       </details>
     {% endfor %}
     {% endif %}
-    {% if mode != 'otc' and data.gate_note %}<p class="sub">当前预览{{ data.gate_note }}。模拟盘按信号日北京时间 15:00 截止，盘后公告不计入当日收盘信号。</p>{% endif %}
+    {% if mode != 'otc' and data.gate_note %}<p class="sub">当前预览{{ data.gate_note.rstrip('。') }}。模拟盘按信号日北京时间 15:00 截止，盘后公告不计入当日收盘信号。</p>{% endif %}
   </div>
   <div class="actions">
     {% if data.scheme_id != default_scheme %}

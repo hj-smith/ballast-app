@@ -616,7 +616,10 @@ def mobile_allocation(
     cap = float(capital)
     if account and scheme_id in alloc.fund_portfolios.CATALOG:
         account = _rebalance_source(_real_accounts(), account, scheme_id)
-    data = alloc_page._allocation(scheme_id, cap, account=account)
+    try:
+        data = alloc_page._allocation(scheme_id, cap, account=account)
+    except SignalUnavailable as exc:
+        raise HTTPException(422, str(exc)) from exc
     default_mode = alloc_page._default_concise(scheme_id)
     concise_key = concise if concise in alloc_page.CONCISE_MODES else default_mode
     if scheme_id == "hk_connect_v2_lowbeta":
@@ -693,7 +696,7 @@ def mobile_allocation(
     if data.get("equity_note"):
         banner_text = data["equity_note"]
     if scheme_id in alloc.fund_portfolios.CATALOG:
-        banner_text = data["gate_note"] + "。" + sc["raw_note"]
+        banner_text = data["gate_note"].rstrip("。") + "。" + sc["raw_note"]
     buckets = [
         {"name": row.get("name"), "role": row.get("role"), "weight": row["weight"],
          "amount": cap * row["weight"], "note": row.get("note")}
@@ -701,6 +704,8 @@ def mobile_allocation(
     ]
     if plan:
         banner_text = plan["description"]
+        if scheme_id in alloc.fund_portfolios.ROTATIONS:
+            banner_text = data["gate_note"] + "\n" + banner_text
         buckets = [{"name": row["name"], "weight": row["weight"], "amount": row["target_amount"]}
                    for row in plan["rows"] + plan["unmapped"]]
     if data.get("default_reason"):
@@ -711,6 +716,7 @@ def mobile_allocation(
     bt_pack, scheme_compare_11y, scheme_compare_20y = _allocation_backtest_pack(scheme_id, cap)
     return _plain({
         "scheme_id": scheme_id,
+        "rotation_choices": data.get("rotation_choices", []),
         "scheme": {
             "name": sc.get("name"),
             "short": sc.get("short"),
@@ -1463,7 +1469,7 @@ def mobile_backtest_20y(device: dict = Depends(device_from_request),
 
     sig = tuple(kit.file_sig(path) for path in (*multi_year.multi_year_sources(), fund_study.SUMMARY,
                 fund_study.INTRADAY, fund_study.ALTERNATIVES, fund_study.FOCUS, fund_study.PEERS, fund_study.ORDERS,
-                fund_study.MARKET, fund_study.SHARED, fund_study.WEIGHTED, fund_study.MATCHED))
+                fund_study.MARKET, fund_study.SHARED, fund_study.WEIGHTED, fund_study.MATCHED, fund_study.ROTATION))
     return kit.cached_sig(("mobile-backtest-20y-v2", tier(capital)), sig, _build)
 
 
