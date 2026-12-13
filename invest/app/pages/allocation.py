@@ -63,7 +63,10 @@ def _allocation(scheme: str, capital: float | str, sources: tuple | None = None,
 
         held = load_account_holdings("real", account or "ALL")["holdings"]
         data = alloc.compute_live_allocation(scheme, capital=amount, held_codes=set(held))
-        return {**data, 'cash_entries': alloc.fund_portfolios.cash_entries(scheme, amount)}
+        entries = alloc.fund_portfolios.cash_entries(scheme, amount)
+        if entries:
+            entries["comparisons"] = alloc.fund_portfolios.cash_entry_comparisons(entries["windows"])
+        return {**data, 'cash_entries': entries}
     if scheme != 'core_band_rebal':
         return alloc.compute_live_allocation(scheme, capital=amount)
     anchor = kit.cached_sig('alloc-main-anchor', sources if sources is not None else _allocation_sources(),

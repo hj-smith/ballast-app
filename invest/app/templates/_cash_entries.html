@@ -14,6 +14,7 @@
     <label>建仓决策日 <select id="entry-start"></select></label>
   </div>
   <input id="entry-slider" aria-label="建仓月份" type="range" min="0" step="1" style="width:100%;margin:16px 0 4px;accent-color:var(--clay)">
+  <div class="alloc-controls" id="entry-jumps" role="group" aria-label="按同期限结果选择建仓月"></div>
   <div aria-live="polite">
     <p id="entry-period" class="sub"></p>
     <div class="tablewrap">
@@ -27,6 +28,8 @@
       </table>
     </div>
     <p><strong id="entry-final"></strong> · <span id="entry-gap"></span></p>
+    <p id="entry-vs"></p>
+    <p id="entry-paired" class="sub"></p>
     <p class="sub" id="entry-distribution"></p>
     <p class="sub" id="entry-note"></p>
   </div>
@@ -40,6 +43,9 @@
   const percent = value => (value * 100).toFixed(2) + '%';
   const start = pick('start'), slider = pick('slider'), series = pick('series'), term = pick('term');
   const set = (name, text) => { pick(name).textContent = text; };
+  const benchmark = history.scheme === 'fund_reference';
+  const difference = (value, up, down) => Math.abs(value) < .00005 ? '持平' :
+    (value > 0 ? up : down) + ' ' + (Math.abs(value) * 100).toFixed(2) + ' 个百分点';
   let rows;
   function show(index) {
     start.selectedIndex = index;
@@ -58,12 +64,29 @@
     set('final', '现金建仓期末资产 ' + amount(row.final));
     const gap = (row.net - row.held) * 100;
     set('gap', Math.abs(gap) < .005 ? '与沿用旧仓持平' : `比沿用旧仓${gap > 0 ? '高 ' : '低 '}${Math.abs(gap).toFixed(2)} 个百分点`);
+    set('vs', benchmark ? '当前方案就是同费双轨基准。' :
+      `较同期双轨，累计收益${difference(row.net - row.reference, '高', '低')}，最大回撤${difference(row.dd - row.reference_dd, '减轻', '加深')}。`);
+    for (const button of pick('jumps').children) button.setAttribute('aria-pressed', String(button.dataset.start === row.start));
   }
   function refresh() {
     const previous = start.value;
     rows = history.windows[series.value][term.value];
     start.replaceChildren(...rows.map(row => new Option(row.start, row.start)));
     slider.max = rows.length - 1;
+    const stats = history.comparisons?.[series.value]?.[term.value];
+    const jumps = stats ? [['收益最高', stats.best], ['收益最低', stats.worst], ['回撤最深', stats.deepest], ['最近一期', rows[rows.length - 1].start]] : [];
+    pick('jumps').replaceChildren(...jumps.map(([label, target]) => {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.className = 'btn';
+      button.textContent = label;
+      button.dataset.start = target;
+      button.title = target;
+      button.onclick = () => show(rows.findIndex(row => row.start === target));
+      return button;
+    }));
+    pick('paired').hidden = !stats || benchmark;
+    if (stats && !benchmark) set('paired', `同样从现金建仓，${rows.length} 个起点中有 ${stats.better} 个收益高于双轨，其中 ${stats.better_within_drawdown} 个回撤也未加深。全部起点中有 ${stats.deeper} 个回撤更深。按未取整数据计数。`);
     const position = rows.findIndex(row => row.start === previous);
     show(position < 0 ? rows.length - 1 : position);
     const returns = rows.map(row => row.net).sort((left, right) => left - right);

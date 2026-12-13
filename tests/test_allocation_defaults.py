@@ -14,6 +14,26 @@ from invest.modules.portfolio import rebalance_diff
 
 
 class AllocationDefaultsTest(unittest.TestCase):
+    def test_entry_comparisons_pair_each_origin_and_preserve_ties(self):
+        rows = [
+            dict(start="2019-01-02", net=.30, dd=-.13, reference=.10, reference_dd=-.12),
+            dict(start="2019-02-01", net=.20, dd=-.09, reference=.11, reference_dd=-.09),
+            dict(start="2019-03-01", net=.05, dd=-.08, reference=.05, reference_dd=-.11),
+            dict(start="2019-04-01", net=.06, dd=-.15, reference=.07, reference_dd=-.09),
+        ]
+        stats = fund_portfolios.cash_entry_comparisons({"real": {"36": rows, "0": rows}, "proxy": {"1": rows[2:3]}})
+        self.assertEqual(stats["real"], {"36": dict(better=2, better_within_drawdown=1, deeper=2,
+                                                    best="2019-01-02", worst="2019-03-01", deepest="2019-04-01")})
+        self.assertEqual(stats["proxy"]["1"]["better"], 0)
+
+    def test_entry_comparisons_use_first_tied_start_and_skip_empty_periods(self):
+        entries = [dict(start=day, net=-.04, dd=-.12, reference=-.05, reference_dd=-.13)
+                   for day in ("2020-01-02", "2020-02-03")]
+        summary = fund_portfolios.cash_entry_comparisons({"real": {"1": entries, "60": []}})["real"]
+        self.assertEqual(set(summary), {"1"})
+        self.assertEqual(summary["1"]["better_within_drawdown"], 2)
+        self.assertEqual({summary["1"][field] for field in ("best", "worst", "deepest")}, {"2020-01-02"})
+
     def test_cash_entries_match_scheme_and_backtest_capital(self):
         with TemporaryDirectory() as directory, patch.object(fund_portfolios, "ENTRY_WINDOWS", Path(directory)):
             path = Path(directory) / "fund_public_core_1000000.json"

@@ -200,6 +200,24 @@ def cash_entries(scheme, capital):
     return data
 
 
+def cash_entry_comparisons(windows):
+    def compare(rows):
+        better = [row for row in rows if row["net"] > row["reference"]]
+        return {
+            "better": len(better),
+            "better_within_drawdown": sum(row["dd"] >= row["reference_dd"] for row in better),
+            "deeper": sum(row["dd"] < row["reference_dd"] for row in rows),
+            "best": max(rows, key=lambda row: row["net"])["start"],
+            "worst": min(rows, key=lambda row: row["net"])["start"],
+            "deepest": min(rows, key=lambda row: row["dd"])["start"],
+        }
+
+    return {
+        basis: {term: compare(rows) for term, rows in periods.items() if term != "0" and rows}
+        for basis, periods in windows.items()
+    }
+
+
 def basis(scheme, capital=1000000):
     execution = ("股票按开盘价模拟。" if scheme in ("fund_static", "fund_diagonal")
                  else "股票使用日均价和 14 个交易日的分时样本。")
