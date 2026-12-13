@@ -13,6 +13,77 @@ from invest.modules.data.collect import jobs
 
 
 class PaperPerformanceTest(TestCase):
+    def test_portfolio_execution_disclosure_distinguishes_opening_models(self):
+        funds = paper.alloc_engine.fund_portfolios
+        for scheme in ("fund_public_core", "fund_joint_three", "fund_public_three", "fund_public_boost",
+                       "fund_w147_boost", "fund_reference"):
+            self.assertIn(scheme, funds.CATALOG)
+            self.assertIn("全天最高价低于限价", funds.basis(scheme))
+            self.assertIn("按开盘价先卖后买", funds.basis(scheme))
+        self.assertNotIn("全天最高价", funds.basis("fund_static"))
+
+    def test_pending_budget_uses_available_shares_and_cash_separately(self):
+        orders = [
+            dict(exec_day="2026-12-14", side="SELL", code="000001", instrument_type="STOCK", qty=300),
+            dict(exec_day="2026-12-14", side="BUY", code="510300", instrument_type="ETF", qty=300),
+            dict(exec_day="2026-12-15", side="BUY", code="688001", instrument_type="STOCK", qty=200),
+        ]
+        quotes = {"000001": {"close": 10}, "510300": {"close": 5}, "688001": {"close": 10}}
+        with patch.object(paper, "load_bars_for_day", return_value=quotes) as loader:
+            first, second = paper._pending_estimates(orders, [{"code": "000001", "qty": 200}], 501, "2026-12-11")
+        loader.assert_called_once_with(set(quotes), date(2026, 12, 11))
+        self.assertEqual((first["sells"], first["buys"], first["fees"], first["balance"]), (2000, 1500, 1.90, 999.10))
+        self.assertEqual(orders[0]["estimate_qty"], 200)
+        self.assertEqual(orders[1]["cash_only_qty"], 0)
+        self.assertEqual(first["cash_only_balance"], 501)
+        self.assertEqual(first["cash_only_reduced"], 1)
+        self.assertEqual(orders[2]["cash_only_qty"], 0)
+        self.assertEqual((second["starting_cash"], second["balance"]), (999.10, -1001.50))
+
+    def test_blocked_sale_defers_entire_order_before_smaller_buys(self):
+        orders = [dict(exec_day="2026-12-14", side=side, code=code, instrument_type="STOCK", qty=qty)
+                  for side, code, qty in [("SELL", "000001", 200), ("BUY", "000002", 200), ("BUY", "000003", 100)]]
+        quotes = {item["code"]: {"close": 10} for item in orders}
+        with patch.object(paper, "load_bars_for_day", return_value=quotes):
+            batch, = paper._pending_estimates(orders, [{"code": "000001", "qty": 200}], 1500, "2026-12-11")
+            self.assertEqual([item["cash_only_qty"] for item in orders], [None, 0, 100])
+            self.assertEqual((batch["cash_only_balance"], batch["cash_only_reduced"]), (499.70, 1))
+            buys, = paper._pending_estimates(orders[1:], [], 1500, "2026-12-11")
+            self.assertEqual([item["cash_only_qty"] for item in orders[1:]], [100, 0])
+            self.assertEqual(buys["balance"], -1500.90)
+
+    def test_funded_purchase_becomes_sellable_the_next_day(self):
+        orders = [dict(exec_day=day, side=side, code="000001", instrument_type="STOCK", qty=100)
+                  for day, side in [("2026-12-14", "BUY"), ("2026-12-15", "SELL")]]
+        with patch.object(paper, "load_bars_for_day", return_value={"000001": {"close": 10}}):
+            first, second = paper._pending_estimates(orders, [], 2000, "2026-12-11")
+            self.assertEqual((first["balance"], second["sells"], second["balance"]), (999.7, 1000., 1998.9))
+            unfunded, later = paper._pending_estimates(orders, [], 800, "2026-12-11")
+            self.assertLess(unfunded["balance"], 0)
+            self.assertEqual(later["sells"], 0)
+            self.assertEqual(later["balance"], 800)
+            orders[0]["qty"] = 200
+            bought, sold = paper._pending_estimates(orders, [], 1500, "2026-12-11")
+            self.assertEqual((bought["balance"], bought["projected_balance"]), (-500.60, 499.70))
+            self.assertEqual(orders[0]["projected_qty"], 100)
+            self.assertEqual((sold["starting_cash"], sold["sells"], sold["balance"]), (499.70, 1000., 1498.90))
+
+    def test_missing_close_keeps_priced_orders_without_inventing_final_cash(self):
+        orders = [dict(exec_day="2026-12-14", side="BUY", code=code, instrument_type="STOCK", qty=100)
+                  for code in ["000001", "000002", "000003"]]
+        quotes = {"000001": {"close": 10}, "000002": {"prev_close": 11}, "000003": {"close": 12}}
+        with patch.object(paper, "load_bars_for_day", return_value=quotes):
+            batch, = paper._pending_estimates(orders, [], 3000, "2026-12-11")
+        self.assertEqual((batch["buys"], batch["fees"], batch["missing"]), (2200, .66, 1))
+        self.assertIsNone(batch["balance"])
+        self.assertIsNone(orders[1]["estimate_price"])
+        self.assertIsNone(orders[2]["cash_only_qty"])
+        self.assertEqual(orders[2]["estimate_amount"], 1200)
+        with patch.object(paper, "load_bars_for_day") as loader:
+            self.assertEqual(paper._pending_estimates([], [], 3000, "2026-12-11"), [])
+            self.assertEqual(paper._pending_estimates(orders, [], 3000, "")[0]["missing"], 3)
+            loader.assert_not_called()
+
     def test_previous_month_freeze_does_not_trigger_dual_rebalance(self):
         with patch.object(paper.alloc_engine, "snapshot_as_of", return_value={"as_of_rebal_date": "2026-11-02"}), \
                 patch.object(paper.alloc_engine, "compute_live_allocation") as compute:

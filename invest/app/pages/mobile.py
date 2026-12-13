@@ -328,7 +328,7 @@ def paper_detail(account_id: str, device: dict = Depends(device_from_request)):
             "raw_note": None,
         }
     payload = {k: detail.get(k) for k in ("account", "ending_nav", "cash", "market_value", "total_return",
-                                          "position_ratio", "holdings", "pending_orders", "recent_fills",
+                                          "position_ratio", "holdings", "pending_orders", "pending_estimates", "recent_fills",
                                           "nav_series", "receivable_cash", "dividends", "dividend_income", "pnl_by_security",
                                           "intraday_day", "valuation_day", "previous_day",
                                           "daily_return", "daily_pnl", "total_pnl", "total_fees", "replay_count",

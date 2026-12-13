@@ -321,12 +321,23 @@ svg.chart { max-width: 100%; height: auto; display: block; }
   <div style="margin-bottom: 16px;">
     <h3 style="margin: 0 0 8px;">开盘待执行指令 <span class="hint">{{ d.pending_orders|length }} 笔（买 {{ d.buy_pending_count }} / 卖 {{ d.sell_pending_count }}）</span></h3>
     {% if d.pending_orders %}
+    {% for batch in d.pending_estimates %}
+    <p><b>{{ batch.exec_day }} 模拟资金试算</b> · {{ batch.close_day ~ ' 收盘价' if batch.close_day else '待首次收盘' }}
+      {% if batch.starting_cash is not none %} · 期初现金 {{ batch.starting_cash|money }} 元{% endif %}
+      <br>按委托全额试算，已报价卖出 {{ batch.sells|money }} 元 · 买入 {{ batch.buys|money }} 元 · 费用 {{ batch.fees|money }} 元
+      {% if batch.balance is not none %} · <b>{{ '预计结余' if batch.balance >= 0 else '资金缺口' }} {{ batch.balance|abs|money }} 元</b>
+      {% elif batch.missing %} · {{ batch.missing }} 笔缺收盘价，余额待核{% else %} · 前批资金待核{% endif %}
+      {% if batch.balance is not none and batch.balance < 0 %}<br>按实际可买数量重算，预计余 {{ batch.projected_balance|money }} 元。{% endif %}
+      {% if batch.blocked_sales and batch.cash_only_reduced %}<br>模拟盘假设同一开盘的卖款可用于买入。若卖单全部受阻，{{ batch.cash_only_reduced }} 笔买单整笔顺延，预计余 {{ batch.cash_only_balance|money }} 元。{% endif %}
+    </p>
+    {% endfor %}
+    <p class="muted">按预计执行日先卖后买，卖出以现有持仓为限，按比例计费。在途分红另列。开盘价、停牌和涨跌停会改变结果。月度公募组合历史回测采用分窗或全天均价。</p>
     <div class="tablewrap">
       <table>
         <thead>
           <tr>
             <th class="l">方向</th><th class="l">代码</th><th class="l">名称</th><th class="l">类型</th>
-            <th>整手股数</th><th class="l">信号日</th><th class="l">预计执行日</th><th class="l">委托原因</th>
+            <th>委托数量</th><th>收盘价</th><th>委托金额</th><th>预计费用</th><th>预计数量</th><th>仅用现金可买</th><th class="l">信号日</th><th class="l">预计执行日</th><th class="l">委托原因</th>
           </tr>
         </thead>
         <tbody>
@@ -335,8 +346,13 @@ svg.chart { max-width: 100%; height: auto; display: block; }
             <td class="l"><span class="pp-side {{ 'buy' if x.side == 'BUY' else 'sell' }}">{{ '买入' if x.side == 'BUY' else '卖出' }}</span></td>
             <td class="l">{{ x.code|stock }}</td>
             <td class="l"><strong>{{ x.name }}</strong></td>
-            <td class="l"><span class="pp-kind">{{ 'ETF' if x.instrument_type == 'ETF' else 'A股' }}</span></td>
+            <td class="l"><span class="pp-kind">{{ 'LOF' if x.code == '160216' else 'ETF' if x.instrument_type == 'ETF' else 'A股' }}</span></td>
             <td class="num"><strong>{{ x.qty|qty }}</strong></td>
+            <td>{{ x.estimate_price if x.estimate_price is not none else '收盘价待补' }}</td>
+            <td>{{ x.estimate_amount|money if x.estimate_amount is not none else '—' }}{% if x.estimate_qty != x.qty %}（按可卖 {{ x.estimate_qty|qty }}）{% endif %}</td>
+            <td>{{ x.estimate_fee|money if x.estimate_fee is not none else '—' }}</td>
+            <td>{{ x.projected_qty|qty if x.projected_qty is not none else '—' }}</td>
+            <td>{{ x.cash_only_qty|qty if x.cash_only_qty is not none else '—' }}</td>
             <td class="l">{{ x.signal_day }}</td>
             <td class="l">{{ x.exec_day }}</td>
             <td class="l wrap sub">{{ x.reason }}</td>

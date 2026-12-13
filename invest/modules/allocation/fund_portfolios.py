@@ -189,6 +189,10 @@ def tier(capital):
 def basis(scheme, capital=1000000):
     execution = ("股票按开盘价模拟。" if scheme in ("fund_static", "fund_diagonal")
                  else "股票使用日均价和 14 个交易日的分时样本。")
+    if scheme in {"fund_public_core", "fund_joint_three", "fund_public_three", "fund_public_boost",
+                  "fund_w147_boost", "fund_reference"}:
+        execution += ("调仓信号后第一个交易日卖股，第二个交易日买股。买入限价为申报前收盘价上浮 5% 后按分向下取整。"
+                      "日线回测要求全天最高价低于限价，分时样本按窗口最高价判断。模拟盘另按开盘价先卖后买。")
     period = ("2017-01-03 首次预测，按当天场内账户净值归一，股票目标最高 72%。"
               if scheme in LEARNED else "2008 年起非股票用指数与利率代理，2015-06-01 起按场内基金账户的扣费收益接续，两段独立建仓。")
     if scheme in WEIGHTED or scheme in ("fund_reference", "fund_core", "fund_three", "fund_boost") or scheme.startswith(("fund_focus_", "fund_peer_", "fund_market_", "fund_shared_", "fund_hard_")):

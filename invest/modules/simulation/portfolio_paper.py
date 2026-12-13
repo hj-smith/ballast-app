@@ -23,6 +23,8 @@ from __future__ import annotations
 
 from contextlib import closing
 from datetime import date, datetime, timedelta, timezone
+from itertools import groupby
+from math import isfinite
 import importlib.util
 import json
 from pathlib import Path
@@ -2582,6 +2584,71 @@ def _pnl_by_security(positions, fills, dividends, account_pnl):
                 closed_pnl=round(sum(row["pnl"] for row in closed), 2), difference=round(account_pnl - total, 2))
 
 
+def _pending_estimates(orders: list[dict], positions: list[dict], cash: float, close_day: str) -> list[dict]:
+    if not orders:
+        return []
+    quotes = load_bars_for_day({item["code"] for item in orders}, date.fromisoformat(close_day)) if close_day else {}
+    held = {row["code"]: int(row["qty"]) for row in positions}
+    estimates = []
+    available = cash
+    cash_only = cash
+    blocked_sales = False
+    for exec_day, group in groupby(orders, key=lambda item: item["exec_day"]):
+        buys = sells = fees = 0.
+        missing = reduced = 0
+        projected = available
+        bought = {}
+        for item in group:
+            code, side, kind = item["code"], item["side"], item["instrument_type"]
+            price = quotes.get(code, {}).get("close")
+            qty = int(item["qty"])
+            if side == "SELL":
+                qty = min(held.get(code, 0), qty)
+                held[code] = held.get(code, 0) - qty
+                blocked_sales = blocked_sales or qty > 0
+            item.update(estimate_qty=qty, estimate_price=None, estimate_amount=None, estimate_fee=None,
+                        projected_qty=None, cash_only_qty=None)
+            if not price or not isfinite(price) or price <= 0:
+                missing += 1
+                projected = None
+                if side == "BUY":
+                    cash_only = None
+                continue
+            gross = round(qty * price, 2)
+            charge = calc_fee(kind, side, qty * price)
+            item.update(estimate_price=price, estimate_amount=gross, estimate_fee=charge)
+            fees += charge
+            if side == "SELL":
+                sells += gross
+                item["projected_qty"] = qty
+                if projected is not None:
+                    projected = round(projected + qty * price - charge, 2)
+            else:
+                buys += gross
+                if projected is not None:
+                    filled = _affordable_buy_qty(code, kind, price, qty, projected)
+                    item["projected_qty"] = filled
+                    bought[code] = bought.get(code, 0) + filled
+                    projected = round(projected - filled * price - calc_fee(kind, side, filled * price), 2)
+                if cash_only is not None:
+                    affordable = _affordable_buy_qty(code, kind, price, qty, cash_only)
+                    if blocked_sales and affordable < qty:
+                        affordable = 0
+                    item["cash_only_qty"] = affordable
+                    cash_only = round(cash_only - affordable * price - calc_fee(kind, side, affordable * price), 2)
+                    reduced += int(affordable < qty)
+        balance = round(available + sells - buys - fees, 2) if available is not None and not missing else None
+        estimates.append(dict(exec_day=exec_day, close_day=close_day or None, starting_cash=available,
+                              buys=round(buys, 2), sells=round(sells, 2), fees=round(fees, 2), missing=missing,
+                              balance=balance, projected_balance=projected, cash_only_balance=cash_only, blocked_sales=blocked_sales,
+                              cash_only_reduced=reduced if cash_only is not None else None))
+        available = projected
+        if available is not None:
+            for code, qty in bought.items():
+                held[code] = held.get(code, 0) + qty
+    return estimates
+
+
 def portfolio_detail(account_id: str, db_path: Path | str | None = None) -> dict | None:
     """读取单个组合模拟盘完整详情：账户、净值序列（含沪深300对照）、持仓、明日挂单、历史成交。"""
     with closing(_connect(db_path)) as conn:
@@ -2607,7 +2674,7 @@ def portfolio_detail(account_id: str, db_path: Path | str | None = None) -> dict
             for r in conn.execute(
                 """SELECT * FROM port_paper_order
                    WHERE account_id = ? AND status = 'PENDING'
-                   ORDER BY CASE side WHEN 'SELL' THEN 0 ELSE 1 END, exec_day, code""",
+                   ORDER BY exec_day, CASE side WHEN 'SELL' THEN 0 ELSE 1 END, order_id""",
                 (account_id,),
             ).fetchall()
         ]
@@ -2758,6 +2825,7 @@ def portfolio_detail(account_id: str, db_path: Path | str | None = None) -> dict
         "small_cap_start": small_cap_start,
         "holdings": positions,
         "pending_orders": pending_orders,
+        "pending_estimates": _pending_estimates(pending_orders, positions, float(acct["cash"]), close_day),
         "buy_pending_count": buy_pending,
         "sell_pending_count": sell_pending,
         "recent_fills": recent_fills,
