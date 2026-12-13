@@ -15,6 +15,10 @@ ALTERNATIVES = DATA_ROOT / "回测" / "round62_summary.parquet"
 ALTERNATIVES_VERIFIED = "3acf13e7be8b2e1f66c1cf20947d847d243281f5b0a7b156adcfd545fa335a8b"
 FOCUS = DATA_ROOT / "回测" / "round68_summary.parquet"
 FOCUS_VERIFIED = "347c6b8a548db36058973bdd4617d13e1f6e43e9485c441d153f90769c06a221"
+PEERS = DATA_ROOT / "回测" / "round69_peer_summary.parquet"
+PEERS_VERIFIED = "8c547607c3a48f861951df7f983e6ae721348a6415a1d76690ae9316bcfa0fc8"
+ORDERS = DATA_ROOT / "回测" / "round69_extra_summary.parquet"
+ORDERS_VERIFIED = "6725de13a8684d1e752ef86581479a6905fcfe197cc396035f3a1a4c57396625"
 INTRADAY_METHODS = {
     "reference": "原双轨重建",
     "merged": "增强双轨重建",
@@ -134,8 +138,22 @@ def load():
             "restart": ("原比例前 15 股 · 2021 年重启", "从 2021 年 12 月空仓起步。区间已经用于研究，与全期重叠。"),
         }, methods))
         evidence += "持股数量等 4,166 项比较校正后，没有显著的正向增益。"
+        peers = _load_table(PEERS, PEERS_VERIFIED)
+        orders = _load_table(ORDERS, ORDERS_VERIFIED)
+        if peers is not None and orders is not None:
+            peer_rows = pd.concat([peers, orders])
+            peer_rows = peer_rows.loc[peer_rows.route.eq("isolated")].copy()
+            peer_rows.index = peer_rows.capital.astype(str) + "_" + peer_rows.case + "_peer_" + peer_rows.method
+            methods = {key: fund_portfolios.CATALOG[f"fund_{key}"][0]
+                       for base in bases for key in ("focus_" + base, "peer_" + base)}
+            groups.extend(_groups(pd.concat([focus, peer_rows]), {
+                "normal": ("前 15 股 · 同跌排序", "同权且持有状态相同才改顺序。对照按代码升序，试验优先选近期较少共同下跌的股票。"),
+                "risk10": ("同跌排序 · 目标 10%", "按过去波动设定仓位，实际波动可高于或低于 10%。"),
+                "restart": ("同跌排序 · 2021 年重启", "2021 年 12 月起空仓重建，与全期重叠。"),
+            },methods))
+            evidence += "同跌排序为事后补测，6,312 项比较校正后无显著差异。"
     return {
         "groups": groups,
-        "basis": "这里单列 2015 年 6 月起的场内基金模拟，不含 2008 年。主图按 100 万元常规情景回放，2008 年起用指数和利率代理，2015-06-01 起接续基金实价。滑块控制主图与区间排行。",
+        "basis": "表格列出不同条件下的场内基金模拟。主图和区间排行采用所选本金档的常规情景，2008 年起非股票用指数和利率代理，2015-06-01 起接续基金实价。切换本金只影响双轨重建与风险预算系列，持仓回测和调仓建议按账户金额另算。",
         "risk": "最差一年按滚动十二个月计算。未回前高为连续低于此前最高净值的最长交易日数。简化预算不估计资产间相关性。基金按日均价模拟，含跨境折溢价。股票按整手，首组六项条件按开盘价模拟。" + evidence,
     }

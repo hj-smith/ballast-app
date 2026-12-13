@@ -180,10 +180,10 @@
     <p class="sub">{{ otc_plan.description }}</p>
     {% elif data.equity_note %}
     <p class="sub">{{ data.equity_note }} {{ data.scheme.desc }}
-      <a href="{{ url('/backtest', account=account, focus='fund_core') }}#bt-main-chart">对比双轨与风险预算的收益和回撤</a>
+      <a href="{{ url('/backtest', account=account, focus='fund_core', capital=data.capital) }}#bt-main-chart">对比双轨与风险预算的收益和回撤</a>
     </p>
     {% endif %}
-    <p><a href="{{ url('/backtest', account=account, focus=data.scheme_id) }}#bt-main-chart">区间曲线</a> ·
+    <p><a href="{{ url('/backtest', account=account, focus=data.scheme_id, capital=data.capital) }}#bt-main-chart">区间曲线</a> ·
       <a href="{{ url('/holdings-backtest', account=account, target_scheme=data.scheme_id) }}">原方案持仓回测</a> ·
       {% if carry_list %}
       <a id="allocation-plan-link" href="{{ url('/rebalance', account=account, strategy='alloc:' ~ data.scheme_id, concise=concise) }}">按{{ concise_modes[concise] }}看调仓建议</a>

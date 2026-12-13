@@ -4,12 +4,22 @@
 <script>
 const btBase = new URL(location.pathname.replace(/\/$/, ''), location.origin);
 const btApi = path => new URL('api/backtest/' + path, btBase);
-const __btDataPromise = fetch(btApi('multi-year'), { cache: 'no-cache' })
-  .then(resp => {
-    if (!resp.ok) throw new Error('HTTP ' + resp.status);
-    return resp.json();
-  })
-  .then(data => ({ data }), error => ({ error }));
+const btParams = new URLSearchParams(location.search);
+const requestedAmount = Number(btParams.get('capital'));
+const keepTrial = Number.isFinite(requestedAmount) && requestedAmount > 0;
+let trialAmount = Number.isFinite(requestedAmount) && requestedAmount > 0 ? requestedAmount : 1000000;
+let fundCapital = (Number(btParams.get('tier')) || trialAmount) > 2000000 ? 3000000 : 1000000;
+if (!keepTrial) trialAmount = fundCapital;
+async function fetchCurves(amount) {
+  const endpoint = btApi('multi-year');
+  endpoint.searchParams.set('capital', amount);
+  const response = await fetch(endpoint, { cache: 'no-cache' });
+  if (!response.ok) throw new Error('HTTP ' + response.status);
+  const payload = await response.json();
+  if ((payload.meta.fund_capital ?? 1000000) !== amount) throw new Error('回测本金档与所选金额不一致，请刷新工作台');
+  return payload;
+}
+const __btDataPromise = fetchCurves(fundCapital).then(data => ({ data }), error => ({ error }));
 </script>
 <script src="static/vendor/echarts.min.js" defer></script>
 <style>
@@ -143,7 +153,7 @@ const __btDataPromise = fetch(btApi('multi-year'), { cache: 'no-cache' })
     <a class="btn" href="{{ url('/alpha-rules', account=account) }}">实证选股（10 条）</a>
     <a class="btn" href="{{ url('/allocation', account=account) }}">跨资产配置</a>
     <a class="btn primary" href="{{ url('/rules', account=account) }}">规则中心 · 调参与扫描</a>
-    <a class="btn" href="/api/backtest/multi-year" target="_blank">JSON API</a>
+    <a class="btn" id="bt-data-link" href="/api/backtest/multi-year" target="_blank">JSON API</a>
   </div>
 </div>
 
@@ -152,7 +162,7 @@ const __btDataPromise = fetch(btApi('multi-year'), { cache: 'no-cache' })
   <details class="bt-toolbar fund-study" id="fund-study">
     <summary>双轨与风险预算对比 <span class="sub">三类分调 · 场内基金历史模拟</span></summary>
     <div class="bt-row">
-      <select id="fund-capital" aria-label="模拟本金">
+      <select id="fund-capital" aria-label="模拟本金" disabled>
         {% for value in my.fund_study.groups|map(attribute='capital')|unique %}<option>{{ value }}</option>{% endfor %}
       </select>
       <select id="fund-case" aria-label="回测条件">
@@ -170,6 +180,7 @@ const __btDataPromise = fetch(btApi('multi-year'), { cache: 'no-cache' })
       const groups = {{ my.fund_study.groups|tojson }};
       const [capital, scenario, view] = section.querySelectorAll('select');
       function drawStudy() {
+        capital.value = `${fundCapital / 10000} 万`;
         const group = groups.find(item => item.capital === capital.value && item.case === scenario.value);
         section.querySelector('#fund-period').textContent = `${group.period} · ${group.note}`;
         const columns = view.selectedIndex === 0
@@ -187,10 +198,11 @@ const __btDataPromise = fetch(btApi('multi-year'), { cache: 'no-cache' })
                 const link = document.createElement('a');
                 const destination = new URL(location.href);
                 destination.searchParams.set('focus', record.scheme);
+                destination.searchParams.set('tier', fundCapital);
                 destination.hash = 'bt-main-chart';
                 link.href = destination.href;
                 link.textContent = record.name;
-                link.title = '查看主图、持仓回测与调仓建议';
+                link.title = '查看所选本金档的常规曲线，持仓和调仓按账户资产另算';
                 cell.replaceChildren(link);
               }
               line.appendChild(cell);
@@ -198,7 +210,9 @@ const __btDataPromise = fetch(btApi('multi-year'), { cache: 'no-cache' })
           }
         }
       }
-      section.addEventListener('change', drawStudy);
+      scenario.addEventListener('change', drawStudy);
+      view.addEventListener('change', drawStudy);
+      section.addEventListener('fundchange', drawStudy);
       if (location.hash === '#fund-study') section.open = true;
       drawStudy();
     })();
@@ -208,6 +222,12 @@ const __btDataPromise = fetch(btApi('multi-year'), { cache: 'no-cache' })
   {% endif %}
   <!-- 1. 时间窗口 + 策略分组控制栏 -->
   <section class="bt-toolbar" aria-label="回测区间与策略选择">
+    <div class="bt-row">
+      <label>双轨重建与风险预算本金
+        <select id="bt-capital" disabled><option value="1000000">100 万元</option><option value="3000000">300 万元</option></select>
+      </label>
+      <span class="sub" id="bt-capital-status" role="status">正在加载常规曲线…</span>
+    </div>
     <div class="bt-row">
       <div class="bt-seg" id="bt-window-btns" role="group" aria-label="快捷时间窗口">
         <button type="button" data-win="3m">近 3 月</button>
@@ -401,7 +421,7 @@ const __btDataPromise = fetch(btApi('multi-year'), { cache: 'no-cache' })
         </thead>
         <tbody id="bt-heat-body">
           {% for st in my.strategies %}
-          <tr data-hgroup="{{ st.group }}" class="{{ 'bt-tr-bench' if st.group == 'benchmark' else '' }}">
+          <tr data-hgroup="{{ st.group }}" data-heat-id="{{ st.id }}" class="{{ 'bt-tr-bench' if st.group == 'benchmark' else '' }}">
             <td class="l">
               <span class="bt-dot" style="display:inline-block;background:{{ st.color }};opacity:1;margin-right:6px;vertical-align:0"></span>
               <a href="{{ url(st.link, account=account) if st.link.startswith('/') and '?' not in st.link else st.link }}"><b>{{ st.short }}</b></a>
@@ -510,8 +530,10 @@ document.addEventListener('DOMContentLoaded', async () => {
     visible.add(BENCH_ID);
     if (focusId.startsWith('fund_')) {
       visible.add('fund_reference');
-      const original = focusId.replace('fund_focus_', 'fund_');
+      const original = focusId.replace(/^fund_(focus|peer)_/, 'fund_');
       if (BY_ID[original]) visible.add(original);
+      const matched = focusId.replace('fund_peer_', 'fund_focus_');
+      if (BY_ID[matched]) visible.add(matched);
       loIdx = DATES.indexOf(BY_ID[focusId].start_date);
       hiIdx = DATES.indexOf(BY_ID[focusId].end_date);
     } else {
@@ -535,6 +557,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   const fmtNum = (v, d = 2) => (v == null || !Number.isFinite(v)) ? '—' : v.toFixed(d);
   const signedCls = v => (v == null || !Number.isFinite(v)) ? '' : (v > 0 ? 'up' : v < 0 ? 'down' : '');
   const withAccount = href => {
+    if (href.startsWith('/allocation?scheme=fund_')) href += `&capital=${trialAmount}`;
     if (!ACCOUNT || !href.startsWith('/')) return href;
     const [base, hash] = href.split('#');
     const sep = base.includes('?') ? '&' : '?';
@@ -801,7 +824,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     const actions = document.getElementById('bt-fund-actions');
     const selectedFunds = STRATEGIES.filter(item => visible.has(item.id) && item.id.startsWith('fund_'));
     actions.hidden = !selectedFunds.length;
-    actions.innerHTML = selectedFunds.length ? '100 万元常规模拟 · 2008 年起股票整手、非股票用指数与利率代理。2015-06-01 起接续独立建仓的场内基金实价模拟。价格和期指自适应仅从 2017-01-03 起算。' +
+    actions.innerHTML = selectedFunds.length ? `${fundCapital / 10000} 万元常规模拟 · 2008 年起股票整手、非股票用指数与利率代理。2015-06-01 起接续独立建仓的场内基金实价模拟。价格和期指自适应仅从 2017-01-03 起算。` +
       selectedFunds.map(item => `<div>${item.short} · <a href="${withAccount(item.link)}">配置</a> · <a href="${withAccount('/holdings-backtest?target_scheme=' + item.id)}">持仓回测</a> · <a href="${withAccount('/rebalance?strategy=alloc:' + item.id)}">调仓建议</a></div>`).join('') : '';
     document.getElementById('bt-start').value = DATES[loIdx];
     document.getElementById('bt-end').value = DATES[hiIdx];
@@ -1037,6 +1060,68 @@ document.addEventListener('DOMContentLoaded', async () => {
     renderRollingChart();
     renderYearlyChart();
   }
+
+  const amountMenu = document.getElementById('bt-capital');
+  const studyAmount = document.getElementById('fund-capital');
+  const amountStatus = document.getElementById('bt-capital-status');
+  function syncCapital() {
+    amountMenu.value = String(fundCapital);
+    amountMenu.disabled = false;
+    if (studyAmount) {
+      studyAmount.disabled = false;
+      document.getElementById('fund-study').dispatchEvent(new Event('fundchange'));
+    }
+    document.getElementById('bt-data-link').href = btApi(`multi-year?capital=${fundCapital}`);
+    amountStatus.textContent = `${fundCapital / 10000} 万元常规曲线 · 配置试算 ${trialAmount.toLocaleString('zh-CN', {maximumFractionDigits:2})} 元。其余策略沿用各自历史口径，持仓回测、调仓按账户资产重算。`;
+    for (const row of document.querySelectorAll('#bt-heat-body tr[data-heat-id^="fund_"]')) {
+      const item = BY_ID[row.dataset.heatId];
+      if (!item) continue;
+      row.querySelector('a').href = withAccount(item.link);
+      YEARS.forEach((year, index) => {
+        const value = item.yearly[year];
+        const cell = row.cells[index + 1];
+        const level = value == null ? 'na' : value >= .2 ? 'p3' : value >= .08 ? 'p2' : value >= 0 ? 'p1' : value >= -.08 ? 'n1' : value >= -.2 ? 'n2' : 'n3';
+        cell.className = `hm hm-${level}`;
+        cell.textContent = fmtPct(value, 1);
+      });
+      row.cells[YEARS.length + 1].textContent = item.win_years;
+      [item.metrics_is.cagr, item.metrics_oos.cagr].forEach((value, index) => {
+        const cell = row.cells[YEARS.length + 2 + index];
+        cell.className = `num ${signedCls(value)}`;
+        cell.textContent = fmtPct(value);
+      });
+      const pill = document.querySelector(`#bt-pills [data-id="${item.id}"]`);
+      if (pill) pill.title = item.desc;
+    }
+  }
+  async function changeCapital(amount) {
+    if (amount === fundCapital) return;
+    syncCapital();
+    amountMenu.disabled = true;
+    if (studyAmount) studyAmount.disabled = true;
+    amountStatus.textContent = `正在切换至 ${amount / 10000} 万元，当前显示 ${fundCapital / 10000} 万元。`;
+    try {
+      const next = await fetchCurves(amount);
+      const rows = next.strategies.filter(item => item.id.startsWith('fund_'));
+      if (next.dates.length !== N || next.dates.some((day, index) => day !== DATES[index]) ||
+          !rows.length || rows.length !== STRATEGIES.filter(item => item.id.startsWith('fund_')).length ||
+          rows.some(item => !BY_ID[item.id] || item.nav.length !== N)) throw new Error('曲线或交易日已更新，请刷新页面');
+      rows.forEach(item => Object.assign(BY_ID[item.id], item));
+      fundCapital = amount;
+      if (!keepTrial) trialAmount = amount;
+      const locationWithAmount = new URL(location.href);
+      locationWithAmount.searchParams.set('tier', amount);
+      history.replaceState(history.state, '', locationWithAmount);
+      syncCapital();
+      refreshAll();
+    } catch (error) {
+      syncCapital();
+      amountStatus.textContent = `当前显示 ${fundCapital / 10000} 万元。${error.message}`;
+    }
+  }
+  amountMenu.addEventListener('change', () => changeCapital(Number(amountMenu.value)));
+  studyAmount?.addEventListener('change', () => changeCapital(parseInt(studyAmount.value, 10) * 10000));
+  syncCapital();
 
   // 绑定 dataZoom 实时拖动重算（requestAnimationFrame 节流丝滑刷新）
   let zoomRaf = null;

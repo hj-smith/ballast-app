@@ -3713,9 +3713,10 @@ def query_multi_year(
     end: str | None = None,
     group: str | None = None,
     include_nav: bool = True,
+    capital: float = 1000000,
 ) -> dict:
     """查询多年度回测数据；严格尊重起止日期输入，单日或非法区间明确返回样本不足而不是静默回退全期。"""
-    data = load_multi_year_data()
+    data = for_capital(load_multi_year_data(), capital)
     dates: list[str] = data["dates"]
     n = len(dates)
 
@@ -3785,6 +3786,7 @@ def query_multi_year(
     return {
         "meta": {
             **data["meta"],
+            "fund_capital": fund_portfolios.tier(capital),
             "query_start": sliced_dates[0] if sliced_dates else (start or dates[0]),
             "query_end": sliced_dates[-1] if sliced_dates else (end or dates[-1]),
             "query_trading_days": len(sliced_dates),

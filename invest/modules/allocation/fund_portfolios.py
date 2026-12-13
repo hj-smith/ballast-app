@@ -10,14 +10,14 @@ from invest.modules.allocation.signal_history import SignalUnavailable
 from invest.platform.runtime.paths import DATA_ROOT, STD_ROOT
 
 
-CURVES = DATA_ROOT / "回测" / "round68_portfolio_curves.parquet"
-PROXY = DATA_ROOT / "回测" / "round68_portfolio_proxy_v2.parquet"
-TARGETS = DATA_ROOT / "回测" / "round68_portfolio_targets.parquet"
+CURVES = DATA_ROOT / "回测" / "round69_portfolio_curves.parquet"
+PROXY = DATA_ROOT / "回测" / "round69_portfolio_proxy.parquet"
+TARGETS = DATA_ROOT / "回测" / "round69_portfolio_targets.parquet"
 LOF = STD_ROOT / "other_assets" / "commodity_lofs.parquet"
 FINGERPRINTS = {
-    CURVES: "7d893f3191163a9157150d82553de363ec91e0ffbb5a8b7970a83fc76290f844",
-    PROXY: "204fc46b585a25bd3b5cd9e03512885445345d8f8ea2473563b9bec5e459a376",
-    TARGETS: "2933684ad9eee4c850872c41e832e285c07d67be48cc43f421f19ca20a35f701",
+    CURVES: "61ece76984a3c7996b56b0581e4ce416019d05971bc26ae448085ba6e2fdad2d",
+    PROXY: "ee4b05a53d81d2dc108ba8a4b1b4c1c17d2c1fc46a5a10d4d0b2e2144c602e64",
+    TARGETS: "3a877836ce9e59a6598050282361d5fb70322ccedaf34d5055e459c7416d682e",
 }
 CATALOG = {
     "fund_core": ("只调 A 股", "按股票波动调节 A 股仓位，美股和黄金保持基础比例，余量配国债。", "#007d72"),
@@ -47,6 +47,13 @@ FOCUS_RULE = ("按当月目标权重从高到低保留前 15 只，在股票仓�
 for base, color in (("reference", "#006b94"), ("core", "#008a4a"), ("three", "#a04d89"), ("boost", "#c14b31")):
     name, description, _ = CATALOG[f"fund_{base}"]
     CATALOG[f"fund_focus_{base}"] = (f"{name} · 前15股", description + FOCUS_RULE, color)
+
+PEER_RULE = ("试验方案。按目标权重取前 15 只，平手先保留模型持仓，再优先选较少与其他候选股一起下跌的股票，最后按代码排序。"
+             "使用决策前第二个交易日及之前共 21 日收益，缺失按零计，可能低估停牌股风险。"
+             "保留完整清单可沿用原比例。历史补测未证实稳定增益。")
+for base, color in (("reference", "#26657a"), ("core", "#7d7520"), ("three", "#774cb0"), ("boost", "#a73a5e")):
+    name, description, _ = CATALOG[f"fund_{base}"]
+    CATALOG[f"fund_peer_{base}"] = (f"{name} · 同跌较少优先", description + PEER_RULE, color)
 
 
 EXPOSURES = {
@@ -88,7 +95,7 @@ def basis(scheme, capital=1000000):
                  else "股票使用日均价和 14 个交易日的分时样本。")
     period = ("2017-01-03 首次预测，按当天场内账户净值归一，股票目标最高 72%。"
               if scheme in LEARNED else "2008 年起非股票用指数与利率代理，2015-06-01 起按场内基金账户的扣费收益接续，两段独立建仓。")
-    if scheme in ("fund_reference", "fund_core", "fund_three", "fund_boost") or scheme.startswith("fund_focus_"):
+    if scheme in ("fund_reference", "fund_core", "fund_three", "fund_boost") or scheme.startswith(("fund_focus_", "fund_peer_")):
         period += "代理段的股票统一按日均价模拟，旧版开盘价回放另存。"
     elif scheme not in LEARNED:
         period += "代理段的股票按开盘价模拟。"
@@ -113,7 +120,7 @@ def schemes():
                   "股票资金分三组，每组 20 只，每月轮换一组。同一只股票入选几组，就占 60 个名额中的几份。")
     return {key: dict(short=name, name=name, category="双轨与风险预算", style="月度调仓 · 场内基金与个股",
                       period_label="2017 年起" if key in LEARNED else "2008–2026 拼接",
-                      desc=description if key in ("fund_reference", "fund_focus_reference") else stock_rule + description, raw_note=basis(key),
+                      desc=description if key.endswith("_reference") else stock_rule + description, raw_note=basis(key),
                       metrics_11y=dict(cagr=None, sharpe=None, calmar=None, max_dd=None,
                                        win_years="—", oos_cagr=None, oos_dd=None),
                       forward_expect="见历史区间与持有风险")

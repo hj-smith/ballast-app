@@ -10,8 +10,9 @@ import sqlite3
 from contextlib import closing
 from datetime import datetime, timedelta
 from decimal import Decimal
+from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, Request
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel
 
 from invest.app import kit
@@ -1402,12 +1403,14 @@ def mobile_asset_detail(
 
 
 @router.get("/api/m/backtest-20y")
-def mobile_backtest_20y(device: dict = Depends(device_from_request)):
+def mobile_backtest_20y(device: dict = Depends(device_from_request),
+                        capital: Annotated[float, Query(ge=0, allow_inf_nan=False)] = 1000000):
     """手机端 20.8 年全规则滚动回测接口（35 条策略，涵盖 2006–2026 全部新旧跨资产、选股、经典短线与沪深300基准）。"""
+    from invest.modules.allocation.fund_portfolios import tier
     from invest.modules.backtest import fund_study, multi_year
 
     def _build():
-        data = multi_year.load_multi_year_data()
+        data = multi_year.for_capital(multi_year.load_multi_year_data(), capital)
         dates = data["dates"]
         n = len(dates)
         items = []
@@ -1439,6 +1442,7 @@ def mobile_backtest_20y(device: dict = Depends(device_from_request)):
                 "end_date": data["meta"]["end_date"],
                 "trading_days": n,
                 "strategy_count": len(items),
+                "fund_capital": tier(capital),
                 "benchmark_id": data["meta"]["benchmark_id"],
                 "groups": data["meta"]["groups"],
                 "execution_note": data["meta"].get("execution_note") or "",
@@ -1449,8 +1453,8 @@ def mobile_backtest_20y(device: dict = Depends(device_from_request)):
         })
 
     sig = tuple(kit.file_sig(path) for path in (*multi_year.multi_year_sources(), fund_study.SUMMARY,
-                fund_study.INTRADAY, fund_study.ALTERNATIVES, fund_study.FOCUS))
-    return kit.cached_sig("mobile-backtest-20y-v1", sig, _build)
+                fund_study.INTRADAY, fund_study.ALTERNATIVES, fund_study.FOCUS, fund_study.PEERS, fund_study.ORDERS))
+    return kit.cached_sig(("mobile-backtest-20y-v2", tier(capital)), sig, _build)
 
 
 @router.get("/api/m/allocation/dual-track")

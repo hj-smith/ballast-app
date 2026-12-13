@@ -139,6 +139,33 @@ class CurveDatesTest(TestCase):
         for position in (8, 9, 10, -4, -3, -1):
             self.assertEqual(displayed[dates[position]], nav[position])
 
+    def test_portfolio_tier_uses_distinct_curves_and_cache(self):
+        from invest.app import kit
+        from invest.app.pages import backtest_rolling, mobile_fusion
+        from invest.modules.allocation import fund_portfolios
+
+        paths = pd.DataFrame({"fund_core_1000000": [1., 1.01, 1.05, 1.02, 1.2],
+                              "fund_core_3000000": [1., 1.03, 1.07, 1.09, 1.3]}, index=pd.to_datetime(self.days))
+        with patch.object(fund_portfolios, "history", return_value=paths), \
+                patch.object(fund_portfolios, "CATALOG", {"fund_core": ("只调 A 股", "测试", "#123456")}), \
+                patch.object(backtest_rolling.fund_study, "load", return_value=None), \
+                patch.object(kit, "_SIG_CACHE", {}):
+            tags = {}
+            for capital, tier, final in [(1000000,1000000,1.2),(2700000,3000000,1.3),
+                                         (2000000,1000000,1.2),(3000000,3000000,1.3)]:
+                body, _, tag = backtest_rolling.default_curve_response(capital)
+                data = json.loads(body)
+                mobile = mobile_fusion.mobile_backtest_20y({}, capital=capital)
+                for reply in (data, mobile):
+                    series = next(row for row in reply["strategies"] if row["id"] == "fund_core")
+                    self.assertEqual(reply["meta"]["fund_capital"], tier)
+                    self.assertAlmostEqual(series["nav"][-1], final)
+                self.assertEqual(tags.setdefault(tier, tag), tag)
+                subset = backtest_rolling.api_backtest_multi_year_summary(start=self.days[1], capital=capital)
+                row = next(item for item in subset["strategies"] if item["id"] == "fund_core")
+                self.assertEqual(row["metrics"]["total_return"], round(final / series["nav"][1] - 1, 6))
+            self.assertNotEqual(tags[1000000], tags[3000000])
+
     def test_refresh_checks_raw_calendar(self):
         from datetime import date
         import run_daily_research

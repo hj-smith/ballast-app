@@ -8,11 +8,13 @@ from __future__ import annotations
 
 from gzip import compress
 from hashlib import sha256
+from typing import Annotated
 
-from fastapi import APIRouter, Request, Response
+from fastapi import APIRouter, Query, Request, Response
 from fastapi.responses import JSONResponse
 
 from invest.app import kit
+from invest.modules.allocation.fund_portfolios import tier
 
 from invest.modules.backtest import fund_study, multi_year
 
@@ -27,7 +29,8 @@ def _backtest_sig():
 def build_backtest_context() -> dict:
     """构建 `/backtest` 服务端首屏渲染所需的轻量摘要上下文（日频曲线由前端异步拉取 `/api/backtest/multi-year`）。"""
     sig = (*_backtest_sig(), kit.file_sig(fund_study.SUMMARY), kit.file_sig(fund_study.INTRADAY),
-           kit.file_sig(fund_study.ALTERNATIVES), kit.file_sig(fund_study.FOCUS))
+           kit.file_sig(fund_study.ALTERNATIVES), kit.file_sig(fund_study.FOCUS),
+           kit.file_sig(fund_study.PEERS), kit.file_sig(fund_study.ORDERS))
     return kit.cached_sig("backtest-context-20y", sig, _build_context) if sig[0] else _build_context()
 
 
@@ -68,13 +71,13 @@ def _register_template_globals() -> None:
 _register_template_globals()
 
 
-def default_curve_response() -> tuple[bytes, bytes, str]:
+def default_curve_response(capital: float = 1000000) -> tuple[bytes, bytes, str]:
     def build():
-        body = JSONResponse(multi_year.query_multi_year()).body
+        body = JSONResponse(multi_year.query_multi_year(capital=capital)).body
         return body, compress(body, compresslevel=5, mtime=0), f'W/"{sha256(body).hexdigest()}"'
 
     sig = _backtest_sig()
-    return kit.cached_sig("backtest-default-json-20y", sig, build) if sig[0] else build()
+    return kit.cached_sig(("backtest-default-json-20y", tier(capital)), sig, build) if sig[0] else build()
 
 
 @router.get("/api/backtest/multi-year")
@@ -84,10 +87,11 @@ def api_backtest_multi_year(
     end: str = "",
     group: str = "",
     include_nav: bool = True,
+    capital: Annotated[float, Query(ge=0, allow_inf_nan=False)] = 1000000,
 ):
     """返回全量多年度滚动回测净值曲线、区间实时绩效指标（rf=2.0%）及 2015–2026 年度拆分。"""
     if include_nav and not any(s.strip() for s in (start, end, group)):
-        body, compressed, etag = default_curve_response()
+        body, compressed, etag = default_curve_response(capital)
         headers = {"ETag": etag, "Cache-Control": "private, max-age=60", "Vary": "Accept-Encoding"}
         tags = request.headers.get("if-none-match", "").split(",")
         if any(tag.strip().removeprefix("W/") in ("*", etag[2:]) for tag in tags):
@@ -101,17 +105,20 @@ def api_backtest_multi_year(
         end=end.strip() or None,
         group=group.strip() or None,
         include_nav=include_nav,
+        capital=capital,
     )
 
 
 @router.get("/api/backtest/multi-year/summary")
-def api_backtest_multi_year_summary(start: str = "", end: str = "", group: str = ""):
+def api_backtest_multi_year_summary(start: str = "", end: str = "", group: str = "",
+                                   capital: Annotated[float, Query(ge=0, allow_inf_nan=False)] = 1000000):
     """返回不含日频净值数组的轻量指标与年度拆分摘要。"""
     return multi_year.query_multi_year(
         start=start.strip() or None,
         end=end.strip() or None,
         group=group.strip() or None,
         include_nav=False,
+        capital=capital,
     )
 
 
