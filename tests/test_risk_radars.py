@@ -65,3 +65,29 @@ class RiskRadarsTest(unittest.TestCase):
         self.assertEqual(addition.underlying_code.tolist(), ["510050"])
         self.assertEqual(addition.iv_decimal.iloc[0], .19)
         self.assertTrue(refresh.qvix_increment(raw, pd.concat([history, addition]), through).empty)
+
+    def test_sse_iv_increment_30d_variance_interpolation(self):
+        history = pd.DataFrame({
+            "trading_date": [date(2026, 11, 18)] * 3,
+            "underlying_code": ["510050", "510300", "510500"],
+            "qvix_name": ["50etf_qvix", "300etf_qvix", "500etf_qvix"],
+            "open": [15.0, 20.0, 35.0],
+            "high": [15.0, 20.0, 35.0],
+            "low": [15.0, 20.0, 35.0],
+            "close": [15.0, 20.0, 35.0],
+            "iv_decimal": [0.15, 0.20, 0.35],
+            "source": ["1.optbbs.com"] * 3,
+        })
+        sample_sse = pd.DataFrame([
+            # 2026-12-11: 2612 expires 2026-12-23 (12d), 2701 expires 2027-01-27 (47d)
+            {"CONTRACT_ID": "510050C2612M03000", "DELTA_VALUE": "0.50", "IMPLC_VOLATLTY": "0.16"},
+            {"CONTRACT_ID": "510050P2612M03000", "DELTA_VALUE": "-0.50", "IMPLC_VOLATLTY": "0.18"},
+            {"CONTRACT_ID": "510050C2701M03000", "DELTA_VALUE": "0.52", "IMPLC_VOLATLTY": "0.20"},
+            {"CONTRACT_ID": "510050P2701M03000", "DELTA_VALUE": "-0.48", "IMPLC_VOLATLTY": "0.22"},
+        ])
+        with patch.object(refresh, "trading_days_between", return_value=[date(2026, 12, 11)]):
+            added = refresh.sse_iv_increment(history, date(2026, 12, 11), fetcher=lambda _d: sample_sse)
+        self.assertEqual(added["underlying_code"].tolist(), ["510050"])
+        self.assertEqual(added["source"].iloc[0], refresh.SSE_SOURCE_TAG)
+        self.assertGreater(added["iv_decimal"].iloc[0], 0.17)
+        self.assertLess(added["iv_decimal"].iloc[0], 0.21)

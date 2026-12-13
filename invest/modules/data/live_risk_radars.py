@@ -177,11 +177,22 @@ def build_etf_option_vrp_radar() -> dict:
             "hist_note": hist_note,
         })
 
+    latest_source = "1.optbbs.com"
+    qvix_archive = paths.DATA_ROOT / "std" / "derivatives" / "qvix_daily.parquet"
+    if qvix_archive.is_file() and latest_date:
+        qraw = pd.read_parquet(qvix_archive, columns=["trading_date", "source"])
+        qraw["trading_date"] = pd.to_datetime(qraw["trading_date"]).dt.strftime("%Y-%m-%d")
+        matched_src = qraw.loc[qraw["trading_date"] == latest_date, "source"].dropna().unique().tolist()
+        if matched_src and all(s == "sse_official_30d_atm_iv" for s in matched_src):
+            latest_source = "上交所官方30日平值隐波 (SSE)"
+        elif matched_src:
+            latest_source = str(matched_src[-1])
+
     return {
         "available": bool(rows),
         "as_of": latest_date,
         "expected_date": expected.isoformat() if expected else None,
-        "source": "1.optbbs.com",
+        "source": latest_source,
         "stale_count": sum(row["stale"] for row in rows),
         "note": "有效报价历史不足，暂停信号" if not rows else "",
         "any_active": any_active,

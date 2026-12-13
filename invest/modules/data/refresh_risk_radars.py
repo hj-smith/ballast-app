@@ -1,7 +1,7 @@
 """增量归档 SFC 周报及第三方 ETF 波动率，保留上游原文与逐次回执。"""
 import json
 import re
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
 from io import BytesIO
 from urllib.request import Request, urlopen
@@ -11,6 +11,7 @@ import pandas as pd
 
 from invest.modules.data.live_risk_radars import BJ, SFC_PARQUET, VRP_PARQUET, latest_close
 from invest.modules.research.derivatives_hedging import QVIX_PATH, build_pit_vol_vrp_curve
+from invest.platform.calendar import trading_days_between
 from invest.platform.persistence.files import write_parquet
 from invest.platform.persistence.raw import write_http_bytes
 from invest.platform.runtime.paths import DATA_ROOT
@@ -19,6 +20,7 @@ SFC_INDEX = ("https://www.sfc.hk/en/Regulatory-functions/Market/Short-position-r
              "Aggregated-reportable-short-positions-of-specified-shares")
 QVIX_URL = "http://1.optbbs.com/d/csv/d/k.csv"
 ETF_COLUMNS = {"510050": 1, "510300": 9, "510500": 67}
+SSE_SOURCE_TAG = "sse_official_30d_atm_iv"
 
 
 def fetch(source, dataset, url):
@@ -100,6 +102,89 @@ def qvix_increment(raw, original, through):
     return pd.concat(pieces, ignore_index=True)[original.columns]
 
 
+def _fourth_wednesday(year: int, month: int) -> date:
+    first = date(year, month, 1)
+    offset = (2 - first.weekday()) % 7
+    return first + timedelta(days=offset + 21)
+
+
+def sse_day_atm_iv(frame: pd.DataFrame, trade_day: date, qvix_names: dict[str, str]) -> pd.DataFrame:
+    """由上交所官方期权风险指标计算各标的 30 日方差插值平值隐含波动率（DTE >= 7，|Delta| in [0.35, 0.65]）。"""
+    cols = ["trading_date", "underlying_code", "qvix_name", "open", "high", "low", "close", "iv_decimal", "source"]
+    if frame is None or frame.empty:
+        return pd.DataFrame(columns=cols)
+    work = frame.copy()
+    work["ul"] = work["CONTRACT_ID"].astype(str).str[:6]
+    work["ym"] = work["CONTRACT_ID"].astype(str).str[7:11]
+    work["delta"] = pd.to_numeric(work["DELTA_VALUE"], errors="coerce")
+    work["iv"] = pd.to_numeric(work["IMPLC_VOLATLTY"], errors="coerce")
+    rows = []
+    for code in ETF_COLUMNS:
+        sub = work[(work["ul"] == code) & (work["iv"] > 0.0) & (work["iv"] < 2.0)]
+        if sub.empty:
+            continue
+        ym_dte = {}
+        for ym in sorted(sub["ym"].unique()):
+            if len(ym) == 4 and ym.isdigit():
+                dte = (_fourth_wednesday(2000 + int(ym[:2]), int(ym[2:])) - trade_day).days
+                if dte >= 7:
+                    ym_dte[ym] = dte
+        exp_ivs = []
+        for ym, dte in sorted(ym_dte.items(), key=lambda item: item[1])[:2]:
+            atm = sub[(sub["ym"] == ym) & sub["delta"].abs().between(0.35, 0.65)]
+            if len(atm) >= 2:
+                exp_ivs.append((dte, float(atm["iv"].median())))
+        if not exp_ivs:
+            continue
+        if len(exp_ivs) == 2 and exp_ivs[0][0] < 30 < exp_ivs[1][0]:
+            t1, iv1 = exp_ivs[0]
+            t2, iv2 = exp_ivs[1]
+            v1, v2 = (iv1 ** 2) * (t1 / 365.0), (iv2 ** 2) * (t2 / 365.0)
+            weight = (30.0 - t1) / (t2 - t1)
+            iv30 = float(np.sqrt(max((v1 * (1.0 - weight) + v2 * weight) * (365.0 / 30.0), 1e-6)))
+        else:
+            iv30 = exp_ivs[0][1]
+        pct = round(iv30 * 100.0, 2)
+        rows.append({
+            "trading_date": trade_day,
+            "underlying_code": code,
+            "qvix_name": qvix_names[code],
+            "open": pct,
+            "high": pct,
+            "low": pct,
+            "close": pct,
+            "iv_decimal": round(iv30, 6),
+            "source": SSE_SOURCE_TAG,
+        })
+    return pd.DataFrame(rows, columns=cols)
+
+
+def sse_iv_increment(original: pd.DataFrame, through: date, fetcher=None) -> pd.DataFrame:
+    """当 1.optbbs.com 停更时，按交易日历补采上交所官方期权平值 30 日隐含波动率（单向增量，不覆写历史）。"""
+    max_by_code = original.groupby("underlying_code").trading_date.max().to_dict()
+    qvix_names = original.groupby("underlying_code").qvix_name.last().to_dict()
+    earliest_missing = min(max_by_code[code] for code in ETF_COLUMNS) + timedelta(days=1)
+    if earliest_missing > through:
+        return pd.DataFrame(columns=original.columns)
+    missing_days = trading_days_between("SSE", earliest_missing, through)
+    if not missing_days:
+        return pd.DataFrame(columns=original.columns)
+    if fetcher is None:
+        import akshare as ak
+        fetcher = lambda d: ak.option_risk_indicator_sse(date=d.strftime("%Y%m%d"))
+    pieces = []
+    for trade_day in missing_days:
+        needed = [code for code in ETF_COLUMNS if trade_day > max_by_code[code]]
+        if not needed:
+            continue
+        day_rows = sse_day_atm_iv(fetcher(trade_day), trade_day, qvix_names)
+        if not day_rows.empty:
+            pieces.append(day_rows[day_rows["underlying_code"].isin(needed)])
+    if not pieces:
+        return pd.DataFrame(columns=original.columns)
+    return pd.concat(pieces, ignore_index=True)[original.columns]
+
+
 def refresh_qvix():
     through = latest_close()
     if through is None:
@@ -113,6 +198,10 @@ def refresh_qvix():
     updated = original
     if not addition.empty:
         updated = pd.concat([original, addition], ignore_index=True).sort_values(["underlying_code", "trading_date"])
+    sse_addition = sse_iv_increment(updated, through)
+    if not sse_addition.empty:
+        updated = pd.concat([updated, sse_addition], ignore_index=True).sort_values(["underlying_code", "trading_date"])
+    if not addition.empty or not sse_addition.empty:
         write_parquet(updated, QVIX_PATH)
     curve, _ = build_pit_vol_vrp_curve(save=False)
     keys = ["underlying_code", "trading_date"]
@@ -122,8 +211,8 @@ def refresh_qvix():
     if not curve.equals(previous):
         write_parquet(curve, VRP_PARQUET)
     actual = curve[curve.real_qvix_iv.notna()].groupby("underlying_code").trading_date.max().to_dict()
-    return {"added": len(addition), "modified": modified, "expected": through, "actual": actual,
-            "stale": [code for code in ETF_COLUMNS if actual.get(code) != through],
+    return {"added": len(addition), "sse_added": len(sse_addition), "modified": modified, "expected": through,
+            "actual": actual, "stale": [code for code in ETF_COLUMNS if actual.get(code) != through],
             "duplicate_keys": int(updated.duplicated(keys).sum())}
 
 
