@@ -1,5 +1,7 @@
+from datetime import date
 from decimal import Decimal, ROUND_HALF_UP
 from itertools import groupby
+from math import isfinite
 
 from invest.modules.data.etf_actions import ETF_ACTIONS_PATH, load_etf_actions
 from invest.modules.data.etf_premium import CROSS_BORDER_ETFS
@@ -8,6 +10,42 @@ from invest.modules.portfolio.rebalance_diff import fetch_market_snapshots
 
 def _amount(quantity, change):
     return (quantity * change).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+
+
+def fill_review(conn, fills, close_day, load_bars):
+    trades = [row for row in fills if not row["replay"] and row["code"] in CROSS_BORDER_ETFS]
+    if not trades:
+        return ""
+    day = max(row["trading_date"] for row in trades)
+    batch = [row for row in trades if row["trading_date"] == day]
+    lines = [f"{day} 跨境模拟成交（不含开盘补算）"]
+    closed = day <= close_day
+    if closed:
+        bars = load_bars({row["code"] for row in batch}, date.fromisoformat(day))
+        navs = {}
+        if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='etf_nav'").fetchone():
+            navs = dict(conn.execute("SELECT code, unit_nav FROM etf_nav WHERE as_of=? AND unit_nav>0", (day,)))
+        lines.append("正数表示扣费后买得更低或卖得更高。两项差额分别比较，只作事后参考，不重复入账。")
+    else:
+        lines.append("等待当日收盘和单位净值，届时分别比较扣费后的成交金额。")
+    for row in batch:
+        code, quantity = row["code"], row["qty"]
+        buy = row["side"] == "BUY"
+        side = "买入" if buy else "卖出"
+        fee = Decimal(str(row["fee"]))
+        amount = _amount(quantity, Decimal(str(row["price"]))) + (fee if buy else -fee)
+        text = f"{code} {side} {quantity:,} 份，费用 {fee:,.2f} 元，含费每份 {amount / quantity:.5f} 元"
+        if closed:
+            bar = bars.get(code, {})
+            close = bar.get("close") if (bar.get("volume") or 0) > 0 else None
+            for label, price, digits in (("当日收盘价", close, 3), ("当日单位净值", navs.get(code), 4)):
+                if price and isfinite(price) and price > 0:
+                    difference = _amount(quantity, Decimal(str(price))) - amount
+                    text += f"，较{label} {price:.{digits}f} 元 {difference if buy else -difference:+,.2f} 元"
+                else:
+                    text += f"，{label}待补"
+        lines.append(text + "。")
+    return "\n".join(lines)
 
 
 def _impact(quantity, change):

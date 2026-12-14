@@ -39,7 +39,7 @@ from invest.modules.allocation.lots import domestic_qty, sell_qty as domestic_se
 from invest.modules.data.index_bars import load_index_daily
 from invest.modules.screening import alpha_rules
 from invest.modules.simulation.opening_auction import execution_review, reference_auction as _reference_auction, trade_amount
-from invest.modules.simulation.paper_premium import premium_review
+from invest.modules.simulation.paper_premium import fill_review, premium_review
 from invest.platform.calendar.trading_calendar import (
     is_trading_day,
     next_trading_day,
@@ -2834,6 +2834,9 @@ def portfolio_detail(account_id: str, db_path: Path | str | None = None) -> dict
             ).fetchall()
         ]
         close_day = nav_rows[-1]["trading_date"] if nav_rows else ""
+        cross_fills = ""
+        if acct["strategy_kind"] == "allocation":
+            cross_fills = fill_review(conn, all_fills, close_day, load_bars_for_day)
         trade_day = recent_fills[0]["trading_date"] if recent_fills else ""
         intraday = trade_day > close_day
         booked_dividends = [dict(row) for row in conn.execute(
@@ -2920,6 +2923,10 @@ def portfolio_detail(account_id: str, db_path: Path | str | None = None) -> dict
         o["instrument_type"] = _instrument_type_of(o["code"])
 
     estimates = _pending_estimates(pending_orders, positions, float(acct["cash"]), close_day)
+    cross_review = ""
+    if acct["strategy_kind"] == "allocation":
+        scenario = premium_review(positions, pending_orders, db_path, close_day=close_day, gaps=gaps)
+        cross_review = "\n\n".join(filter(None, (cross_fills, scenario)))
     buy_pending = sum(1 for o in pending_orders if o["side"] == "BUY")
     sell_pending = sum(1 for o in pending_orders if o["side"] == "SELL")
     floating = round(sum(item["unrealized_pnl"] for item in positions), 2)
@@ -2944,8 +2951,7 @@ def portfolio_detail(account_id: str, db_path: Path | str | None = None) -> dict
         "position_ratio": (mv / ending_nav) if ending_nav > 0 else 0.0,
         "nn_stale_warning": nn_stale_warning,
         "nn_auction_warning": nn_auction_warning,
-        "premium_review": premium_review(positions, pending_orders, db_path, close_day=close_day, gaps=gaps)
-        if acct["strategy_kind"] == "allocation" else "",
+        "premium_review": cross_review,
         "nn_meta": nn_meta,
         "small_cap_return": small_cap_return,
         "small_cap_start": small_cap_start,

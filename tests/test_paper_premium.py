@@ -1,3 +1,4 @@
+from contextlib import closing
 from copy import deepcopy
 from datetime import date
 from pathlib import Path
@@ -21,6 +22,76 @@ def order(code, quantity, side="BUY", day="2026-12-14"):
 
 
 class PaperPremiumTest(TestCase):
+    def test_cross_border_fill_waits_for_close_and_matching_nav_then_updates_without_rebooking(self):
+        from invest.app.pages.mobile import paper_detail
+
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "trial.db"
+            target = {"items": [dict(code="513110", qty=200, name="纳指", note="测试")]}
+            with patch.object(portfolio_paper, "_now_iso", return_value="2026-12-10T17:00:00+08:00"):
+                portfolio_paper.create_portfolio("test", "观察", "测试", "allocation", "test", db_path=path,
+                    start_day=date(2026, 12, 10), target_provider=lambda *args: target)
+            with closing(portfolio_paper._connect(path)) as conn, conn:
+                conn.execute("UPDATE port_paper_account SET cash=250, opening_cash=250")
+            day = date(2026, 12, 11)
+            bar = dict(code="513110", instrument_type="ETF", prev_close=2., open=2.014, close=2.025, volume=20000)
+            quotes = {"513110": quote("513110", 2., 1.9)}
+            with patch.object(portfolio_paper.paths, "BUSINESS_DB", path), \
+                    patch.object(portfolio_paper, "fetch_live_morning_open_bars", return_value={"513110": bar}), \
+                    patch.object(portfolio_paper, "load_corporate_actions_for_day", return_value={}), \
+                    patch.object(paper_premium, "fetch_market_snapshots", return_value=(quotes, day.isoformat())):
+                self.assertEqual(portfolio_paper.fill_pending_orders_at_morning_open(day)["partial"], 1)
+                with patch.object(portfolio_paper, "load_bars_for_day") as lookup:
+                    opening = portfolio_paper.portfolio_detail("test", path)
+                    lookup.assert_not_called()
+                text = opening["premium_review"]
+                self.assertIn("2026-12-11 跨境模拟成交", text)
+                self.assertIn("513110 买入 100 份，费用 0.04 元，含费每份 2.01440 元", text)
+                self.assertIn("等待当日收盘和单位净值", text)
+                self.assertNotIn("较当日收盘价", text)
+                portfolio_paper.step_portfolio("test", day, db_path=path, ready_provider=lambda day: True,
+                                              bars_provider=lambda codes, day: {"513110": bar})
+                with patch.object(portfolio_paper, "load_bars_for_day", return_value={"513110": bar}):
+                    prior = portfolio_paper.portfolio_detail("test", path)
+                    self.assertIn("较当日收盘价 2.025 元 +1.06 元", prior["premium_review"])
+                    self.assertIn("当日单位净值待补", prior["premium_review"])
+                    with closing(portfolio_paper._connect(path)) as conn, conn:
+                        conn.execute("CREATE TABLE etf_nav (code TEXT, as_of TEXT, unit_nav REAL)")
+                        conn.executemany("INSERT INTO etf_nav VALUES ('513110',?,?)",
+                                         [("2026-12-10", 1.9), ("2026-12-14", 2.1)])
+                    self.assertEqual(portfolio_paper.portfolio_detail("test", path)["premium_review"], prior["premium_review"])
+                    with closing(portfolio_paper._connect(path)) as conn, conn:
+                        conn.execute("INSERT INTO etf_nav VALUES ('513110','2026-12-11',2.0025)")
+                    final = portfolio_paper.portfolio_detail("test", path)
+                    self.assertIn("较当日单位净值 2.0025 元 -1.19 元", final["premium_review"])
+                    for key in ("account", "holdings", "recent_fills", "ending_nav", "total_fees", "pending_orders"):
+                        self.assertEqual(prior[key], final[key])
+                    with patch.object(portfolio_paper, "portfolio_detail", return_value=final):
+                        self.assertEqual(paper_detail("test", {})["nn_stale_warning"].count(final["premium_review"]), 1)
+
+    def test_sale_uses_received_cash_excludes_replays_and_never_uses_stale_prices(self):
+        fill = dict(code="513100", side="SELL", trading_date="2026-12-10", qty=1000, price=2.101,
+                    fee=.42, replay=False)
+        rows = [dict(fill, trading_date="2026-12-11", replay=True), dict(fill, code="518880"),
+                fill, dict(fill, trading_date="2026-12-09", qty=7000)]
+        with closing(portfolio_paper._connect(":memory:")) as conn:
+            conn.execute("CREATE TABLE etf_nav (code TEXT, as_of TEXT, unit_nav REAL)")
+            conn.execute("INSERT INTO etf_nav VALUES ('513100','2026-12-10',2.0)")
+
+            def load(codes, day):
+                self.assertEqual(set(codes), {"513100"})
+                self.assertEqual(day, date(2026, 12, 10))
+                return {"513100": dict(close=2.2, volume=0)}
+
+            text = paper_premium.fill_review(conn, rows, "2026-12-11", load)
+            self.assertIn("2026-12-10 跨境模拟成交", text)
+            self.assertIn("513100 卖出 1,000 份，费用 0.42 元，含费每份 2.10058 元", text)
+            self.assertIn("当日收盘价待补", text)
+            self.assertIn("较当日单位净值 2.0000 元 +100.58 元", text)
+            self.assertNotIn("7,000", text)
+            self.assertNotIn("518880", text)
+            self.assertEqual(paper_premium.fill_review(conn, rows[:2], "2026-12-11", load), "")
+
     def test_price_and_nav_share_a_date_and_existing_cash_limits_fills(self):
         orders = [order("513110", 200000), order("513650", 22900)]
         quotes = {"513110": quote("513110", 2.338, 1.993), "513650": quote("513650", 1.911, 1.7029)}
