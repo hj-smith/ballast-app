@@ -26,20 +26,22 @@ def fill_review(conn, fills, close_day, load_bars):
         rows = conn.execute("SELECT as_of, code, unit_nav FROM etf_nav WHERE as_of BETWEEN ? AND ? AND unit_nav>0",
                             (min(closed), max(closed)))
         navs = {(day, code): value for day, code, value in rows}
+    explain_day = max(closed, default=None)
     reviews = []
     for day in sorted(batches, reverse=True):
         batch = batches[day]
         bars = load_bars({row["code"] for row in batch}, date.fromisoformat(day)) if day <= close_day else None
-        reviews.append(_day_review(day, batch, bars, navs))
+        reviews.append(_day_review(day, batch, bars, navs, explain=day == explain_day))
     return "\n\n".join(reviews)
 
 
-def _day_review(day, batch, bars, navs):
+def _day_review(day, batch, bars, navs, *, explain):
     lines = [f"{day} 跨境模拟成交（不含开盘补算）"]
-    if bars is not None:
-        lines.append("正数表示扣费后买得更低或卖得更高。两项差额分别比较，只作事后参考，不重复入账。")
-    else:
+    if bars is None:
         lines.append("等待当日收盘和单位净值，届时分别比较扣费后的成交金额。")
+    elif explain:
+        lines.append("正数表示扣费后买得更低或卖得更高。收盘价和净值两项差额分开看，不重复入账。"
+                     "同日净值可能包含成交后的海外行情，不能用净值差额判断成交时的溢价。")
     for row in batch:
         code, quantity = row["code"], row["qty"]
         buy = row["side"] == "BUY"

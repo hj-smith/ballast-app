@@ -134,6 +134,32 @@ class PaperPremiumTest(TestCase):
             self.assertNotIn("518880", text)
             self.assertEqual(paper_premium.fill_review(conn, rows[:2], "2026-12-11", load), "")
 
+    def test_earlier_large_purchases_remain_visible_after_later_small_sales(self):
+        buy = dict(trading_date="2026-11-27", side="BUY", replay=False)
+        sell = dict(trading_date="2026-12-09", side="SELL", replay=False)
+        rows = [dict(buy, code="513500", qty=50200, price=2.505, fee=25.15),
+                dict(sell, code="513100", qty=100, price=2.123, fee=.04),
+                dict(buy, code="513100", qty=60200, price=2.1, fee=25.28),
+                dict(sell, code="513500", qty=200, price=2.555, fee=.10)]
+        with closing(portfolio_paper._connect(":memory:")) as conn:
+            conn.execute("CREATE TABLE etf_nav (code TEXT, as_of TEXT, unit_nav REAL)")
+            conn.executemany("INSERT INTO etf_nav VALUES (?,?,?)", [
+                ("513100", "2026-12-09", 1.7939), ("513500", "2026-12-09", 2.3021)])
+            loader = Mock(return_value={})
+            before = paper_premium.fill_review(conn, rows, "2026-12-11", loader)
+            self.assertEqual(before.count("当日单位净值待补"), 2)
+            conn.executemany("INSERT INTO etf_nav VALUES (?,?,?)", [
+                ("513500", "2026-11-27", 2.3144), ("513100", "2026-11-27", 1.7852)])
+            text = paper_premium.fill_review(conn, rows, "2026-12-11", loader)
+            self.assertEqual(text.count("同日净值可能包含成交后的海外行情"), 1)
+            self.assertIn("不能用净值差额判断成交时的溢价", text)
+            recent, earlier = text.split("\n\n")
+            self.assertEqual(recent, before.split("\n\n")[0])
+            for line in ("2026-12-09", "+50.48 元", "+32.87 元"):
+                self.assertIn(line, recent)
+            for line in ("2026-11-27", "50,200 份", "60,200 份", "-9,593.27 元", "-18,976.24 元"):
+                self.assertIn(line, earlier)
+
     def test_late_nav_is_shown_for_older_fills_even_during_a_new_trade_day(self):
         old = dict(code="513500", side="BUY", trading_date="2026-11-27", qty=50200, price=2.505,
                    fee=25.15, replay=False)
