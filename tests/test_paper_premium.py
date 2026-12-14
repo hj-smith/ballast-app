@@ -757,3 +757,82 @@ class PaperPremiumTest(TestCase):
             fee=float("nan"), order_status="FILLED", requested_qty=100,
         ))
         self.assertIsNone(nan_detail["net_cash"])
+
+    def test_vwap_exact_half_cent_rounding_and_flat_limit_day_tolerance(self):
+        day = "2026-12-14"
+        # Exact half-cent rational: 1,134,050 / 600,000 * 300 = 567.025 -> 567.03 (not 567.02)
+        buy_half = dict(code="513650", side="BUY", qty=300, price=1.894, fee=0.11)
+        sell_half = dict(code="513650", side="SELL", qty=300, price=1.894, fee=0.11)
+        other = dict(code="513110", side="BUY", qty=49600, price=2.304, fee=22.86)
+        bars = {
+            "513650": dict(close=1.9, volume=600000, amount=1134050.0, low=1.88, high=1.91),
+            "513110": dict(close=2.306, volume=100000000, amount=230380464.0, low=2.29, high=2.32),
+        }
+        review_buy = paper_premium._day_review(day, [buy_half, other], bars, {}, explain=True)
+        self.assertIn("较当日成交均价 1.890083 元 -1.28 元", review_buy)
+        self.assertIn("扣费后较成交均价合计 -33.83 元", review_buy)
+        review_sell = paper_premium._day_review(day, [sell_half], bars, {}, explain=False)
+        self.assertIn("较当日成交均价 1.890083 元 +1.06 元", review_sell)
+        # Flat limit-down/up day with tiny float rounding drift (~8e-9) should pass; 100x / out-of-range rejected
+        flat_ok = dict(close=1.150, volume=1000000, amount=1150000.008, low=1.150, high=1.150)
+        flat_bad = dict(close=1.150, volume=1000000, amount=1160000.0, low=1.150, high=1.150)
+        self.assertIsNotNone(paper_premium._daily_vwap(flat_ok))
+        self.assertIsNone(paper_premium._daily_vwap(flat_bad))
+
+    def test_load_review_bars_handles_nullable_na_and_numpy_int64(self):
+        import numpy as np
+        frame = pd.DataFrame({
+            "d": [date(2026, 12, 14), date(2026, 12, 14)],
+            "code": ["513650", "513110"],
+            "close": [1.9, 2.306],
+            "volume": pd.array([pd.NA, np.int64(110807600)], dtype="Int64"),
+            "amount": [None, 255278000.0],
+            "low": [1.88, 2.29],
+            "high": [1.91, 2.32],
+        })
+        with patch.object(portfolio_paper, "_security_meta_by_code", return_value={}), \
+                patch.object(portfolio_paper, "_bar_frame", return_value=frame):
+            loaded = portfolio_paper.load_review_bars({"513650", "513110"}, date(2026, 12, 14), date(2026, 12, 14))
+        self.assertNotIn("513650", loaded["2026-12-14"])
+        self.assertEqual(loaded["2026-12-14"]["513110"]["volume"], 110807600)
+        self.assertTrue(paper_premium._positive(np.int64(110807600)))
+        self.assertFalse(paper_premium._positive(pd.NA))
+
+    def test_abnormal_fees_string_negative_inf_never_crash_or_taint_portfolio_detail_json(self):
+        import json
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "bad_fees.db"
+            with patch.object(portfolio_paper, "_now_iso", return_value="2026-12-10T17:00:00+08:00"):
+                portfolio_paper.create_portfolio(
+                    "fee_acct", "异常费用测试", "异常费用测试", "allocation", "test", db_path=path,
+                    start_day=date(2026, 12, 10), target_provider=lambda *args: {"items": []}
+                )
+            with closing(portfolio_paper._connect(path)) as conn, conn:
+                conn.execute(
+                    """INSERT INTO port_paper_nav
+                       (account_id, trading_date, cash, market_value, nav, unit_nav)
+                       VALUES ('fee_acct', '2026-12-11', 999799.95, 200.0, 999999.95, 0.99999995)"""
+                )
+                conn.execute(
+                    """INSERT INTO port_paper_position
+                       (account_id, code, name, instrument_type, qty, avg_cost, last_price, market_value, updated_day)
+                       VALUES ('fee_acct', '513650', '标普ETF', 'ETF', 100, 2.0005, 2.0, 200.0, '2026-12-11')"""
+                )
+                conn.executemany(
+                    """INSERT INTO port_paper_fill
+                       (fill_id, account_id, trading_date, code, name, side, qty, price, fee, reason)
+                       VALUES (?, 'fee_acct', '2026-12-11', ?, ?, 'BUY', 100, 2.0, ?, 'test')""",
+                    [
+                        ("FILL:F1:2026-12-11", "513650", "标普ETF", 9.85),
+                        ("FILL:F2:2026-12-11", "513650", "标普ETF", "bad"),
+                        ("FILL:F3:2026-12-11", "513650", "标普ETF", float("inf")),
+                        ("FILL:F4:2026-12-11", "513650", "标普ETF", -1.0),
+                    ],
+                )
+            with patch.object(portfolio_paper, "load_review_bars", return_value={}), \
+                    patch.object(paper_premium, "fetch_market_snapshots", return_value=({}, "2026-12-11")):
+                detail = portfolio_paper.portfolio_detail("fee_acct", path)
+        self.assertEqual(detail["total_fees"], 9.85)
+        self.assertEqual(detail["holdings"][0]["avg_cost"], 2.0005)
+        serialized = json.dumps(detail, allow_nan=False)
+        self.assertNotIn("Infinity", serialized)

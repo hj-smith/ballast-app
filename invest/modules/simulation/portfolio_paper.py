@@ -25,6 +25,8 @@ from contextlib import closing
 from datetime import date, datetime, timedelta, timezone
 from itertools import groupby
 from math import isfinite
+from numbers import Real
+from decimal import Decimal
 import importlib.util
 import json
 from pathlib import Path
@@ -854,9 +856,14 @@ def load_review_bars(codes, start: date, end: date) -> dict[str, dict]:
     frame = _bar_frame(codes, _security_meta_by_code(), start, end)
     prices = {}
     for row in frame.itertuples():
-        if row.volume > 0 and isfinite(row.volume):
+        if _finite_number(row.volume) and row.volume > 0:
+            vol = float(row.volume)
             prices.setdefault(row.d.isoformat(), {})[row.code] = {
-                "close": row.close, "volume": row.volume, "amount": row.amount, "low": row.low, "high": row.high,
+                "close": float(row.close) if _finite_number(row.close) else None,
+                "volume": int(vol) if vol.is_integer() else vol,
+                "amount": float(row.amount) if _finite_number(row.amount) else None,
+                "low": float(row.low) if _finite_number(row.low) else None,
+                "high": float(row.high) if _finite_number(row.high) else None,
             }
     return prices
 
@@ -1796,6 +1803,7 @@ def restore_position_costs(conn, account_id, positions):
     if not positions:
         return
     costs = {}
+    tainted = set()
     for code, side, qty, price, fee in conn.execute(
         """SELECT code, side, qty, price, fee FROM (
                SELECT code, side, qty, price, fee, trading_date AS day, rowid AS seq
@@ -1805,14 +1813,26 @@ def restore_position_costs(conn, account_id, positions):
                FROM port_paper_corp_action WHERE account_id = ? AND shares_added <> 0
            ) ORDER BY day, seq""", (account_id, account_id)
     ):
+        if code in tainted:
+            continue
         held, cost = costs.get(code, (0, 0.0))
-        if side == "BUY":
+        if side == "SPLIT":
+            if _finite_number(qty):
+                costs[code] = held + qty, cost
+            else:
+                tainted.add(code)
+        elif not _valid_fill_values(side, qty, price, fee):
+            tainted.add(code)
+        elif side == "BUY":
             costs[code] = held + qty, cost + round(trade_amount(qty, price) + fee, 2)
         elif side == "SELL":
-            costs[code] = held - qty, cost * (held - qty) / held
-        else:
-            costs[code] = held + qty, cost
+            if held <= 0 or qty > held:
+                tainted.add(code)
+            else:
+                costs[code] = held - qty, cost * (held - qty) / held
     for position in positions:
+        if position["code"] in tainted:
+            continue
         qty, cost = costs.get(position["code"], (0, 0.0))
         if qty == position["qty"] and qty > 0:
             position["avg_cost"] = cost / qty
@@ -2445,7 +2465,16 @@ _TIMED_FILLS = """
 
 
 def _finite_number(value) -> bool:
-    return isinstance(value, (int, float)) and not isinstance(value, bool) and isfinite(value)
+    return isinstance(value, (Real, Decimal)) and not isinstance(value, bool) and isfinite(float(value))
+
+
+def _valid_fill_values(side, qty, price, fee) -> bool:
+    return (
+        side in ("BUY", "SELL")
+        and _finite_number(qty) and qty > 0
+        and _finite_number(price) and price > 0
+        and _finite_number(fee) and fee >= 0
+    )
 
 
 def _fill_detail(row):
@@ -2456,6 +2485,12 @@ def _fill_detail(row):
     qty_ok = _finite_number(row["qty"]) and row["qty"] > 0
     price_ok = _finite_number(row["price"]) and row["price"] > 0
     fee_ok = _finite_number(row["fee"]) and row["fee"] >= 0
+    if not qty_ok:
+        item["qty"] = None if not _finite_number(row["qty"]) else row["qty"]
+    if not price_ok:
+        item["price"] = None if not _finite_number(row["price"]) else row["price"]
+    if not fee_ok:
+        item["fee"] = None if not _finite_number(row["fee"]) else row["fee"]
     if side_ok and qty_ok and price_ok and fee_ok:
         gross = trade_amount(row["qty"], row["price"])
         item["net_cash"] = round((gross if row["side"] == "SELL" else -gross) - row["fee"], 2)
@@ -2477,7 +2512,9 @@ def _fill_detail(row):
 def _performance(conn, account_id=None):
     rows = conn.execute(
         f"""WITH fills AS (
-               SELECT account_id, trading_date, SUM(fee) AS fees, COUNT(*) AS trades, SUM(replay) AS replay
+               SELECT account_id, trading_date,
+                      SUM(CASE WHEN typeof(fee) IN ('integer', 'real') AND fee >= 0 AND fee < 1e308 THEN fee ELSE 0 END) AS fees,
+                      COUNT(*) AS trades, SUM(replay) AS replay
                FROM ({_TIMED_FILLS})
                WHERE (? IS NULL OR account_id = ?)
                GROUP BY account_id, trading_date
@@ -2706,12 +2743,7 @@ def _pnl_by_security(positions, fills, dividends, account_pnl):
     for position in positions:
         entry(position["code"], position["name"]).update(qty=position["qty"], market_value=position["market_value"])
     for trade in fills:
-        if not (
-            trade["side"] in ("BUY", "SELL")
-            and _finite_number(trade["qty"]) and trade["qty"] > 0
-            and _finite_number(trade["price"]) and trade["price"] > 0
-            and _finite_number(trade["fee"]) and trade["fee"] >= 0
-        ):
+        if not _valid_fill_values(trade["side"], trade["qty"], trade["price"], trade["fee"]):
             continue
         row = entry(trade["code"], trade["name"])
         field = "bought" if trade["side"] == "BUY" else "sold"
@@ -2958,10 +2990,11 @@ def portfolio_detail(account_id: str, db_path: Path | str | None = None, *, incl
 
     observed_series, benchmark_start = observation_series(nav_rows)
     bench_map = {row["date"]: row["benchmark_normalized"] for row in observed_series}
+    valid_fills = [row for row in fills if _valid_fill_values(row["side"], row["qty"], row["price"], row["fee"])]
     min5_extra = sum(calc_fee_min5_diff(_instrument_type_of(row["code"]), row["side"], trade_amount(row["qty"], row["price"]))
-                     for row in fills)
+                     for row in valid_fills)
     backtest_extra = sum(calc_fee_backtest_equiv(row["side"], trade_amount(row["qty"], row["price"])) - row["fee"]
-                         for row in fills)
+                         for row in valid_fills)
 
     nav_series = [
         {

@@ -184,7 +184,12 @@ def sse_iv_increment(original: pd.DataFrame, through: date, fetcher=None) -> pd.
         needed = [code for code in ETF_COLUMNS if trade_day > max_by_code[code]]
         if not needed:
             continue
-        day_rows = sse_day_atm_iv(fetcher(trade_day), trade_day, qvix_names)
+        try:
+            raw_day = fetcher(trade_day)
+        except KeyError:
+            # 上交所当日风险指标晚间尚未发布时 akshare 返回空表并触发 KeyError，跳过该日由 refresh_qvix 透明标注 stale
+            continue
+        day_rows = sse_day_atm_iv(raw_day, trade_day, qvix_names)
         if not day_rows.empty:
             pieces.append(day_rows[day_rows["underlying_code"].isin(needed)])
     if not pieces:

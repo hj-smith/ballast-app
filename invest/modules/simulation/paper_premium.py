@@ -1,7 +1,9 @@
 from datetime import date
 from decimal import Decimal, ROUND_CEILING, ROUND_HALF_UP
+from fractions import Fraction
 from itertools import groupby
 from math import isfinite
+from numbers import Real
 
 from invest.modules.allocation.fund_portfolios import EXPOSURES
 from invest.modules.data.etf_actions import ETF_ACTIONS_PATH, apply_etf_split_shares, load_etf_actions
@@ -17,11 +19,19 @@ def _amount(quantity, change):
 
 
 def _positive(value):
-    return isinstance(value, (int, float, Decimal)) and not isinstance(value, bool) and isfinite(value) and value > 0
+    return isinstance(value, (Real, Decimal)) and not isinstance(value, bool) and isfinite(float(value)) and value > 0
 
 
 def _non_negative(value):
-    return isinstance(value, (int, float, Decimal)) and not isinstance(value, bool) and isfinite(value) and value >= 0
+    return isinstance(value, (Real, Decimal)) and not isinstance(value, bool) and isfinite(float(value)) and value >= 0
+
+
+def _round_fraction_cents(value: Fraction) -> Decimal:
+    scaled = value * 100
+    q, r = divmod(scaled.numerator, scaled.denominator)
+    if r * 2 >= scaled.denominator:
+        q += 1
+    return Decimal(q) / Decimal(100)
 
 
 def fill_review(conn, fills, close_day, load_bars, *, history=None):
@@ -58,10 +68,19 @@ def fill_review(conn, fills, close_day, load_bars, *, history=None):
 def _daily_vwap(bar):
     if not all(_positive(bar.get(key)) for key in ("amount", "volume", "low", "high")):
         return None
+    low, high = Decimal(str(bar["low"])), Decimal(str(bar["high"]))
+    if low > high:
+        return None
     price = Decimal(str(bar["amount"])) / Decimal(str(bar["volume"]))
-    if Decimal(str(bar["low"])) <= price <= Decimal(str(bar["high"])):
+    tol = Decimal("0.00001")
+    if low - tol <= price <= high + tol:
         return price
     return None
+
+
+def _vwap_reference_amount(quantity, bar) -> Decimal:
+    exact = Fraction(Decimal(str(bar["amount"])) * Decimal(str(quantity))) / Fraction(Decimal(str(bar["volume"])))
+    return _round_fraction_cents(exact)
 
 
 def _day_review(day, batch, bars, navs, *, explain):
@@ -111,10 +130,13 @@ def _day_review(day, batch, bars, navs, *, explain):
         if bars is not None:
             bar = bars.get(code, {})
             close = bar.get("close") if _positive(bar.get("volume")) else None
-            for label, price, digits in (("成交均价", _daily_vwap(bar), 6), ("收盘价", close, 3),
+            vwap = _daily_vwap(bar)
+            for label, price, digits in (("成交均价", vwap, 6), ("收盘价", close, 3),
                                          ("单位净值", navs.get((day, code)), 4)):
                 if _positive(price):
-                    difference = _amount(quantity, Decimal(str(price))) - amount
+                    ref_amount = (_vwap_reference_amount(quantity, bar) if label == "成交均价"
+                                  else _amount(quantity, Decimal(str(price))))
+                    difference = ref_amount - amount
                     if not buy:
                         difference = -difference
                     differences[label].append(difference)
