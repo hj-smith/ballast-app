@@ -39,6 +39,44 @@ class CboeFallbackTests(unittest.TestCase):
                 funds.target("fund_iv10", "2026-12-11", 3000000)
             self.assertEqual(funds.target("fund_iv20", "2026-12-11", 3000000)["stocks"], {"600001": 1})
 
+    def test_rotation_preview_identifies_previous_month_and_never_prints_empty_dates(self):
+        from invest.modules.allocation import engine
+
+        rows = self.rotation_rows()
+        rows.loc[("fund_iv20", 3000000, pd.Timestamp("2026-12-01")), "us_day"] = pd.Timestamp("2026-11-25")
+        with patch.object(funds, "table", return_value=rows):
+            for session in ("2026-12-11", "2027-01-05"):
+                for amount in (1000000, 3000000):
+                    with self.subTest(session=session, amount=amount):
+                        plan = funds.target("fund_iv20", session, amount)
+                        text = engine._monthly_target_note(plan, session) + funds.rotation_note(plan)
+                        self.assertNotIn("None", text)
+                        self.assertIn(f"按 {session} 收盘价换算", text)
+                        self.assertEqual("同日同档公募目标" in text, amount == 1000000)
+                        self.assertEqual("海外隐波截至 2026-11-25" in text, amount == 3000000)
+                        self.assertEqual("仅预览" in text, session == "2027-01-05")
+                        if plan["carried"]:
+                            self.assertIn("2027-01 尚无新目标", text)
+                            self.assertIn("仅预览 2026-12-01", text)
+                            self.assertIn("模拟盘等待当月目标发布", text)
+                            self.assertNotIn("本月目标", text)
+                            self.assertNotIn("自动按公募原方案比例执行", text)
+
+    def test_premium_boundary_and_missing_nav_only_affect_disclosure(self):
+        session = "2026-12-11"
+        for nav_date, premium, ready in [(session, .05, True), (session, .0501, False),
+                                         ("2026-12-10", .12, True), (None, .12, True)]:
+            quote = dict(price_date=session, close=2.3, nav_date=nav_date, premium=premium, historical_premium=.12)
+            picked, = funds.choose_funds({"513100": .2}, {"513110": quote}, session)
+            self.assertEqual(picked["choices"][0]["ready"], ready)
+            self.assertEqual(picked["weight"], .2)
+            self.assertEqual("暂停新增买入" in picked["reason"], not ready)
+            self.assertNotIn("None", picked["reason"])
+            if nav_date != session:
+                self.assertIn("当日溢价未知", picked["reason"])
+                self.assertIn("+12.00%", picked["reason"])
+                self.assertIn(nav_date or "日期待核", picked["reason"])
+
     def test_signal_report_distinguishes_same_day_fallback_from_missing_and_valid(self):
         rows = self.rotation_rows()
         rows.loc[("fund_iv20", 3000000, pd.Timestamp("2026-12-01")), "us_day"] = pd.Timestamp("2026-11-20")
@@ -162,8 +200,9 @@ class CboeFallbackTests(unittest.TestCase):
         reason_100 = funds.default_reason("fund_iv20", 1000000)
         reason_300 = funds.default_reason("fund_iv20", 3000000)
         for text in (funds.CATALOG["fund_iv20"][1], reason_100, reason_300):
-            self.assertIn("已知同日溢价超过 5%", text)
+            self.assertIn("已知同日溢价超过 5% 时暂停新增买入", text)
             self.assertIn("溢价未知，仍按市价估算", text)
+            self.assertIn("最近一次已知溢价和日期", text)
             self.assertIn("同日同档公募目标", text)
         for text in (reason_100, reason_300):
             self.assertIn("分别排第 1、第 1", text)

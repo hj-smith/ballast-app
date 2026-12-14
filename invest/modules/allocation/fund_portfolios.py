@@ -118,7 +118,8 @@ for base in ("three", "boost", "core", "reference"):
 NASDAQ_TILT = "fund_iv2015"
 PROMOTED_ROTATION = "fund_iv20"
 ROTATION_EXECUTION = (
-    "跨境 ETF 已知同日溢价超过 5% 时暂停买入。净值未公布时，溢价未知，仍按市价估算。"
+    "跨境 ETF 已知同日溢价超过 5% 时暂停新增买入。当日净值未公布时，溢价未知，仍按市价估算，"
+    "有历史数据时列出最近一次已知溢价和日期供参考。"
     "隐波数据缺失或距观察日超过 7 个自然日时，采用同日同档公募目标。若该目标也未核实，模拟盘等待补齐。"
 )
 ROTATIONS = {
@@ -553,11 +554,12 @@ def rotation_note(plan):
     gold = plan["funds"].get("518880", 0.)
     us = sum(plan["funds"].get(code, 0.) for code in ("513500", "513100"))
     if plan.get("degraded"):
-        return (f"境外隐波数据缺失、日期无效或超过 7 个自然日，本期目标自动按公募原方案比例执行。"
+        action = "上期目标按公募原方案比例重算" if plan.get("carried") else "本期目标自动按公募原方案比例执行"
+        return (f"境外隐波数据缺失、日期无效或超过 7 个自然日，{action}。"
                 f"采用 {plan['date']} 同档目标，黄金调整 0.000 个百分点。"
                 f"目标为美股 {us:.2%}、黄金 {gold:.2%}。盘中价格和整手取整会影响实际占比。")
     change = f"黄金较公募原方案{'增加' if shift > 0 else '减少'} {abs(shift) * 100:.3f} 个百分点" if shift else "黄金比例不变"
-    replay = "本月目标按历史数据重算，模拟从建户后开始。" if plan["date"] <= "2026-12-01" else ""
+    replay = "该目标按历史数据重算，模拟从建户后开始。" if plan["date"] <= "2026-12-01" else ""
     split = ""
     if plan.get("nasdaq_tilt") and us:
         nasdaq = plan["funds"]["513100"]
@@ -572,7 +574,7 @@ def mainline_note(scheme, plan):
     if scheme not in MAINLINE_OBS and scheme not in V2_FAMILY_OBS:
         return ""
     tag = "全家族 2.0 研究观察" if scheme in V2_FAMILY_OBS else "主线研究观察"
-    replay = "本月目标按历史数据重算，模拟从建户后开始。" if plan["date"] <= "2026-12-01" else ""
+    replay = "该目标按历史数据重算，模拟从建户后开始。" if plan["date"] <= "2026-12-01" else ""
     b30 = plan["funds"].get("511090", 0.0)
     b30_txt = f"、30 年国债 {b30:.2%}" if b30 > 1e-6 else ""
     return (f"{tag}。{replay}本期目标配置 {len(plan['stocks'])} 只个股，股票目标 {plan['equity']:.2%}、现金 {plan['cash']:.2%}{b30_txt}。"
@@ -704,13 +706,14 @@ def choose_funds(funds, quotes, session, held=()):
                     -item["amount"], item["code"])
         choices.sort(key=priority)
         chosen = choices[0]
-        reason = ("同日溢价超过 5%，列出目标差额" if not chosen["ready"]
+        reason = ("同日溢价超过 5%，暂停新增买入，列出目标差额" if not chosen["ready"]
                   else f"按市价估算，净值日 {chosen['nav_date'] or '暂无'}，当日溢价未知" if foreign and chosen["premium"] is None
                   else "沿用持仓" if chosen["held"]
                   else "同日溢价较低" if foreign else "近 20 日成交额优先")
         if foreign and chosen["premium"] is None and chosen["historical_premium"] is not None:
+            basis = f"{chosen['nav_date']} 收盘价与同日净值相比" if chosen["nav_date"] else "最近一次已知溢价（日期待核）"
             reason = (f"按 {session} 市价估算，当日溢价未知。"
-                      f"{chosen['nav_date']} 收盘价与同日净值相比为 {chosen['historical_premium']:+.2%}，仅作历史参考")
+                      f"{basis}为 {chosen['historical_premium']:+.2%}，仅作历史参考")
         results.append(dict(exposure=exposure, anchor=anchor, weight=weight, code=chosen["code"],
                             reason=reason, choices=choices))
     return results

@@ -1781,6 +1781,22 @@ def _commodity_quote(session):
                 above_ma120=bool(closes.iloc[-1] >= closes.tail(120).mean()))
 
 
+def _monthly_target_note(plan, session):
+    notice = ""
+    if plan["carried"]:
+        source = "公募" if plan.get("degraded") else "隐波" if plan.get("us_day") else ""
+        notice = (f"{session[:7]} 尚无新目标，仅预览 {plan['date']} 的{source}目标。"
+                  "模拟盘等待当月目标发布。")
+    overseas = ""
+    if plan.get("degraded"):
+        overseas = "，隐波数据无效，采用同日同档公募目标"
+    elif plan.get("us_day"):
+        overseas = f"，海外隐波截至 {plan['us_day']}"
+    return (f"{notice}月度目标 {plan['date']}，大类信号截至 {plan['last']}{overseas}，按 {session} 收盘价换算。"
+            f"资金就近选用 {plan['tier']//10000} 万元档，调仓按当前金额计算。"
+            f"股票目标 {plan['equity']:.2%}，含月度 8 个百分点调仓缓冲，目标现金 {plan['cash']:.2%}。")
+
+
 def compute_live_allocation(scheme_id: str, capital: float = 1_000_000.0, as_of_day: date | None = None,
                             *, held_codes=(), current_funds=False) -> dict:
     """计算指定方案指定交易日（默认最新日）各资产目标权重、穿透个股整手买入清单与资金守恒汇总。"""
@@ -1868,13 +1884,7 @@ def compute_live_allocation(scheme_id: str, capital: float = 1_000_000.0, as_of_
         plan = fund_portfolios.target(scheme_id, session, capital)
         if plan["carried"] and as_of_day is not None:
             raise SignalUnavailable(f"当月尚无新目标，最近一期为 {plan['date']}。")
-        overseas = f"，海外隐波截至 {plan['us_day']}" if plan.get("us_day") else ""
-        if plan.get("degraded"):
-            overseas = "，隐波数据无效，采用同日同档公募目标"
-        gate_note = ("沿用上期目标预览，尚未更新。" if plan["carried"] else "") + (
-                     f"月度目标 {plan['date']}，大类信号截至 {plan['last']}{overseas}，按 {session} 收盘价换算。"
-                     f"资金就近选用 {plan['tier']//10000} 万元档，调仓按当前金额计算。"
-                     f"股票目标 {plan['equity']:.2%}，含月度 8 个百分点调仓缓冲，目标现金 {plan['cash']:.2%}。")
+        gate_note = _monthly_target_note(plan, session)
         gate_note += fund_portfolios.rotation_note(plan)
         gate_note += fund_portfolios.mainline_note(scheme_id, plan)
         if "160216" in plan["funds"]:
