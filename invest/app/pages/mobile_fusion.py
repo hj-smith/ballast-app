@@ -713,7 +713,11 @@ def mobile_allocation(
     reserve = plan["reserved_cash"] if plan else round(max(0., cap - sum(row["amount"] for row in buckets)), 2)
     if reserve:
         buckets.append({"name": "策略留现", "weight": reserve / cap, "amount": reserve})
-    bt_pack, scheme_compare_11y, scheme_compare_20y = _allocation_backtest_pack(scheme_id, cap)
+    bt_pack, scheme_compare_11y, scheme_compare_20y = kit.cached(
+        ("mobile-alloc-bt-pack-v1", scheme_id, alloc.fund_portfolios.tier(cap)),
+        300,
+        lambda: _allocation_backtest_pack(scheme_id, cap),
+    )
     return _plain({
         "scheme_id": scheme_id,
         "rotation_choices": data.get("rotation_choices", []),
@@ -1040,7 +1044,8 @@ def mobile_portfolio_backtest(
 ):
     from invest.app import server
     from invest.modules.allocation import engine as alloc
-    from invest.modules.portfolio import checkup, holdings_backtest as hb
+    from invest.modules.portfolio import holdings_backtest as hb
+    from invest.modules.portfolio.checkup import batch_checkup
 
     accts = _real_accounts()
     if not accts:
@@ -1049,11 +1054,12 @@ def mobile_portfolio_backtest(
     source = _rebalance_source(accts, "" if account == "全部" else account, scheme)
     chosen = [item for item in accts if source == "ALL" or item["account_id"] == source]
     today = server._today()
+    checked = batch_checkup([a["account_id"] for a in chosen], today, include_dividend=False)
     holdings = []
     cash_total = 0.0
     for a in chosen:
-        res = checkup(a["account_id"], today)
-        cash_total += float(res.get("cash") or 0.0)
+        res = checked[a["account_id"]]
+        cash_total += float((res.get("totals") or {}).get("cash") or res.get("cash") or 0.0)
         for h in res["holdings"]:
             mv = float(h.market_value or 0.0)
             if mv > 0:
@@ -1157,19 +1163,19 @@ def mobile_portfolio_backtest(
 def mobile_radar(device: dict = Depends(device_from_request)):
     from invest.app import server
     from invest.app.pages import mobile_research as mr, stock_events
-    from invest.modules.portfolio import checkup
+    from invest.modules.portfolio.checkup import batch_checkup
 
     today = server._today()
     accts = _real_accounts()
     held_codes: dict[str, str] = {}
+    checked = batch_checkup([a["account_id"] for a in accts], today, include_dividend=False, include_prices=False)
     for a in accts:
-        try:
-            res = checkup(a["account_id"], today)
-            for h in res["holdings"]:
-                if h.code and h.instrument_type == "STOCK":
-                    held_codes[h.code] = h.name
-        except Exception:
+        res = checked.get(a["account_id"])
+        if not res:
             continue
+        for h in res["holdings"]:
+            if h.code and h.instrument_type == "STOCK":
+                held_codes[h.code] = h.name
 
     disclosures = kit.cached("research-disclosures", 300, stock_events._disclosure_index)
     since = today - timedelta(days=60)

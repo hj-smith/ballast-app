@@ -217,17 +217,26 @@ class HoldingsBody(BaseModel):
 def holdings_check(body: HoldingsBody, device: dict = Depends(device_from_request)):
     """手机持仓逐只体检：排雷、估值便宜/偏贵、AI 评级、近 90 天风险公告、正向事件。只读，不存手机持仓。"""
     from invest.app.pages import stock_events
+    from invest.modules.portfolio.checkup import batch_latest_stock_prices
 
     lp = _model_json("phase1_a1_event_veto.json").get("live_positive_events") or {}
     disclosures = kit.cached("research-disclosures", 300, stock_events._disclosure_index)
-    since = kit.today() - timedelta(days=90)
-    rows = []
+    today = kit.today()
+    since = today - timedelta(days=90)
+    secs = []
     for code in dict.fromkeys(c.strip() for c in body.codes if c.strip()):
         sec = kit.find_security(code)
-        if sec is None or sec["instrument_type"] != "STOCK":
-            continue
-        bars = kit.cached(("bars", sec["security_id"], "qfq"), 300, lambda: kit.daily_bars(sec["security_id"], adjust="qfq"))
-        close = float(bars["close"].iloc[-1]) if len(bars) else None
+        if sec is not None and sec["instrument_type"] == "STOCK":
+            secs.append(sec)
+    batch_prices = batch_latest_stock_prices([s["security_id"] for s in secs], today) if secs else {}
+    rows = []
+    for sec in secs:
+        hit = batch_prices.get(sec["security_id"])
+        if hit is not None:
+            close = float(hit[0])
+        else:
+            bars = kit.cached(("bars", sec["security_id"], "qfq"), 300, lambda s=sec: kit.daily_bars(s["security_id"], adjust="qfq"))
+            close = float(bars["close"].iloc[-1]) if len(bars) else None
         val = _stock_valuation(sec, close)
         review = _stock_review(sec)
         flagged = [{"day": str(r["day"]), "title": r["title"], "flags": r["flags"], "url": r["url"]}
@@ -236,7 +245,7 @@ def holdings_check(body: HoldingsBody, device: dict = Depends(device_from_reques
                      "verdict": val["verdict"] if val else None, "rating": review["rating"] if review else None,
                      "review_day": review["day"] if review else None, "flagged": flagged,
                      "positive": [label for key, label in POSITIVE_POOLS for r in lp.get(key) or [] if str(r.get("code")) == sec["code"]]})
-    return _plain({"rows": rows, "as_of": str(kit.today())})
+    return _plain({"rows": rows, "as_of": str(today)})
 
 
 @router.get("/api/m/market")

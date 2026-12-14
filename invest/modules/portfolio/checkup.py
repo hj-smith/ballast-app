@@ -16,10 +16,13 @@ from dataclasses import dataclass
 from datetime import date, timedelta
 from decimal import Decimal, ROUND_HALF_UP
 
+import pandas as pd
+
 from invest.modules.data import (
     get_security, ingest_daily, latest_asset_price, load_daily, refresh_held_multi_assets,
 )
-from invest.modules.data.bars import LISTED_FUND_DAILY
+from invest.modules.data.bars import DAILY_ROOT, LISTED_FUND_DAILY, _partition_paths, _read_partitions
+from invest.modules.data.securities import DATE_COLUMNS as _SEC_DATE_COLUMNS, _load_std as _load_sec_std, _to_date as _sec_to_date
 from invest.modules.ledger import load_seed, load_state, sellable_qty, total_qty
 from .dividends import dividend_view
 from invest.platform.calendar import trading_days_between
@@ -29,7 +32,10 @@ ZERO = Decimal("0")
 STALE_TRADING_DAYS = 10
 REFRESH_YEARS = 3
 PRICE_LOOKBACK_DAYS = 365 * REFRESH_YEARS  # 与 refresh_prices 补的年数一致，好看清停更多久
+FAST_PRICE_LOOKBACK_DAYS = 35  # 覆盖 10 个交易日（含春节长假），缺数据时自动回退 3 年检查
 DIVIDEND_STATUS = "已接入（INV-016 股息视图，税前口径）"
+_FAST_STOCK_PRICE_CACHE: dict[tuple, dict[str, tuple[Decimal, date]]] = {}
+_SEC_BATCH_CACHE: dict[tuple, dict[str, dict]] = {}
 
 
 @dataclass
@@ -70,6 +76,9 @@ def _security(security_id: str, on_date: date) -> dict:
     return get_security(security_id, on_date)
 
 
+_DEFAULT_SECURITY = _security
+
+
 def _cost(state, security_id: str) -> Decimal | None:
     lots = [lot for lot in state.lots
             if lot.security_id == security_id and lot.qty_remaining]
@@ -107,6 +116,9 @@ def _latest_price(security: dict, on_date: date) -> tuple[Decimal | None, date |
         return None, last_date, (f"最近收盘价 {price}（{last_date.isoformat()}）距估值日 "
                                  f"{gap} 个交易日，超过 {STALE_TRADING_DAYS} 个交易日")
     return price, last_date, None
+
+
+_DEFAULT_LATEST_PRICE = _latest_price
 
 
 def _concentration(holdings: list[Holding]) -> dict:
@@ -151,21 +163,121 @@ def _distribution(holdings: list[Holding], attribute: str, valued: Decimal) -> l
     ]
 
 
-def checkup(account_id: str, on_date: date) -> dict:
-    """逐只估值 + 合计 + 集中度 + 分布；缺价缺成本标不可用，不给假数字。"""
-    state = _load_state(account_id)
+def _batch_securities(security_ids: list[str], on_date: date) -> dict[str, dict]:
+    """一次读取证券主表批量解析 on_date 生效版本，避免逐只重复读 parquet。"""
+    unique = tuple(sorted(set(security_ids)))
+    if not unique:
+        return {}
+    from invest.modules.data.securities import STD_SECURITIES_PATH
+    sig = STD_SECURITIES_PATH.stat().st_mtime if STD_SECURITIES_PATH.exists() else 0.0
+    cache_key = (unique, on_date, sig)
+    cached = _SEC_BATCH_CACHE.get(cache_key)
+    if cached is not None:
+        return cached
+    std = _load_sec_std()
+    day = pd.Timestamp(on_date)
+    rows = std[
+        std["security_id"].isin(unique)
+        & (std["valid_from"] <= day)
+        & (std["valid_to"].isna() | (std["valid_to"] > day))
+    ]
+    out: dict[str, dict] = {}
+    for _, row in rows.iterrows():
+        sid = row["security_id"]
+        if sid in out:
+            continue
+        rec = row.to_dict()
+        for col in _SEC_DATE_COLUMNS:
+            rec[col] = _sec_to_date(rec[col])
+        out[sid] = rec
+    for sid in unique:
+        if sid not in out:
+            out[sid] = _security(sid, on_date)
+    if len(_SEC_BATCH_CACHE) > 64:
+        _SEC_BATCH_CACHE.clear()
+    _SEC_BATCH_CACHE[cache_key] = out
+    return out
+
+
+def batch_latest_stock_prices(security_ids: list[str], on_date: date) -> dict[str, tuple[Decimal, date]]:
+    """一次分区读取批量获取多只股票近 35 天最新收盘价，按分区 mtime 自动失效缓存。"""
+    unique = tuple(sorted(set(security_ids)))
+    if not unique:
+        return {}
+    start = on_date - timedelta(days=FAST_PRICE_LOOKBACK_DAYS)
+    paths = _partition_paths(DAILY_ROOT, start, on_date)
+    sig = tuple((str(p), p.stat().st_mtime) for p in paths)
+    cache_key = (unique, on_date, sig)
+    cached = _FAST_STOCK_PRICE_CACHE.get(cache_key)
+    if cached is not None:
+        return cached
+    df = _read_partitions(DAILY_ROOT, start, on_date, filters=[("security_id", "in", list(unique))])
+    out: dict[str, tuple[Decimal, date]] = {}
+    if not df.empty:
+        keep = (df["trading_date"] >= start) & (df["trading_date"] <= on_date)
+        sub = df[keep].sort_values("trading_date")
+        for sid, grp in sub.groupby("security_id", sort=False):
+            last = grp.iloc[-1]
+            out[sid] = (Decimal(str(last["close"])), last["trading_date"])
+    if len(_FAST_STOCK_PRICE_CACHE) > 64:
+        _FAST_STOCK_PRICE_CACHE.clear()
+    _FAST_STOCK_PRICE_CACHE[cache_key] = out
+    return out
+
+
+def _latest_price_from_batch(
+    security: dict,
+    on_date: date,
+    batch_prices: dict[str, tuple[Decimal, date]] | None,
+) -> tuple[Decimal | None, date | None, str | None]:
+    if security["instrument_type"] in OFF_EXCHANGE or security["instrument_type"] in LISTED_FUND_DAILY:
+        return latest_asset_price(security, on_date)
+    if batch_prices is not None and security["security_id"] in batch_prices:
+        price, last_date = batch_prices[security["security_id"]]
+        gap = len(trading_days_between(security["exchange"], last_date, on_date)) - 1
+        if gap > STALE_TRADING_DAYS:
+            return None, last_date, (f"最近收盘价 {price}（{last_date.isoformat()}）距估值日 "
+                                     f"{gap} 个交易日，超过 {STALE_TRADING_DAYS} 个交易日")
+        return price, last_date, None
+    return _latest_price(security, on_date)
+
+
+def _checkup_from_state(
+    account_id: str,
+    state,
+    on_date: date,
+    *,
+    sec_map: dict[str, dict] | None = None,
+    batch_prices: dict[str, tuple[Decimal, date]] | None = None,
+    include_dividend: bool = True,
+    include_prices: bool = True,
+) -> dict:
     positions: dict[str, None] = {}
     for lot in state.lots:
         if lot.qty_remaining:
             positions.setdefault(lot.security_id, None)
 
+    pos_ids = list(positions)
+    if sec_map is None and pos_ids and _security is _DEFAULT_SECURITY:
+        sec_map = _batch_securities(pos_ids, on_date)
+    if include_prices and batch_prices is None and pos_ids and _latest_price is _DEFAULT_LATEST_PRICE:
+        stock_ids = [
+            sid for sid in pos_ids
+            if (sec_map[sid] if sec_map is not None else _security(sid, on_date))["instrument_type"] not in OFF_EXCHANGE
+            and (sec_map[sid] if sec_map is not None else _security(sid, on_date))["instrument_type"] not in LISTED_FUND_DAILY
+        ]
+        batch_prices = batch_latest_stock_prices(stock_ids, on_date) if stock_ids else {}
+
     holdings: list[Holding] = []
-    for security_id in positions:
-        security = _security(security_id, on_date)
+    for security_id in pos_ids:
+        security = sec_map[security_id] if sec_map is not None else _security(security_id, on_date)
         qty = total_qty(state, security_id)
         sellable, sellable_reason = _sellable(state, security_id, on_date)
         cost = _cost(state, security_id)
-        price, price_date, price_reason = _latest_price(security, on_date)
+        if include_prices:
+            price, price_date, price_reason = _latest_price_from_batch(security, on_date, batch_prices)
+        else:
+            price, price_date, price_reason = None, None, None
         market_value = None if price is None else price * qty
         pnl, pnl_pct, pnl_reason = None, None, None
         if price is None:
@@ -203,7 +315,7 @@ def checkup(account_id: str, on_date: date) -> dict:
         for holding in holdings:
             holding.weight = _q(holding.market_value / valued, 5)
 
-    return {
+    out = {
         "account_id": account_id,
         "on_date": on_date,
         "holdings": holdings,
@@ -218,7 +330,51 @@ def checkup(account_id: str, on_date: date) -> dict:
         "concentration": _concentration(holdings),
         "by_board": _distribution(holdings, "board", valued),
         "by_instrument_type": _distribution(holdings, "instrument_type", valued),
-        "dividend": dividend_view(account_id, on_date),
+    }
+    if include_dividend:
+        out["dividend"] = dividend_view(account_id, on_date)
+    return out
+
+
+def checkup(account_id: str, on_date: date, *, include_dividend: bool = True, include_prices: bool = True) -> dict:
+    """逐只估值 + 合计 + 集中度 + 分布；缺价缺成本标不可用，不给假数字。"""
+    state = _load_state(account_id)
+    return _checkup_from_state(account_id, state, on_date, include_dividend=include_dividend, include_prices=include_prices)
+
+
+def batch_checkup(
+    account_ids: list[str],
+    on_date: date,
+    *,
+    include_dividend: bool = False,
+    include_prices: bool = True,
+) -> dict[str, dict]:
+    """多账户合并单连账本、单扫主表与单批 35 天日线，避免移动端逐户重复 IO。"""
+    if not account_ids:
+        return {}
+    rules = load_seed(SEED_ROOT / "A股交易规则种子.csv")
+    conn = sqlite3.connect(ACCOUNTS_DB)
+    try:
+        states = {aid: load_state(conn, aid, rules) for aid in account_ids}
+    finally:
+        conn.close()
+    all_sids = sorted({lot.security_id for st in states.values() for lot in st.lots if lot.qty_remaining})
+    sec_map = _batch_securities(all_sids, on_date) if all_sids else {}
+    batch_prices: dict[str, tuple[Decimal, date]] | None = None
+    if include_prices and all_sids:
+        stock_ids = [
+            sid for sid in all_sids
+            if sec_map[sid]["instrument_type"] not in OFF_EXCHANGE
+            and sec_map[sid]["instrument_type"] not in LISTED_FUND_DAILY
+        ]
+        batch_prices = batch_latest_stock_prices(stock_ids, on_date) if stock_ids else {}
+    return {
+        aid: _checkup_from_state(
+            aid, states[aid], on_date,
+            sec_map=sec_map, batch_prices=batch_prices,
+            include_dividend=include_dividend, include_prices=include_prices,
+        )
+        for aid in account_ids
     }
 
 

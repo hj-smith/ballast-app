@@ -212,15 +212,16 @@ def account_set_cash(account_id: str, body: SetCashBody, device: dict = Depends(
 def holdings(account: str = "", device: dict = Depends(device_from_request)):
     """全部（或某个）电脑实盘账户的持仓：数量、成本来自电脑账本，价格为电脑最近收盘/净值。"""
     from invest.app import server
-    from invest.modules.portfolio import checkup
+    from invest.modules.portfolio.checkup import batch_checkup
 
     accts = _real_accounts()
     names = {a["account_id"]: a["name"] for a in accts}
     ids = [account] if account and account in names else list(names)
     today = server._today()
+    checked = batch_checkup(ids, today, include_dividend=False)
     positions, cash = [], Decimal(0)
     for aid in ids:
-        result = checkup(aid, today)
+        result = checked[aid]
         acct_cash = result["totals"]["cash"] or Decimal(0)
         cash += acct_cash
         for h in result["holdings"]:
