@@ -317,9 +317,9 @@ class RotationTests(unittest.TestCase):
             calls = {"n": 0}
 
             def flaky_verified(path, fingerprint):
-                if path == optional and calls["n"] == 0:
+                if path == optional and calls["n"] < 2:
                     calls["n"] += 1
-                    raise PermissionError("temporary file lock")
+                    raise PermissionError("temporary file lock") if calls["n"] == 1 else FileNotFoundError("transient replace")
                 return orig_verified(path, fingerprint)
 
             with patch.dict(funds.FINGERPRINTS, {base: sha256(base.read_bytes()).hexdigest()}), \
@@ -330,7 +330,10 @@ class RotationTests(unittest.TestCase):
                 with self.assertLogs(funds.logger, level="WARNING"):
                     standings_first = funds._default_standings(base, sig)[1][1000000]
                 self.assertNotIn(funds.HIGH52, standings_first.index)
-                # Same stat signature after transient lock clears must immediately recover HIGH52
+                with self.assertLogs(funds.logger, level="WARNING"):
+                    standings_race = funds._default_standings(base, sig)[1][1000000]
+                self.assertNotIn(funds.HIGH52, standings_race.index)
+                # Same stat signature after transient lock/unlink clears must immediately recover HIGH52
                 standings_second = funds._default_standings(base, sig)[1][1000000]
                 self.assertEqual(standings_second.at[funds.HIGH52, "place"], 1)
 

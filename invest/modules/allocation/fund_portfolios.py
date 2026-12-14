@@ -372,15 +372,26 @@ def _read(path, modified):
     extras = [_verified_table(path.with_name(filename), fingerprint)]
     transient_error = False
     high52_frame = None
-    for peer in _high52_peers(path):
+    peers = _high52_peers(path)
+    peer_stamps = modified[2:] if isinstance(modified, tuple) and len(modified) == 2 + len(peers) else (True,) * len(peers)
+    for peer, stamp in zip(peers, peer_stamps):
         peer_name, peer_fp = HIGH52_TABLES[peer]
+        if stamp is None:
+            logger.warning("跳过不可用的高点观察数据 %s，文件不存在", peer_name)
+            high52_frame = None
+            break
+        if type(stamp) is object:
+            transient_error = True
+            logger.warning("跳过暂时不可读的高点观察数据 %s，属性读取失败", peer_name)
+            high52_frame = None
+            break
         peer_path = peer.with_name(peer_name)
         try:
             if peer == path:
                 high52_frame = _verified_table(peer_path, peer_fp)
             else:
                 _verified_bytes(peer_path, peer_fp)
-        except (FileNotFoundError, SignalUnavailable) as error:
+        except SignalUnavailable as error:
             logger.warning("跳过不可用的高点观察数据 %s，%s", peer_name, error)
             high52_frame = None
             break
@@ -422,8 +433,10 @@ def _table_signature(path):
         opt = peer.with_name(HIGH52_TABLES[peer][0])
         try:
             stat = opt.stat()
-        except OSError:
+        except FileNotFoundError:
             stamps.append(None)
+        except OSError:
+            stamps.append(object())
         else:
             stamps.append((stat.st_mtime_ns, stat.st_size, stat.st_ino))
     return tuple(stamps)
