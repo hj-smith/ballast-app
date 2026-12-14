@@ -13,11 +13,15 @@ REVIEW_DAYS = 10
 
 
 def _amount(quantity, change):
-    return (quantity * change).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+    return (Decimal(str(quantity)) * change).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
 
 
 def _positive(value):
-    return value is not None and isfinite(value) and value > 0
+    return isinstance(value, (int, float, Decimal)) and not isinstance(value, bool) and isfinite(value) and value > 0
+
+
+def _non_negative(value):
+    return isinstance(value, (int, float, Decimal)) and not isinstance(value, bool) and isfinite(value) and value >= 0
 
 
 def fill_review(conn, fills, close_day, load_bars, *, history=None):
@@ -54,6 +58,7 @@ def fill_review(conn, fills, close_day, load_bars, *, history=None):
 def _day_review(day, batch, bars, navs, *, explain):
     lines = [f"{day} 跨境模拟成交（不含开盘补算）"]
     fees = Decimal(0)
+    invalid_fees = 0
     cash_flows = []
     differences = {"收盘价": [], "单位净值": []}
     if bars is None:
@@ -63,16 +68,35 @@ def _day_review(day, batch, bars, navs, *, explain):
                      "同日净值可能包含成交后的海外行情，不能用净值差额判断成交时的溢价。")
     for row in batch:
         code, quantity = row["code"], row["qty"]
-        buy = row["side"] == "BUY"
-        side = "买入" if buy else "卖出"
-        fee = Decimal(str(row["fee"]))
-        fees += fee
-        if not _positive(quantity) or not _positive(row["price"]):
-            lines.append(f"{code} {side}成交待核，份额或成交价无效，费用 {fee:,.2f} 元，暂不比较。")
+        side_code = row["side"]
+        side_ok = side_code in ("BUY", "SELL")
+        buy = side_code == "BUY"
+        side = "买入" if buy else "卖出" if side_code == "SELL" else "未知方向"
+        fee_raw = row["fee"]
+        fee_ok = _non_negative(fee_raw)
+        if fee_ok:
+            fee = Decimal(str(fee_raw))
+            fees += fee
+            fee_text = f"费用 {fee:,.2f} 元"
+        else:
+            invalid_fees += 1
+            fee_text = "费用待核"
+        qty_ok = _positive(quantity)
+        price_ok = _positive(row["price"])
+        if not (side_ok and qty_ok and price_ok and fee_ok):
+            reasons = []
+            if not side_ok:
+                reasons.append("方向无效")
+            if not qty_ok or not price_ok:
+                reasons.append("份额或成交价无效")
+            if not fee_ok:
+                reasons.append("费用无效")
+            lines.append(f"{code} {side}成交待核，{'、'.join(reasons)}，{fee_text}，暂不比较。")
             continue
+        qty_dec = Decimal(str(quantity))
         amount = _amount(quantity, Decimal(str(row["price"]))) + (fee if buy else -fee)
         cash_flows.append(-amount if buy else amount)
-        text = f"{code} {side} {quantity:,} 份，费用 {fee:,.2f} 元，含费每份 {amount / quantity:.5f} 元"
+        text = f"{code} {side} {quantity:,} 份，费用 {fee:,.2f} 元，含费每份 {amount / qty_dec:.5f} 元"
         text += f"，{'含费支出' if buy else '扣费到账'} {amount:,.2f} 元"
         if bars is not None:
             bar = bars.get(code, {})
@@ -88,7 +112,9 @@ def _day_review(day, batch, bars, navs, *, explain):
                     text += f"，当日{label}待补"
         lines.append(text + "。")
     if len(batch) > 1:
-        summary = [f"共 {len(batch)} 笔，费用合计 {fees:,.2f} 元"]
+        fee_summary = (f"共 {len(batch)} 笔，费用合计 {fees:,.2f} 元" if invalid_fees == 0
+                       else f"共 {len(batch)} 笔，已核费用 {fees:,.2f} 元，{invalid_fees} 笔费用待核")
+        summary = [fee_summary]
         complete = len(cash_flows) == len(batch)
         if not complete:
             summary.append(f"{len(batch) - len(cash_flows)} 笔成交待核，现金和差额暂不合计")
@@ -167,7 +193,10 @@ def _project_orders(orders, events, quantity, units_day):
     if any(not order.get("exec_day") for order in orders):
         yield "执行日待定", None, []
         return
-    for exec_day, batch in groupby(sorted(orders, key=lambda row: row["exec_day"]), key=lambda row: row["exec_day"]):
+    for exec_day, batch in groupby(
+        sorted(orders, key=lambda row: (row["exec_day"], 0 if row.get("side") == "SELL" else 1)),
+        key=lambda row: row["exec_day"],
+    ):
         notes = []
         if quantity:
             factor = split_factor(events, units_day, exec_day)

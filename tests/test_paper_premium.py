@@ -645,3 +645,82 @@ class PaperPremiumTest(TestCase):
             self.assertIn("执行日待定", undated)
             self.assertIn("现持 200 份（-40.00 元）", undated)
             self.assertNotIn("None", undated)
+
+    def test_abnormal_side_fee_float_qty_and_portfolio_detail_end_to_end(self):
+        day = "2026-12-14"
+        buy = dict(code="513650", side="BUY", qty=26000, price=1.894, fee=9.85)
+        other = dict(code="513110", side="BUY", qty=100, price=2.0, fee=0.05)
+        bars = {"513650": dict(close=1.9, volume=500), "513110": dict(close=2.05, volume=500)}
+        navs = {(day, "513650"): 1.8, (day, "513110"): 2.0}
+        for bad_fee in (float("inf"), float("nan"), None, -1.0):
+            text = paper_premium._day_review(day, [buy, {**other, "fee": bad_fee}], bars, navs, explain=True)
+            self.assertIn("费用待核", text)
+            self.assertIn("已核费用 9.85 元，1 笔费用待核", text)
+            self.assertIn("较当日收盘价 1.900 元 +146.15 元", text)
+            self.assertNotIn("Infinity", text)
+            self.assertNotIn("nan", text.lower())
+            self.assertNotIn("现金净", text)
+        hold_text = paper_premium._day_review(day, [buy, {**other, "side": "HOLD"}], bars, navs, explain=True)
+        self.assertIn("未知方向成交待核，方向无效", hold_text)
+        self.assertNotIn("卖出", hold_text)
+        self.assertNotIn("扣费到账", hold_text)
+        self.assertNotIn("现金净", hold_text)
+        frac_text = paper_premium._day_review(day, [{**other, "qty": 0.5}], bars, navs, explain=False)
+        self.assertIn("513110 买入 0.5 份，费用 0.05 元", frac_text)
+        self.assertIn("含费支出 1.05 元", frac_text)
+
+        # Same-day unsorted BUY before SELL in _project_orders still executes SELL first.
+        steps = list(paper_premium._project_orders(
+            [order("513110", 50, "BUY"), order("513110", 100, "SELL")], [], 100, "2026-12-11"
+        ))
+        self.assertEqual(steps[0][1], 50)
+
+        # End-to-end portfolio_detail must not crash on +inf price / NaN fee / HOLD side.
+        with TemporaryDirectory() as folder:
+            path = Path(folder) / "bad_fill.db"
+            with patch.object(portfolio_paper, "_now_iso", return_value="2026-12-10T17:00:00+08:00"):
+                portfolio_paper.create_portfolio(
+                    "bad_acct", "异常成交测试", "异常成交测试", "allocation", "test", db_path=path,
+                    start_day=date(2026, 12, 10), target_provider=lambda *args: {"items": []}
+                )
+            with closing(portfolio_paper._connect(path)) as conn, conn:
+                conn.executemany(
+                    """INSERT INTO port_paper_fill
+                       (fill_id, account_id, trading_date, code, name, side, qty, price, fee, reason)
+                       VALUES (?, 'bad_acct', '2026-12-11', ?, ?, ?, ?, ?, ?, 'test')""",
+                    [
+                        ("FILL:O1:2026-12-11", "513650", "标普ETF", "BUY", 100, 2.0, 0.05),
+                        ("FILL:O2:2026-12-11", "513110", "纳指ETF", "BUY", 100, float("inf"), 0.05),
+                        ("FILL:O3:2026-12-11", "513110", "纳指ETF", "HOLD", 100, 2.0, 0.05),
+                        ("FILL:O4:2026-12-11", "513110", "纳指ETF", "SELL", 100, 2.0, float("inf")),
+                    ],
+                )
+                conn.executemany(
+                    """INSERT INTO port_paper_order
+                       (order_id, account_id, created_at, signal_day, exec_day, code, name, side, qty, status, reason)
+                       VALUES (?, 'bad_acct', '2026-12-10T18:00:00+08:00', '2026-12-10', '2026-12-11', ?, ?, ?, 100, 'FILLED', 'test')""",
+                    [
+                        ("O1", "513650", "标普ETF", "BUY"),
+                        ("O2", "513110", "纳指ETF", "BUY"),
+                        ("O3", "513110", "纳指ETF", "HOLD"),
+                        ("O4", "513110", "纳指ETF", "SELL"),
+                    ],
+                )
+            with patch.object(portfolio_paper, "load_review_bars", return_value={}), \
+                    patch.object(paper_premium, "fetch_market_snapshots", return_value=({}, "2026-12-11")):
+                detail = portfolio_paper.portfolio_detail("bad_acct", path)
+        by_id = {f["fill_id"]: f for f in detail["recent_fills"]}
+        self.assertEqual(by_id["FILL:O1:2026-12-11"]["net_cash"], -200.05)
+        self.assertIsNone(by_id["FILL:O2:2026-12-11"]["net_cash"])
+        self.assertIsNone(by_id["FILL:O3:2026-12-11"]["net_cash"])
+        self.assertIsNone(by_id["FILL:O4:2026-12-11"]["net_cash"])
+        self.assertEqual(detail["unsettled_fees"], 0.15)
+        self.assertIn("513650 买入 100 份", detail["premium_review"])
+        self.assertIn("未知方向成交待核", detail["premium_review"])
+        self.assertIn("费用待核", detail["premium_review"])
+        self.assertNotIn("Infinity", detail["premium_review"])
+        nan_detail = portfolio_paper._fill_detail(dict(
+            sequence=1, replay=0, code="513110", side="BUY", qty=100, price=2.0,
+            fee=float("nan"), order_status="FILLED", requested_qty=100,
+        ))
+        self.assertIsNone(nan_detail["net_cash"])

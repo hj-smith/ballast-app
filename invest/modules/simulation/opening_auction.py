@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from decimal import Decimal, ROUND_HALF_UP
+from math import isfinite
 
 import pandas as pd
 
@@ -51,16 +52,35 @@ def trade_amount(quantity: int | float, rate: float) -> float:
     return float((Decimal(str(quantity)) * Decimal(str(rate))).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP))
 
 
+def _finite_number(value) -> bool:
+    return isinstance(value, (int, float, Decimal)) and not isinstance(value, bool) and isfinite(value)
+
+
+def _valid_fill(row, *, need_fee: bool = True) -> bool:
+    ok = (
+        row["side"] in ("BUY", "SELL")
+        and _finite_number(row["qty"]) and row["qty"] > 0
+        and _finite_number(row["price"]) and row["price"] > 0
+    )
+    if not ok or not need_fee:
+        return ok
+    return _finite_number(row["fee"]) and row["fee"] >= 0
+
+
 def _gross(row) -> Decimal:
     return Decimal(str(trade_amount(row["qty"], row["price"])))
 
 
 def execution_review(fills, *, intraday_cash: float | None = None) -> str:
-    timely = [row for row in fills if not row["replay"]]
-    historical = [row for row in fills if row["replay"]]
+    invalid = [row for row in fills if not _valid_fill(row)]
+    valid = [row for row in fills if _valid_fill(row)]
+    timely = [row for row in valid if not row["replay"]]
+    historical = [row for row in valid if row["replay"]]
     reports = []
     if intraday_cash is not None:
         reports.append(f"盘中成交后，模拟账户现金为 {intraday_cash:,.2f} 元。摘要中的现金、累计费用和净值将在收盘结算后更新。")
+    if invalid:
+        reports.append(f"另有 {len(invalid)} 笔异常成交（方向、数量、成交价或费用无效），已从竞价与收支汇总中排除，请核对原账。")
     if historical:
         gross = sum(_gross(row) for row in historical)
         fees = sum(Decimal(str(row["fee"])) for row in historical)
@@ -89,7 +109,7 @@ def execution_review(fills, *, intraday_cash: float | None = None) -> str:
 
 
 def _buy_reviews(fills) -> list[str]:
-    buys = [row for row in fills if row["side"] == "BUY"]
+    buys = [row for row in fills if _valid_fill(row, need_fee=False) and row["side"] == "BUY"]
     if not buys:
         return []
     days = sorted({row["trading_date"] for row in buys})

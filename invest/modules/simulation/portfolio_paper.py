@@ -2442,13 +2442,24 @@ _TIMED_FILLS = """
 """
 
 
+def _finite_number(value) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and isfinite(value)
+
+
 def _fill_detail(row):
     item = dict(row)
     del item["sequence"]
     item["replay"] = bool(row["replay"])
-    gross = trade_amount(row["qty"], row["price"])
-    item["net_cash"] = round((gross if row["side"] == "SELL" else -gross) - row["fee"], 2)
-    if row["order_status"] == "PARTIAL":
+    side_ok = row["side"] in ("BUY", "SELL")
+    qty_ok = _finite_number(row["qty"]) and row["qty"] > 0
+    price_ok = _finite_number(row["price"]) and row["price"] > 0
+    fee_ok = _finite_number(row["fee"]) and row["fee"] >= 0
+    if side_ok and qty_ok and price_ok and fee_ok:
+        gross = trade_amount(row["qty"], row["price"])
+        item["net_cash"] = round((gross if row["side"] == "SELL" else -gross) - row["fee"], 2)
+    else:
+        item["net_cash"] = None
+    if row["order_status"] == "PARTIAL" and side_ok and qty_ok and price_ok and _finite_number(row["requested_qty"]) and row["requested_qty"] >= row["qty"]:
         remaining = row["requested_qty"] - row["qty"]
         unit = "份" if _instrument_type_of(row["code"]) == "ETF" else "股"
         reason = "可用现金不足" if row["side"] == "BUY" else "可卖持仓不足"
@@ -2567,7 +2578,8 @@ def _fill_summary(batches, close_day):
         total += count
         if day > close_day:
             unsettled += count
-            fees += fee
+            if _finite_number(fee) and fee >= 0:
+                fees += fee
             latest = max(day, latest or day)
     return dict(fill_count=total, unsettled_count=unsettled, unsettled_fees=round(fees, 2), intraday_day=latest)
 
@@ -2692,6 +2704,13 @@ def _pnl_by_security(positions, fills, dividends, account_pnl):
     for position in positions:
         entry(position["code"], position["name"]).update(qty=position["qty"], market_value=position["market_value"])
     for trade in fills:
+        if not (
+            trade["side"] in ("BUY", "SELL")
+            and _finite_number(trade["qty"]) and trade["qty"] > 0
+            and _finite_number(trade["price"]) and trade["price"] > 0
+            and _finite_number(trade["fee"]) and trade["fee"] >= 0
+        ):
+            continue
         row = entry(trade["code"], trade["name"])
         field = "bought" if trade["side"] == "BUY" else "sold"
         row[field] += trade_amount(trade["qty"], trade["price"])

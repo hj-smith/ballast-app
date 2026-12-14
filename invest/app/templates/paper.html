@@ -564,12 +564,12 @@ svg.chart { max-width: 100%; height: auto; display: block; }
             <tr>
               <td class="l">{{ f.trading_date }}<br><span class="hint">{{ '开盘补算' if f.replay else '开盘前委托' }}</span></td>
               <td class="l">{{ f.order_time_bj or '时间未记录' }}</td>
-              <td class="l"><span class="pp-side {{ 'buy' if f.side == 'BUY' else 'sell' }}">{{ '买入' if f.side == 'BUY' else '卖出' }}</span></td>
+              <td class="l"><span class="pp-side {{ 'buy' if f.side == 'BUY' else 'sell' }}">{{ '买入' if f.side == 'BUY' else ('卖出' if f.side == 'SELL' else '待核') }}</span></td>
               <td class="l">{{ f.code|stock(f.name) }}</td>
               <td class="num">{{ f.qty|qty }}</td>
               <td class="num">{{ f.price|price }}</td>
               <td class="num">{{ f.fee|money }}</td>
-              <td class="num">{{ '+' if f.net_cash > 0 else '' }}{{ f.net_cash|money }}</td>
+              <td class="num">{% if f.net_cash is not none %}{{ '+' if f.net_cash > 0 else '' }}{{ f.net_cash|money }}{% else %}待核{% endif %}</td>
               <td class="l wrap sub">{% if f.partial_note %}<strong style="color:var(--clay-deep)">{{ f.partial_note }}</strong><br>{% endif %}{{ f.reason }}</td>
             </tr>
             {% endfor %}
