@@ -14,7 +14,7 @@ from invest.modules.simulation import portfolio_paper as pp
 
 class V2FamilyObservationTest(unittest.TestCase):
     def test_catalog_default_and_separate_ranking(self):
-        self.assertEqual(alloc_engine.DEFAULT_SCHEME, "fund_public_core")
+        self.assertEqual(alloc_engine.DEFAULT_SCHEME, "fund_iv20")
         self.assertEqual(len(fp.V2_FAMILY_OBS), 7)
         for sid in fp.V2_FAMILY_OBS:
             self.assertIn(sid, fp.CATALOG)
@@ -23,15 +23,15 @@ class V2FamilyObservationTest(unittest.TestCase):
 
         scores, combined = fp._default_standings(fp.CURVES, fp.CURVES.stat().st_mtime_ns)
         for cap in (1000000, 3000000):
-            self.assertEqual(len(scores[cap]), 66)
-            observations = set(fp.ROTATIONS) | set(fp.MAINLINE_OBS) | set(fp.V2_FAMILY_OBS)
+            self.assertEqual(len(scores[cap]), 67)
+            observations = (set(fp.ROTATIONS) - {fp.PROMOTED_ROTATION}) | set(fp.MAINLINE_OBS) | set(fp.V2_FAMILY_OBS)
             self.assertEqual(set(combined[cap].index) - set(scores[cap].index), observations)
-            self.assertEqual(int(scores[cap].at["fund_public_core", "place"]), 1)
+            self.assertEqual(int(scores[cap].at["fund_iv20", "place"]), 1)
             for sid in fp.V2_FAMILY_OBS:
                 self.assertNotIn(sid, scores[cap].index)
                 self.assertIn(sid, combined[cap].index)
 
-        reason = fp.default_reason("fund_public_core", 1000000)
+        reason = fp.default_reason("fund_iv20", 1000000)
         self.assertIn("两档分别排第 1、第 1", reason)
         self.assertIn(f"共 {len(combined[1000000])} 套", reason)
 

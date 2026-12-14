@@ -131,8 +131,9 @@ class AllocationDefaultsTest(unittest.TestCase):
         self.assertEqual(recent[2], long[2])
 
     def test_unparameterized_allocation_uses_comparable_net_return_winner(self):
-        self.assertEqual(DEFAULT_SCHEME, "fund_public_core")
+        self.assertEqual(DEFAULT_SCHEME, "fund_iv20")
         self.assertIn(DEFAULT_SCHEME, SCHEMES)
+        self.assertIn("fund_public_core", SCHEMES)
         for endpoint in (allocation.allocation_page, allocation.allocation_api,
                          allocation.allocation_export_csv, mobile_fusion.mobile_allocation,
                          mobile_fusion.mobile_rebalance, mobile_fusion.mobile_staged_rebalance,

@@ -33,9 +33,12 @@ class RotationTests(unittest.TestCase):
     def test_options_have_monthly_accounts_and_do_not_override_defaults(self):
         shortcuts = [entry["id"] for entry in funds.ROTATION_CHOICES]
         self.assertEqual(shortcuts, ["fund_public_core", *funds.ROTATIONS])
-        self.assertNotIn(engine.DEFAULT_SCHEME, funds.ROTATIONS)
+        self.assertEqual(engine.DEFAULT_SCHEME, funds.PROMOTED_ROTATION)
         for scheme in funds.ROTATIONS:
-            self.assertIn("观察", engine.SCHEMES[scheme]["short"])
+            if scheme == funds.PROMOTED_ROTATION:
+                self.assertNotIn("观察", engine.SCHEMES[scheme]["short"])
+            else:
+                self.assertIn("观察", engine.SCHEMES[scheme]["short"])
             self.assertEqual(funds.WEIGHTED[scheme], "public")
             account = paper.ALLOCATION_POLICIES[scheme]
             self.assertEqual(account["account_id"], "PORT:" + scheme)

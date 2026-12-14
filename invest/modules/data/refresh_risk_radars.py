@@ -1,6 +1,7 @@
 """增量归档 SFC 周报、ETF 波动率和美股黄金隐波，保留上游原文与逐次回执。"""
 import json
 import re
+import time
 from datetime import date, datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
 from io import BytesIO
@@ -17,6 +18,9 @@ from invest.platform.persistence.raw import write_http_bytes
 from invest.platform.runtime.paths import DATA_ROOT, STD_ROOT
 
 CBOE_PAIRS = STD_ROOT / "other_assets" / "cboe_rotation.parquet"
+FRED_SERIES = {"VIX3M": "VXVCLS", "GVZ": "GVZCLS"}
+CBOE_RETRIES = 3
+CBOE_RETRY_DELAY = 1.0
 
 SFC_INDEX = ("https://www.sfc.hk/en/Regulatory-functions/Market/Short-position-reporting/"
              "Aggregated-reportable-short-positions-of-specified-shares")
@@ -252,12 +256,51 @@ def monthly_rotation_input(pairs, through):
             "gold_mean": sum(item["gold"] for item in observations) / 3}
 
 
+def fred_history(raw, symbol, fred_id):
+    frame = pd.read_csv(BytesIO(raw), dtype=str)
+    date_col = "observation_date" if "observation_date" in frame.columns else "DATE"
+    if date_col not in frame.columns or fred_id not in frame.columns:
+        raise ValueError(f"FRED {fred_id} 缺少日期或数值列")
+    clean = frame[[date_col, fred_id]].copy()
+    clean[fred_id] = pd.to_numeric(clean[fred_id], errors="coerce")
+    clean = clean.dropna(subset=[fred_id])
+    dates = pd.to_datetime(clean[date_col], format="%Y-%m-%d", errors="coerce")
+    values = clean[fred_id].to_numpy(dtype=float)
+    if (len(values) == 0 or dates.isna().any() or not dates.is_monotonic_increasing
+            or not dates.is_unique or not np.isfinite(values).all() or (values <= 0).any()):
+        raise ValueError(f"FRED {fred_id} 日期或收盘值异常")
+    return pd.Series(values, index=dates, name=symbol)
+
+
+def _fetch_cboe_series(symbol):
+    url = f"https://cdn.cboe.com/api/global/us_indices/daily_prices/{symbol}_History.csv"
+    last_error = None
+    for attempt in range(1, CBOE_RETRIES + 1):
+        try:
+            raw, _modified = fetch("cboe", symbol, url)
+            return cboe_history(raw, symbol), "cboe"
+        except Exception as error:
+            last_error = error
+            if attempt < CBOE_RETRIES and CBOE_RETRY_DELAY > 0:
+                time.sleep(CBOE_RETRY_DELAY * attempt)
+    fred_id = FRED_SERIES[symbol]
+    fred_url = f"https://fred.stlouisfed.org/graph/fredgraph.csv?id={fred_id}"
+    try:
+        raw, _modified = fetch("fred", fred_id, fred_url)
+        return fred_history(raw, symbol, fred_id), "fred_fallback"
+    except Exception as fred_error:
+        raise RuntimeError(
+            f"{symbol} 主源 Cboe 连续 {CBOE_RETRIES} 次失败（{last_error}），备用源 FRED({fred_id}) 也失败（{fred_error}）"
+        ) from fred_error
+
+
 def refresh_cboe():
     series = []
+    sources = {}
     for symbol in ("VIX3M", "GVZ"):
-        url = f"https://cdn.cboe.com/api/global/us_indices/daily_prices/{symbol}_History.csv"
-        raw, _modified = fetch("cboe", symbol, url)
-        series.append(cboe_history(raw, symbol))
+        item, used_source = _fetch_cboe_series(symbol)
+        series.append(item)
+        sources[symbol] = used_source
     received = datetime.now(BJ)
     pair = pd.concat(series, axis=1, join="inner").rename_axis("date")
     pair = pair.loc[pair.index < pd.Timestamp(received.date())]
@@ -280,7 +323,7 @@ def refresh_cboe():
         write_parquet(merged.reset_index(), CBOE_PAIRS)
     last = pair.index[-1].date()
     return {"last_common": last, "received": received, "added": len(additions), "revisions": revisions,
-            "monthly_input": monthly_rotation_input(merged, latest_close()),
+            "sources": sources, "monthly_input": monthly_rotation_input(merged, latest_close()),
             "stale": (received.date() - last).days > 7 or last < merged.index[-1].date()}
 
 

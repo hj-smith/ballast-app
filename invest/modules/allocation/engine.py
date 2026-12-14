@@ -131,7 +131,7 @@ _SCHEME_BASE_DESCS: dict[str, str] = {
 }
 
 
-DEFAULT_SCHEME = "fund_public_core"
+DEFAULT_SCHEME = "fund_iv20"
 
 SCHEMES = {
     "p_vm30_allweather": {
@@ -2536,9 +2536,9 @@ def compute_live_allocation(scheme_id: str, capital: float = 1_000_000.0, as_of_
     return {
         "scheme_id": scheme_id,
         "scheme": scheme,
-        "rotation_choices": fund_portfolios.ROTATION_CHOICES if scheme_id == "fund_public_core" or scheme_id in fund_portfolios.ROTATIONS else [],
-        "mainline_choices": fund_portfolios.MAINLINE_CHOICES if scheme_id == "fund_public_core" or scheme_id in fund_portfolios.MAINLINE_OBS else [],
-        "v2_family_choices": fund_portfolios.V2_FAMILY_CHOICES if scheme_id == "fund_public_core" or scheme_id in fund_portfolios.V2_FAMILY_OBS else [],
+        "rotation_choices": fund_portfolios.ROTATION_CHOICES if scheme_id in (DEFAULT_SCHEME, "fund_public_core") or scheme_id in fund_portfolios.ROTATIONS else [],
+        "mainline_choices": fund_portfolios.MAINLINE_CHOICES if scheme_id in (DEFAULT_SCHEME, "fund_public_core") or scheme_id in fund_portfolios.MAINLINE_OBS else [],
+        "v2_family_choices": fund_portfolios.V2_FAMILY_CHOICES if scheme_id in (DEFAULT_SCHEME, "fund_public_core") or scheme_id in fund_portfolios.V2_FAMILY_OBS else [],
         "default_reason": fund_portfolios.default_reason(scheme_id, capital) if scheme_id == DEFAULT_SCHEME and as_of_day is None else None,
         "fund_choices": fund_choices,
         "equity_note": equity_note,
