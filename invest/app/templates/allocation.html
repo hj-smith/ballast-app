@@ -1252,6 +1252,25 @@
     {% endif %}
   </section>
 </div>
+{% if live_radars.spd_manifold %}
+{% set spd = live_radars.spd_manifold %}
+<section class="alloc-card" style="margin-bottom:16px;" aria-label="跨资产SPD黎曼流形宏观结构断裂雷达">
+  <h3>
+    <span>跨资产 SPD 黎曼流形宏观结构断裂雷达（8 资产仿射不变测地速度）</span>
+    {% if spd.available %}
+    <span class="alloc-badge {{ spd.level }}">{{ spd.regime_label }}</span>
+    {% endif %}
+  </h3>
+  {% if spd.available %}
+  <div class="sub" style="margin-bottom:8px;">
+    截至 <strong>{{ spd.as_of }}</strong> · 30日/120日 SPD 仿射不变测地距 d<sub>AI</sub> = <strong>{{ "%.3f"|format(spd.d_ai) }}</strong>（2年滚动 Z = <strong>{{ "%+.2f"|format(spd.z_ai) }}</strong>，分位 <strong>{{ "%.1f%%"|format(spd.pct_2y) }}</strong>）· Log-Euclidean 距 d<sub>LE</sub> = {{ "%.3f"|format(spd.d_le) }} · 60日股债相关 {{ "%+.2f"|format(spd.corr_stock_bond60) if spd.corr_stock_bond60 is not none else "—" }} · 沪深300/纳指 {{ "%+.2f"|format(spd.corr_a_ndx60) if spd.corr_a_ndx60 is not none else "—" }} · 沪深300/黄金 {{ "%+.2f"|format(spd.corr_a_gold60) if spd.corr_a_gold60 is not none else "—" }}
+  </div>
+  <p class="sub" style="margin:0;">{{ spd.policy_note }}</p>
+  {% else %}
+  <p class="sub" style="margin:0;">{{ spd.note }}</p>
+  {% endif %}
+</section>
+{% endif %}
 {% endif %}
 
 <div class="alloc-card">

@@ -17,6 +17,7 @@ SFC_PARQUET = paths.DATA_ROOT / "std" / "hk_connect" / "sfc_short_positions_week
 HK_LIVE_JSON = paths.DATA_ROOT / "回测" / "hk_v2_lowbeta_live_snapshot.json"
 HK_OLD_JSON = HK_LIVE_JSON.with_name("hk_connect_v2_live_snapshot.json")
 VRP_PARQUET = paths.DATA_ROOT / "std" / "derivatives" / "pit_vol_vrp_curve.parquet"
+LH_EXT_PARQUET = paths.DATA_ROOT / "std" / "other_assets" / "long_horizon_extended.parquet"
 SW_INDUSTRY_CSV = Path(__file__).resolve().parents[1] / "screening" / "sw_industry_map.csv"
 
 
@@ -36,7 +37,7 @@ def latest_close():
 
 
 def radar_signature(files_sig):
-    return radar_clock(), latest_close(), files_sig([SFC_PARQUET, VRP_PARQUET, HK_LIVE_JSON, HK_OLD_JSON])
+    return radar_clock(), latest_close(), files_sig([SFC_PARQUET, VRP_PARQUET, HK_LIVE_JSON, HK_OLD_JSON, LH_EXT_PARQUET])
 
 
 def build_hk_sfc_crowding_radar(top_n: int = 8) -> dict:
@@ -410,6 +411,121 @@ def build_announcement_event_radar(
     }
 
 
+def _oas_spd_cov(ret_mat: np.ndarray, eps: float = 1e-6) -> np.ndarray:
+    """Oracle Approximating Shrinkage (OAS) strictly positive-definite covariance."""
+    t_len, p = ret_mat.shape
+    xc = ret_mat - np.mean(ret_mat, axis=0, keepdims=True)
+    sample = (xc.T @ xc) / max(t_len - 1, 1)
+    mu = float(np.trace(sample)) / p
+    tr_s2 = float(np.sum(sample * sample))
+    tr_s = float(np.trace(sample))
+    num = (1.0 - 2.0 / p) * tr_s2 + tr_s * tr_s
+    den = (t_len + 1.0 - 2.0 / p) * (tr_s2 - (tr_s * tr_s) / p)
+    rho = min(max(num / max(den, 1e-12), 0.05), 1.0)
+    cov = (1.0 - rho) * sample + rho * (mu * np.eye(p))
+    return 0.5 * (cov + cov.T) + eps * np.eye(p)
+
+
+def _spd_geodesic(s1: np.ndarray, s2: np.ndarray) -> tuple[float, float]:
+    """Exact Affine-Invariant (d_AI) and Log-Euclidean (d_LE) distances on SPD(p)."""
+    w2, v2 = np.linalg.eigh(s2)
+    w2 = np.maximum(w2, 1e-10)
+    inv_sqrt2 = v2 @ np.diag(1.0 / np.sqrt(w2)) @ v2.T
+    mat = inv_sqrt2 @ s1 @ inv_sqrt2
+    mat = 0.5 * (mat + mat.T)
+    lam = np.maximum(np.linalg.eigvalsh(mat), 1e-10)
+    d_ai = float(np.sqrt(np.sum(np.log(lam) ** 2)))
+
+    w1, v1 = np.linalg.eigh(s1)
+    w1 = np.maximum(w1, 1e-10)
+    log1 = v1 @ np.diag(np.log(w1)) @ v1.T
+    log2 = v2 @ np.diag(np.log(w2)) @ v2.T
+    d_le = float(np.linalg.norm(log1 - log2, ord="fro"))
+    return d_ai, d_le
+
+
+def build_spd_manifold_regime_radar() -> dict:
+    """第 109 轮实证落地：8 资产 SPD 黎曼流形仿射不变测地速度（d_AI）宏观结构断裂预警雷达。
+
+    严格截断至最近已收盘交易日，只作宏观相关性突变与结构断裂预警提示，不自动改动组合权重。
+    """
+    if not LH_EXT_PARQUET.is_file():
+        return {"available": False, "note": "本地尚未归档 8 资产长周期扩展序列"}
+
+    asset_cols = [
+        "hs300_tri", "csi_div_tri", "sp500_cny_tr", "ndx100_cny_tr",
+        "gold_cny_tr", "hsi_cny", "bond10y_tr", "commodity_cny_tr",
+    ]
+    df = pd.read_parquet(LH_EXT_PARQUET, columns=["trading_date"] + asset_cols)
+    if df.empty:
+        return {"available": False, "note": "8 资产扩展序列为空"}
+
+    df["trading_date"] = pd.to_datetime(df["trading_date"]).dt.date
+    expected = latest_close()
+    cutoff = expected or radar_clock()[0]
+    df = df[df["trading_date"] <= cutoff].sort_values("trading_date").drop_duplicates("trading_date", keep="last")
+    if len(df) < 650:
+        return {"available": False, "note": "有效交易日不足 650 日，无法计算 2 年滚动流形分位"}
+
+    # Use recent 800 trading days (~3.2 years) for fast exact 504d rolling z-score & percentile
+    tail = df.tail(800).reset_index(drop=True)
+    px = tail[asset_cols].to_numpy(dtype=np.float64)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        ret = np.zeros_like(px)
+        ret[1:] = np.log(np.maximum(px[1:], 1e-8) / np.maximum(px[:-1], 1e-8))
+        ret = np.where(np.isfinite(ret) & (np.abs(ret) < 0.30), ret, 0.0)
+
+    n = len(tail)
+    d_ai = np.full(n, np.nan, dtype=np.float64)
+    d_le = np.full(n, np.nan, dtype=np.float64)
+    for i in range(120, n):
+        s_short = _oas_spd_cov(ret[i - 29 : i + 1])
+        s_long = _oas_spd_cov(ret[i - 119 : i + 1])
+        d_ai[i], d_le[i] = _spd_geodesic(s_short, s_long)
+
+    valid = np.isfinite(d_ai)
+    if int(valid.sum()) < 260:
+        return {"available": False, "note": "SPD 协方差序列有效样本不足"}
+
+    cur_ai = float(d_ai[-1])
+    cur_le = float(d_le[-1])
+    win_504 = d_ai[max(120, n - 504) : n]
+    win_504 = win_504[np.isfinite(win_504)]
+    z_ai = float((cur_ai - np.mean(win_504)) / max(float(np.std(win_504)), 1e-6))
+    pct_2y = float(np.mean(win_504 <= cur_ai)) * 100.0
+
+    r60 = ret[-60:]
+    corr_sb = float(np.corrcoef(r60[:, 0], r60[:, 6])[0, 1])
+    corr_au = float(np.corrcoef(r60[:, 0], r60[:, 3])[0, 1])
+    corr_ag = float(np.corrcoef(r60[:, 0], r60[:, 4])[0, 1])
+    as_of = str(tail["trading_date"].iloc[-1])
+    stale = bool(expected and (expected - tail["trading_date"].iloc[-1]).days > 5)
+
+    if z_ai >= 1.5:
+        regime, level = "宏观结构剧烈断裂（警惕相关性突变）", "warn"
+    elif z_ai >= 1.0:
+        regime, level = "相关性切换升温（保持风险分散）", "live"
+    else:
+        regime, level = "跨资产协方差结构常态平稳", "ok"
+
+    return {
+        "available": True,
+        "as_of": as_of,
+        "expected_date": expected.isoformat() if expected else None,
+        "stale": stale,
+        "d_ai": round(cur_ai, 3),
+        "d_le": round(cur_le, 3),
+        "z_ai": round(z_ai, 2),
+        "pct_2y": round(pct_2y, 1),
+        "corr_stock_bond60": round(corr_sb, 2) if np.isfinite(corr_sb) else None,
+        "corr_a_ndx60": round(corr_au, 2) if np.isfinite(corr_au) else None,
+        "corr_a_gold60": round(corr_ag, 2) if np.isfinite(corr_ag) else None,
+        "regime_label": regime,
+        "level": level,
+        "policy_note": "第 109 轮 19 年/11.5 年实证定案：8 资产 SPD 黎曼测地速度精准捕获宏观相关性断裂（2015/2018/2020-04/2024-11/2025-05），但月频急跌后降股易踏空 V 型反弹，故仅作结构断裂预警雷达，不自动改动组合权重。",
+    }
+
+
 def build_all_live_radars(picks: list[dict] | None = None) -> dict:
     return {
         "schema": "ballast.live_radars.v1",
@@ -417,4 +533,5 @@ def build_all_live_radars(picks: list[dict] | None = None) -> dict:
         "etf_option_vrp": build_etf_option_vrp_radar(),
         "wc_forensic": build_working_capital_forensic_radar(picks=picks),
         "announcements": build_announcement_event_radar(picks=picks),
+        "spd_manifold": build_spd_manifold_regime_radar(),
     }
