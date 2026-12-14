@@ -480,7 +480,8 @@ def allocation_coverage(portfolios: list[dict]) -> dict:
 
 
 def signal_files():
-    return (alloc_engine.fund_portfolios.TARGETS, alloc_engine.fund_portfolios.SELECTION,
+    return (*alloc_engine.fund_portfolios.table_sources(alloc_engine.fund_portfolios.TARGETS),
+            *alloc_engine.fund_portfolios.table_sources(alloc_engine.fund_portfolios.SELECTION),
             alloc_engine.ALPHA_MAX_LIVE_SNAPSHOT_PATH, alloc_engine.NN_V2_LIVE_SNAPSHOT_PATH,
             alloc_engine.NN_V4_KM_LIVE_SNAPSHOT_PATH, ADAPTIVE_ML_SNAPSHOT_PATH, alloc_engine.NN_SHADOW_LIVE_PATH)
 

@@ -300,3 +300,65 @@ class RotationTests(unittest.TestCase):
             detail.unlink()
             read()["windows"]["real"]["0"].clear()
             self.assertEqual(read()["windows"]["real"]["0"], [row])
+
+    def test_transient_oserror_does_not_poison_optional_high52_cache(self):
+        with TemporaryDirectory() as directory:
+            base, current, optional = [Path(directory) / name for name in ("base", "current", "optional")]
+
+            def curve(scheme, final):
+                return pd.DataFrame({"date": pd.to_datetime(["2024-01-01", "2025-01-01"]),
+                                     **{f"{scheme}_{amount}": [1., final] for amount in (1000000, 3000000)}}).to_parquet()
+
+            base.write_bytes(curve("fund_reference", 1.1))
+            current.write_bytes(curve(funds.PROMOTED_ROTATION, 1.2))
+            sample = curve(funds.HIGH52, 1.3)
+            optional.write_bytes(sample)
+            orig_verified = funds._verified_table
+            calls = {"n": 0}
+
+            def flaky_verified(path, fingerprint):
+                if path == optional and calls["n"] == 0:
+                    calls["n"] += 1
+                    raise PermissionError("temporary file lock")
+                return orig_verified(path, fingerprint)
+
+            with patch.dict(funds.FINGERPRINTS, {base: sha256(base.read_bytes()).hexdigest()}), \
+                    patch.dict(funds.R124_TABLES, {base: (current.name, sha256(current.read_bytes()).hexdigest())}), \
+                    patch.dict(funds.HIGH52_TABLES, {base: (optional.name, sha256(sample).hexdigest())}), \
+                    patch.object(funds, "_verified_table", side_effect=flaky_verified):
+                sig = funds._table_signature(base)
+                with self.assertLogs(funds.logger, level="WARNING"):
+                    standings_first = funds._default_standings(base, sig)[1][1000000]
+                self.assertNotIn(funds.HIGH52, standings_first.index)
+                # Same stat signature after transient lock clears must immediately recover HIGH52
+                standings_second = funds._default_standings(base, sig)[1][1000000]
+                self.assertEqual(standings_second.at[funds.HIGH52, "place"], 1)
+
+    def test_partial_high52_sibling_corruption_hides_high52_uniformly(self):
+        orig_verified = funds._verified_table
+        bad_target = funds.TARGETS.with_name(funds.HIGH52_TABLES[funds.TARGETS][0])
+
+        def corrupt_targets_only(path, fingerprint):
+            if path == bad_target:
+                raise funds.SignalUnavailable("corrupt sibling")
+            return orig_verified(path, fingerprint)
+
+        funds._READ_CACHE.clear()
+        funds._STANDINGS_CACHE.clear()
+        try:
+            with patch.object(funds, "_verified_table", side_effect=corrupt_targets_only):
+                with self.assertLogs(funds.logger, level="WARNING"):
+                    curves = funds.table(funds.CURVES)
+                self.assertNotIn(f"{funds.HIGH52}_1000000", curves.columns)
+        finally:
+            funds._READ_CACHE.clear()
+            funds._STANDINGS_CACHE.clear()
+        # Recovers cleanly once sibling is healthy
+        self.assertIn(f"{funds.HIGH52}_1000000", funds.table(funds.CURVES).columns)
+
+    def test_signal_files_includes_side_tables(self):
+        names = {path.name for path in paper.signal_files()}
+        self.assertIn("r124_verified_targets.parquet", names)
+        self.assertIn("r124_portfolio_selection.parquet", names)
+        self.assertIn("high52_portfolio_targets.parquet", names)
+        self.assertIn("high52_portfolio_selection.parquet", names)

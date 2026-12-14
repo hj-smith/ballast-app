@@ -6,6 +6,7 @@ from io import BytesIO
 import json
 import logging
 from math import isfinite
+import threading
 
 import pandas as pd
 
@@ -345,22 +346,55 @@ def _verified_table(path, fingerprint):
     return pd.read_parquet(BytesIO(content))
 
 
-@lru_cache(maxsize=4)
+_READ_CACHE = {}
+_STANDINGS_CACHE = {}
+_READ_STATE = threading.local()
+
+
+def _high52_peers(path):
+    return (CURVES, PROXY, TARGETS, SELECTION) if path in (CURVES, PROXY, TARGETS, SELECTION) else (path,)
+
+
 def _read(path, modified):
+    key = (path, modified)
+    cached = _READ_CACHE.get(key)
+    if cached is not None:
+        _READ_STATE.transient = False
+        return cached
     data = _verified_table(path, FINGERPRINTS[path])
     filename, fingerprint = R124_TABLES[path]
     extras = [_verified_table(path.with_name(filename), fingerprint)]
-    filename, fingerprint = HIGH52_TABLES[path]
-    try:
-        extras.append(_verified_table(path.with_name(filename), fingerprint))
-    except (OSError, SignalUnavailable) as error:
-        logger.warning("跳过不可用的高点观察数据 %s，%s", filename, error)
+    transient_error = False
+    high52_frame = None
+    for peer in _high52_peers(path):
+        peer_name, peer_fp = HIGH52_TABLES[peer]
+        try:
+            frame = _verified_table(peer.with_name(peer_name), peer_fp)
+        except (FileNotFoundError, SignalUnavailable) as error:
+            logger.warning("跳过不可用的高点观察数据 %s，%s", peer_name, error)
+            high52_frame = None
+            break
+        except OSError as error:
+            transient_error = True
+            logger.warning("跳过暂时不可读的高点观察数据 %s，%s", peer_name, error)
+            high52_frame = None
+            break
+        if peer == path:
+            high52_frame = frame
+    if high52_frame is not None:
+        extras.append(high52_frame)
     if path in (TARGETS, SELECTION):
-        return pd.concat([data, *extras], ignore_index=True).set_index(["scheme", "capital", "date"]).sort_index()
-    joined = data.set_index("date")
-    for frame in extras:
-        joined = joined.join(frame.set_index("date"), validate="1:1")
-    return joined
+        result = pd.concat([data, *extras], ignore_index=True).set_index(["scheme", "capital", "date"]).sort_index()
+    else:
+        result = data.set_index("date")
+        for frame in extras:
+            result = result.join(frame.set_index("date"), validate="1:1")
+    _READ_STATE.transient = transient_error
+    if not transient_error:
+        if len(_READ_CACHE) >= 8:
+            _READ_CACHE.clear()
+        _READ_CACHE[key] = result
+    return result
 
 
 def table_sources(path):
@@ -369,12 +403,17 @@ def table_sources(path):
 
 def _table_signature(path):
     stamps = []
-    for source in table_sources(path):
+    for source in (path, path.with_name(R124_TABLES[path][0])):
         try:
             stat = source.stat()
         except OSError as error:
-            if source.name != HIGH52_TABLES[path][0]:
-                raise SignalUnavailable(f"本机无法读取 {source.name}。") from error
+            raise SignalUnavailable(f"本机无法读取 {source.name}。") from error
+        stamps.append((stat.st_mtime_ns, stat.st_size, stat.st_ino))
+    for peer in _high52_peers(path):
+        opt = peer.with_name(HIGH52_TABLES[peer][0])
+        try:
+            stat = opt.stat()
+        except OSError:
             stamps.append(None)
         else:
             stamps.append((stat.st_mtime_ns, stat.st_size, stat.st_ino))
@@ -408,13 +447,21 @@ def _rank_defaults(curves, schemes):
     return result
 
 
-@lru_cache(maxsize=1)
 def _default_standings(path, modified):
+    key = (path, modified)
+    cached = _STANDINGS_CACHE.get(key)
+    if cached is not None:
+        return cached
+    _READ_STATE.transient = False
     curves = _read(path, modified)
     comparable = [key for key in CATALOG if key not in LEARNED
                   and all(f"{key}_{amount}" in curves for amount in (1000000, 3000000))]
     active = [key for key in comparable if (key not in ROTATIONS or key == PROMOTED_ROTATION) and key not in MAINLINE_OBS and key not in V2_FAMILY_OBS and key not in R124_OBS]
-    return _rank_defaults(curves, active), _rank_defaults(curves, comparable)
+    result = _rank_defaults(curves, active), _rank_defaults(curves, comparable)
+    if not getattr(_READ_STATE, "transient", False):
+        _STANDINGS_CACHE.clear()
+        _STANDINGS_CACHE[key] = result
+    return result
 
 
 def default_reason(scheme, capital):
