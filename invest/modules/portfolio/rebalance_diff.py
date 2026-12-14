@@ -448,12 +448,19 @@ def fetch_market_snapshots(
     db_key = str(db_file)
     bars_dir = paths.STD_ROOT / "daily_bars"
     bars_sig = tuple(file_sig(p) for p in sorted(bars_dir.glob("*.parquet"))[-2:]) if bars_dir.is_dir() else ()
+    lof_sig = file_sig(paths.STD_ROOT / "other_assets" / "commodity_lofs.parquet")
     snaps, market_day = cached_sig(
         ("rb-mkt-snaps-v4", tuple(code_list), db_key, valuation_day, session),
-        (db_sig(db_file), file_sig(SECURITIES_PATH), bars_sig),
+        (db_sig(db_file), file_sig(SECURITIES_PATH), bars_sig, lof_sig),
         _query,
     )
-    return {k: dict(v) for k, v in snaps.items()}, market_day
+    out = {}
+    for k, v in snaps.items():
+        copied = dict(v)
+        if isinstance(copied.get("close_by_date"), dict):
+            copied["close_by_date"] = dict(copied["close_by_date"])
+        out[k] = copied
+    return out, market_day
 
 
 def fetch_latest_prices(codes: list[str] | set[str]) -> tuple[dict[str, float], str]:
