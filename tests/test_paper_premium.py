@@ -352,12 +352,43 @@ class PaperPremiumTest(TestCase):
                                          bars, navs, explain=True)
         self.assertIn("跨境成交现金净流入 163,489.69 元", sales)
 
+    def test_review_uses_full_precision_daily_vwap_independently_of_close_and_nav(self):
+        day = date(2026, 12, 14)
+        frame = pd.DataFrame([
+            dict(d=day, code="513650", close=1.900, volume=171447400, amount=324965535, low=1.887, high=1.907),
+            dict(d=day, code="513110", close=2.306, volume=110807600, amount=255279059, low=2.289, high=2.317),
+        ])
+        with patch.object(portfolio_paper, "_bar_frame", return_value=frame), \
+                patch.object(portfolio_paper, "_security_meta_by_code", return_value={}):
+            bars = portfolio_paper.load_review_bars(set(frame.code), day, day)[day.isoformat()]
+        batch = [dict(code="513650", side="BUY", qty=26000, price=1.894, fee=9.85),
+                 dict(code="513110", side="BUY", qty=49600, price=2.304, fee=22.86)]
+        text = paper_premium._day_review(day.isoformat(), batch, bars, {}, explain=True)
+        self.assertIn("较当日成交均价 1.895424 元 +27.18 元", text)
+        self.assertIn("较当日成交均价 2.303805 元 -32.55 元", text)
+        self.assertIn("扣费后较成交均价合计 -5.37 元", text)
+        self.assertIn("扣费后较收盘价合计 +222.49 元", text)
+        self.assertIn("跨境成交现金净流出 163,555.11 元", text)
+        self.assertIn("单位净值还缺 2 笔", text)
+        for invalid in [dict(amount=0), dict(amount=None), dict(amount=float("inf")), dict(low=2),
+                        dict(high=1.8), dict(amount=32496553500), dict(high=float("nan"))]:
+            altered = {**bars, "513650": {**bars["513650"], **invalid}}
+            partial = paper_premium._day_review(day.isoformat(), batch, altered, {}, explain=False)
+            self.assertIn("成交均价还缺 1 笔", partial)
+            self.assertNotIn("扣费后较成交均价合计", partial)
+            self.assertIn("扣费后较收盘价合计 +222.49 元", partial)
+        bars["513650"]["close"] = None
+        sale = paper_premium._day_review(day.isoformat(), [dict(batch[0], side="SELL")], bars, {}, explain=True)
+        self.assertIn("较当日成交均价 1.895424 元 -46.88 元", sale)
+        self.assertIn("当日收盘价待补", sale)
+
     def test_daily_comparison_nets_buys_and_sales_and_waits_for_each_complete_price_set(self):
         buy = dict(code="513500", side="BUY", trading_date="2026-12-09", qty=300, price=2.5,
                    fee=.15, replay=False)
         sell = dict(buy, code="513100", side="SELL", qty=100, price=2.123, fee=.04)
         rows = [buy, sell, dict(buy, replay=True), dict(sell, code="518880")]
-        bars = {"513500": dict(close=2.51, volume=500), "513100": dict(close=2.10, volume=0)}
+        bars = {"513500": dict(close=2.51, volume=500, amount=1252, low=2.49, high=2.52),
+                "513100": dict(close=2.10, volume=0, amount=422, low=2.10, high=2.13)}
         loader = Mock(return_value={"2026-12-09": bars})
         with closing(portfolio_paper._connect(":memory:")) as conn:
             conn.execute("CREATE TABLE etf_nav (code TEXT, as_of TEXT, unit_nav REAL)")
@@ -369,11 +400,13 @@ class PaperPremiumTest(TestCase):
             self.assertIn("含费支出 750.15 元", intraday)
             self.assertIn("扣费到账 212.26 元", intraday)
             self.assertNotIn("扣费后较", intraday)
+            self.assertNotIn("成交均价", intraday)
             partial = paper_premium.fill_review(conn, rows, "2026-12-09", loader)
             self.assertIn("收盘价还缺 1 笔，暂不合计，单位净值还缺 1 笔，暂不合计", partial)
             self.assertNotIn("扣费后较", partial)
             bars["513100"]["volume"] = 200
             closed = paper_premium.fill_review(conn, rows, "2026-12-09", loader)
+            self.assertIn("扣费后较成交均价合计 +2.31 元", closed)
             self.assertIn("扣费后较收盘价合计 +5.11 元，单位净值还缺 1 笔，暂不合计", closed)
             conn.execute("INSERT INTO etf_nav VALUES ('513500','2026-12-09',2.3021)")
             complete = paper_premium.fill_review(conn, rows, "2026-12-09", loader)

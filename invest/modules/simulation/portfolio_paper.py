@@ -854,8 +854,10 @@ def load_review_bars(codes, start: date, end: date) -> dict[str, dict]:
     frame = _bar_frame(codes, _security_meta_by_code(), start, end)
     prices = {}
     for row in frame.itertuples():
-        if row.volume > 0 and row.close > 0 and isfinite(row.close):
-            prices.setdefault(row.d.isoformat(), {})[row.code] = {"close": row.close, "volume": row.volume}
+        if row.volume > 0 and isfinite(row.volume):
+            prices.setdefault(row.d.isoformat(), {})[row.code] = {
+                "close": row.close, "volume": row.volume, "amount": row.amount, "low": row.low, "high": row.high,
+            }
     return prices
 
 

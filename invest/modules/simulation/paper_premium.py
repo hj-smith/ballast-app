@@ -55,16 +55,26 @@ def fill_review(conn, fills, close_day, load_bars, *, history=None):
     return "\n\n".join(reviews)
 
 
+def _daily_vwap(bar):
+    if not all(_positive(bar.get(key)) for key in ("amount", "volume", "low", "high")):
+        return None
+    price = Decimal(str(bar["amount"])) / Decimal(str(bar["volume"]))
+    if Decimal(str(bar["low"])) <= price <= Decimal(str(bar["high"])):
+        return price
+    return None
+
+
 def _day_review(day, batch, bars, navs, *, explain):
     lines = [f"{day} 跨境模拟成交（不含开盘补算）"]
     fees = Decimal(0)
     invalid_fees = 0
     cash_flows = []
-    differences = {"收盘价": [], "单位净值": []}
+    differences = {"成交均价": [], "收盘价": [], "单位净值": []}
     if bars is None:
         lines.append("等待当日收盘和单位净值，届时分别比较扣费后的成交金额。")
     elif explain:
-        lines.append("正数表示扣费后买得更低或卖得更高。收盘价和净值两项差额分开看，不重复入账。"
+        lines.append("正数表示扣费后买得更低或卖得更高。成交均价按全天成交额除以成交份额计算，盘后才可知。"
+                     "各项差额独立比较，不相加、不入账。"
                      "同日净值可能包含成交后的海外行情，不能用净值差额判断成交时的溢价。")
     for row in batch:
         code, quantity = row["code"], row["qty"]
@@ -101,7 +111,8 @@ def _day_review(day, batch, bars, navs, *, explain):
         if bars is not None:
             bar = bars.get(code, {})
             close = bar.get("close") if _positive(bar.get("volume")) else None
-            for label, price, digits in (("收盘价", close, 3), ("单位净值", navs.get((day, code)), 4)):
+            for label, price, digits in (("成交均价", _daily_vwap(bar), 6), ("收盘价", close, 3),
+                                         ("单位净值", navs.get((day, code)), 4)):
                 if _positive(price):
                     difference = _amount(quantity, Decimal(str(price))) - amount
                     if not buy:
