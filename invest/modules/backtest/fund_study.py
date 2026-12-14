@@ -39,6 +39,8 @@ V2_FAMILY = DATA_ROOT / "回测" / "v2_family_study.parquet"
 V2_FAMILY_VERIFIED = "cc76f7ee6530846db35059abe954d2d062155803f645d25290cd87cdd22a8acc"
 R124_STUDY = DATA_ROOT / "回测" / "r124_study.parquet"
 R124_STUDY_VERIFIED = "be3ba205578cd6f3ad9bd09ad7e77f830ed4a4060c142a269487916f7fc49876"
+R130_STUDY = DATA_ROOT / "回测" / "r130_study.parquet"
+R130_STUDY_VERIFIED = "bd3bfe2037b6c0d9b04500672672193caf6b0a2cca1869ac71afc797ea7a4a2d"
 INTRADAY_METHODS = {
     "reference": "原双轨重建",
     "merged": "增强双轨重建",
@@ -160,9 +162,14 @@ def load():
         }, methods)
     r124 = _load_table(R124_STUDY, R124_STUDY_VERIFIED)
     if r124 is not None:
-        r124_methods = {scheme.removeprefix("fund_"): fund_portfolios.CATALOG[scheme][0]
-                        for scheme in ("fund_bg_pub12_iv20", "fund_bg_pub12_base", "fund_bg_r108a12_iv20",
-                                       "fund_bg_r108a12_spd", "fund_iv20", "fund_main_boost_gate", "fund_public_core")}
+        r130 = _load_table(R130_STUDY, R130_STUDY_VERIFIED)
+        if r130 is not None:
+            r124 = pd.concat([r124, r130], verify_integrity=True)
+        r124_list = ["fund_bg_pub12_iv20", "fund_bg_pub12_base", "fund_bg_r108a12_iv20", "fund_bg_r108a12_spd"]
+        if r130 is not None:
+            r124_list.append(fund_portfolios.R130_CONTRARIAN)
+        r124_list.extend(("fund_iv20", "fund_main_boost_gate", "fund_public_core"))
+        r124_methods = {scheme.removeprefix("fund_"): fund_portfolios.CATALOG[scheme][0] for scheme in r124_list}
         groups[:0] = _groups(r124, {
             "normal": ("新默认与进攻门控对照", "三方独立盲审一致放行的新默认「进攻门控 · 隐波20精选12」（零新增 ML、股票上限 75%、精选前 12 股、调仓目标单股上限 12%）及其零隐波降级伴侣、严格 T-2 多模态 12 股和平滑 SPD 护盾，同起点对照上代默认与进攻双平滑门控。"),
             "restart": ("新默认与进攻门控 · 2021 年重启", "2021 年 12 月从现金重新建仓，与全期样本重叠。"),

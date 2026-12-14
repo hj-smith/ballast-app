@@ -487,6 +487,7 @@ def signal_files():
                 *fp.table_sources(fp.TARGETS),
                 *fp.table_sources(fp.SELECTION),
                 *(peer.with_name(name) for peer, (name, _) in fp.HIGH52_TABLES.items()),
+                *(peer.with_name(name) for peer, (name, _) in fp.R130_TABLES.items()),
             )),
             alloc_engine.ALPHA_MAX_LIVE_SNAPSHOT_PATH, alloc_engine.NN_V2_LIVE_SNAPSHOT_PATH,
             alloc_engine.NN_V4_KM_LIVE_SNAPSHOT_PATH, ADAPTIVE_ML_SNAPSHOT_PATH, alloc_engine.NN_SHADOW_LIVE_PATH)

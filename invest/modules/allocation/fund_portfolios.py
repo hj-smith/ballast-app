@@ -40,6 +40,16 @@ R124_TABLES = {
     TARGETS: ("r124_verified_targets.parquet", "bdf01d8bbdaf4bc6c92a2a68b386c167e955e1b825304c61d9f0c8dbdb90ccdb"),
     SELECTION: ("r124_portfolio_selection.parquet", "47bf8d40b937be9a162fa638a88f8f9e6a4a924ee33b9a1b1893b39a8dfe21fe"),
 }
+R130_TABLES = {
+    CURVES: ("r130_portfolio_curves.parquet", "a903e7af75264da4ed17082567ad884ede660cdb83d2efb964199a5f0c93651e"),
+    PROXY: ("r130_portfolio_proxy.parquet", "8af3e95c68e5ecd3eefacd51293f65b4fec7f4120ff937e431c87bc1bfa9110c"),
+    TARGETS: ("r130_verified_targets.parquet", "7608b96950d319cc019be554fa4a8959c12ab012c6b378b3c33e97294e0c7d19"),
+    SELECTION: ("r130_portfolio_selection.parquet", "11f1d37ed1c504d0c0e3424567c0f32cbc0974d179c4d6c881617c78ff697dd9"),
+}
+OPTIONAL_TABLE_GROUPS = (
+    ("高点观察", HIGH52_TABLES),
+    ("半年逆向观察", R130_TABLES),
+)
 CATALOG = {
     "fund_core": ("只调 A 股", "按股票波动调节 A 股仓位，美股和黄金保持基础比例，余量配国债。", "#007d72"),
     "fund_three": ("三比一组合", "只调 A 股与商品留现金按三比一合并目标。", "#c05a18"),
@@ -136,7 +146,8 @@ HIGH52_RULE = ("在原配权重相同的股票中，按观察日收盘价与过�
                "观察日未成交、同分或未配对的股票保持原权重。")
 PROMOTED_ROTATION = "fund_bg_pub12_iv20"
 PROMOTED_FALLBACK = "fund_bg_pub12_base"
-R124_SCHEMES = frozenset(("fund_bg_pub12_iv20", "fund_bg_pub12_base", "fund_bg_r108a12_iv20", "fund_bg_r108a12_spd"))
+R130_CONTRARIAN = "fund_bg_pub12_iv20_c126"
+R124_SCHEMES = frozenset(("fund_bg_pub12_iv20", "fund_bg_pub12_base", "fund_bg_r108a12_iv20", "fund_bg_r108a12_spd", R130_CONTRARIAN))
 ROTATION_EXECUTION = (
     "跨境 ETF 已知同日溢价超过 5% 时暂停新增买入、先留现金（成交当日事后溢价仍可能变动）。"
     "当日净值未公布时，溢价未知，仍按市价估算，有历史数据时列出最近一次已知溢价和日期供参考。"
@@ -223,8 +234,14 @@ R124_OBS = {
         "研究观察。在「进攻门控 · 多模态12股」基础上叠加 8 资产 SPD 黎曼流形平滑斜坡护盾（分位 70%–95% 线性降股仓最多 25%，消除硬阈值阶跃），用于控制极端相关性突变期回撤（100 万/300 万实价最大回撤约 −13.5% / −13.3%），但牛市年化略让渡约 0.3–0.5 个百分点，适合偏低回撤需求的手选观察。",
         "#0f766e",
     ),
+    R130_CONTRARIAN: (
+        "进攻门控 · 半年逆向非股 · 观察",
+        "半年逆向非股",
+        "研究观察（不升预填）。完全保持当前默认「进攻门控 · 隐波20精选12」的 A 股总预算与公募重仓 12 股（单股上限 12%）不变，仅在非 A 股子仓（实盘主要在纳指 100 与黄金之间，十年国债极少激活）按严格 A 股交易日历 T−2 截断的 126 日指数加权夏普做轻量逆向镜像下降调权（步长 −0.35，倍率限 [0.40, 2.00]，非股总预算守恒；数据超期 7 日或收益率冻结自动退回原比例）。前向模拟严格沿用 5% 跨境溢价拦截。风险提示：本机制不具“危机减回撤”普适性，2020 年疫情与 2026 年 6 月回撤均较默认加深，19 年代理超额近零（约 +0.03～+0.07 点），剔除 2015–2016 年后超额微弱且未达统计显著，且减仓纳指后可能因溢价超 5% 暂时买不回；仅作手选与独立模拟户前向观察。",
+        "#0369a1",
+    ),
 }
-IV_OBSERVATIONS = ("fund_bg_r108a12_iv20", "fund_bg_r108a12_spd")
+IV_OBSERVATIONS = ("fund_bg_r108a12_iv20", "fund_bg_r108a12_spd", R130_CONTRARIAN)
 
 for scheme, (title, _short_label, description, color) in R124_OBS.items():
     CATALOG[scheme] = (title, description, color)
@@ -356,7 +373,9 @@ _STANDINGS_CACHE = {}
 _READ_STATE = threading.local()
 
 
-def _high52_peers(path):
+def _optional_peers(path, mapping):
+    if path not in mapping:
+        return ()
     return (CURVES, PROXY, TARGETS, SELECTION) if path in (CURVES, PROXY, TARGETS, SELECTION) else (path,)
 
 
@@ -371,37 +390,44 @@ def _read(path, modified):
     filename, fingerprint = R124_TABLES[path]
     extras = [_verified_table(path.with_name(filename), fingerprint)]
     transient_error = False
-    high52_frame = None
-    peers = _high52_peers(path)
-    peer_stamps = modified[2:] if isinstance(modified, tuple) and len(modified) == 2 + len(peers) else (True,) * len(peers)
-    for peer, stamp in zip(peers, peer_stamps):
-        peer_name, peer_fp = HIGH52_TABLES[peer]
-        if stamp is None:
-            logger.warning("跳过不可用的高点观察数据 %s，文件不存在", peer_name)
-            high52_frame = None
-            break
-        if type(stamp) is object:
-            transient_error = True
-            logger.warning("跳过暂时不可读的高点观察数据 %s，属性读取失败", peer_name)
-            high52_frame = None
-            break
-        peer_path = peer.with_name(peer_name)
-        try:
-            if peer == path:
-                high52_frame = _verified_table(peer_path, peer_fp)
-            else:
-                _verified_bytes(peer_path, peer_fp)
-        except SignalUnavailable as error:
-            logger.warning("跳过不可用的高点观察数据 %s，%s", peer_name, error)
-            high52_frame = None
-            break
-        except OSError as error:
-            transient_error = True
-            logger.warning("跳过暂时不可读的高点观察数据 %s，%s", peer_name, error)
-            high52_frame = None
-            break
-    if high52_frame is not None:
-        extras.append(high52_frame)
+    active_groups = [(label, mapping, _optional_peers(path, mapping))
+                     for label, mapping in OPTIONAL_TABLE_GROUPS if path in mapping]
+    total_opt = sum(len(peers) for _, _, peers in active_groups)
+    raw_stamps = (modified[2:] if isinstance(modified, tuple) and len(modified) == 2 + total_opt
+                  else (True,) * total_opt)
+    offset = 0
+    for label, mapping, peers in active_groups:
+        peer_stamps = raw_stamps[offset:offset + len(peers)]
+        offset += len(peers)
+        opt_frame = None
+        for peer, stamp in zip(peers, peer_stamps):
+            peer_name, peer_fp = mapping[peer]
+            if stamp is None:
+                logger.warning("跳过不可用的%s数据 %s，文件不存在", label, peer_name)
+                opt_frame = None
+                break
+            if type(stamp) is object:
+                transient_error = True
+                logger.warning("跳过暂时不可读的%s数据 %s，属性读取失败", label, peer_name)
+                opt_frame = None
+                break
+            peer_path = peer.with_name(peer_name)
+            try:
+                if peer == path:
+                    opt_frame = _verified_table(peer_path, peer_fp)
+                else:
+                    _verified_bytes(peer_path, peer_fp)
+            except SignalUnavailable as error:
+                logger.warning("跳过不可用的%s数据 %s，%s", label, peer_name, error)
+                opt_frame = None
+                break
+            except OSError as error:
+                transient_error = True
+                logger.warning("跳过暂时不可读的%s数据 %s，%s", label, peer_name, error)
+                opt_frame = None
+                break
+        if opt_frame is not None:
+            extras.append(opt_frame)
     if path in (TARGETS, SELECTION):
         result = pd.concat([data, *extras], ignore_index=True).set_index(["scheme", "capital", "date"]).sort_index()
     else:
@@ -418,7 +444,11 @@ def _read(path, modified):
 
 
 def table_sources(path):
-    return path, path.with_name(R124_TABLES[path][0]), path.with_name(HIGH52_TABLES[path][0])
+    sources = [path, path.with_name(R124_TABLES[path][0])]
+    for _label, mapping in OPTIONAL_TABLE_GROUPS:
+        if path in mapping:
+            sources.append(path.with_name(mapping[path][0]))
+    return tuple(sources)
 
 
 def _table_signature(path):
@@ -429,16 +459,17 @@ def _table_signature(path):
         except OSError as error:
             raise SignalUnavailable(f"本机无法读取 {source.name}。") from error
         stamps.append((stat.st_mtime_ns, stat.st_size, stat.st_ino))
-    for peer in _high52_peers(path):
-        opt = peer.with_name(HIGH52_TABLES[peer][0])
-        try:
-            stat = opt.stat()
-        except FileNotFoundError:
-            stamps.append(None)
-        except OSError:
-            stamps.append(object())
-        else:
-            stamps.append((stat.st_mtime_ns, stat.st_size, stat.st_ino))
+    for _label, mapping in OPTIONAL_TABLE_GROUPS:
+        for peer in _optional_peers(path, mapping):
+            opt = peer.with_name(mapping[peer][0])
+            try:
+                stat = opt.stat()
+            except FileNotFoundError:
+                stamps.append(None)
+            except OSError:
+                stamps.append(object())
+            else:
+                stamps.append((stat.st_mtime_ns, stat.st_size, stat.st_ino))
     return tuple(stamps)
 
 
@@ -728,6 +759,14 @@ def target(scheme, session, capital=1000000):
             observation["nasdaq_tilt"] = True
         if scheme in (HIGH52, HIGH52_FEB):
             observation["high52"] = "二月沿用原股票权重" if scheme == HIGH52_FEB and row.name.month == 2 else "按 52 周高点调整股票权重"
+        if scheme == R130_CONTRARIAN:
+            sr_obs = row.get("sr_obs_day")
+            sr_deg = bool(row.get("sr_degraded")) if pd.notna(row.get("sr_degraded")) else False
+            if pd.isna(sr_obs) or sr_obs > row["last"] or (row["last"] - sr_obs).days > 7:
+                sr_deg = True
+            observation["sr_obs_day"] = sr_obs.date().isoformat() if pd.notna(sr_obs) else None
+            observation["sr_degraded"] = sr_deg
+            observation["contrarian_c126"] = True
     return dict(date=row.name.date().isoformat(), last=row["last"].date().isoformat(),
                 carried=row.name.to_period("M") != stamp.to_period("M"), tier=tier(capital),
                 equity=float(row.equity), cash=float(row.cash),
@@ -756,6 +795,12 @@ def rotation_note(plan):
     prefix = "当前默认方案。" if plan.get("promoted") else "研究观察。"
     if plan.get("high52"):
         prefix += plan["high52"] + "，股票总预算不变。"
+    if plan.get("contrarian_c126"):
+        if plan.get("sr_degraded"):
+            prefix += "非股半年逆向信号超期或冻结，本期非股比例退回默认母目标。"
+        else:
+            obs_txt = f"（A 股交易日历 T−2 截断至 {plan['sr_obs_day']}）" if plan.get("sr_obs_day") else ""
+            prefix += f"非 A 股子仓按 126 日指数加权夏普逆向再平衡{obs_txt}，A 股 12 股与总股仓不变；不宣传危机减回撤（2020 回撤变差、19 年超额近零）。"
     return (f"{prefix}{replay}{change}。"
             f"目标为美股 {us:.2%}、黄金 {gold:.2%}。{split}盘中价格和整手取整会影响实际占比。")
 
