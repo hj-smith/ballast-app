@@ -459,10 +459,10 @@ def fetch_latest_prices(codes: list[str] | set[str]) -> tuple[dict[str, float], 
 
 
 def warmup_default_cache() -> None:
-    """预热证券主表、现役默认（fund_iv20）与示例持仓行情快照，消除首次打开冷启动等待。"""
+    """预热证券主表、现役默认与示例持仓行情快照，消除首次打开冷启动等待。"""
     with _ALLOC_WARM_LOCK:
         _load_security_maps()
-        alloc_engine.compute_live_allocation("fund_iv20", capital=1_000_000.0)
+        alloc_engine.compute_live_allocation(alloc_engine.DEFAULT_SCHEME, capital=1_000_000.0)
         fetch_market_snapshots(["518880", "513650", "513110", "600036"])
 
 

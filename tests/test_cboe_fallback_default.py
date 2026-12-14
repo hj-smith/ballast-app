@@ -16,43 +16,43 @@ class CboeFallbackTests(unittest.TestCase):
     def rotation_rows(self):
         rows = []
         for capital in (1000000, 3000000):
-            for scheme in ("fund_iv20", "fund_public_core", "fund_iv10"):
+            for scheme in ("fund_bg_pub12_iv20", "fund_bg_pub12_base", "fund_iv10"):
                 rows.append(dict(scheme=scheme, capital=capital, date=pd.Timestamp("2026-12-01"),
                                  last=pd.Timestamp("2026-11-27"), us_day=pd.Timestamp("2026-11-19"),
-                                 shift=.01, equity=.565, cash=0., funds='{"518880":0.15,"513100":0.285}',
-                                 stocks='{"600001":1}' if scheme == "fund_public_core" else '{"600002":1}'))
+                                 shift=.01, equity=.75, cash=0., funds='{"518880":0.08,"513100":0.17}',
+                                 stocks='{"600001":1}' if scheme == "fund_bg_pub12_base" else '{"600002":1}'))
         rows.append(dict(rows[1], date=pd.Timestamp("2026-11-02"), last=pd.Timestamp("2026-10-29")))
         return pd.DataFrame(rows).set_index(["scheme", "capital", "date"]).sort_index()
 
     def test_unavailable_rotation_never_takes_a_different_public_date_or_tier(self):
         rows = self.rotation_rows()
-        same = ("fund_public_core", 1000000, pd.Timestamp("2026-12-01"))
+        same = ("fund_bg_pub12_base", 1000000, pd.Timestamp("2026-12-01"))
         for invalid in (rows.drop(index=same), pd.concat([rows, rows.loc[[same]]]).sort_index()):
             with patch.object(funds, "table", return_value=invalid):
                 with self.assertRaises(funds.SignalUnavailable):
-                    funds.target("fund_iv20", "2026-12-11")
+                    funds.target("fund_bg_pub12_iv20", "2026-12-11")
         rows.loc[same, "last"] = same[-1]
         with patch.object(funds, "table", return_value=rows):
             with self.assertRaises(funds.SignalUnavailable):
-                funds.target("fund_iv20", "2026-12-11")
+                funds.target("fund_bg_pub12_iv20", "2026-12-11")
             with self.assertRaises(funds.SignalUnavailable):
                 funds.target("fund_iv10", "2026-12-11", 3000000)
-            self.assertEqual(funds.target("fund_iv20", "2026-12-11", 3000000)["stocks"], {"600001": 1})
+            self.assertEqual(funds.target("fund_bg_pub12_iv20", "2026-12-11", 3000000)["stocks"], {"600001": 1})
 
     def test_rotation_preview_identifies_previous_month_and_never_prints_empty_dates(self):
         from invest.modules.allocation import engine
 
         rows = self.rotation_rows()
-        rows.loc[("fund_iv20", 3000000, pd.Timestamp("2026-12-01")), "us_day"] = pd.Timestamp("2026-11-25")
+        rows.loc[("fund_bg_pub12_iv20", 3000000, pd.Timestamp("2026-12-01")), "us_day"] = pd.Timestamp("2026-11-25")
         with patch.object(funds, "table", return_value=rows):
             for session in ("2026-12-11", "2027-01-05"):
                 for amount in (1000000, 3000000):
                     with self.subTest(session=session, amount=amount):
-                        plan = funds.target("fund_iv20", session, amount)
+                        plan = funds.target("fund_bg_pub12_iv20", session, amount)
                         text = engine._monthly_target_note(plan, session) + funds.rotation_note(plan)
                         self.assertNotIn("None", text)
                         self.assertIn(f"按 {session} 收盘价换算", text)
-                        self.assertEqual("同日同档公募目标" in text, amount == 1000000)
+                        self.assertEqual("同日同档零隐波母目标" in text, amount == 1000000)
                         self.assertEqual("海外隐波截至 2026-11-25" in text, amount == 3000000)
                         self.assertEqual("仅预览" in text, session == "2027-01-05")
                         if plan["carried"]:
@@ -60,7 +60,7 @@ class CboeFallbackTests(unittest.TestCase):
                             self.assertIn("仅预览 2026-12-01", text)
                             self.assertIn("模拟盘等待当月目标发布", text)
                             self.assertNotIn("本月目标", text)
-                            self.assertNotIn("自动按公募原方案比例执行", text)
+                            self.assertNotIn("自动按同底仓零隐波母目标比例执行", text)
 
     def test_premium_boundary_and_missing_nav_only_affect_disclosure(self):
         session = "2026-12-11"
@@ -79,7 +79,7 @@ class CboeFallbackTests(unittest.TestCase):
 
     def test_signal_report_distinguishes_same_day_fallback_from_missing_and_valid(self):
         rows = self.rotation_rows()
-        rows.loc[("fund_iv20", 3000000, pd.Timestamp("2026-12-01")), "us_day"] = pd.Timestamp("2026-11-20")
+        rows.loc[("fund_bg_pub12_iv20", 3000000, pd.Timestamp("2026-12-01")), "us_day"] = pd.Timestamp("2026-11-20")
         with patch.object(funds, "table", return_value=rows), \
                 patch.object(funds, "CATALOG", {key: funds.CATALOG[key] for key in rows.index.levels[0]}), \
                 patch.object(paper.alloc_engine, "snapshot_as_of", return_value=None), \
@@ -87,25 +87,26 @@ class CboeFallbackTests(unittest.TestCase):
             status = paper.model_status(date(2026, 12, 11))
             self.assertEqual(status["targets"], 4)
             self.assertEqual(status["missing"], [("fund_iv10", 1000000), ("fund_iv10", 3000000)])
-            self.assertEqual(status["fallbacks"], [("fund_iv20", 1000000, "2026-12-01")])
-            self.assertTrue(any("100 万元档" in line and "公募" in line for line in status["alerts"]))
-            self.assertFalse(funds.target("fund_iv20", "2026-12-11", 3000000)["degraded"])
-            self.assertTrue(funds.target("fund_iv20", "2027-01-04")["carried"])
-            without_same_day = rows.drop(index=("fund_public_core", 1000000, pd.Timestamp("2026-12-01")))
+            self.assertEqual(status["fallbacks"], [("fund_bg_pub12_iv20", 1000000, "2026-12-01")])
+            self.assertTrue(any("100 万元档" in line and "零隐波母目标" in line for line in status["alerts"]))
+            self.assertFalse(funds.target("fund_bg_pub12_iv20", "2026-12-11", 3000000)["degraded"])
+            self.assertTrue(funds.target("fund_bg_pub12_iv20", "2027-01-04")["carried"])
+            without_same_day = rows.drop(index=("fund_bg_pub12_base", 1000000, pd.Timestamp("2026-12-01")))
             with patch.object(funds, "table", return_value=without_same_day):
                 status = paper.model_status(date(2026, 12, 11))
             self.assertEqual(status["targets"], 2)
-            self.assertIn(("fund_iv20", 1000000), status["missing"])
+            self.assertIn(("fund_bg_pub12_iv20", 1000000), status["missing"])
             self.assertFalse(status["fallbacks"])
 
     def test_promoted_scheme_and_hand_selected_observation_have_distinct_basis(self):
-        self.assertNotIn("观察方案", funds.basis("fund_iv20"))
+        self.assertNotIn("观察方案", funds.basis("fund_bg_pub12_iv20"))
         self.assertIn("观察方案", funds.basis("fund_iv10"))
+        self.assertIn("观察方案", funds.basis("fund_iv20"))
 
     def test_standard_paper_label_respects_account_identity_and_custom_names(self):
-        current = funds.CATALOG["fund_iv20"][0]
-        original = dict(account_id="PORT:fund_iv20", strategy_ref="fund_iv20",
-                        name=current + " · 观察", category="美股与黄金 · 观察")
+        current = funds.CATALOG["fund_bg_pub12_iv20"][0]
+        original = dict(account_id="PORT:fund_bg_pub12_iv20", strategy_ref="fund_bg_pub12_iv20",
+                        name=current + " · 观察", category="进攻门控 · 观察")
         self.assertEqual(paper._portfolio_labels(original), dict(name=current, category="当前预填"))
         self.assertEqual(original["name"], current + " · 观察")
         custom = dict(original, account_id="custom")
@@ -170,62 +171,65 @@ class CboeFallbackTests(unittest.TestCase):
             self.assertAlmostEqual(float(saved["VIX3M"].iloc[-1]), 16.25)
             self.assertAlmostEqual(float(saved["GVZ"].iloc[-1]), 19.10)
 
-    def test_fund_iv20_degrades_gracefully_to_public_core_when_cboe_stale(self):
+    def test_promoted_default_degrades_gracefully_to_same_budget_base_when_cboe_stale(self):
         rows = pd.DataFrame([
-            dict(scheme="fund_public_core", capital=1000000, date=pd.Timestamp("2026-12-01"),
+            dict(scheme="fund_bg_pub12_base", capital=1000000, date=pd.Timestamp("2026-12-01"),
                  last=pd.Timestamp("2026-11-27"), us_day=pd.NaT, shift=float("nan"),
-                 equity=.565, cash=0., funds=json.dumps({"513500": .085, "513100": .20, "518880": .15}),
-                 stocks='{"600000":1}'),
-            dict(scheme="fund_iv20", capital=1000000, date=pd.Timestamp("2026-12-01"),
-                 last=pd.Timestamp("2026-11-27"), us_day=pd.Timestamp("2026-11-10"), shift=-.01,
-                 equity=.565, cash=0., funds=json.dumps({"513500": .095, "513100": .20, "518880": .14}),
-                 stocks='{"600000":1}'),
+                 equity=.75, cash=0., funds=json.dumps({"513500": .024, "513100": .14, "518880": .086}),
+                 stocks='{"002352":1}'),
+            dict(scheme="fund_bg_pub12_iv20", capital=1000000, date=pd.Timestamp("2026-12-01"),
+                 last=pd.Timestamp("2026-11-27"), us_day=pd.Timestamp("2026-11-10"), shift=-.003,
+                 equity=.75, cash=0., funds=json.dumps({"513500": .025, "513100": .142, "518880": .083}),
+                 stocks='{"002352":1}'),
         ]).set_index(["scheme", "capital", "date"]).sort_index()
         with patch.object(funds, "table", return_value=rows):
-            plan = funds.target("fund_iv20", "2026-12-11")
+            plan = funds.target("fund_bg_pub12_iv20", "2026-12-11")
             self.assertTrue(plan["degraded"])
             self.assertEqual(plan["gold_shift"], 0.0)
             self.assertIsNone(plan["us_day"])
-            self.assertAlmostEqual(plan["funds"]["518880"], 0.15)
-            self.assertAlmostEqual(plan["funds"]["513500"], 0.085)
+            self.assertAlmostEqual(plan["equity"], 0.75)
+            self.assertAlmostEqual(plan["funds"]["518880"], 0.086)
+            self.assertAlmostEqual(plan["funds"]["513500"], 0.024)
             note = funds.rotation_note(plan)
-            self.assertIn("自动按公募原方案比例执行", note)
-            self.assertIn("黄金 15.00%", note)
+            self.assertIn("自动按同底仓零隐波母目标比例执行", note)
+            self.assertIn("黄金 8.60%", note)
 
-    def test_fund_iv20_is_promoted_default_with_honest_disclosure(self):
+    def test_promoted_default_has_honest_disclosure_and_top_rank(self):
         from invest.modules.allocation import engine
-        self.assertEqual(engine.DEFAULT_SCHEME, "fund_iv20")
+        self.assertEqual(engine.DEFAULT_SCHEME, "fund_bg_pub12_iv20")
+        self.assertIn("fund_iv20", funds.CATALOG)
         self.assertIn("fund_public_core", funds.CATALOG)
-        self.assertEqual(funds.CATALOG["fund_iv20"][0], "美股黄金隐波 20 点")
-        reason_100 = funds.default_reason("fund_iv20", 1000000)
-        reason_300 = funds.default_reason("fund_iv20", 3000000)
-        for text in (funds.CATALOG["fund_iv20"][1], reason_100, reason_300):
+        self.assertIn("fund_bg_pub12_base", funds.CATALOG)
+        self.assertEqual(funds.CATALOG["fund_bg_pub12_iv20"][0], "进攻门控 · 隐波20精选12")
+        reason_100 = funds.default_reason("fund_bg_pub12_iv20", 1000000)
+        reason_300 = funds.default_reason("fund_bg_pub12_iv20", 3000000)
+        for text in (funds.CATALOG["fund_bg_pub12_iv20"][1], reason_100, reason_300):
             self.assertIn("已知同日溢价超过 5% 时暂停新增买入", text)
             self.assertIn("溢价未知，仍按市价估算", text)
             self.assertIn("最近一次已知溢价和日期", text)
-            self.assertIn("同日同档公募目标", text)
+            self.assertIn("同日同档零隐波母目标", text)
+            self.assertIn("调仓目标单股上限 12%", text)
         for text in (reason_100, reason_300):
             self.assertIn("分别排第 1、第 1", text)
-            self.assertIn("0.2–0.4 个百分点/年", text)
-            self.assertIn("未达统计显著", text)
+            self.assertIn("0.8–0.9 个百分点/年", text)
             self.assertIn("永久保留可选", text)
 
     def test_target_raises_signal_unavailable_on_duplicate_rows_or_missing_tier(self):
         dup_rows = pd.DataFrame([
-            dict(scheme="fund_iv20", capital=1000000, date=pd.Timestamp("2026-12-01"),
+            dict(scheme="fund_bg_pub12_iv20", capital=1000000, date=pd.Timestamp("2026-12-01"),
                  last=pd.Timestamp("2026-11-27"), us_day=pd.Timestamp("2026-11-26"), shift=0.01,
-                 equity=.565, cash=0., funds=json.dumps({"513500": .075, "513100": .20, "518880": .16}),
-                 stocks='{"600000":1}'),
-            dict(scheme="fund_iv20", capital=1000000, date=pd.Timestamp("2026-12-01"),
+                 equity=.75, cash=0., funds=json.dumps({"513500": .02, "513100": .14, "518880": .09}),
+                 stocks='{"002352":1}'),
+            dict(scheme="fund_bg_pub12_iv20", capital=1000000, date=pd.Timestamp("2026-12-01"),
                  last=pd.Timestamp("2026-11-27"), us_day=pd.Timestamp("2026-11-26"), shift=-0.02,
-                 equity=.565, cash=0., funds=json.dumps({"513500": .105, "513100": .20, "518880": .13}),
-                 stocks='{"600000":1}'),
+                 equity=.75, cash=0., funds=json.dumps({"513500": .03, "513100": .14, "518880": .08}),
+                 stocks='{"002352":1}'),
         ]).set_index(["scheme", "capital", "date"]).sort_index()
         with patch.object(funds, "table", return_value=dup_rows):
             with self.assertRaises(funds.SignalUnavailable):
-                funds.target("fund_iv20", "2026-12-11", 1000000)
+                funds.target("fund_bg_pub12_iv20", "2026-12-11", 1000000)
             with self.assertRaises(funds.SignalUnavailable):
-                funds.target("fund_iv20", "2026-12-11", 3000000)
+                funds.target("fund_bg_pub12_iv20", "2026-12-11", 3000000)
 
 
 if __name__ == "__main__":

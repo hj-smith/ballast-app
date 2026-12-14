@@ -32,7 +32,7 @@ class RotationTests(unittest.TestCase):
 
     def test_options_have_monthly_accounts_and_do_not_override_defaults(self):
         shortcuts = [entry["id"] for entry in funds.ROTATION_CHOICES]
-        self.assertEqual(shortcuts, ["fund_public_core", *funds.ROTATIONS])
+        self.assertEqual(shortcuts, ["fund_public_core", *funds.ROTATIONS, *funds.R124_OBS])
         self.assertEqual(engine.DEFAULT_SCHEME, funds.PROMOTED_ROTATION)
         for scheme in funds.ROTATIONS:
             if scheme == funds.PROMOTED_ROTATION:
@@ -91,7 +91,7 @@ class RotationTests(unittest.TestCase):
             self.assertIn("纳指占美股预算的 85.18%", note)
             self.assertIn("按整个账户计算，纳指占 24.73%，标普占 4.30%", note)
             self.assertIn("向纳指转移 4.35 个百分点", note)
-            self.assertIn("黄金较公募原方案减少 0.529 个百分点", note)
+            self.assertIn("黄金较无隐波母目标减少 0.529 个百分点", note)
             self.assertTrue(funds.target(scheme, "2027-01-04")["carried"])
             rows["us_day"] = rows["last"]
             with self.assertRaises(funds.SignalUnavailable):

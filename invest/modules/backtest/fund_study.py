@@ -37,6 +37,8 @@ MAINLINE = DATA_ROOT / "回测" / "mainline_obs_study.parquet"
 MAINLINE_VERIFIED = "283ea6e36cad2f916e83c3602c0ec97920eb461446837b82ec6b88af1851c210"
 V2_FAMILY = DATA_ROOT / "回测" / "v2_family_study.parquet"
 V2_FAMILY_VERIFIED = "cc76f7ee6530846db35059abe954d2d062155803f645d25290cd87cdd22a8acc"
+R124_STUDY = DATA_ROOT / "回测" / "r124_study.parquet"
+R124_STUDY_VERIFIED = "be3ba205578cd6f3ad9bd09ad7e77f830ed4a4060c142a269487916f7fc49876"
 INTRADAY_METHODS = {
     "reference": "原双轨重建",
     "merged": "增强双轨重建",
@@ -150,12 +152,22 @@ def load():
             rotation = pd.concat([rotation, high52], verify_integrity=True)
         methods = {scheme.removeprefix("fund_"): fund_portfolios.CATALOG[scheme][0]
                    for scheme in ("fund_public_core", *fund_portfolios.ROTATIONS)
-                   if high52 is not None or scheme not in (fund_portfolios.HIGH52, fund_portfolios.HIGH52_FEB)}
+                   if scheme != "fund_bg_pub12_iv20" and (high52 is not None or scheme not in (fund_portfolios.HIGH52, fund_portfolios.HIGH52_FEB))}
         groups[:0] = _groups(rotation, {
             "normal": ("美股与黄金 · 隐波观察", "股票采用公募优先规则。联动比较美股与黄金隐波分位，黄金单项只用黄金分位。纳指增配沿用联动 20 点，将美股预算的 15% 从标普转给纳指。52 周高点只在同权股票之间调配，二月原配版在二月跳过这一步。"),
             "restart": ("美股与黄金 · 2021 年重启", "2021 年 12 月从现金重新建仓，与全期样本重叠。"),
             "double": ("美股与黄金 · 双倍交易摩擦", "将滑点和冲击成本加倍。点击方案查看常规成本曲线。"),
         }, methods)
+    r124 = _load_table(R124_STUDY, R124_STUDY_VERIFIED)
+    if r124 is not None:
+        r124_methods = {scheme.removeprefix("fund_"): fund_portfolios.CATALOG[scheme][0]
+                        for scheme in ("fund_bg_pub12_iv20", "fund_bg_pub12_base", "fund_bg_r108a12_iv20",
+                                       "fund_bg_r108a12_spd", "fund_iv20", "fund_main_boost_gate", "fund_public_core")}
+        groups[:0] = _groups(r124, {
+            "normal": ("新默认与进攻门控对照", "三方独立盲审一致放行的新默认「进攻门控 · 隐波20精选12」（零新增 ML、股票上限 75%、精选前 12 股、调仓目标单股上限 12%）及其零隐波降级伴侣、严格 T-2 多模态 12 股和平滑 SPD 护盾，同起点对照上代默认与进攻双平滑门控。"),
+            "restart": ("新默认与进攻门控 · 2021 年重启", "2021 年 12 月从现金重新建仓，与全期样本重叠。"),
+            "double": ("新默认与进攻门控 · 双倍交易摩擦", "将滑点和冲击成本加倍。点击方案查看常规成本曲线。"),
+        }, r124_methods)
     study = _load_table(INTRADAY, INTRADAY_VERIFIED)
     evidence = "首组 354 项比较校正后均未达 5% 显著水平。"
     if study is not None:

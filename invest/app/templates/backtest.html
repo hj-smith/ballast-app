@@ -552,7 +552,7 @@ document.addEventListener('DOMContentLoaded', async () => {
   const focusGroup = qs.get('group');
   const allocationDefault = {{ my.allocation_default|tojson }};
   const focusId = qs.get('focus') || (!focusGroup && allocationDefault);
-  const rotationFocus = /^fund_(?:iv|gvz)\d+$|^fund_main_|^fund_v2_/.test(focusId);
+  const rotationFocus = /^fund_(?:iv|gvz)\d+$|^fund_main_|^fund_v2_|^fund_bg_/.test(focusId);
   if (focusId && BY_ID[focusId]) {
     visible.clear();
     visible.add(focusId);
@@ -561,7 +561,7 @@ document.addEventListener('DOMContentLoaded', async () => {
       if (rotationFocus && BY_ID.fund_public_core) visible.add('fund_public_core');
       visible.add('fund_reference');
       if (focusId === allocationDefault) {
-        for (const id of ['fund_public_three', 'fund_w147_boost']) {
+        for (const id of ['fund_iv20', 'fund_main_boost_gate', 'fund_public_core']) {
           if (BY_ID[id]) visible.add(id);
         }
       }

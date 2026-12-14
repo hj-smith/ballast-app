@@ -417,7 +417,11 @@ def default_portfolios() -> tuple[dict, ...]:
         if ref in established or scheme.get("paper_unavailable"):
             continue
         category = "月度配置" if ref in alloc_engine.fund_portfolios.CATALOG else "跨资产配置"
-        if ref in alloc_engine.fund_portfolios.ROTATIONS:
+        if ref == alloc_engine.fund_portfolios.PROMOTED_ROTATION:
+            category = "当前预填"
+        elif ref in alloc_engine.fund_portfolios.R124_OBS:
+            category = "进攻门控 · 观察"
+        elif ref in alloc_engine.fund_portfolios.ROTATIONS:
             category = "美股与黄金 · 观察"
         elif ref in alloc_engine.fund_portfolios.MAINLINE_OBS:
             category = "主线前沿 · 观察"
@@ -497,18 +501,19 @@ def model_status(day: date, *, latest: bool = False) -> dict:
             last = dates[visible].max().date().isoformat()
         current = table.loc[visible & (dates >= pd.Timestamp(day.replace(day=1)))]
         valid = current["last"] < current.index.get_level_values("date")
-        rotation = current.index.get_level_values("scheme").isin(monthly.ROTATIONS)
+        iv_schemes = set(monthly.ROTATIONS) | {"fund_bg_r108a12_iv20", "fund_bg_r108a12_spd"}
+        rotation = current.index.get_level_values("scheme").isin(iv_schemes)
         if rotation.any():
             valid.loc[rotation] &= current.loc[rotation].apply(monthly.rotation_ready, axis=1)
         keys = current.index.droplevel("date")
         unique = ~keys.duplicated(keep=False)
         missing -= set(keys[valid & unique])
         for scheme, capital, decision in current.index[rotation & ~valid & unique]:
-            if scheme == monthly.PROMOTED_ROTATION and monthly.public_fallback(current, capital, decision) is not None:
+            if scheme == monthly.PROMOTED_ROTATION and monthly.public_fallback(current, capital, decision, scheme=scheme) is not None:
                 missing.discard((scheme, capital))
                 fallbacks.append((scheme, capital, decision.date().isoformat()))
                 alerts.append(f"{monthly.CATALOG[scheme][0]} {capital // 10000} 万元档隐波数据无效，"
-                              f"本期目标使用 {decision.date()} 同档公募原方案。")
+                              f"本期目标使用 {decision.date()} 同档零隐波母目标。")
     except alloc_engine.SignalUnavailable as exc:
         alerts.append(str(exc))
     if missing:

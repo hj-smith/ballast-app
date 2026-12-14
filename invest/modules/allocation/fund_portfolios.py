@@ -33,6 +33,12 @@ HIGH52_TABLES = {
     TARGETS: ("high52_portfolio_targets.parquet", "4773c2aea192de9a5d3243fbf1fbebff196ba5cfaf5f6d54083a16af96c248b2"),
     SELECTION: ("high52_portfolio_selection.parquet", "4c62105b46d48d10646479459d28b39bfc2312e77fa6ebf6ff6f9a82e4ac4196"),
 }
+R124_TABLES = {
+    CURVES: ("r124_portfolio_curves.parquet", "0488f45e2acc0ab2faedaf12ceea99585e2d69162f11f317d3d88ad7f04c18c7"),
+    PROXY: ("r124_portfolio_proxy.parquet", "7c8a0b2c9a5d085f27ae3dd4dc7554f0927783bcf14d03e789188e983171f704"),
+    TARGETS: ("r124_portfolio_targets.parquet", "b9a2df4a75eb5a99b9d89c609f0c7bf564280d91dc489dda14aea475528ec47f"),
+    SELECTION: ("r124_portfolio_selection.parquet", "47bf8d40b937be9a162fa638a88f8f9e6a4a924ee33b9a1b1893b39a8dfe21fe"),
+}
 CATALOG = {
     "fund_core": ("只调 A 股", "按股票波动调节 A 股仓位，美股和黄金保持基础比例，余量配国债。", "#007d72"),
     "fund_three": ("三比一组合", "只调 A 股与商品留现金按三比一合并目标。", "#c05a18"),
@@ -127,13 +133,17 @@ HIGH52_FEB = "fund_iv205202"
 HIGH52_RULE = ("在原配权重相同的股票中，按观察日收盘价与过去 52 周最高收盘价的比值，从高低两端配对。"
                "离高点较远的一只让出自身权重的 25% 给较近的一只。只看复权收盘，期内有效成交不足 200 天、"
                "观察日未成交、同分或未配对的股票保持原权重。")
-PROMOTED_ROTATION = "fund_iv20"
+PROMOTED_ROTATION = "fund_bg_pub12_iv20"
+PROMOTED_FALLBACK = "fund_bg_pub12_base"
+R124_SCHEMES = frozenset(("fund_bg_pub12_iv20", "fund_bg_pub12_base", "fund_bg_r108a12_iv20", "fund_bg_r108a12_spd"))
 ROTATION_EXECUTION = (
-    "跨境 ETF 已知同日溢价超过 5% 时暂停新增买入。当日净值未公布时，溢价未知，仍按市价估算，"
-    "有历史数据时列出最近一次已知溢价和日期供参考。"
-    "隐波数据缺失或距观察日超过 7 个自然日时，采用同日同档公募目标。若该目标也未核实，模拟盘等待补齐。"
+    "跨境 ETF 已知同日溢价超过 5% 时暂停新增买入、先留现金（成交当日事后溢价仍可能变动）。"
+    "当日净值未公布时，溢价未知，仍按市价估算，有历史数据时列出最近一次已知溢价和日期供参考。"
+    "隐波数据缺失或距观察日超过 7 个自然日时，自动采用同日同档零隐波母目标（保持同底仓 12 股与单股上限 12%，仅黄金调整归零）。"
+    "若该目标也未核实，模拟盘等待补齐。"
 )
 ROTATIONS = {
+    "fund_bg_pub12_iv20": ("美股黄金", 20, "#0f5cc0"),
     "fund_iv05": ("美股黄金", 5, "#427992"),
     "fund_iv10": ("美股黄金", 10, "#007f88"),
     "fund_iv15": ("美股黄金", 15, "#4364b0"),
@@ -152,6 +162,12 @@ for scheme, (kind, points, color) in ROTATIONS.items():
     title = f"{kind}隐波 {points} 点" if is_promoted else f"{kind}隐波 {points} 点 · 观察"
     label = f"{'联动' if kind == '美股黄金' else '黄金'} {points} 点{'（默认）' if is_promoted else ''}"
     split = "保留标普和纳指的相对比例。"
+    if scheme == "fund_bg_pub12_iv20":
+        title = "进攻门控 · 隐波20精选12"
+        label = "进攻门控·隐波20精选12（默认）"
+        split = ("采用进攻双平滑门控大类预算（股票上限 75%，逆风平滑向三比一靠拢），"
+                 "并将美股预算的 15% 从标普 500 转给纳指 100（纳指占美股 85.18%）。"
+                 "A 股沿用公募重仓优先规则（零新增机器学习依赖），精选前 12 只个股，调仓目标单股上限 12%（月内涨跌可能漂移）。")
     if scheme == NASDAQ_TILT:
         title = "联动 20 点 · 纳指增配观察"
         label = "联动 20 点 · 增配纳指"
@@ -166,13 +182,18 @@ for scheme, (kind, points, color) in ROTATIONS.items():
         split += "与隐波 20 点相比，2021 年 12 月重启及 2024 年以来的扣费年化均较低。"
     lead = "当前默认方案。" if is_promoted else "研究观察。"
     tail = (
-        f"{ROTATION_EXECUTION}相对公募原方案，预计长期年化增量约 0.2–0.4 个百分点。"
-        "全期差值未达统计显著，个别三年窗口可能落后。原公募方案永久保留可选。"
+        f"{ROTATION_EXECUTION}全持股数高原（9–15 股）相对进攻双平滑门控预计长期年化增量约 0.8–0.9 个百分点。"
+        "全期差值不代表未来收益保证，个别年份或高股仓回撤期可能落后。上代「美股黄金隐波 20 点」「进攻双平滑门控」「公募原方案」永久保留可选。"
         if is_promoted else "系数不是固定仓位，历史增益尚未获前瞻验证。"
+    )
+    stock_intro = (
+        ""
+        if scheme == "fund_bg_pub12_iv20"
+        else "A 股沿用公募重仓优先的前 15 股规则，按本方案模型持仓选股。"
     )
     CATALOG[scheme] = (
         title,
-        f"{lead}A 股沿用公募重仓优先的前 15 股规则，按本方案模型持仓选股。每月取{formula}，"
+        f"{lead}{stock_intro}每月取{formula}，"
         f"用近三个月均值乘 {points} 个百分点，再按美股与黄金总预算等比缩放。正值从美股转向黄金，负值反向，"
         f"调整以可用份额为限，极端月份黄金目标可降至零。{split}分位按 252 个共同交易日计算，只用境内观察日之前的海外收盘。"
         f"{tail}",
@@ -180,6 +201,32 @@ for scheme, (kind, points, color) in ROTATIONS.items():
     )
     WEIGHTED[scheme] = "public"
     ROTATION_CHOICES.append({"id": scheme, "label": label})
+
+
+R124_OBS = {
+    "fund_bg_pub12_base": (
+        "进攻门控 · 12股无隐波基准 · 观察",
+        "进攻12股基准",
+        "研究观察暨新默认零隐波降级伴侣。采用与当前默认完全相同的进攻双平滑门控大类预算（股票上限 75%）、纳指增配 15%（纳指占美股 85.18%）、公募重仓前 12 股与调仓目标单股上限 12%（月内涨跌可能漂移），仅关闭海外隐波联动（黄金调整恒为 0）。当境外隐波数据缺失或超期 7 个自然日时，默认方案自动退回本目标而不触发额外大额股票买卖。",
+        "#475569",
+    ),
+    "fund_bg_r108a12_iv20": (
+        "进攻门控 · 多模态12股 · 观察",
+        "多模态12股",
+        "研究观察。保持与当前默认「进攻门控 · 隐波20精选12」完全一致的大类预算、隐波 20 点联动、纳指增配 15% 与调仓目标单股上限 12%（月内涨跌可能漂移），仅将 A 股选股替换为严格 T-2 重训的 63F 多模态 3D 跨股网络融合前 12 股（缺数时自动回退至同底仓公募 12 股）。相对零新增 ML 默认的微弱年化差（+0.1～+0.3 点）不具统计显著性，仅作手选与模拟盘前瞻观察。",
+        "#7c3aed",
+    ),
+    "fund_bg_r108a12_spd": (
+        "进攻门控 · 多模态平滑护盾 · 观察",
+        "多模态平滑护盾",
+        "研究观察。在「进攻门控 · 多模态12股」基础上叠加 8 资产 SPD 黎曼流形平滑斜坡护盾（分位 70%–95% 线性降股仓最多 25%，消除硬阈值阶跃），用于控制极端相关性突变期回撤（100 万/300 万实价最大回撤约 −13.5% / −13.3%），但牛市年化略让渡约 0.3–0.5 个百分点，适合偏低回撤需求的手选观察。",
+        "#0f766e",
+    ),
+}
+for scheme, (title, _short_label, description, color) in R124_OBS.items():
+    CATALOG[scheme] = (title, description, color)
+    WEIGHTED[scheme] = "public"
+    ROTATION_CHOICES.append({"id": scheme, "label": _short_label})
 
 
 MAINLINE_OBS = {
@@ -299,11 +346,16 @@ def _verified_table(path, fingerprint):
 @lru_cache(maxsize=4)
 def _read(path, modified):
     data = _verified_table(path, FINGERPRINTS[path])
-    filename, fingerprint = HIGH52_TABLES[path]
-    high52 = _verified_table(path.with_name(filename), fingerprint)
+    extras = []
+    for table_map in (HIGH52_TABLES, R124_TABLES):
+        filename, fingerprint = table_map[path]
+        extras.append(_verified_table(path.with_name(filename), fingerprint))
     if path in (TARGETS, SELECTION):
-        return pd.concat([data, high52], ignore_index=True).set_index(["scheme", "capital", "date"]).sort_index()
-    return data.set_index("date").join(high52.set_index("date"), validate="1:1")
+        return pd.concat([data, *extras], ignore_index=True).set_index(["scheme", "capital", "date"]).sort_index()
+    joined = data.set_index("date")
+    for frame in extras:
+        joined = joined.join(frame.set_index("date"), validate="1:1")
+    return joined
 
 
 def table(path):
@@ -337,7 +389,7 @@ def _rank_defaults(curves, schemes):
 def _default_standings(path, modified):
     curves = _read(path, modified)
     comparable = [key for key in CATALOG if key not in LEARNED]
-    active = [key for key in comparable if (key not in ROTATIONS or key == PROMOTED_ROTATION) and key not in MAINLINE_OBS and key not in V2_FAMILY_OBS]
+    active = [key for key in comparable if (key not in ROTATIONS or key == PROMOTED_ROTATION) and key not in MAINLINE_OBS and key not in V2_FAMILY_OBS and key not in R124_OBS]
     return _rank_defaults(curves, active), _rank_defaults(curves, comparable)
 
 
@@ -358,9 +410,9 @@ def default_reason(scheme, capital):
     selected = scores[amount].loc[scheme]
     old = scores[amount].loc["fund_reference"]
     disclosure = (
-        f"{ROTATION_EXECUTION}相对公募原方案，预计长期净增约 0.2–0.4 个百分点/年。"
-        "全期差值未达统计显著，个别三年窗口可能落后。"
-        "原默认「只调 A 股 · 公募重仓优先」永久保留可选，存量账户与持仓不会自动切换。"
+        f"{ROTATION_EXECUTION}本方案零新增机器学习依赖（股票上限 75%、精选前 12 股、调仓目标单股上限 12%，月内涨跌可能漂移）；"
+        "相对进攻双平滑门控预计长期净增约 0.8–0.9 个百分点/年，个别年份或高股仓回撤期可能落后。"
+        "上代默认「美股黄金隐波 20 点」「进攻双平滑门控」及「只调 A 股 · 公募重仓优先」永久保留可选，存量账户与持仓不会自动切换。"
         if scheme == PROMOTED_ROTATION else ""
     )
     return (f"默认依据为 {curves.index[0]:%Y-%m-%d} 至 {curves.index[-1]:%Y-%m-%d} 的场内实价回测。"
@@ -474,7 +526,7 @@ def cash_entry_comparisons(windows):
 def basis(scheme, capital=1000000):
     execution = ("股票按开盘价模拟。" if scheme in ("fund_static", "fund_diagonal")
                  else "股票使用日均价和 14 个交易日的分时样本。")
-    if scheme in ROTATIONS or scheme in MAINLINE_OBS or scheme in V2_FAMILY_OBS or scheme in {"fund_public_core", "fund_joint_three", "fund_public_three", "fund_public_boost",
+    if scheme in ROTATIONS or scheme in MAINLINE_OBS or scheme in V2_FAMILY_OBS or scheme in R124_OBS or scheme in {"fund_public_core", "fund_joint_three", "fund_public_three", "fund_public_boost",
                   "fund_w147_boost", "fund_reference"}:
         execution += ("调仓信号后第一个交易日卖股，第二个交易日买股。买入限价为申报前收盘价上浮 5% 后按分向下取整。"
                       "日线回测要求全天最高价低于限价，分时样本按窗口最高价判断。模拟盘另按开盘价先卖后买。")
@@ -484,9 +536,11 @@ def basis(scheme, capital=1000000):
         period += "当前默认方案。" if scheme == PROMOTED_ROTATION else "手选研究观察方案。"
         period += ("隐波历史不足时不调整美股与黄金之间的比例。回测含境外期权数据补缺，场内股票与基金佣金分别为万分之二点五、万分之二，"
                    "每笔最低五元，另计历史印花税、单边 12 个基点滑点和冲击成本。模拟盘从建户后开始撮合，按模拟账户费率计费。")
-        if scheme == NASDAQ_TILT:
-            period += "美股预算中，纳指 100 占 85.18%，标普 500 占 14.82%。纳指比联动 20 点多 15 个百分点，集中度更高。"
-    elif scheme in MAINLINE_OBS or scheme in V2_FAMILY_OBS:
+        if scheme in (NASDAQ_TILT, "fund_bg_pub12_iv20"):
+            period += "美股预算中，纳指 100 占 85.18%，标普 500 占 14.82%，较原比例向纳指增配 15 个百分点，集中度更高。"
+        if scheme == "fund_bg_pub12_iv20":
+            period += "股票上限 75%（进攻双平滑门控），精选前 12 股，调仓目标单股上限 12%（月内涨跌可能漂移）。"
+    elif scheme in MAINLINE_OBS or scheme in V2_FAMILY_OBS or scheme in R124_OBS:
         period += ("研究观察方案。场内股票与基金佣金分别为万分之二点五、万分之二，每笔最低五元，另计历史印花税、单边 12 个基点滑点和冲击成本。"
                    "模拟盘从建户后开始撮合，按模拟账户费率计费。")
     if scheme in WEIGHTED or scheme in MAINLINE_OBS or scheme in V2_FAMILY_OBS or scheme in ("fund_reference", "fund_core", "fund_three", "fund_boost") or scheme.startswith(("fund_focus_", "fund_peer_", "fund_market_", "fund_shared_", "fund_hard_")):
@@ -533,8 +587,13 @@ def rotation_ready(row):
             and 1 <= (row["last"] - observed).days <= 7)
 
 
-def public_fallback(targets, capital, decision):
-    key = ("fund_public_core", capital, decision)
+def fallback_scheme_for(scheme):
+    return PROMOTED_FALLBACK if scheme == "fund_bg_pub12_iv20" else "fund_public_core"
+
+
+def public_fallback(targets, capital, decision, scheme=None):
+    base = fallback_scheme_for(scheme or PROMOTED_ROTATION)
+    key = (base, capital, decision)
     if key not in targets.index:
         return None
     matches = targets.loc[[key]]
@@ -558,19 +617,19 @@ def target(scheme, session, capital=1000000):
         raise SignalUnavailable(f"{CATALOG[scheme][0]} 在 {decision_day.date()} 存在重复月度目标，尚未核实。")
     row = available.iloc[index]
     observation = {}
-    if scheme in ROTATIONS:
+    if scheme in ROTATIONS or scheme in ("fund_bg_r108a12_iv20", "fund_bg_r108a12_spd"):
         if row["last"] < row.name and rotation_ready(row):
             observation = dict(us_day=row.us_day.date().isoformat(), gold_shift=float(row["shift"]),
                                degraded=False, promoted=scheme == PROMOTED_ROTATION)
         elif scheme == PROMOTED_ROTATION:
             decision = row.name
-            row = public_fallback(all_targets, tier(capital), decision)
+            row = public_fallback(all_targets, tier(capital), decision, scheme=scheme)
             if row is None:
-                raise SignalUnavailable(f"{decision.date()} 隐波数据无效，同日同本金档公募目标尚未核实。")
-            observation = dict(us_day=None, gold_shift=0.0, degraded=True)
+                raise SignalUnavailable(f"{decision.date()} 隐波数据无效，同日同本金档零隐波母目标尚未核实。")
+            observation = dict(us_day=None, gold_shift=0.0, degraded=True, promoted=True)
         else:
             raise SignalUnavailable(f"{CATALOG[scheme][0]} 暂缺有效的境外观察数据。")
-        if scheme == NASDAQ_TILT:
+        if scheme in (NASDAQ_TILT, "fund_bg_pub12_iv20", "fund_bg_r108a12_iv20", "fund_bg_r108a12_spd"):
             observation["nasdaq_tilt"] = True
         if scheme in (HIGH52, HIGH52_FEB):
             observation["high52"] = "二月沿用原股票权重" if scheme == HIGH52_FEB and row.name.month == 2 else "按 52 周高点调整股票权重"
@@ -588,17 +647,17 @@ def rotation_note(plan):
     gold = plan["funds"].get("518880", 0.)
     us = sum(plan["funds"].get(code, 0.) for code in ("513500", "513100"))
     if plan.get("degraded"):
-        action = "上期目标按公募原方案比例重算" if plan.get("carried") else "本期目标自动按公募原方案比例执行"
+        action = "上期目标按同底仓零隐波母目标比例重算" if plan.get("carried") else "本期目标自动按同底仓零隐波母目标比例执行"
         return (f"境外隐波数据缺失、日期无效或超过 7 个自然日，{action}。"
                 f"采用 {plan['date']} 同档目标，黄金调整 0.000 个百分点。"
                 f"目标为美股 {us:.2%}、黄金 {gold:.2%}。盘中价格和整手取整会影响实际占比。")
-    change = f"黄金较公募原方案{'增加' if shift > 0 else '减少'} {abs(shift) * 100:.3f} 个百分点" if shift else "黄金比例不变"
+    change = f"黄金较无隐波母目标{'增加' if shift > 0 else '减少'} {abs(shift) * 100:.3f} 个百分点" if shift else "黄金比例不变"
     replay = "该目标按历史数据重算，模拟从建户后开始。" if plan["date"] <= "2026-12-01" else ""
     split = ""
     if plan.get("nasdaq_tilt") and us:
         nasdaq = plan["funds"]["513100"]
         split = (f"纳指占美股预算的 {nasdaq / us:.2%}。按整个账户计算，纳指占 {nasdaq:.2%}，"
-                 f"标普占 {us - nasdaq:.2%}，较联动 20 点向纳指转移 {us * 15:.2f} 个百分点。")
+                 f"标普占 {us - nasdaq:.2%}，较原美股结构向纳指转移 {us * 15:.2f} 个百分点。")
     prefix = "当前默认方案。" if plan.get("promoted") else "研究观察。"
     if plan.get("high52"):
         prefix += plan["high52"] + "，股票总预算不变。"
@@ -627,7 +686,7 @@ def sleeve_weights(plan):
 
 def selection_notes(scheme, plan):
     if plan.get("degraded"):
-        scheme = "fund_public_core"
+        scheme = fallback_scheme_for(scheme)
     variant = WEIGHTED.get(scheme)
     if not variant and not scheme.startswith(("fund_peer_", "fund_market_", "fund_shared_", "fund_hard_")):
         return "", {}
@@ -687,7 +746,7 @@ def selection_notes(scheme, plan):
                     action = f"原配权重调整 {adjustment:+d}%" if adjustment else "保留原配权重"
                     reason += f"收盘价为 52 周最高收盘价的 {row.peak_ratio:.2%}，{action}。"
             if row.capped:
-                reason += "单股目标已调至本期总资产的 10%。"
+                reason += "调仓目标单股已封顶至总资产 12%（月内涨跌可能漂移）。" if scheme in R124_SCHEMES else "单股目标已调至本期总资产的 10%。"
             notes[row.code] = reason + notes[row.code]
         elif shared:
             factor = f"防御与进攻共同选中，分配前乘 {multiplier}。" if row.shared else "仅一侧选中，分配前乘 1。"
@@ -696,7 +755,8 @@ def selection_notes(scheme, plan):
     diff = f"较{comparison}多选 {added}，少选 {rows.previous.iloc[0].replace(',', '、')}" if added else f"与{comparison}名单一致"
     ranking = ("先选 21 日均有成交的股票，再选扣除沪深 300 影响后同跌分值较低的股票" if adjusted
                else "优先取同跌分值较低的股票")
-    note = (f"本期模型前 15 股{diff}。同权先保留模型持仓。持有状态也相同时，{ranking}。"
+    pick_count = len(rows)
+    note = (f"本期模型前 {pick_count} 股{diff}。同权先保留模型持仓。持有状态也相同时，{ranking}。"
             "模型持仓来自该本金档的回测账户，与个人持仓分开。")
     if variant:
         note += f"两侧共同选中 {int(rows.shared.sum())} 只。{WEIGHT_RULES[variant][1]}"

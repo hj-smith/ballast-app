@@ -131,7 +131,7 @@ _SCHEME_BASE_DESCS: dict[str, str] = {
 }
 
 
-DEFAULT_SCHEME = "fund_iv20"
+DEFAULT_SCHEME = "fund_bg_pub12_iv20"
 
 SCHEMES = {
     "p_vm30_allweather": {
@@ -1789,7 +1789,7 @@ def _monthly_target_note(plan, session):
                   "模拟盘等待当月目标发布。")
     overseas = ""
     if plan.get("degraded"):
-        overseas = "，隐波数据无效，采用同日同档公募目标"
+        overseas = "，隐波数据无效，采用同日同档零隐波母目标"
     elif plan.get("us_day"):
         overseas = f"，海外隐波截至 {plan['us_day']}"
     return (f"{notice}月度目标 {plan['date']}，大类信号截至 {plan['last']}{overseas}，按 {session} 收盘价换算。"
@@ -2548,7 +2548,7 @@ def compute_live_allocation(scheme_id: str, capital: float = 1_000_000.0, as_of_
     return {
         "scheme_id": scheme_id,
         "scheme": scheme,
-        "rotation_choices": fund_portfolios.ROTATION_CHOICES if scheme_id in (DEFAULT_SCHEME, "fund_public_core") or scheme_id in fund_portfolios.ROTATIONS else [],
+        "rotation_choices": fund_portfolios.ROTATION_CHOICES if scheme_id in (DEFAULT_SCHEME, "fund_public_core") or scheme_id in fund_portfolios.ROTATIONS or scheme_id in fund_portfolios.R124_OBS else [],
         "mainline_choices": fund_portfolios.MAINLINE_CHOICES if scheme_id in (DEFAULT_SCHEME, "fund_public_core") or scheme_id in fund_portfolios.MAINLINE_OBS else [],
         "v2_family_choices": fund_portfolios.V2_FAMILY_CHOICES if scheme_id in (DEFAULT_SCHEME, "fund_public_core") or scheme_id in fund_portfolios.V2_FAMILY_OBS else [],
         "default_reason": fund_portfolios.default_reason(scheme_id, capital) if scheme_id == DEFAULT_SCHEME and as_of_day is None else None,
