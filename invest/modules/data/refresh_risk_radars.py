@@ -19,6 +19,7 @@ from invest.platform.runtime.paths import DATA_ROOT, STD_ROOT
 
 CBOE_PAIRS = STD_ROOT / "other_assets" / "cboe_rotation.parquet"
 FRED_SERIES = {"VIX3M": "VXVCLS", "GVZ": "GVZCLS"}
+YAHOO_SERIES = {"VIX3M": "%5EVIX3M", "GVZ": "%5EGVZ"}
 CBOE_RETRIES = 3
 CBOE_RETRY_DELAY = 1.0
 
@@ -272,6 +273,38 @@ def fred_history(raw, symbol, fred_id):
     return pd.Series(values, index=dates, name=symbol)
 
 
+def yahoo_history(raw, symbol, now_utc=None):
+    payload = json.loads(raw)
+    chart = payload.get("chart") or {}
+    results = chart.get("result") or []
+    if not results:
+        raise ValueError(f"Yahoo {symbol} 缺少 chart.result")
+    res = results[0]
+    timestamps = res.get("timestamp") or []
+    quotes = ((res.get("indicators") or {}).get("quote") or [{}])[0]
+    closes = quotes.get("close") or []
+    if len(timestamps) != len(closes) or not timestamps:
+        raise ValueError(f"Yahoo {symbol} 时间戳与收盘价长度不符")
+    regular = ((res.get("meta") or {}).get("currentTradingPeriod") or {}).get("regular") or {}
+    reg_start, reg_end = regular.get("start"), regular.get("end")
+    now_ts = (now_utc or datetime.now(timezone.utc)).timestamp()
+    rows = []
+    for ts, close in zip(timestamps, closes):
+        if close is None or not np.isfinite(close) or close <= 0:
+            continue
+        if reg_start and reg_end and reg_start <= ts < reg_end and now_ts < reg_end:
+            continue
+        day = pd.Timestamp(ts, unit="s", tz="UTC").tz_convert("America/New_York").normalize().tz_localize(None)
+        rows.append((day, round(float(close), 2)))
+    if not rows:
+        raise ValueError(f"Yahoo {symbol} 无有效已收盘记录")
+    series = pd.Series([v for _, v in rows], index=pd.DatetimeIndex([d for d, _ in rows]), name=symbol)
+    series = series[~series.index.duplicated(keep="last")].sort_index()
+    if series.empty or not series.index.is_monotonic_increasing or not series.index.is_unique:
+        raise ValueError(f"Yahoo {symbol} 日期序列异常")
+    return series
+
+
 def _fetch_cboe_series(symbol):
     url = f"https://cdn.cboe.com/api/global/us_indices/daily_prices/{symbol}_History.csv"
     last_error = None
@@ -289,9 +322,16 @@ def _fetch_cboe_series(symbol):
         raw, _modified = fetch("fred", fred_id, fred_url)
         return fred_history(raw, symbol, fred_id), "fred_fallback"
     except Exception as fred_error:
-        raise RuntimeError(
-            f"{symbol} 主源 Cboe 连续 {CBOE_RETRIES} 次失败（{last_error}），备用源 FRED({fred_id}) 也失败（{fred_error}）"
-        ) from fred_error
+        yahoo_sym = YAHOO_SERIES[symbol]
+        yahoo_url = f"https://query1.finance.yahoo.com/v8/finance/chart/{yahoo_sym}?range=2y&interval=1d"
+        try:
+            raw, _modified = fetch("yahoo", symbol, yahoo_url)
+            return yahoo_history(raw, symbol), "yahoo_fallback"
+        except Exception as yahoo_error:
+            raise RuntimeError(
+                f"{symbol} 主源 Cboe 连续 {CBOE_RETRIES} 次失败（{last_error}），"
+                f"第二源 FRED({fred_id}) 失败（{fred_error}），第三源 Yahoo({symbol}) 也失败（{yahoo_error}）"
+            ) from yahoo_error
 
 
 def refresh_cboe():

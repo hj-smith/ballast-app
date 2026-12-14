@@ -171,6 +171,53 @@ class CboeFallbackTests(unittest.TestCase):
             self.assertAlmostEqual(float(saved["VIX3M"].iloc[-1]), 16.25)
             self.assertAlmostEqual(float(saved["GVZ"].iloc[-1]), 19.10)
 
+    def test_cboe_falls_back_to_yahoo_after_cboe_and_fred_fail_and_drops_intraday(self):
+        dates = pd.bdate_range("2025-01-02", periods=256)
+        timestamps = [int((pd.Timestamp(d, tz="America/New_York") + pd.Timedelta(hours=16)).timestamp()) for d in dates]
+        intraday_ts = timestamps[-1] + 86400
+        calls = {"cboe": 0, "fred": 0, "yahoo": 0}
+
+        def yahoo_fallback_fetch(source, symbol, _url):
+            calls[source] += 1
+            if source == "cboe":
+                raise OSError("Cboe CDN unreachable")
+            if source == "fred":
+                raise OSError("FRED unreachable")
+            self.assertEqual(source, "yahoo")
+            val = 17.3400001 if symbol == "VIX3M" else 20.5600002
+            payload = {
+                "chart": {
+                    "result": [{
+                        "meta": {
+                            "currentTradingPeriod": {
+                                "regular": {"start": intraday_ts - 3600, "end": intraday_ts + 10800}
+                            }
+                        },
+                        "timestamp": [*timestamps, intraday_ts],
+                        "indicators": {"quote": [{"close": [val] * len(timestamps) + [99.99]}]},
+                    }]
+                }
+            }
+            return json.dumps(payload).encode("utf8"), None
+
+        from datetime import datetime, timezone
+        fixed_now = datetime.fromtimestamp(intraday_ts + 60, tz=timezone.utc)
+        orig_yahoo = radars.yahoo_history
+        with TemporaryDirectory() as directory, \
+                patch.object(radars, "fetch", side_effect=yahoo_fallback_fetch), \
+                patch.object(radars, "CBOE_RETRY_DELAY", 0.0), \
+                patch.object(radars, "latest_close", return_value=None), \
+                patch.object(radars, "yahoo_history", side_effect=lambda raw, sym: orig_yahoo(raw, sym, now_utc=fixed_now)), \
+                patch.object(radars, "CBOE_PAIRS", Path(directory) / "cboe_rotation.parquet"):
+            result = radars.refresh_cboe()
+            self.assertEqual(calls, {"cboe": radars.CBOE_RETRIES * 2, "fred": 2, "yahoo": 2})
+            self.assertEqual(result["sources"], {"VIX3M": "yahoo_fallback", "GVZ": "yahoo_fallback"})
+            self.assertEqual(result["added"], 256)
+            saved = pd.read_parquet(radars.CBOE_PAIRS)
+            self.assertEqual(len(saved), 256)
+            self.assertAlmostEqual(float(saved["VIX3M"].iloc[-1]), 17.34)
+            self.assertAlmostEqual(float(saved["GVZ"].iloc[-1]), 20.56)
+
     def test_promoted_default_degrades_gracefully_to_same_budget_base_when_cboe_stale(self):
         rows = pd.DataFrame([
             dict(scheme="fund_bg_pub12_base", capital=1000000, date=pd.Timestamp("2026-12-01"),
