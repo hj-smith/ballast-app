@@ -232,7 +232,7 @@ svg.chart { max-width: 100%; height: auto; display: block; }
   {% if d.replay_count %}
   <div class="note warn">原账含 {{ d.replay_count }} 笔无法核实为开盘前提交的成交。观察期从 {{ d.observation_start }} 收盘重新计起，沿用当时持仓。原账累计仅供对账。</div>
   {% endif %}
-  {% if d.intraday_day %}<div class="note warn">{{ d.intraday_day }} 已有盘中成交。持仓明细按盘中快照展示。{% if d.valuation_day %}资产和收益仍截至 {{ d.valuation_day }} 收盘。{% endif %}</div>{% endif %}
+  {% if d.intraday_day %}<div class="note warn">{{ d.intraday_day }} 已有盘中成交。<b>盘中现金 {{ a.cash|money }} 元</b>，已扣成交费用。持仓明细按盘中快照展示。{% if d.valuation_day %}资产和收益仍截至 {{ d.valuation_day }} 收盘。{% endif %}</div>{% endif %}
   {% if d.valuation_day %}
   <div class="kpis" style="margin-bottom: 14px;">
     <div class="kpi">
@@ -437,7 +437,7 @@ svg.chart { max-width: 100%; height: auto; display: block; }
               <td class="num">{{ f.price|price }}</td>
               <td class="num">{{ f.fee|money }}</td>
               <td class="num">{{ '+' if f.net_cash > 0 else '' }}{{ f.net_cash|money }}</td>
-              <td class="l wrap sub">{{ f.reason }}</td>
+              <td class="l wrap sub">{% if f.partial_note %}<strong style="color:var(--clay-deep)">{{ f.partial_note }}</strong><br>{% endif %}{{ f.reason }}</td>
             </tr>
             {% endfor %}
           </tbody>

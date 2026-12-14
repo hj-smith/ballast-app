@@ -2405,6 +2405,7 @@ def post_missing_dividend(conn, code, record_date, ex_date, pay_date, per_share)
 
 _TIMED_FILLS = """
     SELECT f.*, f.rowid AS sequence,
+           o.qty AS requested_qty, o.status AS order_status,
            datetime(o.created_at, '+8 hours') AS order_time_bj,
            CASE WHEN julianday(a.created_at) <= julianday(o.created_at)
                   AND julianday(o.created_at) < julianday(f.trading_date || 'T09:25:00+08:00')
@@ -2422,6 +2423,16 @@ def _fill_detail(row):
     item["replay"] = bool(row["replay"])
     gross = trade_amount(row["qty"], row["price"])
     item["net_cash"] = round((gross if row["side"] == "SELL" else -gross) - row["fee"], 2)
+    if row["order_status"] == "PARTIAL":
+        remaining = row["requested_qty"] - row["qty"]
+        unit = "份" if _instrument_type_of(row["code"]) == "ETF" else "股"
+        reason = "可用现金不足" if row["side"] == "BUY" else "可卖持仓不足"
+        item["unfilled_qty"] = remaining
+        item["partial_note"] = (
+            f"部分成交 · 原委托 {row['requested_qty']:,} {unit}，成交 {row['qty']:,} {unit}。"
+            f"{reason}，余 {remaining:,} {unit}不再挂单。"
+            f"未成交部分按成交价折合 {trade_amount(remaining, row['price']):,.2f} 元，未计入收支。"
+        )
     return item
 
 

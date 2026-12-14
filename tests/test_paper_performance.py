@@ -398,6 +398,8 @@ class PaperPerformanceTest(TestCase):
                 self.assertEqual(detail["replay_count"], replay)
                 fill, = detail["recent_fills"]
                 self.assertIs(fill["replay"], bool(replay))
+                self.assertEqual(fill["requested_qty"], fill["qty"])
+                self.assertNotIn("partial_note", fill)
                 self.assertEqual(fill["net_cash"], -431655.91)
                 self.assertEqual(fill["price"], 1.243)
                 self.assertNotIn("sequence", fill)
@@ -415,8 +417,48 @@ class PaperPerformanceTest(TestCase):
         detail = paper.portfolio_detail("test", self.path)
         self.assertEqual(detail["replay_count"], 1)
         self.assertIsNone(detail["recent_fills"][0]["order_time_bj"])
+        self.assertIsNone(detail["recent_fills"][0]["requested_qty"])
+        self.assertNotIn("partial_note", detail["recent_fills"][0])
         self.assertTrue(detail["recent_fills"][0]["replay"])
         self.assertNotIn("首日模拟买入", detail["nn_auction_warning"])
+
+    def test_partial_open_and_close_report_only_booked_cash_and_no_pending_remainder(self):
+        from invest.app.pages.mobile import paper_detail
+
+        self.create()
+        with closing(paper._connect(self.path)) as conn, conn:
+            conn.execute("UPDATE port_paper_order SET qty=1000")
+            conn.execute("UPDATE port_paper_account SET cash=1000")
+        with patch.object(paper.paths, "BUSINESS_DB", self.path), \
+                patch.object(paper, "fetch_live_morning_open_bars", return_value={"512890": self.bar}), \
+                patch.object(paper, "load_corporate_actions_for_day", return_value={}):
+            self.assertEqual(paper.fill_pending_orders_at_morning_open(self.day)["partial"], 1)
+            self.assertEqual(paper.fill_pending_orders_at_morning_open(self.day)["filled_buys"], 0)
+        detail = paper.portfolio_detail("test", self.path)
+        buy, = detail["recent_fills"]
+        self.assertEqual((buy["requested_qty"], buy["qty"], buy["unfilled_qty"]), (1000, 800, 200))
+        self.assertEqual((buy["order_status"], buy["net_cash"]), ("PARTIAL", -994.60))
+        self.assertIn("可用现金不足，余 200 份不再挂单", buy["partial_note"])
+        self.assertIn("248.60 元，未计入收支", buy["partial_note"])
+        self.assertFalse(detail["pending_orders"])
+        with patch.object(paper, "portfolio_detail", return_value=detail):
+            phone = paper_detail("test", {})
+        self.assertEqual(phone["recent_fills"], [buy])
+        self.assertEqual(phone["account"]["cash"], 5.40)
+        self.close_day()
+        self.day = date(2026, 12, 14)
+        with closing(paper._connect(self.path)) as conn, conn:
+            conn.execute("""INSERT INTO port_paper_order VALUES
+                         ('sell', 'test', '2026-12-11', '2026-12-14', '512890', '测试', 'SELL', 900,
+                          'PENDING', '测试', '2026-12-11T17:00:00+08:00', 0)""")
+        self.close_day()
+        closed = paper.portfolio_detail("test", self.path)
+        sale, earlier = closed["recent_fills"]
+        self.assertEqual(earlier, buy)
+        self.assertEqual((sale["unfilled_qty"], sale["net_cash"]), (100, 994.20))
+        self.assertIn("可卖持仓不足，余 100 份不再挂单", sale["partial_note"])
+        self.assertEqual(closed["cash"], 999.60)
+        self.assertFalse(closed["pending_orders"])
 
     def test_cost_replay_and_same_open_benchmark(self):
         self.create()
