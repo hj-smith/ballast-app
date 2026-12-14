@@ -15,28 +15,35 @@ from invest.modules.simulation import portfolio_paper as paper
 
 
 class RotationTests(unittest.TestCase):
-    def test_gated_peak_observations_use_their_own_clocks_and_leave_the_default_alone(self):
-        schemes = funds.GATED52
-        rows = pd.DataFrame([
-            dict(scheme=scheme, capital=1000000, date=pd.Timestamp("2026-02-02"), last=pd.Timestamp("2026-01-29"),
-                 us_day=pd.Timestamp("2026-01-28") if scheme in funds.GATED52_12 else pd.NaT,
-                 shift=0.01, equity=.5, cash=.1, funds='{"513500":0.1,"513100":0.3}', stocks='{"600000":1}')
-            for scheme in schemes
-        ]).set_index(["scheme", "capital", "date"]).sort_index()
-        with patch.object(funds, "table", return_value=rows):
-            for scheme in schemes:
-                plan = funds.target(scheme, "2026-02-09")
-                self.assertEqual("us_day" in plan, scheme in funds.GATED52_12)
-                self.assertEqual("二月沿用" in plan["high52"], scheme in funds.FEB_ORIGINAL)
-                self.assertIn(scheme, paper.ALLOCATION_POLICIES)
-                self.assertIn(scheme, funds.R124_OBS)
-                self.assertNotEqual(scheme, engine.DEFAULT_SCHEME)
-            rows["us_day"] = pd.Timestamp("2026-01-20")
-            for scheme in funds.GATED52_12:
+    def test_optional_curve_loss_and_recovery_do_not_poison_default_rankings(self):
+        with TemporaryDirectory() as directory:
+            base, current, optional = [Path(directory) / name for name in ("base", "current", "optional")]
+
+            def curve(scheme, final):
+                return pd.DataFrame({"date": pd.to_datetime(["2024-01-01", "2025-01-01"]),
+                                     **{f"{scheme}_{amount}": [1., final] for amount in (1000000, 3000000)}}).to_parquet()
+
+            base.write_bytes(curve("fund_reference", 1.1))
+            current.write_bytes(curve(funds.PROMOTED_ROTATION, 1.2))
+            sample = curve(funds.HIGH52, 1.3)
+            with patch.dict(funds.FINGERPRINTS, {base: sha256(base.read_bytes()).hexdigest()}), \
+                    patch.dict(funds.R124_TABLES, {base: (current.name, sha256(current.read_bytes()).hexdigest())}), \
+                    patch.dict(funds.HIGH52_TABLES, {base: (optional.name, sha256(sample).hexdigest())}):
+                def standings():
+                    return funds._default_standings(base, funds._table_signature(base))[1][1000000]
+
+                with self.assertLogs(funds.logger, level="WARNING"):
+                    self.assertEqual(standings().at[funds.PROMOTED_ROTATION, "place"], 1)
+                optional.write_bytes(sample)
+                self.assertEqual(standings().at[funds.PROMOTED_ROTATION, "place"], 2)
+                optional.write_bytes(b"invalid")
+                with self.assertLogs(funds.logger, level="WARNING"):
+                    self.assertNotIn(funds.HIGH52, standings().index)
+                optional.write_bytes(sample)
+                self.assertEqual(standings().at[funds.HIGH52, "place"], 1)
+                current.write_bytes(b"invalid")
                 with self.assertRaises(funds.SignalUnavailable):
-                    funds.target(scheme, "2026-02-09")
-            for scheme in funds.GATED52_15:
-                self.assertEqual(funds.target(scheme, "2026-02-09")["equity"], .5)
+                    funds.table(base)
 
     def test_observation_rankings_remain_visible_alongside_the_default_pool(self):
         schemes = ["fund_reference", "fund_public_core", "fund_iv25"]

@@ -3643,10 +3643,13 @@ def _attach_fund_portfolios(data, capital=1000000):
         warnings.warn(str(error), RuntimeWarning)
         return
     for key, (name, description, color) in fund_portfolios.CATALOG.items():
+        column = f"{key}_{fund_portfolios.tier(capital)}"
+        if column not in curves:
+            continue
         record = dict(id=key, name=name, short=name, color=color, group="cross_asset", group_label="跨资产配置",
                       desc=description + fund_portfolios.basis(key, capital), default_visible=False,
                       link=f"/allocation?scheme={key}", cost_breakdown=None)
-        nav = curves[f"{key}_{fund_portfolios.tier(capital)}"].to_numpy()
+        nav = curves[column].to_numpy()
         _refresh_observations(data, record, [float(value) if np.isfinite(value) else None for value in nav])
         data["strategies"].append(record)
     data["meta"]["strategy_count"] = len(data["strategies"])
@@ -3667,7 +3670,8 @@ def multi_year_sources() -> tuple[Path, ...]:
         ROUND11B_AI_NAVS_PATH, ROUND11B_AI_19Y_NAVS_PATH, ROUND16_V4_KM_19Y_NAVS_PATH,
         ROUND21_V4_BULL05_19Y_NAVS_PATH, ALPHA_MAX_19Y_NAVS_PATH, DUAL_TRACK_19Y_NAVS_PATH,
         ROUND19_HK_V2_DELAYED1D_11Y_NAVS_PATH, RESEARCH_ADAPTIVE_OUT / "ultimate_winner_navs.parquet",
-        TRADING_CALENDAR_PATH, fund_portfolios.CURVES, fund_portfolios.PROXY,
+        TRADING_CALENDAR_PATH, *fund_portfolios.table_sources(fund_portfolios.CURVES),
+        *fund_portfolios.table_sources(fund_portfolios.PROXY),
     )
 
 

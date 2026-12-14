@@ -39,12 +39,6 @@ R124_TABLES = {
     TARGETS: ("r124_verified_targets.parquet", "bdf01d8bbdaf4bc6c92a2a68b386c167e955e1b825304c61d9f0c8dbdb90ccdb"),
     SELECTION: ("r124_portfolio_selection.parquet", "47bf8d40b937be9a162fa638a88f8f9e6a4a924ee33b9a1b1893b39a8dfe21fe"),
 }
-GATED52_TABLES = {
-    CURVES: ("gated52_portfolio_curves.parquet", "5645d6ba5cecaeeac9c45969762289941f1445bfa058f97b5f51225ecbdfdd0f"),
-    PROXY: ("gated52_portfolio_proxy.parquet", "000881eac85d29b096c89afc28010b65fdcddd66984e0e2ca4b65a929572cd42"),
-    TARGETS: ("gated52_portfolio_targets.parquet", "b83477edb7286a9c353f626f078f26153e53e58e5bff69a243503afdad9e25ed"),
-    SELECTION: ("gated52_portfolio_selection.parquet", "b2899352b8006afd844b24dfad835231eaa1bc5df321e752b40e021bb176934e"),
-}
 CATALOG = {
     "fund_core": ("只调 A 股", "按股票波动调节 A 股仓位，美股和黄金保持基础比例，余量配国债。", "#007d72"),
     "fund_three": ("三比一组合", "只调 A 股与商品留现金按三比一合并目标。", "#c05a18"),
@@ -136,16 +130,9 @@ for base in ("three", "boost", "core", "reference"):
 NASDAQ_TILT = "fund_iv2015"
 HIGH52 = "fund_iv2052"
 HIGH52_FEB = "fund_iv205202"
-GATED52_12 = ("fund_bg_pub12_high52", "fund_bg_pub12_high5202")
-GATED52_15 = ("fund_bg_gate15_high52", "fund_bg_gate15_high5202")
-GATED52 = (*GATED52_12, *GATED52_15)
-PEAK_SCHEMES = (HIGH52, HIGH52_FEB, *GATED52)
-FEB_ORIGINAL = (HIGH52_FEB, GATED52_12[1], GATED52_15[1])
 HIGH52_RULE = ("在原配权重相同的股票中，按观察日收盘价与过去 52 周最高收盘价的比值，从高低两端配对。"
                "离高点较远的一只让出自身权重的 25% 给较近的一只。只看复权收盘，期内有效成交不足 200 天、"
                "观察日未成交、同分或未配对的股票保持原权重。")
-GATED52_RULE = ("在原配权重相同的股票中，按收盘价距 52 周最高收盘价的远近配对。较远的一只最多让出自身权重的 25% 给较近的一只，"
-                "单股目标不超过总资产的 12%。观察日未成交、有效成交不足 200 天、同分或未配对均保持原权重。")
 PROMOTED_ROTATION = "fund_bg_pub12_iv20"
 PROMOTED_FALLBACK = "fund_bg_pub12_base"
 R124_SCHEMES = frozenset(("fund_bg_pub12_iv20", "fund_bg_pub12_base", "fund_bg_r108a12_iv20", "fund_bg_r108a12_spd"))
@@ -236,18 +223,7 @@ R124_OBS = {
         "#0f766e",
     ),
 }
-for scheme, color in zip(GATED52, ("#855a29", "#087765", "#aa5739", "#4966a2")):
-    capped = scheme in GATED52_12
-    feb = scheme in FEB_ORIGINAL
-    label = ("精选12" if capped else "门控15") + " · 52 周高点" + (" · 二月原配" if feb else "")
-    parent = ("沿用进攻门控隐波 20 点精选 12 股的大类预算、美股与黄金联动及纳指增配。境外数据无效时等待补齐。"
-              if capped else "沿用进攻双平滑门控的大类预算和公募优先 15 股，不做美股与黄金隐波联动。")
-    description = ("手选研究观察。" + parent + (GATED52_RULE if capped else HIGH52_RULE)
-                   + ("二月照常调仓，只跳过高点加权。" if feb else "")
-                   + "两档从 2021 年 12 月重新建仓的扣费收益均低于原方案。")
-    R124_OBS[scheme] = (label + " · 观察", label, description, color)
-
-IV_OBSERVATIONS = ("fund_bg_r108a12_iv20", "fund_bg_r108a12_spd", *GATED52_12)
+IV_OBSERVATIONS = ("fund_bg_r108a12_iv20", "fund_bg_r108a12_spd")
 
 for scheme, (title, _short_label, description, color) in R124_OBS.items():
     CATALOG[scheme] = (title, description, color)
@@ -372,10 +348,13 @@ def _verified_table(path, fingerprint):
 @lru_cache(maxsize=4)
 def _read(path, modified):
     data = _verified_table(path, FINGERPRINTS[path])
-    extras = []
-    for table_map in (HIGH52_TABLES, R124_TABLES, GATED52_TABLES):
-        filename, fingerprint = table_map[path]
+    filename, fingerprint = R124_TABLES[path]
+    extras = [_verified_table(path.with_name(filename), fingerprint)]
+    filename, fingerprint = HIGH52_TABLES[path]
+    try:
         extras.append(_verified_table(path.with_name(filename), fingerprint))
+    except (OSError, SignalUnavailable) as error:
+        logger.warning("跳过不可用的高点观察数据 %s，%s", filename, error)
     if path in (TARGETS, SELECTION):
         return pd.concat([data, *extras], ignore_index=True).set_index(["scheme", "capital", "date"]).sort_index()
     joined = data.set_index("date")
@@ -384,10 +363,28 @@ def _read(path, modified):
     return joined
 
 
+def table_sources(path):
+    return path, path.with_name(R124_TABLES[path][0]), path.with_name(HIGH52_TABLES[path][0])
+
+
+def _table_signature(path):
+    stamps = []
+    for source in table_sources(path):
+        try:
+            stat = source.stat()
+        except OSError as error:
+            if source.name != HIGH52_TABLES[path][0]:
+                raise SignalUnavailable(f"本机无法读取 {source.name}。") from error
+            stamps.append(None)
+        else:
+            stamps.append((stat.st_mtime_ns, stat.st_size, stat.st_ino))
+    return tuple(stamps)
+
+
 def table(path):
     if not path.is_file():
         raise SignalUnavailable(f"本机缺少 {path.name}。")
-    return _read(path, path.stat().st_mtime_ns)
+    return _read(path, _table_signature(path))
 
 
 def _rank_defaults(curves, schemes):
@@ -414,7 +411,8 @@ def _rank_defaults(curves, schemes):
 @lru_cache(maxsize=1)
 def _default_standings(path, modified):
     curves = _read(path, modified)
-    comparable = [key for key in CATALOG if key not in LEARNED]
+    comparable = [key for key in CATALOG if key not in LEARNED
+                  and all(f"{key}_{amount}" in curves for amount in (1000000, 3000000))]
     active = [key for key in comparable if (key not in ROTATIONS or key == PROMOTED_ROTATION) and key not in MAINLINE_OBS and key not in V2_FAMILY_OBS and key not in R124_OBS]
     return _rank_defaults(curves, active), _rank_defaults(curves, comparable)
 
@@ -422,7 +420,7 @@ def _default_standings(path, modified):
 def default_reason(scheme, capital):
     amount = tier(capital)
     curves = table(CURVES)
-    scores, combined = _default_standings(CURVES, CURVES.stat().st_mtime_ns)
+    scores, combined = _default_standings(CURVES, _table_signature(CURVES))
     ranks = [stats.at[scheme, "place"] for stats in scores.values()]
     if any(pd.isna(place) for place in ranks):
         position = "当前预填未满足最新双档条件。"
@@ -582,7 +580,7 @@ def history():
     proxy = table(PROXY)
     first = fund.index[0]
     early = proxy.loc[proxy.index < first].div(proxy.loc[first])
-    combined = pd.concat([early, fund])
+    combined = pd.concat([early, fund], join="inner")
     for scheme in LEARNED:
         columns = [f"{scheme}_{amount}" for amount in (1000000, 3000000)]
         combined.loc[combined.index < "2017-01-03", columns] = float("nan")
@@ -597,7 +595,7 @@ def schemes():
     wdro_schemes = {"fund_main_towdro", "fund_main_synergy"} | (set(V2_FAMILY_OBS) - {"fund_v2_mm63"})
     return {key: dict(short=name, name=name, category="双轨与风险预算", style="月度调仓 · 场内基金与个股",
                       period_label="2017 年起" if key in LEARNED else "2008–2026 拼接",
-                      desc=(description if key.endswith("_reference") or key in ROTATIONS or key in GATED52
+                      desc=(description if key.endswith("_reference") or key in ROTATIONS
                             else (wdro_stock_rule + description if key in wdro_schemes else stock_rule + description)),
                       raw_note=basis(key),
                       metrics_11y=dict(cagr=None, sharpe=None, calmar=None, max_dd=None,
@@ -657,8 +655,8 @@ def target(scheme, session, capital=1000000):
             raise SignalUnavailable(f"{CATALOG[scheme][0]} 暂缺有效的境外观察数据。")
         if scheme in (NASDAQ_TILT, PROMOTED_ROTATION, *IV_OBSERVATIONS):
             observation["nasdaq_tilt"] = True
-    if scheme in PEAK_SCHEMES:
-        observation["high52"] = "二月沿用原股票权重" if scheme in FEB_ORIGINAL and row.name.month == 2 else "按 52 周高点调整股票权重"
+        if scheme in (HIGH52, HIGH52_FEB):
+            observation["high52"] = "二月沿用原股票权重" if scheme == HIGH52_FEB and row.name.month == 2 else "按 52 周高点调整股票权重"
     return dict(date=row.name.date().isoformat(), last=row["last"].date().isoformat(),
                 carried=row.name.to_period("M") != stamp.to_period("M"), tier=tier(capital),
                 equity=float(row.equity), cash=float(row.cash),
@@ -692,8 +690,6 @@ def rotation_note(plan):
 
 
 def mainline_note(scheme, plan):
-    if scheme in GATED52_15:
-        return f"手选研究观察。{plan['high52']}，股票总预算不变。目标按历史数据重算，模拟从建户后开始。"
     if scheme not in MAINLINE_OBS and scheme not in V2_FAMILY_OBS:
         return ""
     tag = "全家族 2.0 研究观察" if scheme in V2_FAMILY_OBS else "主线研究观察"
@@ -724,8 +720,6 @@ def selection_notes(scheme, plan):
     comparison = "共同选股 2 倍版" if variant else "扣除大盘版" if shared else "原同跌版" if adjusted else "原版"
     if variant in PATH_RULES:
         comparison = "21 日趋势均分版"
-    if scheme in GATED52:
-        comparison = "精选 12 股原方案" if scheme in GATED52_12 else "进攻双平滑门控原方案"
     missing = "本期逐股排序依据待核，仍按已发布的月度目标换算。"
     try:
         rows = table(SELECTION).loc[[(scheme, plan["tier"], pd.Timestamp(plan["date"]))]]
@@ -766,17 +760,17 @@ def selection_notes(scheme, plan):
                 reason += (f"，{int(row.window)} 日涨幅 {row.momentum:.2%}，同权 {int(row.count_group)} 只排第 "
                            f"{int(row.rank_trend)}，排序名额 {int(row.seats)}")
             reason += f"，分配前乘 {row.factor:.4g}。"
-            if scheme in PEAK_SCHEMES:
-                if scheme in FEB_ORIGINAL and plan["date"][5:7] == "02":
+            if scheme in (HIGH52, HIGH52_FEB):
+                if scheme == HIGH52_FEB and plan["date"][5:7] == "02":
                     reason += "二月保留原配权重。"
                 elif pd.isna(row.peak_ratio):
                     reason += f"52 周内有效成交 {int(row.sessions52)} 天，未满足配对条件，保留原配权重。"
                 else:
-                    adjustment = round((row.peak_scale - 1) * 100, 2)
-                    action = f"原配权重调整 {adjustment:+g}%" if adjustment else "保留原配权重"
+                    adjustment = round((row.peak_scale - 1) * 100)
+                    action = f"原配权重调整 {adjustment:+d}%" if adjustment else "保留原配权重"
                     reason += f"收盘价为 52 周最高收盘价的 {row.peak_ratio:.2%}，{action}。"
             if row.capped:
-                reason += "调仓目标单股已封顶至总资产 12%（月内涨跌可能漂移）。" if scheme in R124_SCHEMES or scheme in GATED52_12 else "单股目标已调至本期总资产的 10%。"
+                reason += "调仓目标单股已封顶至总资产 12%（月内涨跌可能漂移）。" if scheme in R124_SCHEMES else "单股目标已调至本期总资产的 10%。"
             notes[row.code] = reason + notes[row.code]
         elif shared:
             factor = f"防御与进攻共同选中，分配前乘 {multiplier}。" if row.shared else "仅一侧选中，分配前乘 1。"
@@ -801,9 +795,8 @@ def selection_notes(scheme, plan):
                     note += "本期无符合规则的样本报告，按 21 日涨幅排序。"
             if added:
                 note += "两方案按各自模型原持仓选股，名单差异在分配权重前已产生。"
-        if scheme in PEAK_SCHEMES:
-            rule = GATED52_RULE if scheme in GATED52_12 else HIGH52_RULE
-            note += "二月沿用原权重。" if scheme in FEB_ORIGINAL and plan["date"][5:7] == "02" else rule
+        if scheme in (HIGH52, HIGH52_FEB):
+            note += "二月沿用原权重。" if scheme == HIGH52_FEB and plan["date"][5:7] == "02" else HIGH52_RULE
         note += "按原股票预算分摊。另选精选清单会改为等权。"
     elif shared:
         note += f"两侧共同选中 {int(rows.shared.sum())} 只，原权重先乘 {multiplier}，再按股票总预算分摊。另选精选清单会改为等权。"

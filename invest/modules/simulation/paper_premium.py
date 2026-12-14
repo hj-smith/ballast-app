@@ -130,14 +130,14 @@ def _common_prices(conn, load_bars, code, anchor, actual, reference):
         for field, key in (("premium", "close"), ("historical_premium", "historical_close")):
             if actual.get(field) is not None and reference.get(field) is not None:
                 return day, actual[key], actual["unit_nav"], reference[key], reference["unit_nav"]
-    if conn is None or not day or not reference.get("nav_date"):
+    if conn is None or load_bars is None or not day or not reference.get("nav_date"):
         return None
     last = min(day, reference["nav_date"], last_closed_session())
     dates = conn.execute(
         """SELECT held.as_of, held.unit_nav, benchmark.unit_nav
            FROM etf_nav held JOIN etf_nav benchmark ON held.as_of=benchmark.as_of
            WHERE held.code=? AND benchmark.code=? AND held.as_of<=?
-             AND held.unit_nav>0 AND benchmark.unit_nav>0 ORDER BY held.as_of DESC""",
+             AND held.unit_nav>0 AND benchmark.unit_nav>0 ORDER BY held.as_of DESC LIMIT 30""",
         (code, anchor, last),
     ).fetchall()
     if not dates:

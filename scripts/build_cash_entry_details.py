@@ -14,8 +14,7 @@ SCHEMES = {
 }
 ROTATION_SCHEMES = {f"fund_{key}": key for key in ("iv05", "iv10", "iv15", "iv20", "iv25", "gvz10", "gvz20", "iv2015")}
 HIGH52_SCHEMES = {f"fund_{key}": key for key in (
-    "iv2052", "iv205202", "bg_pub12_iv20", "bg_pub12_high52", "bg_pub12_high5202",
-    "bg_gate15_high52", "bg_gate15_high5202",
+    "iv2052", "iv205202", "bg_pub12_iv20",
 )}
 MAINLINE_SCHEMES = {f"fund_{key}": key for key in ("main_towdro", "main_breadth", "main_online", "main_synergy", "main_top12", "main_boost_gate")}
 V2_FAMILY_SCHEMES = {f"fund_{key}": key for key in ("v2_reserve", "v2_blend", "v2_three", "v2_smooth", "v2_mm63", "v2_core", "v2_boost")}

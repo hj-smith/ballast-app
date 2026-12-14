@@ -23,6 +23,20 @@ def order(code, quantity, side="BUY", day="2026-12-14"):
 
 
 class PaperPremiumTest(TestCase):
+    def test_common_prices_only_loads_thirty_joint_days_and_needs_a_loader(self):
+        dates = pd.date_range("2026-10-01", periods=45)
+        actual = {"nav_date": str(dates[-1].date())}
+        reference = {"nav_date": str(dates[-2].date())}
+        lookup = Mock(return_value={})
+        with closing(portfolio_paper._connect(":memory:")) as conn, \
+                patch.object(paper_premium, "last_closed_session", return_value="2026-12-14"):
+            conn.execute("CREATE TABLE etf_nav (code TEXT, as_of TEXT, unit_nav REAL)")
+            conn.executemany("INSERT INTO etf_nav VALUES (?,?,?)", [
+                (code, str(stamp.date()), 1.) for code in ("513110", "513100") for stamp in dates])
+            for loader in (None, lookup):
+                self.assertIsNone(paper_premium._common_prices(conn, loader, "513110", "513100", actual, reference))
+            lookup.assert_called_once_with({"513110", "513100"}, dates[-31].date(), dates[-2].date())
+
     def test_index_comparison_uses_held_units_and_equal_nav_amount(self):
         positions = [dict(code="513110", qty=1000), dict(code="513650", qty=2000)]
         orders = [order("513110", 800, "SELL")]
