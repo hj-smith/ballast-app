@@ -17,7 +17,7 @@ from pathlib import Path
 import duckdb
 import pandas as pd
 
-from invest.app.kit import cached, cached_sig, file_sig
+from invest.app.kit import cached, cached_sig, db_sig, file_sig
 from invest.modules.allocation import engine as alloc_engine
 from invest.modules.allocation import stock_concise
 from invest.modules.allocation.lots import domestic_qty, sell_qty as domestic_sell_qty
@@ -444,9 +444,10 @@ def fetch_market_snapshots(
                            "is_missing_price": price is None, "price_note": note}
         return snaps, market_latest_day
 
-    db_key = str(Path(paths.BUSINESS_DB if db_path is None else db_path).resolve())
-    snaps, market_day = cached(("rb-mkt-snaps-v2", tuple(code_list), db_key, valuation_day, session, file_sig(SECURITIES_PATH)),
-                              60, _query)
+    db_file = Path(paths.BUSINESS_DB if db_path is None else db_path).resolve()
+    db_key = str(db_file)
+    snaps, market_day = cached(("rb-mkt-snaps-v3", tuple(code_list), db_key, db_sig(db_file), valuation_day, session, file_sig(SECURITIES_PATH)),
+                               60, _query)
     return {k: dict(v) for k, v in snaps.items()}, market_day
 
 
@@ -458,11 +459,11 @@ def fetch_latest_prices(codes: list[str] | set[str]) -> tuple[dict[str, float], 
 
 
 def warmup_default_cache() -> None:
-    """预热证券主表、默认主锚（core_band_rebal）与示例持仓行情快照，消除首次打开冷启动等待。"""
+    """预热证券主表、现役默认（fund_iv20）与示例持仓行情快照，消除首次打开冷启动等待。"""
     with _ALLOC_WARM_LOCK:
         _load_security_maps()
-        alloc_engine.compute_live_allocation("core_band_rebal", capital=1_000_000.0)
-        fetch_market_snapshots(["518880", "600036"])
+        alloc_engine.compute_live_allocation("fund_iv20", capital=1_000_000.0)
+        fetch_market_snapshots(["518880", "513650", "513110", "600036"])
 
 
 def list_strategy_catalog() -> dict:
