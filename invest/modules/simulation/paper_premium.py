@@ -111,6 +111,8 @@ def _impact(quantity, change):
         return "份额待定"
     if quantity == 0:
         return "0 份"
+    if change is None:
+        return f"{quantity:,} 份（份额日期缺失，金额待核）"
     return f"{quantity:,} 份（{_amount(quantity, change):+,.2f} 元）"
 
 
@@ -126,6 +128,8 @@ def split_events(codes):
 
 
 def split_factor(events, start, end):
+    if events and (not start or not end):
+        return None
     factor = Decimal(1)
     for day, ratio, _ in events:
         if start < day <= end:
@@ -151,18 +155,29 @@ def _order_note(order):
     if filled < order["qty"]:
         notes.append(f"委托{side} {order['qty']:,} 份，预计可{side} {filled:,} 份")
     cash = order.get("cash_only_qty")
-    if cash is not None and cash < filled:
-        notes.append(f"若卖款未到账，预计可买 {cash:,} 份")
+    if order["side"] == "BUY" and cash is not None:
+        if not isfinite(cash) or cash < 0:
+            notes.append("仅用现金时可买份额待核")
+        elif cash < filled:
+            notes.append(f"若卖款未到账，预计可买 {cash:,} 份")
     return "，".join(notes)
 
 
 def _project_orders(orders, events, quantity, units_day):
+    if any(not order.get("exec_day") for order in orders):
+        yield "执行日待定", None, []
+        return
     for exec_day, batch in groupby(sorted(orders, key=lambda row: row["exec_day"]), key=lambda row: row["exec_day"]):
         notes = []
-        adjusted = split_quantity(events, quantity, units_day, exec_day)
-        if adjusted != quantity or split_factor(events, units_day, exec_day) != 1:
-            notes.append(f"{exec_day} 拆合份后、成交前 {adjusted:,} 份")
-        quantity = adjusted
+        if quantity:
+            factor = split_factor(events, units_day, exec_day)
+            if factor is None:
+                yield exec_day, None, ["持仓日期缺失，拆合份待核"]
+                return
+            adjusted = split_quantity(events, quantity, units_day, exec_day)
+            if adjusted != quantity or factor != 1:
+                notes.append(f"{exec_day} 拆合份后、成交前 {adjusted:,} 份")
+            quantity = adjusted
         units_day = exec_day
         for order in batch:
             filled = order["projected_qty"]
@@ -229,11 +244,14 @@ def _index_comparison(held, projected, benchmarks, quotes, splits, dates, conn, 
         text = (f"{day} {index}，{label} {code} {price / unit - 1:+.2%}，回测标的 {anchor} {ratio - 1:+.2%}，"
                 f"相差 {(price / unit - ratio) * 100:+.2f} 个百分点")
         if quantity:
-            current = _amount(quantity, difference / split_factor(events, day, dates[code]))
-            text += f"（{current:+,.2f} 元）"
+            factor = split_factor(events, day, dates[code])
+            if factor is None:
+                text += "（份额日期缺失，金额待核）"
+            else:
+                text += f"（{_amount(quantity, difference / factor):+,.2f} 元）"
         if code in projected:
             exec_day, after = projected[code]
-            change = difference / split_factor(events, day, exec_day)
+            change = difference / split_factor(events, day, exec_day) if after is not None else None
             text += f"，{exec_day} 待单预计成交后 {_impact(after, change)}"
         lines.append(text + "。")
     if lines:
@@ -293,7 +311,7 @@ def premium_review(positions, pending_orders, db_path=None, *, close_day="", gap
         if premium is None:
             premium = quote.get("historical_premium")
             close = quote.get("historical_close")
-        if premium is None or not _positive(close) or not _positive(quote.get("unit_nav")):
+        if not day or premium is None or not _positive(close) or not _positive(quote.get("unit_nav")):
             lines.append(f"{code} 缺少同日收盘价或单位净值，折溢价未知。")
             continue
         if quote.get("premium") is None:
@@ -303,17 +321,17 @@ def premium_review(positions, pending_orders, db_path=None, *, close_day="", gap
         spread_per_unit = Decimal(str(quote["unit_nav"])) - price
         spread = f"溢价 {premium:.2%}" if premium > 0 else f"折价 {-premium:.2%}" if premium < 0 else "平价"
         description = f"{code} {prefix}{day} 收盘{spread}，回到净值的价格变化 {spread_per_unit / price:+.2%}。"
-        factor = split_factor(events, day, dates[code])
-        change = spread_per_unit / factor
-        if factor != 1:
+        factor = split_factor(events, day, dates[code]) if quantity else Decimal(1)
+        change = spread_per_unit / factor if factor is not None else None
+        if factor is not None and factor != 1:
             description += f"已按 {dates[code]} 的拆分或合份比例换算。"
-        current = _amount(quantity, change)
+        current = _amount(quantity, change) if change is not None else None
         amounts = [f"现持 {_impact(quantity, change)}"]
         for exec_day, quantity, notes in projections:
             amounts.extend(notes)
-            change = spread_per_unit / split_factor(events, day, exec_day)
+            change = spread_per_unit / split_factor(events, day, exec_day) if quantity is not None else None
             amounts.append(f"{exec_day} 待单预计成交后 {_impact(quantity, change)}")
-        if quantity is not None:
+        if current is not None and quantity is not None:
             impacts.append((day, current, _amount(quantity, change)))
         lines.append(description + "，".join(amounts) + "。")
     if len(impacts) == len(codes) > 1 and len({item[0] for item in impacts}) == 1:

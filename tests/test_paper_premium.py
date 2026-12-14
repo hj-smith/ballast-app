@@ -1,6 +1,7 @@
 from contextlib import closing
 from copy import deepcopy
 from datetime import date
+from decimal import Decimal
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
@@ -596,3 +597,51 @@ class PaperPremiumTest(TestCase):
             self.assertIn("513650 等待行情或溢价恢复", text)
             self.assertIn("500 份（-172.50 元）", text)
         self.assertIn("待定目标份额未纳入试算", paper_premium.premium_review([], [], gaps={"513650"}))
+
+    def test_invalid_cash_only_is_not_a_negative_buy_or_a_zero_fill(self):
+        pending = dict(order("513110", 500), projected_qty=300)
+        prices = {"513110": quote("513110", 2.2, 2., "2026-12-11")}
+        with patch.object(paper_premium, "fetch_market_snapshots", return_value=(prices, "2026-12-11")):
+            for cash in (-100, float("-inf"), float("inf"), float("nan")):
+                review = paper_premium.premium_review([], [dict(pending, cash_only_qty=cash)])
+                self.assertIn("仅用现金时可买份额待核", review)
+                self.assertNotIn("若卖款未到账，预计可买", review)
+                self.assertIn("待单预计成交后 300 份（-60.00 元）", review)
+            zero = paper_premium.premium_review([], [dict(pending, cash_only_qty=0)])
+            self.assertIn("若卖款未到账，预计可买 0 份", zero)
+
+    def test_missing_split_boundary_keeps_known_holdings_and_unaffected_funds(self):
+        events = [("2026-12-14", Decimal(".5"), "floor")]
+        self.assertIsNone(paper_premium.split_factor(events, "2026-12-11", None))
+        self.assertIsNone(paper_premium.split_factor(events, "", "2026-12-14"))
+        self.assertEqual(paper_premium.split_factor([], None, ""), 1)
+        prices = {"513110": quote("513110", 2.2, 2., "2026-12-11"),
+                  "513100": quote("513100", 1.15, 1., "2026-12-11")}
+        holdings = [dict(code="513110", qty=200), dict(code="513100", qty=100)]
+        with patch.object(paper_premium, "split_events", return_value={"513110": events}):
+            for day in ("", None):
+                with patch.object(paper_premium, "fetch_market_snapshots", return_value=(prices, day)):
+                    review = paper_premium.premium_review(holdings, [order("513110", 100, "SELL")])
+                    self.assertIn("现持 200 份（份额日期缺失，金额待核）", review)
+                    self.assertIn("相差 -5.00 个百分点（份额日期缺失，金额待核）", review)
+                    self.assertIn("现持 100 份（-15.00 元）", review)
+                    self.assertIn("待单预计成交后 份额待定", review)
+                    self.assertNotIn("现持合计", review)
+                    self.assertNotIn("拆合份后、成交前", review)
+                    buy = paper_premium.premium_review([], [order("513110", 100)])
+                    self.assertIn("待单预计成交后 100 份（-40.00 元）", buy)
+
+    def test_oversale_after_consolidation_and_missing_order_date(self):
+        events = [("2026-12-14", Decimal(".5"), "floor")]
+        prices = {"513110": quote("513110", 2.2, 2., "2026-12-11")}
+        holdings = [dict(code="513110", qty=200, updated_day="2026-12-11")]
+        with patch.object(paper_premium, "split_events", return_value={"513110": events}), \
+                patch.object(paper_premium, "fetch_market_snapshots", return_value=(prices, "2026-12-11")):
+            sale = paper_premium.premium_review(holdings, [order("513110", 200, "SELL")])
+            self.assertIn("拆合份后、成交前 100 份", sale)
+            self.assertIn("待单预计成交后 份额待定", sale)
+            self.assertNotIn("-100 份", sale)
+            undated = paper_premium.premium_review(holdings, [order("513110", 100, day=None), order("513110", 100)])
+            self.assertIn("执行日待定", undated)
+            self.assertIn("现持 200 份（-40.00 元）", undated)
+            self.assertNotIn("None", undated)
