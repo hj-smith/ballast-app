@@ -605,16 +605,16 @@ def step_multi_year_refresh(day, options):
 
 
 def step_hk_connect(day: date, _options):
-    """盘后增量刷新港股通行情、汇率、入通清单、逐日回购与南向持股，并推进原生港股通模拟盘。"""
+    """盘后增量刷新港股通行情、汇率、入通清单、逐日回购与南向持股，并推进原生港股通与 A+H 混合模拟盘。"""
     from invest.modules.data.hk_connect import refresh_hk_connect_daily
-    from invest.modules.simulation.hk_paper import ensure_hk_paper_account, step_hk_portfolios
+    from invest.modules.simulation.hk_paper import ensure_all_hk_paper_accounts, step_hk_portfolios
 
     refreshed = refresh_hk_connect_daily(day)
-    acct = ensure_hk_paper_account(start_day=day)
+    accts = ensure_all_hk_paper_accounts(start_day=day)
     stepped = step_hk_portfolios(day)
     errs = refreshed.get("errors") or {}
     status = STATUS_OK if not errs else STATUS_FAILED
-    return status, {"刷新": refreshed, "建户": acct, "推进": stepped}
+    return status, {"刷新": refreshed, "建户": accts, "推进": stepped}
 
 
 def step_semantic_gate(day: date, _options):

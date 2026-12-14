@@ -46,9 +46,16 @@ R130_TABLES = {
     TARGETS: ("r130_verified_targets.parquet", "7608b96950d319cc019be554fa4a8959c12ab012c6b378b3c33e97294e0c7d19"),
     SELECTION: ("r130_portfolio_selection.parquet", "11f1d37ed1c504d0c0e3424567c0f32cbc0974d179c4d6c881617c78ff697dd9"),
 }
+R132_TABLES = {
+    CURVES: ("r132_portfolio_curves.parquet", "f4d6d1c1d84031fe7a7e5476833b1dbdcb9b09ea5e5298a2c3d7a78e6150684f"),
+    PROXY: ("r132_portfolio_proxy.parquet", "e4922c93d3ec5d51ab20ff65780687cd22c1ed560898016e4e8729ac62e44535"),
+    TARGETS: ("r132_verified_targets.parquet", "41aa34adff2f735b78cd6807ba7ef55db567c73e7b70a77dcbcd904983cbe5a3"),
+    SELECTION: ("r132_portfolio_selection.parquet", "8efa2356e99dc51111e3e91c7e3266527c6ce67030c9a8e70e764b15319d05c9"),
+}
 OPTIONAL_TABLE_GROUPS = (
     ("高点观察", HIGH52_TABLES),
     ("半年逆向观察", R130_TABLES),
+    ("AH折价换H观察", R132_TABLES),
 )
 CATALOG = {
     "fund_core": ("只调 A 股", "按股票波动调节 A 股仓位，美股和黄金保持基础比例，余量配国债。", "#007d72"),
@@ -147,7 +154,8 @@ HIGH52_RULE = ("在原配权重相同的股票中，按观察日收盘价与过�
 PROMOTED_ROTATION = "fund_bg_pub12_iv20"
 PROMOTED_FALLBACK = "fund_bg_pub12_base"
 R130_CONTRARIAN = "fund_bg_pub12_iv20_c126"
-R124_SCHEMES = frozenset(("fund_bg_pub12_iv20", "fund_bg_pub12_base", "fund_bg_r108a12_iv20", "fund_bg_r108a12_spd", R130_CONTRARIAN))
+R132_AH30 = "fund_bg_pub12_iv20_ah30"
+R124_SCHEMES = frozenset(("fund_bg_pub12_iv20", "fund_bg_pub12_base", "fund_bg_r108a12_iv20", "fund_bg_r108a12_spd", R130_CONTRARIAN, R132_AH30))
 ROTATION_EXECUTION = (
     "跨境 ETF 已知同日溢价超过 5% 时暂停新增买入、先留现金（成交当日事后溢价仍可能变动）。"
     "当日净值未公布时，溢价未知，仍按市价估算，有历史数据时列出最近一次已知溢价和日期供参考。"
@@ -240,8 +248,14 @@ R124_OBS = {
         "研究观察（不升预填）。完全保持当前默认「进攻门控 · 隐波20精选12」的 A 股总预算与公募重仓 12 股（单股上限 12%）不变，仅在非 A 股子仓（实盘主要在纳指 100 与黄金之间，十年国债极少激活）按严格 A 股交易日历 T−2 截断的 126 日指数加权夏普做轻量逆向镜像下降调权（步长 −0.35，倍率限 [0.40, 2.00]，非股总预算守恒；数据超期 7 日或收益率冻结自动退回原比例）。前向模拟严格沿用 5% 跨境溢价拦截。风险提示：本机制不具“危机减回撤”普适性，2020 年疫情与 2026 年 6 月回撤均较默认加深，19 年代理超额近零（约 +0.03～+0.07 点），剔除 2015–2016 年后超额微弱且未达统计显著，且减仓纳指后可能因溢价超 5% 暂时买不回；仅作手选与独立模拟户前向观察。",
         "#0369a1",
     ),
+    R132_AH30: (
+        "进攻门控 · AH折价换H · 观察",
+        "AH折价换H",
+        "研究观察（不升预填 · 需港股通权限）。完全沿用当前默认「进攻门控 · 隐波20精选12」的大类预算、隐波 20 点、纳指增配 15% 与公募重仓 12 股名单；仅当入选 A 股属于已入通 A+H 双重上市标的且 T−2 汇率折算 A/H 溢价 ≥30%（满足港股每手门槛）时，将该股切换为对应 H 股持有（溢价回落至 <20% 再换回 A 股）。实扣港股双边 0.10% 印花税+征费+滑点及除净日 20%/28% 红利税，100 万/300 万 11.5 年 +19.83%/−14.62%、+19.42%/−13.07%（300 万回撤压浅 1.13 点）。诚实提示：2023–2026 A 股强牛期略落后纯 A 默认，全期未达独立统计显著；前向模拟走独立 A+H 混合原生账本（HK_PORT:fund_bg_pub12_iv20_ah30）。",
+        "#0e7490",
+    ),
 }
-IV_OBSERVATIONS = ("fund_bg_r108a12_iv20", "fund_bg_r108a12_spd", R130_CONTRARIAN)
+IV_OBSERVATIONS = ("fund_bg_r108a12_iv20", "fund_bg_r108a12_spd", R130_CONTRARIAN, R132_AH30)
 
 for scheme, (title, _short_label, description, color) in R124_OBS.items():
     CATALOG[scheme] = (title, description, color)
@@ -702,7 +716,8 @@ def schemes():
                       raw_note=basis(key),
                       metrics_11y=dict(cagr=None, sharpe=None, calmar=None, max_dd=None,
                                        win_years="—", oos_cagr=None, oos_dd=None),
-                      forward_expect="见历史区间与持有风险")
+                      forward_expect="见历史区间与持有风险",
+                      **({"paper_unavailable": "含港股通 H 股换持，走独立 A+H 混合原生模拟账本（HK_PORT:fund_bg_pub12_iv20_ah30），不混入纯 A 股模拟盘。"} if key == R132_AH30 else {}))
             for key, (name, description, color) in CATALOG.items()}
 
 
@@ -767,6 +782,9 @@ def target(scheme, session, capital=1000000):
             observation["sr_obs_day"] = sr_obs.date().isoformat() if pd.notna(sr_obs) else None
             observation["sr_degraded"] = sr_deg
             observation["contrarian_c126"] = True
+        if scheme == R132_AH30:
+            raw_sw = row.get("ah_swaps")
+            observation["ah_swaps"] = json.loads(raw_sw) if isinstance(raw_sw, str) and raw_sw else {}
     return dict(date=row.name.date().isoformat(), last=row["last"].date().isoformat(),
                 carried=row.name.to_period("M") != stamp.to_period("M"), tier=tier(capital),
                 equity=float(row.equity), cash=float(row.cash),
@@ -801,6 +819,16 @@ def rotation_note(plan):
         else:
             obs_txt = f"（A 股交易日历 T−2 截断至 {plan['sr_obs_day']}）" if plan.get("sr_obs_day") else ""
             prefix += f"非 A 股子仓按 126 日指数加权夏普逆向再平衡{obs_txt}，A 股 12 股与总股仓不变；不宣传危机减回撤（2020 回撤变差、19 年超额近零）。"
+    if "ah_swaps" in plan:
+        swaps = plan["ah_swaps"]
+        if swaps:
+            items = "、".join(
+                f"{ac}→港股 {info['hk_code']}（{info.get('hk_name', '')}，T−2 溢价 {info['prem']:+.1%}，每手 {info['lot_size']} 股，红利税 {int(round(info['div_tax']*100))}%）"
+                for ac, info in swaps.items()
+            )
+            prefix += f"本期触发 A/H 折价换 H 股（≥30% 门槛）{len(swaps)} 只：{items}；其余个股与 ETF 保持纯 A 股配置。"
+        else:
+            prefix += "本期入选 12 股中无满足 ≥30% A/H 溢价门槛的港股通标的，全部沿用 A 股持有。"
     return (f"{prefix}{replay}{change}。"
             f"目标为美股 {us:.2%}、黄金 {gold:.2%}。{split}盘中价格和整手取整会影响实际占比。")
 
@@ -887,6 +915,9 @@ def selection_notes(scheme, plan):
                     reason += f"收盘价为 52 周最高收盘价的 {row.peak_ratio:.2%}，{action}。"
             if row.capped:
                 reason += "调仓目标单股已封顶至总资产 12%（月内涨跌可能漂移）。" if scheme in R124_SCHEMES else "单股目标已调至本期总资产的 10%。"
+            sw = (plan.get("ah_swaps") or {}).get(row.code)
+            if sw:
+                reason += f"【AH折价换H】实盘换持港股 {sw['hk_code']}（T−2 A/H 溢价 {sw['prem']:+.1%}，每手 {sw['lot_size']} 股，红利税 {int(round(sw['div_tax']*100))}%）。"
             notes[row.code] = reason + notes[row.code]
         elif shared:
             factor = f"防御与进攻共同选中，分配前乘 {multiplier}。" if row.shared else "仅一侧选中，分配前乘 1。"

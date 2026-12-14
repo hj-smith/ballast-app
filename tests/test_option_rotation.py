@@ -371,6 +371,10 @@ class RotationTests(unittest.TestCase):
         self.assertIn("r130_portfolio_proxy.parquet", names)
         self.assertIn("r130_verified_targets.parquet", names)
         self.assertIn("r130_portfolio_selection.parquet", names)
+        self.assertIn("r132_portfolio_curves.parquet", names)
+        self.assertIn("r132_portfolio_proxy.parquet", names)
+        self.assertIn("r132_verified_targets.parquet", names)
+        self.assertIn("r132_portfolio_selection.parquet", names)
 
     def test_r130_contrarian_observation_isolation_and_disclosure(self):
         sid = funds.R130_CONTRARIAN
@@ -412,6 +416,53 @@ class RotationTests(unittest.TestCase):
         funds._STANDINGS_CACHE.clear()
         try:
             with patch.object(funds, "_verified_bytes", side_effect=corrupt_r130_targets):
+                with self.assertLogs(funds.logger, level="WARNING"):
+                    curves = funds.table(funds.CURVES)
+                self.assertNotIn(f"{sid}_1000000", curves.columns)
+                self.assertIn(f"{funds.PROMOTED_ROTATION}_1000000", curves.columns)
+        finally:
+            funds._READ_CACHE.clear()
+            funds._STANDINGS_CACHE.clear()
+        self.assertIn(f"{sid}_1000000", funds.table(funds.CURVES).columns)
+
+    def test_r132_ah30_observation_isolated_from_default_and_a_share_paper(self):
+        sid = funds.R132_AH30
+        self.assertIn(sid, funds.R124_OBS)
+        self.assertIn(sid, funds.IV_OBSERVATIONS)
+        self.assertIn(sid, funds.R124_SCHEMES)
+        self.assertIn("观察", funds.CATALOG[sid][0])
+        self.assertEqual(engine.DEFAULT_SCHEME, funds.PROMOTED_ROTATION)
+        self.assertNotIn(sid, paper.ALLOCATION_POLICIES)
+
+        scheme_meta = funds.schemes()[sid]
+        self.assertTrue(scheme_meta.get("paper_unavailable"))
+
+        for cap in (1000000, 3000000):
+            plan = funds.target(sid, "2026-12-14", cap)
+            self.assertLess(plan["last"], plan["date"])
+            self.assertIn("002352", plan["ah_swaps"])
+            self.assertEqual(plan["ah_swaps"]["002352"]["hk_code"], "06936")
+            self.assertAlmostEqual(sum(plan["stocks"].values()), 1.0, places=9)
+            self.assertAlmostEqual(sum(plan["funds"].values()) + plan["equity"] + plan["cash"], 1.0, places=9)
+            note = funds.rotation_note(plan)
+            self.assertIn("06936", note)
+            self.assertIn("A/H 折价换 H 股", note)
+            summary, notes = funds.selection_notes(sid, plan)
+            self.assertIn("06936", notes["002352"])
+
+        # Corrupting a sibling r132 file hides only R132_AH30 and leaves PROMOTED_ROTATION intact
+        orig_verified = funds._verified_bytes
+        bad_target = funds.TARGETS.with_name(funds.R132_TABLES[funds.TARGETS][0])
+
+        def corrupt_r132_targets(path, fingerprint):
+            if path == bad_target:
+                raise funds.SignalUnavailable("corrupt r132 sibling")
+            return orig_verified(path, fingerprint)
+
+        funds._READ_CACHE.clear()
+        funds._STANDINGS_CACHE.clear()
+        try:
+            with patch.object(funds, "_verified_bytes", side_effect=corrupt_r132_targets):
                 with self.assertLogs(funds.logger, level="WARNING"):
                     curves = funds.table(funds.CURVES)
                 self.assertNotIn(f"{sid}_1000000", curves.columns)

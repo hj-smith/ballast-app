@@ -410,7 +410,10 @@ _ESTABLISHED_PORTFOLIOS: tuple[dict, ...] = (
 )
 
 DUAL_MONTHLY = frozenset(("dual_track_5050_v2", "dual_track_5050_vb4", "dual_track_7030_vb4"))
-MONTHLY_ALLOCATIONS = DUAL_MONTHLY.union(alloc_engine.fund_portfolios.CATALOG)
+MONTHLY_ALLOCATIONS = DUAL_MONTHLY.union(
+    ref for ref in alloc_engine.fund_portfolios.CATALOG
+    if not alloc_engine.SCHEMES.get(ref, {}).get("paper_unavailable")
+)
 
 
 def default_portfolios() -> tuple[dict, ...]:
@@ -489,6 +492,7 @@ def signal_files():
                 *fp.table_sources(fp.SELECTION),
                 *(peer.with_name(name) for peer, (name, _) in fp.HIGH52_TABLES.items()),
                 *(peer.with_name(name) for peer, (name, _) in fp.R130_TABLES.items()),
+                *(peer.with_name(name) for peer, (name, _) in fp.R132_TABLES.items()),
             )),
             alloc_engine.ALPHA_MAX_LIVE_SNAPSHOT_PATH, alloc_engine.NN_V2_LIVE_SNAPSHOT_PATH,
             alloc_engine.NN_V4_KM_LIVE_SNAPSHOT_PATH, ADAPTIVE_ML_SNAPSHOT_PATH, alloc_engine.NN_SHADOW_LIVE_PATH)

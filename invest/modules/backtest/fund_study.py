@@ -41,6 +41,8 @@ R124_STUDY = DATA_ROOT / "回测" / "r124_study.parquet"
 R124_STUDY_VERIFIED = "be3ba205578cd6f3ad9bd09ad7e77f830ed4a4060c142a269487916f7fc49876"
 R130_STUDY = DATA_ROOT / "回测" / "r130_study.parquet"
 R130_STUDY_VERIFIED = "bd3bfe2037b6c0d9b04500672672193caf6b0a2cca1869ac71afc797ea7a4a2d"
+R132_STUDY = DATA_ROOT / "回测" / "r132_study.parquet"
+R132_STUDY_VERIFIED = "7dc99f646b9668dadd535e2ddf7c869978b25e2a284f3d53ad9b8953cc3bcb54"
 INTRADAY_METHODS = {
     "reference": "原双轨重建",
     "merged": "增强双轨重建",
@@ -165,9 +167,14 @@ def load():
         r130 = _load_table(R130_STUDY, R130_STUDY_VERIFIED)
         if r130 is not None:
             r124 = pd.concat([r124, r130], verify_integrity=True)
+        r132 = _load_table(R132_STUDY, R132_STUDY_VERIFIED)
+        if r132 is not None:
+            r124 = pd.concat([r124, r132], verify_integrity=True)
         r124_list = ["fund_bg_pub12_iv20", "fund_bg_pub12_base", "fund_bg_r108a12_iv20", "fund_bg_r108a12_spd"]
         if r130 is not None:
             r124_list.append(fund_portfolios.R130_CONTRARIAN)
+        if r132 is not None:
+            r124_list.append(fund_portfolios.R132_AH30)
         r124_list.extend(("fund_iv20", "fund_main_boost_gate", "fund_public_core"))
         r124_methods = {scheme.removeprefix("fund_"): fund_portfolios.CATALOG[scheme][0] for scheme in r124_list}
         groups[:0] = _groups(r124, {
