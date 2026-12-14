@@ -54,6 +54,7 @@ def fill_review(conn, fills, close_day, load_bars, *, history=None):
 def _day_review(day, batch, bars, navs, *, explain):
     lines = [f"{day} 跨境模拟成交（不含开盘补算）"]
     fees = Decimal(0)
+    cash_flows = []
     differences = {"收盘价": [], "单位净值": []}
     if bars is None:
         lines.append("等待当日收盘和单位净值，届时分别比较扣费后的成交金额。")
@@ -66,11 +67,16 @@ def _day_review(day, batch, bars, navs, *, explain):
         side = "买入" if buy else "卖出"
         fee = Decimal(str(row["fee"]))
         fees += fee
+        if not _positive(quantity) or not _positive(row["price"]):
+            lines.append(f"{code} {side}成交待核，份额或成交价无效，费用 {fee:,.2f} 元，暂不比较。")
+            continue
         amount = _amount(quantity, Decimal(str(row["price"]))) + (fee if buy else -fee)
+        cash_flows.append(-amount if buy else amount)
         text = f"{code} {side} {quantity:,} 份，费用 {fee:,.2f} 元，含费每份 {amount / quantity:.5f} 元"
+        text += f"，{'含费支出' if buy else '扣费到账'} {amount:,.2f} 元"
         if bars is not None:
             bar = bars.get(code, {})
-            close = bar.get("close") if (bar.get("volume") or 0) > 0 else None
+            close = bar.get("close") if _positive(bar.get("volume")) else None
             for label, price, digits in (("收盘价", close, 3), ("单位净值", navs.get((day, code)), 4)):
                 if _positive(price):
                     difference = _amount(quantity, Decimal(str(price))) - amount
@@ -83,13 +89,20 @@ def _day_review(day, batch, bars, navs, *, explain):
         lines.append(text + "。")
     if len(batch) > 1:
         summary = [f"共 {len(batch)} 笔，费用合计 {fees:,.2f} 元"]
-        if bars is not None:
+        complete = len(cash_flows) == len(batch)
+        if not complete:
+            summary.append(f"{len(batch) - len(cash_flows)} 笔成交待核，现金和差额暂不合计")
+        elif bars is not None:
             for label, values in differences.items():
                 if len(values) == len(batch):
                     summary.append(f"扣费后较{label}合计 {sum(values):+,.2f} 元")
                 else:
                     summary.append(f"{label}还缺 {len(batch) - len(values)} 笔，暂不合计")
         lines.insert(1, "，".join(summary) + "。")
+        if complete:
+            net = sum(cash_flows)
+            direction = "净流入" if net > 0 else "净流出" if net < 0 else "净额"
+            lines.insert(2, f"跨境成交现金{direction} {abs(net):,.2f} 元（已扣费）。")
     return "\n".join(lines)
 
 
@@ -153,7 +166,7 @@ def _project_orders(orders, events, quantity, units_day):
         units_day = exec_day
         for order in batch:
             filled = order["projected_qty"]
-            if filled is None or not isfinite(filled) or filled < 0:
+            if filled is None or not isfinite(filled) or filled < 0 or (order["side"] == "SELL" and filled > quantity):
                 quantity = None
                 break
             quantity += filled if order["side"] == "BUY" else -filled

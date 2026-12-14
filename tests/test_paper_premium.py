@@ -316,6 +316,41 @@ class PaperPremiumTest(TestCase):
             self.assertNotIn("518880", text)
             self.assertEqual(paper_premium.fill_review(conn, rows[:2], "2026-12-11", load), "")
 
+    def test_oversold_projection_stops_at_first_unfunded_sale(self):
+        quotes = {"513110": quote("513110", 2.2, 2.), "513100": quote("513100", 1.15, 1.)}
+        orders = [order("513110", 200, "SELL"), order("513110", 100, day="2026-12-15")]
+        with patch.object(paper_premium, "fetch_market_snapshots", return_value=(quotes, "2026-12-11")):
+            review = paper_premium.premium_review([dict(code="513110", qty=100)], orders)
+        self.assertEqual(review.count("待单预计成交后 份额待定"), 2)
+        self.assertNotIn("-100 份", review)
+        self.assertNotIn("2026-12-15", review)
+        self.assertIn("现持 100 份（-20.00 元）", review)
+
+    def test_invalid_fills_do_not_create_cash_or_price_totals(self):
+        day = "2026-12-14"
+        buy = dict(code="513650", side="BUY", qty=26000, price=1.894, fee=9.85)
+        other = dict(code="513110", side="BUY", qty=49600, price=2.304, fee=22.86)
+        bars = {"513650": dict(close=1.9, volume=500), "513110": dict(close=2.306, volume=float("inf"))}
+        navs = {(day, "513650"): 1.8, (day, "513110"): 2.1}
+        review = paper_premium._day_review(day, [buy, other], bars, navs, explain=True)
+        self.assertIn("跨境成交现金净流出 163,555.11 元", review)
+        self.assertIn("收盘价还缺 1 笔", review)
+        self.assertIn("扣费后较单位净值合计", review)
+        self.assertNotIn("扣费后较收盘价合计", review)
+        bars["513110"]["volume"] = 100
+        for bad in [dict(price=-1), dict(price=float("inf")), dict(qty=0), dict(qty=float("inf")), dict(price=None)]:
+            text = paper_premium._day_review(day, [buy, {**other, **bad}], bars, navs, explain=True)
+            self.assertIn("费用合计 32.71 元", text)
+            self.assertIn("成交待核", text)
+            self.assertIn("较当日收盘价 1.900 元 +146.15 元", text)
+            self.assertNotIn("扣费后较", text)
+            self.assertNotIn("现金净流出", text)
+        complete = paper_premium._day_review(day, [buy, other], bars, navs, explain=True)
+        self.assertIn("扣费后较收盘价合计 +222.49 元", complete)
+        sales = paper_premium._day_review(day, [dict(buy, side="SELL"), dict(other, side="SELL")],
+                                         bars, navs, explain=True)
+        self.assertIn("跨境成交现金净流入 163,489.69 元", sales)
+
     def test_daily_comparison_nets_buys_and_sales_and_waits_for_each_complete_price_set(self):
         buy = dict(code="513500", side="BUY", trading_date="2026-12-09", qty=300, price=2.5,
                    fee=.15, replay=False)
@@ -329,6 +364,9 @@ class PaperPremiumTest(TestCase):
             intraday = paper_premium.fill_review(conn, rows, "2026-12-08", loader)
             loader.assert_not_called()
             self.assertIn("共 2 笔，费用合计 0.19 元。", intraday)
+            self.assertIn("跨境成交现金净流出 537.89 元", intraday)
+            self.assertIn("含费支出 750.15 元", intraday)
+            self.assertIn("扣费到账 212.26 元", intraday)
             self.assertNotIn("扣费后较", intraday)
             partial = paper_premium.fill_review(conn, rows, "2026-12-09", loader)
             self.assertIn("收盘价还缺 1 笔，暂不合计，单位净值还缺 1 笔，暂不合计", partial)
