@@ -327,6 +327,12 @@ svg.chart { max-width: 100%; height: auto; display: block; }
       {% endif %}
       {% if d.premium_review %}
       <div class="note" style="margin-top:8px;white-space:pre-line">{{ d.premium_review }}</div>
+      {% if d.premium_history %}
+      <details style="margin-top:8px">
+        <summary>更早的跨境成交复盘 · {{ d.premium_history|length }} 个成交日</summary>
+        <div class="note" style="margin-top:8px;white-space:pre-line">{{ d.premium_history|join('\n\n') }}</div>
+      </details>
+      {% endif %}
       {% endif %}
       {% if a.strategy_ref == 'nn4_all' %}
       <div class="sub">

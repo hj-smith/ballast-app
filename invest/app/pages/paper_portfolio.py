@@ -132,7 +132,7 @@ def build_portfolio_context(port: str = "", msg: str = "", account: str = "") ->
     selected_id = port if any(p["account_id"] == port for p in portfolios) else (
         portfolios[0]["account_id"] if portfolios else ""
     )
-    detail = pp.portfolio_detail(selected_id) if selected_id else None
+    detail = pp.portfolio_detail(selected_id, include_history=True) if selected_id else None
     if detail:
         detail["nav_svg"] = _nav_svg(detail["observation_series"])
         detail["rebal_label"] = _rebal_label(detail["account"])

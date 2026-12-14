@@ -39,7 +39,7 @@ from invest.modules.allocation.lots import domestic_qty, sell_qty as domestic_se
 from invest.modules.data.index_bars import load_index_daily
 from invest.modules.screening import alpha_rules
 from invest.modules.simulation.opening_auction import execution_review, reference_auction as _reference_auction, trade_amount
-from invest.modules.simulation.paper_premium import fill_review, premium_review
+from invest.modules.simulation.paper_premium import fill_review, premium_review, split_events, split_factor, split_quantity
 from invest.platform.calendar.trading_calendar import (
     is_trading_day,
     next_trading_day,
@@ -809,26 +809,15 @@ def _limit_ratio(code: str, instrument_type: str, meta: dict | None) -> float:
     return 0.10
 
 
-def load_bars_for_day(codes: list[str] | set[str], day: date) -> dict[str, dict]:
-    """读取 `day` 当日开高低收成交量与前一交易日收盘价（用于一字涨跌停判定）。"""
-    code_list = sorted({str(c) for c in codes if c})
-    if not code_list:
-        return {}
-    meta_map = _security_meta_by_code()
-    sid_to_code = {meta_map[c]["security_id"]: c for c in code_list if c in meta_map}
+def _bar_frame(codes, meta_map, start, end):
+    sid_to_code = {meta_map[code]["security_id"]: code for code in codes if code in meta_map}
     if not sid_to_code:
-        return {}
-
-    # 前收盘取最近一个有收盘价的交易日（停牌复牌日也能拿到停牌前的价格），回看一年
-    lookback = day - timedelta(days=400)
-    years = list(range(lookback.year, day.year + 1))
-    files = [
-        str(paths.STD_ROOT / "daily_bars" / f"year={y}" / "part-000.parquet")
-        for y in years
-        if (paths.STD_ROOT / "daily_bars" / f"year={y}" / "part-000.parquet").exists()
-    ]
+        return pd.DataFrame()
+    sources = (paths.STD_ROOT / "daily_bars" / f"year={year}" / "part-000.parquet"
+               for year in range(start.year, end.year + 1))
+    files = [str(source) for source in sources if source.exists()]
     if not files:
-        return {}
+        return pd.DataFrame()
 
     with closing(duckdb.connect(config={"threads": 4})) as db:
         df = db.execute(
@@ -837,20 +826,38 @@ def load_bars_for_day(codes: list[str] | set[str], day: date) -> dict[str, dict]
                WHERE security_id IN (SELECT UNNEST(?))
                  AND trading_date BETWEEN ? AND ?
                ORDER BY trading_date""",
-            [files, list(sid_to_code.keys()), lookback, day],
+            [files, list(sid_to_code.keys()), start, end],
         ).df()
 
     if "160216" in sid_to_code.values():
         history = alloc_engine.fund_portfolios.commodity_prices()
-        commodity = history.loc[pd.to_datetime(history.trading_date).dt.date.between(lookback, day)].copy()
+        commodity = history.loc[pd.to_datetime(history.trading_date).dt.date.between(start, end)].copy()
         commodity["security_id"] = meta_map["160216"]["security_id"]
         df = pd.concat([df.loc[df.security_id.ne(meta_map["160216"]["security_id"])], commodity[df.columns]],
                        ignore_index=True)
-    if df.empty:
-        return {}
-
     df["code"] = df["security_id"].map(sid_to_code)
     df["d"] = pd.to_datetime(df["trading_date"]).dt.date
+    return df
+
+
+def load_review_bars(codes, start: date, end: date) -> dict[str, dict]:
+    frame = _bar_frame(codes, _security_meta_by_code(), start, end)
+    prices = {}
+    for row in frame.itertuples():
+        if row.volume > 0 and row.close > 0 and isfinite(row.close):
+            prices.setdefault(row.d.isoformat(), {})[row.code] = {"close": row.close, "volume": row.volume}
+    return prices
+
+
+def load_bars_for_day(codes: list[str] | set[str], day: date) -> dict[str, dict]:
+    """读取 `day` 当日开高低收成交量与前一交易日收盘价（用于一字涨跌停判定）。"""
+    code_list = sorted({str(code) for code in codes if code})
+    if not code_list:
+        return {}
+    meta_map = _security_meta_by_code()
+    df = _bar_frame(code_list, meta_map, day - timedelta(days=400), day)
+    if df.empty:
+        return {}
     result: dict[str, dict] = {}
     for code, grp in df.groupby("code"):
         meta = meta_map[code]
@@ -2686,6 +2693,8 @@ def _pending_estimates(orders: list[dict], positions: list[dict], cash: float, c
     quotes = load_bars_for_day({item["code"] for item in orders}, date.fromisoformat(close_day)) if close_day else {}
     reference, first, issues = _reference_auction(close_day, quotes)
     held = {row["code"]: int(row["qty"]) for row in positions}
+    units = {row["code"]: row.get("updated_day") or close_day for row in positions}
+    splits = split_events({item["code"] for item in orders if item["instrument_type"] == "ETF"})
     estimates = []
     available = cash
     cash_only = cash
@@ -2706,6 +2715,14 @@ def _pending_estimates(orders: list[dict], positions: list[dict], cash: float, c
             qty = int(item["qty"])
             total += 1
             volume = reference.get(code) if prior_day else None
+            if code in splits and prior_day:
+                events = splits[code]
+                held[code] = split_quantity(events, held.get(code, 0), units.get(code, close_day), exec_day)
+                units[code] = exec_day
+                if priced:
+                    price /= float(split_factor(events, close_day, exec_day))
+                if volume:
+                    volume = split_quantity(events, volume, close_day, exec_day)
             excess = max(0, qty - volume) if volume else None
             item.update(reference_shares=volume, reference_fraction=qty / volume if volume else None,
                         reference_excess_qty=excess, reference_excess_amount=None,
@@ -2779,7 +2796,7 @@ def _pending_estimates(orders: list[dict], positions: list[dict], cash: float, c
     return estimates
 
 
-def portfolio_detail(account_id: str, db_path: Path | str | None = None) -> dict | None:
+def portfolio_detail(account_id: str, db_path: Path | str | None = None, *, include_history=False) -> dict | None:
     """读取单个组合模拟盘完整详情：账户、净值序列（含沪深300对照）、持仓、明日挂单、历史成交。"""
     with closing(_connect(db_path)) as conn:
         init_schema(conn)
@@ -2834,9 +2851,16 @@ def portfolio_detail(account_id: str, db_path: Path | str | None = None) -> dict
             ).fetchall()
         ]
         close_day = nav_rows[-1]["trading_date"] if nav_rows else ""
-        cross_fills = ""
+        for order in pending_orders:
+            order["instrument_type"] = _instrument_type_of(order["code"])
+        estimates = _pending_estimates(pending_orders, positions, float(acct["cash"]), close_day)
+        cross_review = ""
+        history = [] if include_history else None
         if acct["strategy_kind"] == "allocation":
-            cross_fills = fill_review(conn, all_fills, close_day, load_bars_for_day)
+            cross_fills = fill_review(conn, all_fills, close_day, load_review_bars, history=history)
+            scenario = premium_review(positions, pending_orders, db_path, close_day=close_day, gaps=gaps,
+                                      conn=conn, load_bars=load_review_bars)
+            cross_review = "\n\n".join(filter(None, (cross_fills, scenario)))
         trade_day = recent_fills[0]["trading_date"] if recent_fills else ""
         intraday = trade_day > close_day
         booked_dividends = [dict(row) for row in conn.execute(
@@ -2919,14 +2943,6 @@ def portfolio_detail(account_id: str, db_path: Path | str | None = None) -> dict
         p["unrealized_pct"] = (pnl / cost_total) if cost_total > 0 else 0.0
         p["weight"] = (mv_i / holdings_nav) if holdings_nav > 0 else 0.0
 
-    for o in pending_orders:
-        o["instrument_type"] = _instrument_type_of(o["code"])
-
-    estimates = _pending_estimates(pending_orders, positions, float(acct["cash"]), close_day)
-    cross_review = ""
-    if acct["strategy_kind"] == "allocation":
-        scenario = premium_review(positions, pending_orders, db_path, close_day=close_day, gaps=gaps)
-        cross_review = "\n\n".join(filter(None, (cross_fills, scenario)))
     buy_pending = sum(1 for o in pending_orders if o["side"] == "BUY")
     sell_pending = sum(1 for o in pending_orders if o["side"] == "SELL")
     floating = round(sum(item["unrealized_pnl"] for item in positions), 2)
@@ -2952,6 +2968,7 @@ def portfolio_detail(account_id: str, db_path: Path | str | None = None) -> dict
         "nn_stale_warning": nn_stale_warning,
         "nn_auction_warning": nn_auction_warning,
         "premium_review": cross_review,
+        "premium_history": history,
         "nn_meta": nn_meta,
         "small_cap_return": small_cap_return,
         "small_cap_start": small_cap_start,

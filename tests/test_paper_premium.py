@@ -9,6 +9,7 @@ from unittest.mock import Mock, patch
 import pandas as pd
 
 from invest.modules.data.etf_premium import etf_quote
+from invest.modules.portfolio import rebalance_diff
 from invest.modules.simulation import paper_premium, portfolio_paper
 
 
@@ -32,6 +33,7 @@ class PaperPremiumTest(TestCase):
         fetch.assert_called_once_with(set(quotes), db_path=None)
         self.assertIn("2026-12-10 纳斯达克100，实持 513110 +10.00%，回测标的 513100 +15.00%，相差 -5.00 个百分点（-100.00 元）", result)
         self.assertIn("标普500，实持 513650 -1.00%，回测标的 513500 -2.00%，相差 +1.00 个百分点（+40.00 元）", result)
+        self.assertIn("负数表示实持溢价更低", result)
         self.assertIn("现持合计 -160.00 元，待单预计成交后合计 +0.00 元", result)
         self.assertNotIn("513100 2026", result)
 
@@ -63,6 +65,58 @@ class PaperPremiumTest(TestCase):
         self.assertIn("现持 2,000 份（-345.00 元）", result)
         self.assertIn("相差 +5.49 个百分点（+109.46 元）", result)
 
+    def test_common_session_requires_two_valid_closes_and_converts_the_earlier_units(self):
+        holdings = [dict(code="513110", qty=2000, updated_day="2026-12-11")]
+        quotes = {"513110": quote("513110", 1.12, 1., "2026-12-11"),
+                  "513100": quote("513100", 1.21, 1., "2026-12-10")}
+        events = pd.DataFrame([dict(code="513110", ex_date="2026-12-11", split_ratio=2)])
+        bars = {"2026-12-10": {"513110": dict(close=2.4, volume=0), "513100": dict(close=1.21, volume=10)},
+                "2026-12-09": {"513110": dict(close=2.2, volume=100), "513100": dict(close=1.15, volume=120)}}
+        lookup = Mock(return_value=bars)
+        with closing(portfolio_paper._connect(":memory:")) as conn, \
+                patch.object(paper_premium, "fetch_market_snapshots", return_value=(quotes, "2026-12-11")), \
+                patch.object(paper_premium, "last_closed_session", return_value="2026-12-11"), \
+                patch.object(paper_premium, "ETF_ACTIONS_PATH") as path, \
+                patch.object(paper_premium, "load_etf_actions", return_value=events):
+            path.is_file.return_value = True
+            conn.execute("CREATE TABLE etf_nav (code TEXT, as_of TEXT, unit_nav REAL)")
+            conn.executemany("INSERT INTO etf_nav VALUES (?,?,?)", [
+                ("513110", "2026-12-11", 1.), ("513110", "2026-12-10", 2.), ("513100", "2026-12-10", 1.),
+                ("513110", "2026-12-09", 2.), ("513100", "2026-12-09", 1.)])
+            review = paper_premium.premium_review(holdings, [], conn=conn, load_bars=lookup)
+            lookup.assert_called_once_with(set(quotes), date(2026, 12, 9), date(2026, 12, 10))
+            self.assertIn("2026-12-09 纳斯达克100，实持 513110 +10.00%", review)
+            self.assertIn("相差 -5.00 个百分点（-100.00 元）", review)
+            self.assertIn("现持 2,000 份（-240.00 元）", review)
+            del bars["2026-12-09"]["513100"]
+            self.assertIn("暂不比较", paper_premium.premium_review(holdings, [], conn=conn, load_bars=lookup))
+
+    def test_late_nav_in_wal_reaches_both_reviews_immediately(self):
+        day = "2026-12-11"
+        fill = dict(code="513100", side="BUY", trading_date=day, qty=100, price=2.0, fee=.04, replay=False)
+        meta = {"513100": dict(instrument_type="ETF", security_id="ETF.SSE.513100")}
+        with TemporaryDirectory() as folder:
+            root = Path(folder)
+            data = root / "daily_bars/year=2026"
+            data.mkdir(parents=True)
+            pd.DataFrame([dict(security_id="ETF.SSE.513100", trading_date=date(2026, 12, 11),
+                               close=2.1, volume=20000, amount=42000)]).to_parquet(data / "part-000.parquet")
+            path = root / "trial.db"
+            with closing(portfolio_paper._connect(path)) as conn, patch.object(rebalance_diff.paths, "STD_ROOT", root), \
+                    patch.object(rebalance_diff, "last_closed_session", return_value=day), \
+                    patch.object(rebalance_diff, "_load_security_maps", return_value=(meta, {}, {})):
+                conn.execute("PRAGMA journal_mode=WAL")
+                conn.execute("CREATE TABLE etf_nav (code TEXT, as_of TEXT, unit_nav REAL, iopv REAL)")
+                conn.commit()
+                held = [dict(code="513100", qty=100)]
+                loader = Mock(return_value={day: {"513100": dict(close=2.1, volume=20000)}})
+                self.assertIn("折溢价未知", paper_premium.premium_review(held, [], path))
+                self.assertIn("单位净值待补", paper_premium.fill_review(conn, [fill], day, loader))
+                conn.execute("INSERT INTO etf_nav VALUES ('513100',?,2.0,NULL)", (day,))
+                conn.commit()
+                self.assertIn("收盘溢价 5.00%", paper_premium.premium_review(held, [], path))
+                self.assertIn("当日单位净值 2.0000 元 -0.04 元", paper_premium.fill_review(conn, [fill], day, loader))
+
     def test_cross_border_fill_waits_for_close_and_matching_nav_then_updates_without_rebooking(self):
         from invest.app.pages.mobile import paper_detail
 
@@ -92,7 +146,7 @@ class PaperPremiumTest(TestCase):
                 self.assertNotIn("较当日收盘价", text)
                 portfolio_paper.step_portfolio("test", day, db_path=path, ready_provider=lambda day: True,
                                               bars_provider=lambda codes, day: {"513110": bar})
-                with patch.object(portfolio_paper, "load_bars_for_day", return_value={"513110": bar}):
+                with patch.object(portfolio_paper, "load_review_bars", return_value={day.isoformat(): {"513110": bar}}):
                     prior = portfolio_paper.portfolio_detail("test", path)
                     self.assertIn("较当日收盘价 2.025 元 +1.06 元", prior["premium_review"])
                     self.assertIn("当日单位净值待补", prior["premium_review"])
@@ -143,10 +197,10 @@ class PaperPremiumTest(TestCase):
             conn.execute("CREATE TABLE etf_nav (code TEXT, as_of TEXT, unit_nav REAL)")
             conn.execute("INSERT INTO etf_nav VALUES ('513100','2026-12-10',2.0)")
 
-            def load(codes, day):
+            def load(codes, start, end):
                 self.assertEqual(set(codes), {"513100"})
-                self.assertIn(day, [date(2026, 12, 10), date(2026, 12, 9)])
-                return {"513100": dict(close=2.2, volume=0)}
+                self.assertEqual((start, end), (date(2026, 12, 9), date(2026, 12, 10)))
+                return {"2026-12-09": {"513100": dict(close=2.2, volume=0)}}
 
             text = paper_premium.fill_review(conn, rows, "2026-12-11", load)
             self.assertIn("2026-12-10 跨境模拟成交", text)
@@ -192,9 +246,9 @@ class PaperPremiumTest(TestCase):
         with closing(portfolio_paper._connect(":memory:")) as conn:
             conn.execute("CREATE TABLE etf_nav (code TEXT, as_of TEXT, unit_nav REAL)")
             conn.execute("INSERT INTO etf_nav VALUES ('513500','2026-11-27',2.0)")
-            loader = Mock(return_value={"513500": dict(close=2.51, volume=500)})
+            loader = Mock(return_value={"2026-11-27": {"513500": dict(close=2.51, volume=500)}})
             text = paper_premium.fill_review(conn, fills, "2026-12-11", loader)
-            loader.assert_called_once_with({"513100", "513500"}, date(2026, 11, 27))
+            loader.assert_called_once_with({"513100", "513500"}, date(2026, 11, 27), date(2026, 11, 27))
             self.assertEqual(text.count("跨境模拟成交"), 2)
             latest, earlier = text.split("\n\n")
             self.assertIn("等待当日收盘", latest)
@@ -206,6 +260,31 @@ class PaperPremiumTest(TestCase):
             updated = paper_premium.fill_review(conn, fills, "2026-12-11", loader)
             self.assertIn("当日单位净值 1.9000 元 -12,065.28 元", updated)
             self.assertEqual(latest, updated.split("\n\n")[0])
+
+    def test_ten_recent_days_share_one_query_and_web_can_expand_late_nav(self):
+        days = pd.bdate_range(end="2026-12-11", periods=246).strftime("%Y-%m-%d")
+        fills = [dict(code="513100", side="BUY", trading_date=day, qty=100, price=1.8, fee=.04, replay=False)
+                 for day in days]
+        fills.append(dict(fills[-1], qty=200))
+        fills.append(dict(fills[0], replay=True))
+        prices = {day: {"513100": dict(close=1.9, volume=200)} for day in days}
+        load = Mock(return_value=prices)
+        with closing(portfolio_paper._connect(":memory:")) as conn:
+            conn.execute("CREATE TABLE etf_nav (code TEXT, as_of TEXT, unit_nav REAL)")
+            brief = paper_premium.fill_review(conn, fills, days[-1], load)
+            load.assert_called_once_with({"513100"}, date.fromisoformat(days[-10]), date.fromisoformat(days[-1]))
+            self.assertEqual(brief.count("含费每份"), 11)
+            self.assertIn("更早的 236 日", brief)
+            self.assertNotIn(days[0], brief)
+            conn.execute("INSERT INTO etf_nav VALUES ('513100',?,2.0)", (days[0],))
+            load.reset_mock()
+            history = []
+            self.assertEqual(brief, paper_premium.fill_review(conn, fills, days[-1], load, history=history))
+            load.assert_called_once_with({"513100"}, date.fromisoformat(days[0]), date.fromisoformat(days[-1]))
+            self.assertEqual(len(history), 236)
+            self.assertTrue(history[-1].startswith(days[0]))
+            self.assertIn("当日单位净值 2.0000 元 +19.96 元", history[-1])
+            self.assertEqual(history[-1].count("含费每份"), 1)
 
     def test_price_and_nav_share_a_date_and_existing_cash_limits_fills(self):
         orders = [order("513110", 200000), order("513650", 22900)]
@@ -307,7 +386,34 @@ class PaperPremiumTest(TestCase):
                 self.assertIn("（-345.00 元）", text)
                 self.assertIn("价格变化 -14.76%", text)
             text = paper_premium.premium_review([], [order("513110", 2000)], close_day="2026-12-11")
-            self.assertIn("2,000 份（-345.00 元）", text)
+            self.assertIn("2,000 份（-1,380.00 元）", text)
+
+    def test_pending_multiday_splits_use_execution_units_for_price_inventory_and_cash(self):
+        quotes = {"513110": quote("513110", 2.2, 2., "2026-12-11"),
+                  "513650": quote("513650", 2., 2., "2026-12-11")}
+        events = pd.DataFrame([dict(code="513110", ex_date="2026-12-14", split_ratio=.5, rounding_mode="ceil"),
+                               dict(code="513110", ex_date="2026-12-15", split_ratio=2, rounding_mode="floor")])
+        positions = [dict(code="513110", qty=1001, updated_day="2026-12-11"), dict(code="513650", qty=200)]
+        orders = [order("513110", 100, "SELL"), order("513110", 200), order("513110", 100, day="2026-12-15")]
+        with patch.object(paper_premium, "fetch_market_snapshots", return_value=(quotes, "2026-12-11")), \
+                patch.object(paper_premium, "ETF_ACTIONS_PATH") as path, \
+                patch.object(paper_premium, "load_etf_actions", return_value=events), \
+                patch.object(portfolio_paper, "load_bars_for_day", return_value={"513110": {"close": 2.2}}), \
+                patch.object(portfolio_paper, "_reference_auction", return_value=({"513110": 800}, {}, {})):
+            path.is_file.return_value = True
+            portfolio_paper._pending_estimates(orders, positions, 300., "2026-12-11")
+            self.assertEqual([row["estimate_price"] for row in orders], [4.4, 4.4, 2.2])
+            self.assertEqual([row["projected_qty"] for row in orders], [100, 100, 100])
+            self.assertEqual([row["reference_shares"] for row in orders], [400, 400, 800])
+            review = paper_premium.premium_review(positions, orders, close_day="2026-12-11")
+            self.assertIn("现持 1,001 份（-200.20 元）", review)
+            self.assertIn("2026-12-14 待单预计成交后 501 份（-200.40 元）", review)
+            self.assertIn("2026-12-15 待单预计成交后 1,102 份（-220.40 元）", review)
+            self.assertIn("现持合计 -200.20 元，待单预计成交后合计 -220.40 元", review)
+            sales = [order("513110", 1001, "SELL")]
+            portfolio_paper._pending_estimates(sales, positions, 0., "2026-12-11")
+            self.assertEqual(sales[0]["projected_qty"], 501)
+            self.assertEqual(positions[0]["qty"], 1001)
 
     def test_waiting_target_and_unavailable_sale_proceeds(self):
         pending = dict(order("513110", 500), cash_only_qty=100)

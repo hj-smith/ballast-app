@@ -4,34 +4,46 @@ from itertools import groupby
 from math import isfinite
 
 from invest.modules.allocation.fund_portfolios import EXPOSURES
-from invest.modules.data.etf_actions import ETF_ACTIONS_PATH, load_etf_actions
-from invest.modules.data.etf_premium import CROSS_BORDER_ETFS
+from invest.modules.data.etf_actions import ETF_ACTIONS_PATH, apply_etf_split_shares, load_etf_actions
+from invest.modules.data.etf_premium import CROSS_BORDER_ETFS, last_closed_session
 from invest.modules.portfolio.rebalance_diff import fetch_market_snapshots
+
+
+REVIEW_DAYS = 10
 
 
 def _amount(quantity, change):
     return (quantity * change).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
 
 
-def fill_review(conn, fills, close_day, load_bars):
+def fill_review(conn, fills, close_day, load_bars, *, history=None):
     batches = {}
     for row in fills:
         if not row["replay"] and row["code"] in CROSS_BORDER_ETFS:
             batches.setdefault(row["trading_date"], []).append(row)
     if not batches:
         return ""
-    navs = {}
-    closed = [day for day in batches if day <= close_day]
-    if closed and conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='etf_nav'").fetchone():
-        rows = conn.execute("SELECT as_of, code, unit_nav FROM etf_nav WHERE as_of BETWEEN ? AND ? AND unit_nav>0",
-                            (min(closed), max(closed)))
-        navs = {(day, code): value for day, code, value in rows}
+    days = sorted(batches, reverse=True)
+    visible = days if history is not None else days[:REVIEW_DAYS]
+    closed = [day for day in visible if day <= close_day]
+    navs, prices = {}, {}
+    if closed:
+        codes = {row["code"] for day in closed for row in batches[day]}
+        prices = load_bars(codes, date.fromisoformat(closed[-1]), date.fromisoformat(closed[0]))
+        if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='etf_nav'").fetchone():
+            rows = conn.execute("SELECT as_of, code, unit_nav FROM etf_nav WHERE as_of BETWEEN ? AND ? AND unit_nav>0",
+                                (closed[-1], closed[0]))
+            navs = {(day, code): value for day, code, value in rows}
     explain_day = max(closed, default=None)
     reviews = []
-    for day in sorted(batches, reverse=True):
-        batch = batches[day]
-        bars = load_bars({row["code"] for row in batch}, date.fromisoformat(day)) if day <= close_day else None
-        reviews.append(_day_review(day, batch, bars, navs, explain=day == explain_day))
+    for day in visible:
+        bars = prices.get(day, {}) if day <= close_day else None
+        reviews.append(_day_review(day, batches[day], bars, navs, explain=day == explain_day))
+    if len(days) > REVIEW_DAYS:
+        if history is not None:
+            history.extend(reviews[REVIEW_DAYS:])
+        reviews = reviews[:REVIEW_DAYS]
+        reviews.append(f"已列最近 {REVIEW_DAYS} 个成交日，更早的 {len(days) - REVIEW_DAYS} 日可在网页模拟盘展开查看。")
     return "\n\n".join(reviews)
 
 
@@ -70,21 +82,32 @@ def _impact(quantity, change):
     return f"{quantity:,} 份（{_amount(quantity, change):+,.2f} 元）"
 
 
-def _split_factors(codes, quotes, dates):
-    factors = {code: Decimal(1) for code in codes}
-    if not ETF_ACTIONS_PATH.is_file():
-        return factors
+def split_events(codes):
+    if not codes or not ETF_ACTIONS_PATH.is_file():
+        return {}
     events = load_etf_actions()
+    result = {}
     for event in events[events.code.isin(codes) & events.split_ratio.gt(0) & events.split_ratio.ne(1)].itertuples():
-        day = quotes.get(event.code, {}).get("nav_date")
-        units_day = dates[event.code]
-        if day and units_day:
-            split = str(event.ex_date)[:10]
-            if day < split <= units_day:
-                factors[event.code] *= Decimal(str(event.split_ratio))
-            elif units_day < split <= day:
-                factors[event.code] /= Decimal(str(event.split_ratio))
-    return factors
+        result.setdefault(event.code, []).append((str(event.ex_date)[:10], Decimal(str(event.split_ratio)),
+                                                  getattr(event, "rounding_mode", "floor")))
+    return result
+
+
+def split_factor(events, start, end):
+    factor = Decimal(1)
+    for day, ratio, _ in events:
+        if start < day <= end:
+            factor *= ratio
+        elif end < day <= start:
+            factor /= ratio
+    return factor
+
+
+def split_quantity(events, quantity, start, end):
+    for day, ratio, mode in events:
+        if start < day <= end:
+            quantity = apply_etf_split_shares(quantity, ratio, mode)
+    return quantity
 
 
 def _order_note(order):
@@ -101,29 +124,59 @@ def _order_note(order):
     return "，".join(notes)
 
 
-def _index_comparison(held, benchmarks, quotes, factors):
+def _common_prices(conn, load_bars, code, anchor, actual, reference):
+    day = actual.get("nav_date")
+    if day and day == reference.get("nav_date"):
+        for field, key in (("premium", "close"), ("historical_premium", "historical_close")):
+            if actual.get(field) is not None and reference.get(field) is not None:
+                return day, actual[key], actual["unit_nav"], reference[key], reference["unit_nav"]
+    if conn is None or not day or not reference.get("nav_date"):
+        return None
+    last = min(day, reference["nav_date"], last_closed_session())
+    dates = conn.execute(
+        """SELECT held.as_of, held.unit_nav, benchmark.unit_nav
+           FROM etf_nav held JOIN etf_nav benchmark ON held.as_of=benchmark.as_of
+           WHERE held.code=? AND benchmark.code=? AND held.as_of<=?
+             AND held.unit_nav>0 AND benchmark.unit_nav>0 ORDER BY held.as_of DESC""",
+        (code, anchor, last),
+    ).fetchall()
+    if not dates:
+        return None
+    latest, held_nav, benchmark_nav = dates[0]
+    price = actual.get("close_by_date", {}).get(latest)
+    benchmark = reference.get("close_by_date", {}).get(latest)
+    if price and benchmark:
+        return latest, price, held_nav, benchmark, benchmark_nav
+    bars = load_bars({code, anchor}, date.fromisoformat(dates[-1][0]), date.fromisoformat(dates[0][0]))
+    for stamp, unit, benchmark in dates:
+        pair = bars.get(stamp, {})
+        if all((pair.get(symbol, {}).get("volume") or 0) > 0 and (pair[symbol].get("close") or 0) > 0
+               for symbol in (code, anchor)):
+            return stamp, pair[code]["close"], unit, pair[anchor]["close"], benchmark
+    return None
+
+
+def _index_comparison(held, benchmarks, quotes, splits, dates, conn, load_bars):
     lines = []
     for code, (anchor, index) in sorted(benchmarks.items()):
-        actual = quotes.get(code, {})
-        reference = quotes.get(anchor, {})
-        day = actual.get("nav_date")
-        field = "premium" if actual.get("premium") is not None else "historical_premium"
-        price_key = "close" if field == "premium" else "historical_close"
-        if not day or day != reference.get("nav_date") or actual.get(field) is None or reference.get(field) is None:
+        pair = _common_prices(conn, load_bars, code, anchor, quotes.get(code, {}), quotes.get(anchor, {}))
+        if not pair:
             lines.append(f"{index} 实持 {code} 与回测标的 {anchor} 缺少同日折溢价，暂不比较。")
             continue
-        price = Decimal(str(actual[price_key]))
-        unit = Decimal(str(actual["unit_nav"]))
-        ratio = Decimal(str(reference[price_key])) / Decimal(str(reference["unit_nav"]))
-        difference = _amount(held[code], (price - unit * ratio) / factors[code])
-        lines.append(f"{day} {index}，实持 {code} {actual[field]:+.2%}，回测标的 {anchor} {reference[field]:+.2%}，"
+        day = pair[0]
+        price, unit, benchmark, nav = (Decimal(str(value)) for value in pair[1:])
+        ratio = benchmark / nav
+        factor = split_factor(splits.get(code, ()), day, dates[code])
+        difference = _amount(held[code], (price - unit * ratio) / factor)
+        lines.append(f"{day} {index}，实持 {code} {price / unit - 1:+.2%}，回测标的 {anchor} {ratio - 1:+.2%}，"
                      f"相差 {(price / unit - ratio) * 100:+.2f} 个百分点（{difference:+,.2f} 元）。")
     if lines:
-        lines.insert(0, "同指数收盘折溢价对照（实持减回测标的，按现持份额对应的相同净值金额试算，不计入盈亏）")
+        lines.insert(0, "同指数收盘折溢价对照（取最近共同日，实持减回测标的，负数表示实持溢价更低。"
+                        "按现持份额对应的相同净值金额试算，不计入盈亏）")
     return lines
 
 
-def premium_review(positions, pending_orders, db_path=None, *, close_day="", gaps=()) -> str:
+def premium_review(positions, pending_orders, db_path=None, *, close_day="", gaps=(), conn=None, load_bars=None) -> str:
     held = {row["code"]: int(row["qty"]) for row in positions}
     codes = CROSS_BORDER_ETFS.intersection(held.keys() | {row["code"] for row in pending_orders})
     waiting = sorted(CROSS_BORDER_ETFS.intersection(gaps))
@@ -135,7 +188,7 @@ def premium_review(positions, pending_orders, db_path=None, *, close_day="", gap
     quotes, market_day = fetch_market_snapshots(codes | {anchor for anchor, _ in benchmarks.values()}, db_path=db_path)
     updated = {row["code"]: row.get("updated_day") for row in positions}
     dates = {code: updated.get(code) or close_day or market_day for code in codes}
-    factors = _split_factors(codes, quotes, dates)
+    splits = split_events(codes)
     has_orders = any(row["code"] in codes for row in pending_orders)
     lines = []
     impacts = []
@@ -154,16 +207,26 @@ def premium_review(positions, pending_orders, db_path=None, *, close_day="", gap
             latest = market_day if market_day and market_day > day else "最新"
             prefix = f"{latest} 折溢价未知，历史参考为 "
         price = Decimal(str(close))
-        change = Decimal(str(quote["unit_nav"])) - price
+        spread_per_unit = Decimal(str(quote["unit_nav"])) - price
         spread = f"溢价 {premium:.2%}" if premium > 0 else f"折价 {-premium:.2%}" if premium < 0 else "平价"
-        description = f"{code} {prefix}{day} 收盘{spread}，回到净值的价格变化 {change / price:+.2%}。"
-        if factors[code] != 1:
-            change /= factors[code]
+        description = f"{code} {prefix}{day} 收盘{spread}，回到净值的价格变化 {spread_per_unit / price:+.2%}。"
+        events = splits.get(code, ())
+        units_day = dates[code]
+        factor = split_factor(events, day, units_day)
+        change = spread_per_unit / factor
+        if factor != 1:
             description += f"已按 {dates[code]} 的拆分或合份比例换算。"
         quantity = held.get(code, 0)
+        current = _amount(quantity, change)
         amounts = [f"现持 {_impact(quantity, change)}"]
         orders = [row for row in pending_orders if row["code"] == code]
         for exec_day, batch in groupby(orders, key=lambda row: row["exec_day"]):
+            adjusted = split_quantity(events, quantity, units_day, exec_day)
+            if adjusted != quantity or split_factor(events, units_day, exec_day) != 1:
+                amounts.append(f"{exec_day} 拆合份后、成交前 {adjusted:,} 份")
+            quantity = adjusted
+            units_day = exec_day
+            change = spread_per_unit / split_factor(events, day, exec_day)
             for order in batch:
                 filled = order["projected_qty"]
                 if filled is None:
@@ -177,7 +240,7 @@ def premium_review(positions, pending_orders, db_path=None, *, close_day="", gap
             if quantity is None:
                 break
         if quantity is not None:
-            impacts.append((day, _amount(held.get(code, 0), change), _amount(quantity, change)))
+            impacts.append((day, current, _amount(quantity, change)))
         lines.append(description + "，".join(amounts) + "。")
     if len(impacts) == len(codes) > 1 and len({item[0] for item in impacts}) == 1:
         total = f"按 {impacts[0][0]} 收盘试算，现持合计 {sum(item[1] for item in impacts):+,.2f} 元"
@@ -187,5 +250,5 @@ def premium_review(positions, pending_orders, db_path=None, *, close_day="", gap
     title = "跨境基金从收盘价回到同日单位净值的市值变化（未扣费，不计入模拟盈亏）"
     if has_orders and close_day:
         title += f"\n待单份额按 {close_day} 收盘价及可用资金估算。"
-    lines.extend(_index_comparison(held, benchmarks, quotes, factors))
+    lines.extend(_index_comparison(held, benchmarks, quotes, splits, dates, conn, load_bars))
     return "\n".join(filter(None, (title, pending, *lines)))
