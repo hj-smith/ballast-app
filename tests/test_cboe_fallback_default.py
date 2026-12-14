@@ -210,6 +210,23 @@ class CboeFallbackTests(unittest.TestCase):
             self.assertIn("未达统计显著", text)
             self.assertIn("永久保留可选", text)
 
+    def test_target_raises_signal_unavailable_on_duplicate_rows_or_missing_tier(self):
+        dup_rows = pd.DataFrame([
+            dict(scheme="fund_iv20", capital=1000000, date=pd.Timestamp("2026-12-01"),
+                 last=pd.Timestamp("2026-11-27"), us_day=pd.Timestamp("2026-11-26"), shift=0.01,
+                 equity=.565, cash=0., funds=json.dumps({"513500": .075, "513100": .20, "518880": .16}),
+                 stocks='{"600000":1}'),
+            dict(scheme="fund_iv20", capital=1000000, date=pd.Timestamp("2026-12-01"),
+                 last=pd.Timestamp("2026-11-27"), us_day=pd.Timestamp("2026-11-26"), shift=-0.02,
+                 equity=.565, cash=0., funds=json.dumps({"513500": .105, "513100": .20, "518880": .13}),
+                 stocks='{"600000":1}'),
+        ]).set_index(["scheme", "capital", "date"]).sort_index()
+        with patch.object(funds, "table", return_value=dup_rows):
+            with self.assertRaises(funds.SignalUnavailable):
+                funds.target("fund_iv20", "2026-12-11", 1000000)
+            with self.assertRaises(funds.SignalUnavailable):
+                funds.target("fund_iv20", "2026-12-11", 3000000)
+
 
 if __name__ == "__main__":
     unittest.main()

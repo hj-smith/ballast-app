@@ -519,11 +519,17 @@ def public_fallback(targets, capital, decision):
 
 def target(scheme, session, capital=1000000):
     all_targets = table(TARGETS)
-    available = all_targets.loc[scheme, tier(capital)]
+    bucket = (scheme, tier(capital))
+    if bucket not in all_targets.index:
+        raise SignalUnavailable(f"{CATALOG[scheme][0]} 暂无 {tier(capital) // 10000} 万元档月度目标。")
+    available = all_targets.loc[bucket]
     stamp = pd.Timestamp(session)
     index = available.index.searchsorted(stamp, side="right") - 1
     if index < 0 or (scheme in LEARNED and stamp < pd.Timestamp("2017-01-03")):
         raise SignalUnavailable(f"{CATALOG[scheme][0]} 暂无 {session[:7]} 的月度目标。")
+    decision_day = available.index[index]
+    if int((available.index == decision_day).sum()) != 1:
+        raise SignalUnavailable(f"{CATALOG[scheme][0]} 在 {decision_day.date()} 存在重复月度目标，尚未核实。")
     row = available.iloc[index]
     observation = {}
     if scheme in ROTATIONS:
