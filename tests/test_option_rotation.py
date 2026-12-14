@@ -335,7 +335,7 @@ class RotationTests(unittest.TestCase):
                 self.assertEqual(standings_second.at[funds.HIGH52, "place"], 1)
 
     def test_partial_high52_sibling_corruption_hides_high52_uniformly(self):
-        orig_verified = funds._verified_table
+        orig_verified = funds._verified_bytes
         bad_target = funds.TARGETS.with_name(funds.HIGH52_TABLES[funds.TARGETS][0])
 
         def corrupt_targets_only(path, fingerprint):
@@ -346,7 +346,7 @@ class RotationTests(unittest.TestCase):
         funds._READ_CACHE.clear()
         funds._STANDINGS_CACHE.clear()
         try:
-            with patch.object(funds, "_verified_table", side_effect=corrupt_targets_only):
+            with patch.object(funds, "_verified_bytes", side_effect=corrupt_targets_only):
                 with self.assertLogs(funds.logger, level="WARNING"):
                     curves = funds.table(funds.CURVES)
                 self.assertNotIn(f"{funds.HIGH52}_1000000", curves.columns)
@@ -360,5 +360,7 @@ class RotationTests(unittest.TestCase):
         names = {path.name for path in paper.signal_files()}
         self.assertIn("r124_verified_targets.parquet", names)
         self.assertIn("r124_portfolio_selection.parquet", names)
+        self.assertIn("high52_portfolio_curves.parquet", names)
+        self.assertIn("high52_portfolio_proxy.parquet", names)
         self.assertIn("high52_portfolio_targets.parquet", names)
         self.assertIn("high52_portfolio_selection.parquet", names)

@@ -480,8 +480,12 @@ def allocation_coverage(portfolios: list[dict]) -> dict:
 
 
 def signal_files():
-    return (*alloc_engine.fund_portfolios.table_sources(alloc_engine.fund_portfolios.TARGETS),
-            *alloc_engine.fund_portfolios.table_sources(alloc_engine.fund_portfolios.SELECTION),
+    fp = alloc_engine.fund_portfolios
+    return (*dict.fromkeys((
+                *fp.table_sources(fp.TARGETS),
+                *fp.table_sources(fp.SELECTION),
+                *(peer.with_name(name) for peer, (name, _) in fp.HIGH52_TABLES.items()),
+            )),
             alloc_engine.ALPHA_MAX_LIVE_SNAPSHOT_PATH, alloc_engine.NN_V2_LIVE_SNAPSHOT_PATH,
             alloc_engine.NN_V4_KM_LIVE_SNAPSHOT_PATH, ADAPTIVE_ML_SNAPSHOT_PATH, alloc_engine.NN_SHADOW_LIVE_PATH)
 
@@ -2879,7 +2883,7 @@ def portfolio_detail(account_id: str, db_path: Path | str | None = None, *, incl
             cross_fills = fill_review(conn, all_fills, close_day, load_review_bars, history=history)
             scenario = premium_review(positions, pending_orders, db_path, close_day=close_day, gaps=gaps,
                                       conn=conn, load_bars=load_review_bars)
-            cross_review = "\n\n".join(filter(None, (cross_fills, scenario)))
+            cross_review = "\n\n".join(filter(None, (scenario, cross_fills)))
         fill_summary = _fill_summary(((row["trading_date"], 1, row["fee"]) for row in all_fills), close_day)
         trade_day = fill_summary["intraday_day"] or ""
         intraday = bool(trade_day)

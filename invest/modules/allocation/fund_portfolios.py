@@ -339,13 +339,18 @@ SWITCH = "2015-06-01"
 LEARNED = {"fund_price", "fund_adaptive"}
 
 
-def _verified_table(path, fingerprint):
+def _verified_bytes(path, fingerprint):
     content = path.read_bytes()
     if sha256(content).hexdigest() != fingerprint:
         raise SignalUnavailable(f"{path.name} 与已发布数据不符。")
-    return pd.read_parquet(BytesIO(content))
+    return content
 
 
+def _verified_table(path, fingerprint):
+    return pd.read_parquet(BytesIO(_verified_bytes(path, fingerprint)))
+
+
+_CACHE_LOCK = threading.Lock()
 _READ_CACHE = {}
 _STANDINGS_CACHE = {}
 _READ_STATE = threading.local()
@@ -357,7 +362,8 @@ def _high52_peers(path):
 
 def _read(path, modified):
     key = (path, modified)
-    cached = _READ_CACHE.get(key)
+    with _CACHE_LOCK:
+        cached = _READ_CACHE.get(key)
     if cached is not None:
         _READ_STATE.transient = False
         return cached
@@ -368,8 +374,12 @@ def _read(path, modified):
     high52_frame = None
     for peer in _high52_peers(path):
         peer_name, peer_fp = HIGH52_TABLES[peer]
+        peer_path = peer.with_name(peer_name)
         try:
-            frame = _verified_table(peer.with_name(peer_name), peer_fp)
+            if peer == path:
+                high52_frame = _verified_table(peer_path, peer_fp)
+            else:
+                _verified_bytes(peer_path, peer_fp)
         except (FileNotFoundError, SignalUnavailable) as error:
             logger.warning("跳过不可用的高点观察数据 %s，%s", peer_name, error)
             high52_frame = None
@@ -379,8 +389,6 @@ def _read(path, modified):
             logger.warning("跳过暂时不可读的高点观察数据 %s，%s", peer_name, error)
             high52_frame = None
             break
-        if peer == path:
-            high52_frame = frame
     if high52_frame is not None:
         extras.append(high52_frame)
     if path in (TARGETS, SELECTION):
@@ -391,9 +399,10 @@ def _read(path, modified):
             result = result.join(frame.set_index("date"), validate="1:1")
     _READ_STATE.transient = transient_error
     if not transient_error:
-        if len(_READ_CACHE) >= 8:
-            _READ_CACHE.clear()
-        _READ_CACHE[key] = result
+        with _CACHE_LOCK:
+            if len(_READ_CACHE) >= 8:
+                _READ_CACHE.clear()
+            _READ_CACHE[key] = result
     return result
 
 
@@ -449,7 +458,8 @@ def _rank_defaults(curves, schemes):
 
 def _default_standings(path, modified):
     key = (path, modified)
-    cached = _STANDINGS_CACHE.get(key)
+    with _CACHE_LOCK:
+        cached = _STANDINGS_CACHE.get(key)
     if cached is not None:
         return cached
     _READ_STATE.transient = False
@@ -459,8 +469,9 @@ def _default_standings(path, modified):
     active = [key for key in comparable if (key not in ROTATIONS or key == PROMOTED_ROTATION) and key not in MAINLINE_OBS and key not in V2_FAMILY_OBS and key not in R124_OBS]
     result = _rank_defaults(curves, active), _rank_defaults(curves, comparable)
     if not getattr(_READ_STATE, "transient", False):
-        _STANDINGS_CACHE.clear()
-        _STANDINGS_CACHE[key] = result
+        with _CACHE_LOCK:
+            _STANDINGS_CACHE.clear()
+            _STANDINGS_CACHE[key] = result
     return result
 
 
