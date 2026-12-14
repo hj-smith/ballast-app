@@ -117,6 +117,10 @@ for base in ("three", "boost", "core", "reference"):
 
 NASDAQ_TILT = "fund_iv2015"
 PROMOTED_ROTATION = "fund_iv20"
+ROTATION_EXECUTION = (
+    "跨境 ETF 已知同日溢价超过 5% 时暂停买入。净值未公布时，溢价未知，仍按市价估算。"
+    "隐波数据缺失或距观察日超过 7 个自然日时，采用同日同档公募目标。若该目标也未核实，模拟盘等待补齐。"
+)
 ROTATIONS = {
     "fund_iv05": ("美股黄金", 5, "#427992"),
     "fund_iv10": ("美股黄金", 10, "#007f88"),
@@ -141,8 +145,8 @@ for scheme, (kind, points, color) in ROTATIONS.items():
                  "纳指在美股中的占比由 70.18% 提高至 85.18%。持仓更集中，纳指落后时可能亏得更多。")
     lead = "当前默认方案。" if is_promoted else "研究观察。"
     tail = (
-        "实盘内置 5% 跨境 ETF 溢价买入拦截，若境外隐波数据缺失超过 7 日则自动退回公募原方案比例（黄金调整 0）。"
-        "理性预期：相对公募原方案的长期前瞻年化增量约 0.2–0.4 个百分点，全期差值未达统计显著，个别三年窗口可能落后；原公募方案永久保留可选。"
+        f"{ROTATION_EXECUTION}相对公募原方案，预计长期年化增量约 0.2–0.4 个百分点。"
+        "全期差值未达统计显著，个别三年窗口可能落后。原公募方案永久保留可选。"
         if is_promoted else "系数不是固定仓位，历史增益尚未获前瞻验证。"
     )
     CATALOG[scheme] = (
@@ -327,8 +331,8 @@ def default_reason(scheme, capital):
     selected = scores[amount].loc[scheme]
     old = scores[amount].loc["fund_reference"]
     disclosure = (
-        "实盘内置 5% 跨境 ETF 溢价买入拦截，若境外隐波数据缺失超过 7 日将自动退回公募原方案比例。"
-        "理性预期：相对公募原方案的长期前瞻净增约 0.2–0.4 个百分点/年，全期差值未达统计显著，个别三年窗口可能落后；"
+        f"{ROTATION_EXECUTION}相对公募原方案，预计长期净增约 0.2–0.4 个百分点/年。"
+        "全期差值未达统计显著，个别三年窗口可能落后。"
         "原默认「只调 A 股 · 公募重仓优先」永久保留可选，存量账户与持仓不会自动切换。"
         if scheme == PROMOTED_ROTATION else ""
     )
@@ -450,7 +454,8 @@ def basis(scheme, capital=1000000):
     period = ("2017-01-03 首次预测，按当天场内账户净值归一，股票目标最高 72%。"
               if scheme in LEARNED else "2008 年起非股票用指数与利率代理，2015-06-01 起按场内基金账户的扣费收益接续，两段独立建仓。")
     if scheme in ROTATIONS:
-        period += ("观察方案。隐波历史不足时不调整美股与黄金之间的比例。回测含境外期权数据补缺，场内股票与基金佣金分别为万分之二点五、万分之二，"
+        period += "当前默认方案。" if scheme == PROMOTED_ROTATION else "手选研究观察方案。"
+        period += ("隐波历史不足时不调整美股与黄金之间的比例。回测含境外期权数据补缺，场内股票与基金佣金分别为万分之二点五、万分之二，"
                    "每笔最低五元，另计历史印花税、单边 12 个基点滑点和冲击成本。模拟盘从建户后开始撮合，按模拟账户费率计费。")
         if scheme == NASDAQ_TILT:
             period += "美股预算中，纳指 100 占 85.18%，标普 500 占 14.82%。纳指比联动 20 点多 15 个百分点，集中度更高。"
@@ -501,6 +506,16 @@ def rotation_ready(row):
             and 1 <= (row["last"] - observed).days <= 7)
 
 
+def public_fallback(targets, capital, decision):
+    key = ("fund_public_core", capital, decision)
+    if key not in targets.index:
+        return None
+    matches = targets.loc[[key]]
+    if len(matches) != 1 or not matches.iloc[0]["last"] < decision:
+        return None
+    return matches.iloc[0].rename(decision)
+
+
 def target(scheme, session, capital=1000000):
     all_targets = table(TARGETS)
     available = all_targets.loc[scheme, tier(capital)]
@@ -511,21 +526,17 @@ def target(scheme, session, capital=1000000):
     row = available.iloc[index]
     observation = {}
     if scheme in ROTATIONS:
-        if not (row["last"] < row.name and rotation_ready(row)):
-            if scheme == PROMOTED_ROTATION and ("fund_public_core", tier(capital)) in all_targets.index:
-                fallback_table = all_targets.loc["fund_public_core", tier(capital)]
-                fb_idx = fallback_table.index.searchsorted(row.name, side="right") - 1
-                if fb_idx >= 0:
-                    fb_row = fallback_table.iloc[fb_idx]
-                    return dict(date=fb_row.name.date().isoformat(), last=fb_row["last"].date().isoformat(),
-                                carried=fb_row.name.to_period("M") != stamp.to_period("M"), tier=tier(capital),
-                                equity=float(fb_row.equity), cash=float(fb_row.cash),
-                                funds={key: value for key, value in json.loads(fb_row.funds).items() if value > 1e-12},
-                                stocks=json.loads(fb_row.stocks),
-                                us_day=None, gold_shift=0.0, degraded=True)
+        if row["last"] < row.name and rotation_ready(row):
+            observation = dict(us_day=row.us_day.date().isoformat(), gold_shift=float(row["shift"]),
+                               degraded=False, promoted=scheme == PROMOTED_ROTATION)
+        elif scheme == PROMOTED_ROTATION:
+            decision = row.name
+            row = public_fallback(all_targets, tier(capital), decision)
+            if row is None:
+                raise SignalUnavailable(f"{decision.date()} 隐波数据无效，同日同本金档公募目标尚未核实。")
+            observation = dict(us_day=None, gold_shift=0.0, degraded=True)
+        else:
             raise SignalUnavailable(f"{CATALOG[scheme][0]} 暂缺有效的境外观察数据。")
-        observation = dict(us_day=row.us_day.date().isoformat(), gold_shift=float(row["shift"]),
-                           degraded=False, promoted=scheme == PROMOTED_ROTATION)
         if scheme == NASDAQ_TILT:
             observation["nasdaq_tilt"] = True
     return dict(date=row.name.date().isoformat(), last=row["last"].date().isoformat(),
@@ -542,7 +553,8 @@ def rotation_note(plan):
     gold = plan["funds"].get("518880", 0.)
     us = sum(plan["funds"].get(code, 0.) for code in ("513500", "513100"))
     if plan.get("degraded"):
-        return (f"境外隐波数据暂缺或已超过 7 个自然日未更新，本期已自动按公募原方案比例执行（黄金调整 0.000 个百分点）。"
+        return (f"境外隐波数据缺失、日期无效或超过 7 个自然日，本期目标自动按公募原方案比例执行。"
+                f"采用 {plan['date']} 同档目标，黄金调整 0.000 个百分点。"
                 f"目标为美股 {us:.2%}、黄金 {gold:.2%}。盘中价格和整手取整会影响实际占比。")
     change = f"黄金较公募原方案{'增加' if shift > 0 else '减少'} {abs(shift) * 100:.3f} 个百分点" if shift else "黄金比例不变"
     replay = "本月目标按历史数据重算，模拟从建户后开始。" if plan["date"] <= "2026-12-01" else ""
@@ -576,6 +588,8 @@ def sleeve_weights(plan):
 
 
 def selection_notes(scheme, plan):
+    if plan.get("degraded"):
+        scheme = "fund_public_core"
     variant = WEIGHTED.get(scheme)
     if not variant and not scheme.startswith(("fund_peer_", "fund_market_", "fund_shared_", "fund_hard_")):
         return "", {}

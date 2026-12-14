@@ -1868,7 +1868,9 @@ def compute_live_allocation(scheme_id: str, capital: float = 1_000_000.0, as_of_
         plan = fund_portfolios.target(scheme_id, session, capital)
         if plan["carried"] and as_of_day is not None:
             raise SignalUnavailable(f"当月尚无新目标，最近一期为 {plan['date']}。")
-        overseas = f"，海外隐波截至 {plan['us_day']}" if "us_day" in plan else ""
+        overseas = f"，海外隐波截至 {plan['us_day']}" if plan.get("us_day") else ""
+        if plan.get("degraded"):
+            overseas = "，隐波数据无效，采用同日同档公募目标"
         gate_note = ("沿用上期目标预览，尚未更新。" if plan["carried"] else "") + (
                      f"月度目标 {plan['date']}，大类信号截至 {plan['last']}{overseas}，按 {session} 收盘价换算。"
                      f"资金就近选用 {plan['tier']//10000} 万元档，调仓按当前金额计算。"

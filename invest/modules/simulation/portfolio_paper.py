@@ -486,6 +486,7 @@ def model_status(day: date, *, latest: bool = False) -> dict:
     monthly = alloc_engine.fund_portfolios
     expected = {(key, capital) for key in monthly.CATALOG for capital in (1000000, 3000000)}
     missing = expected.copy()
+    fallbacks = []
     last = None
     alerts = []
     try:
@@ -500,7 +501,14 @@ def model_status(day: date, *, latest: bool = False) -> dict:
         if rotation.any():
             valid.loc[rotation] &= current.loc[rotation].apply(monthly.rotation_ready, axis=1)
         keys = current.index.droplevel("date")
-        missing -= set(keys[valid & ~keys.duplicated(keep=False)])
+        unique = ~keys.duplicated(keep=False)
+        missing -= set(keys[valid & unique])
+        for scheme, capital, decision in current.index[rotation & ~valid & unique]:
+            if scheme == monthly.PROMOTED_ROTATION and monthly.public_fallback(current, capital, decision) is not None:
+                missing.discard((scheme, capital))
+                fallbacks.append((scheme, capital, decision.date().isoformat()))
+                alerts.append(f"{monthly.CATALOG[scheme][0]} {capital // 10000} 万元档隐波数据无效，"
+                              f"本期目标使用 {decision.date()} 同档公募原方案。")
     except alloc_engine.SignalUnavailable as exc:
         alerts.append(str(exc))
     if missing:
@@ -526,7 +534,7 @@ def model_status(day: date, *, latest: bool = False) -> dict:
     else:
         alerts.append("三小神经名单缺失。")
     return dict(as_of=session, targets=len(expected)-len(missing), expected=len(expected), latest_target=last,
-                missing=sorted(missing), models=snapshots, alerts=alerts)
+                missing=sorted(missing), fallbacks=fallbacks, models=snapshots, alerts=alerts)
 
 SCHEMA = (
     """CREATE TABLE IF NOT EXISTS port_paper_quote_gap (
@@ -2523,6 +2531,17 @@ def observation_series(history, index_code="000300"):
     return series, (f"{anchor} 收盘" if window[0]["replay"] else f"{anchor} 开盘") if complete else None
 
 
+def _portfolio_labels(account):
+    name, category = account["name"], account["category"]
+    ref = account["strategy_ref"]
+    if ref == alloc_engine.DEFAULT_SCHEME and account["account_id"] == f"PORT:{ref}":
+        category = "当前预填"
+        current = alloc_engine.SCHEMES[ref]["short"]
+        if name == f"{current} · 观察":
+            name = current
+    return dict(name=name, category=category)
+
+
 def list_portfolios(db_path: Path | str | None = None) -> list[dict]:
     """列出全部组合模拟账户及其最新净值、累计收益、持仓数、待执行委托数与成交数。"""
     with closing(_connect(db_path)) as conn:
@@ -2565,8 +2584,7 @@ def list_portfolios(db_path: Path | str | None = None) -> list[dict]:
         is_default = aid in DEFAULT_ORDER_INDEX
         items.append({
             "account_id": aid,
-            "name": a["name"],
-            "category": a["category"],
+            **_portfolio_labels(a),
             "strategy_kind": a["strategy_kind"],
             "strategy_ref": a["strategy_ref"],
             "opening_cash": opening,
@@ -2907,7 +2925,7 @@ def portfolio_detail(account_id: str, db_path: Path | str | None = None) -> dict
     floating = round(sum(item["unrealized_pnl"] for item in positions), 2)
 
     return {
-        "account": dict(acct),
+        "account": {**dict(acct), **_portfolio_labels(acct)},
         **summary,
         "pnl_by_security": _pnl_by_security(positions, all_fills, booked_dividends, holdings_nav - opening),
         "intraday_day": trade_day if intraday else None,
