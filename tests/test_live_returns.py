@@ -89,3 +89,37 @@ class LiveReturnsTests(TestCase):
             self.assertIn('id="earn-chart"', response.text)
             self.assertEqual(client.get("/api/m/my-returns").status_code, 401)
             self.assertEqual(client.get("/api/m/derivatives/option-shield").status_code, 401)
+
+    def test_post_end_intraday_sell_preserves_closing_cost_and_floating(self):
+        state = account()
+        trade(state, FIRST, "BUY", 100, 10, 2)
+        after_end = date(2026, 12, 3)
+        trade(state, after_end, "SELL", 100, 12, 1)
+        data = evaluate([state])
+        self.assertEqual(data["cost"], 1002.0)
+        self.assertEqual(data["floating"], 98.0)
+        self.assertEqual(data["pending_today_trades"], 1)
+        client = TestClient(app)
+        with patch.object(live_returns, "report", return_value=dict(options=[], account="A", **data)):
+            html = client.get("/my-returns").text
+            self.assertIn("1 笔盘中买卖", html)
+
+    def test_partial_late_snapshot_reason_guides_ready_accounts(self):
+        after_end = date(2026, 12, 3)
+        a = account("A", 1000, FIRST)
+        b = account("B", 1000, after_end)
+        days = [PRIOR, FIRST, LAST]
+        data = live_returns.calculate(
+            [a, b], after_end, days, SEC, {}, dict.fromkeys(days, 100),
+            {"A": "京东金融", "B": "同花顺"}, "all",
+            acct_starts={"A": FIRST, "B": after_end},
+        )
+        self.assertIn("同花顺", data["reason"])
+        self.assertIn("京东金融", data["reason"])
+
+    def test_paper_page_has_filter_and_sort_controls(self):
+        client = TestClient(app)
+        resp = client.get("/paper")
+        self.assertEqual(resp.status_code, 200)
+        for token in ('id="paper-cat-chips"', 'id="paper-status"', 'id="paper-sort"', 'id="paper-flat-grid"'):
+            self.assertIn(token, resp.text)

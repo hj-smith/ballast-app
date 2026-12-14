@@ -92,7 +92,9 @@ def _read(accounts, end):
         }
     index = load_index_daily("000300", first, end)
     bench = {row.trading_date: float(row.close) for row in index.itertuples() if row.close > 0}
-    return states, start, sessions, securities, quotes, bench
+    return states, start, sessions, securities, quotes, bench, {
+        state.account.account_id: _start(state, imports) for state in states
+    }
 
 
 def _period_start(sessions, start, period):
@@ -138,12 +140,14 @@ def _bonus_costs(state, fees):
 def _ledger(states):
     positions, costs, cash_changes, outside, income, charges, realized = (Counter() for _ in range(7))
     events = defaultdict(Counter)
+    cost_events = defaultdict(dict)
     by_asset = defaultdict(Counter)
     problems = set()
     pending = Counter()
     sales = Counter()
     estimated = set()
     deposits = Counter()
+    trade_days = Counter()
     for state in states:
         identity = state.account.account_id
         if any(fill.trading_date < state.account.opening_as_of for fill in state.fills):
@@ -165,7 +169,9 @@ def _ledger(states):
                 elif costs[key] is not None:
                     costs[key] += lot.cost_basis
             if lot.origin == "BONUS":
-                events[_bonus_day(lot)][key] += lot.qty_remaining + closed[lot.lot_id]
+                bday = _bonus_day(lot)
+                events[bday][key] += lot.qty_remaining + closed[lot.lot_id]
+                cost_events[bday][key] = None
         fees = Counter()
         for reference, fee in state.fee_items:
             fees[reference] += fee.amount
@@ -177,17 +183,26 @@ def _ledger(states):
         for fill in state.fills:
             key = (identity, fill.security_id)
             day = fill.trading_date
+            trade_days[day] += 1
             quantity = fill.qty if fill.side == "BUY" else -fill.qty
             events[day][key] += quantity
             by_asset[day][key] -= quantity * fill.price + fees[fill.fill_id]
+            if fill.side == "BUY":
+                delta_c = fill.qty * fill.price + fees[fill.fill_id]
+                prev_c = cost_events[day].get(key, ZERO)
+                cost_events[day][key] = None if prev_c is None else prev_c + delta_c
             if fill.side == "SELL":
                 sales[day] += 1
                 basis = total(released[fill.fill_id]) if released[fill.fill_id] else None
                 basis = sold.get(fill.fill_id, basis)
                 if basis is None:
                     realized[day] = None
-                elif realized[day] is not None:
-                    realized[day] += fill.qty * fill.price - fees[fill.fill_id] - basis
+                    cost_events[day][key] = None
+                else:
+                    if realized[day] is not None:
+                        realized[day] += fill.qty * fill.price - fees[fill.fill_id] - basis
+                    prev_c = cost_events[day].get(key, ZERO)
+                    cost_events[day][key] = None if prev_c is None else prev_c - basis
         refs = {item.ref: item for item in state.receivables}
         assets = {fill.fill_id: fill.security_id for fill in state.fills}
         assets.update({ref: item.security_id for ref, item in refs.items()})
@@ -220,25 +235,34 @@ def _ledger(states):
         if any(item.settled and not any(move.ref == item.ref and move.movement_type == "DIVIDEND"
                                         for move in state.cash_movements) for item in state.receivables):
             problems.add("有已结算分红未找到到账流水")
-    return (positions, costs, cash_changes, outside, income, charges, realized, events, by_asset, pending,
-            sales, estimated, sorted(problems), deposits)
+    return (positions, costs, cash_changes, outside, income, charges, realized, events, cost_events, by_asset, pending,
+            sales, estimated, sorted(problems), deposits, trade_days)
 
 
-def calculate(states, start, sessions, securities, quotes, bench, names, period="all"):
+def calculate(states, start, sessions, securities, quotes, bench, names, period="all", acct_starts=None):
     end = sessions[-1]
     snapshot = any(lot.origin == "OPENING" for state in states for lot in state.lots) or any(
         start > state.account.opening_as_of for state in states if state.lots or state.fills)
     initial = sessions[bisect_right(sessions, start) - 1] if sessions[0] <= start <= end else None
     if initial is None:
-        return {"reason": "最新持仓快照尚无对应收盘日，请在收盘后查看。", "end": end}
+        if acct_starts and len(states) > 1:
+            late = [names.get(aid, aid) for aid, dt in acct_starts.items() if dt > end]
+            ready = [names.get(aid, aid) for aid, dt in acct_starts.items() if dt <= end]
+            if late and ready:
+                return {
+                    "reason": (f"{'、'.join(late)} 在 {start} 有最新持仓快照或修正，尚无当日收盘价，合并收益需等今日收盘后核算；"
+                               f"可先点上方切换查看 {'、'.join(ready)} 截至 {end} 的已收盘收益。"),
+                    "end": end,
+                }
+        return {"reason": f"最新持仓快照日（{start}）尚无对应收盘价（当前最新收盘 {end}），请在今日收盘后查看。", "end": end}
     if not snapshot:
         start = min((state.account.opening_as_of for state in states if state.account.opening_cash
                      or state.fills or state.cash_movements or state.lots), default=start)
         initial = next(day for day in sessions if day >= start)
         initial = sessions[max(0, sessions.index(initial) - 1)]
     first = _period_start(sessions, initial, period)
-    (positions, costs, cash_changes, outside, income, charges, realized, events, by_asset, pending,
-     sales, estimated, problems, deposits) = _ledger(states)
+    (positions, costs, cash_changes, outside, income, charges, realized, events, cost_events, by_asset, pending,
+     sales, estimated, problems, deposits, trade_days) = _ledger(states)
     if problems:
         return {"reason": "；".join(problems), "end": end}
     keys = set(positions) | {key for changes in events.values() for key in changes} | {
@@ -247,10 +271,16 @@ def calculate(states, start, sessions, securities, quotes, bench, names, period=
     for day, changes in events.items():
         if day > first:
             quantities.subtract(changes)
-    for day, changes in events.items():
+    # 精确回溯 end 之后（例如今天盘中）成交对持仓成本的影响，不再因今天卖出把昨日收盘成本整户置空
+    for day, c_changes in cost_events.items():
         if day > end:
-            for key in changes:
-                costs[key] = None
+            for key, delta_c in c_changes.items():
+                base_c = costs[key] if key in costs else ZERO
+                if delta_c is None or base_c is None:
+                    costs[key] = None
+                else:
+                    costs[key] = base_c - delta_c
+    pending_today_trades = sum(cnt for day, cnt in trade_days.items() if day > end)
     stamps = {sid: sorted(prices) for sid, prices in quotes.items()}
     ex_dates = defaultdict(list)
     for state in states:
@@ -372,7 +402,8 @@ def calculate(states, start, sessions, securities, quotes, bench, names, period=
                 income=money(interval(income)), estimated=bool(estimated), delayed=len(stale), missing=sorted(missing),
                 count=sum(qty>0 for qty in quantities.values()), rows=rows,
                 other=money(cumulative-sum(contribution.values(), ZERO)) if has_observation else None,
-                partial=any(point["delayed"] for point in path))
+                partial=any(point["delayed"] for point in path),
+                pending_today_trades=int(pending_today_trades))
 
 
 def report(account, period):
@@ -389,5 +420,6 @@ def report(account, period):
     now = datetime.now(kit.BJ)
     end = _last_market_day("SSE", now)
     signature = (kit.db_sig(ACCOUNTS_DB), selected, end, int(now.timestamp()//60))
-    inputs = kit.cached_sig(("live-returns", scope), signature, lambda: _read(selected, end))
-    return dict(options=options, account=scope, **calculate(*inputs, accounts, period))
+    inputs = kit.cached_sig(("live-returns-v2", scope), signature, lambda: _read(selected, end))
+    states, start, sessions, securities, quotes, bench, acct_starts = inputs
+    return dict(options=options, account=scope, **calculate(states, start, sessions, securities, quotes, bench, accounts, period, acct_starts=acct_starts))

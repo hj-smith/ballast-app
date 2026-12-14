@@ -76,6 +76,7 @@
       <div><small>持有浮盈</small><b>{{ amount(data.floating) }}</b><small>{{ rate(data.floating_rate) }} · 相对持仓成本</small></div>
       <div><small>期末总资产</small><b>{{ data.equity|money }}</b><small>{{ data.count }} 项持仓 · 含现金及应收</small></div>
     </div>
+    {% if data.pending_today_trades %}<p class="lag" role="status">本页按最近收盘日（{{ data.end }}）核算；{{ data.end }} 之后已录入的 {{ data.pending_today_trades }} 笔盘中买卖将在今日收盘行情齐备后计入，下方持仓数量与现金暂显示截至 {{ data.end }} 收盘状态。</p>{% endif %}
     {% if data.partial %}<p class="lag" role="status">期末 {{ data.count - data.delayed }} / {{ data.count }} 项为当日正式行情。{% if data.delayed %}{{ data.delayed }} 项行情滞后或使用估值，详见下方价格日期。{% else %}区间内部分日期使用了较早的价格或估值。{% endif %}净值更新后收益可能变化。</p>{% endif %}
     {% if data.missing %}<p class="lag">缺少有效价格，部分收益无法核算。请检查 {{ data.missing|join('、') }} 的行情。</p>{% endif %}
     <p class="meta divider">实际统计 {{ data.start }} 至 {{ data.end }}。{% if data.snapshot %}由持仓快照建账，按共同可核对的期初收盘价起算。{{ data.since }} 以前的买卖和分红不计入区间收益。{% endif %}持有浮盈含建账前的成本差额，不能与区间净收益相加。</p>

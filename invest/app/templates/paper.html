@@ -9,8 +9,16 @@
 .pp-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(260px, 100%), 1fr)); gap: 11px; }
 .pp-card { position: relative; transition: border-color .15s, transform .12s; min-width: 0; }
 .pp-list-group .pp-grid a.pp-card[hidden], .pp-list-group[hidden] { display: none !important; }
-.pp-filter { display:flex; align-items:center; flex-wrap:wrap; gap:10px; margin:16px 0 6px; }
-.pp-filter input { min-width:0; width:min(100%,330px); padding:9px 12px; }
+.pp-filter { display:flex; align-items:center; flex-wrap:wrap; gap:10px; margin:16px 0 8px; }
+.pp-filter input { min-width:0; width:min(100%,300px); padding:8px 12px; }
+.pp-filter select { padding:8px 10px; border-radius:6px; border:1px solid var(--line); background:var(--paper); color:var(--ink); font-size:13px; }
+.pp-chips { display:flex; flex-wrap:wrap; gap:6px; margin:8px 0 10px; }
+.pp-chip { appearance:none; border:1px solid var(--line); background:var(--paper); color:var(--ink-2); border-radius:999px; padding:4px 11px; font-size:12.5px; cursor:pointer; transition:all .12s; }
+.pp-chip:hover { border-color:var(--clay); color:var(--ink); }
+.pp-chip.active { background:var(--clay); border-color:var(--clay); color:#fff; font-weight:600; }
+.pp-flat-grid { display:grid; grid-template-columns:repeat(auto-fill, minmax(min(260px, 100%), 1fr)); gap:11px; margin-top:12px; }
+.pp-flat-grid[hidden] { display:none !important; }
+.pp-rank-tag { display:inline-block; font-size:11px; font-weight:700; padding:1px 6px; border-radius:4px; background:var(--head); color:var(--ink-2); margin-right:5px; font-variant-numeric:tabular-nums; }
 .pp-card:hover { transform: translateY(-1px); }
 .pp-result { display:flex; justify-content:space-between; gap:6px; flex-wrap:wrap; font-size:14px; margin-top:6px; font-variant-numeric:tabular-nums; }
 .pp-card .pp-result strong { white-space:nowrap; }
@@ -135,15 +143,38 @@ svg.chart { max-width: 100%; height: auto; display: block; }
 </details>
 {% endif %}
 <div class="pp-filter">
-  <input id="paper-filter" type="search" placeholder="搜索组合名称或调仓规则" aria-label="搜索模拟盘">
+  <input id="paper-filter" type="search" placeholder="搜索组合名称、分类或调仓规则" aria-label="搜索模拟盘">
+  <select id="paper-status" aria-label="按状态筛选模拟盘">
+    <option value="all">全部状态</option>
+    <option value="running">仅看运行中</option>
+    <option value="pending">仅有待执行委托</option>
+    <option value="waiting">等待信号 / 溢价 / 暂停</option>
+  </select>
+  <select id="paper-sort" aria-label="排序方式">
+    <option value="group">默认分组展示</option>
+    <option value="daily_desc">当日涨跌（高 → 低）</option>
+    <option value="obs_desc">观察期收益（高 → 低）</option>
+    <option value="obs_asc">观察期收益（低 → 高）</option>
+    <option value="nav_desc">总资产（高 → 低）</option>
+    <option value="days_desc">观察天数（长 → 短）</option>
+  </select>
+  <button type="button" class="btn" id="paper-reset" hidden style="padding:6px 11px;font-size:12.5px">重置筛选</button>
   <span class="sub" id="paper-matches" role="status">共 {{ pp.total_count }} 个组合盘</span>
   {% if pp.detail %}<a href="#port-detail">查看当前组合的持仓和委托</a>{% endif %}
+</div>
+<div class="pp-chips" id="paper-cat-chips" role="tablist" aria-label="按分类筛选模拟盘">
+  <button type="button" class="pp-chip active" data-cat="ALL">全部（{{ pp.total_count }}）</button>
+  {% for grp in pp.groups if grp.cards %}
+  <button type="button" class="pp-chip" data-cat="{{ grp.key }}">{{ grp.title }}（{{ grp.cards|length }}）</button>
+  {% endfor %}
 </div>
 <div class="sub">配置方案已建盘 {{ pp.coverage.created }} / {{ pp.coverage.total }} 套。其余为独立选股、合成或自建盘。
   {% for item in pp.coverage.missing %}<a href="{{ url('/allocation', account=account, scheme=item.scheme) }}">{{ item.name }}</a>　{{ item.reason }}{% endfor %}
 </div>
+<div id="paper-flat-hint" class="sub" hidden style="margin-top:8px">当前按指标跨分类排行展示；各盘观察起点不同，横向比较请留意起算日期。</div>
+<div id="paper-flat-grid" class="pp-flat-grid" hidden></div>
 {% for grp in pp.groups if grp.cards %}
-<div class="pp-list-group">
+<div class="pp-list-group" data-group-key="{{ grp.key }}">
 <div class="pp-group-head">
   <h2>{{ grp.title }} <span class="hint">{{ grp.cards|length }} 个</span></h2>
   <span class="sub">{{ grp.desc }}</span>
@@ -151,7 +182,16 @@ svg.chart { max-width: 100%; height: auto; display: block; }
 <div class="pp-grid">
   {% for p in grp.cards %}
   <a class="kpi pick pp-card {{ 'lead' if p.account_id == pp.selected_id }}"
-     data-paper="{{ p.account_id }}" data-search="{{ p.name }} {{ p.category }} {{ p.rebal_label }} {{ p.strategy_ref }}"
+     data-paper="{{ p.account_id }}"
+     data-group="{{ grp.key }}"
+     data-group-title="{{ grp.title }}"
+     data-status="{{ 'paused' if p.status != 'RUNNING' else 'waiting' if (p.waiting_codes or p.waiting_signal) else 'running' }}"
+     data-pending="{{ p.pending_count or 0 }}"
+     data-daily="{{ '' if p.daily_return is none else p.daily_return }}"
+     data-obs="{{ '' if (not p.observation_days or p.observation_return is none) else p.observation_return }}"
+     data-nav="{{ '' if p.ending_nav is none else p.ending_nav }}"
+     data-days="{{ p.observation_days or 0 }}"
+     data-search="{{ p.name }} {{ p.category }} {{ grp.title }} {{ p.rebal_label }} {{ p.strategy_ref }}"
      href="{{ url('/paper', account=account, port=p.account_id, book=(current.id if current else '')) }}#port-detail">
     <div class="pp-card-top">
       <div class="k">{{ p.name }}</div>
@@ -174,19 +214,102 @@ svg.chart { max-width: 100%; height: auto; display: block; }
 </div>
 {% endfor %}
 <script>
-  document.getElementById('paper-filter').addEventListener('input', event => {
-    const term = event.target.value.trim().toLowerCase();
-    let count = 0;
-    document.querySelectorAll('.pp-list-group').forEach(group => {
-      const before = count;
-      group.querySelectorAll('[data-paper]').forEach(card => {
-        card.hidden = !card.dataset.search.toLowerCase().includes(term);
-        if (!card.hidden) count++;
+(() => {
+  const input = document.getElementById('paper-filter');
+  const statusSel = document.getElementById('paper-status');
+  const sortSel = document.getElementById('paper-sort');
+  const resetBtn = document.getElementById('paper-reset');
+  const matches = document.getElementById('paper-matches');
+  const flatGrid = document.getElementById('paper-flat-grid');
+  const flatHint = document.getElementById('paper-flat-hint');
+  const chips = [...document.querySelectorAll('#paper-cat-chips .pp-chip')];
+  const groups = [...document.querySelectorAll('.pp-list-group')];
+  const allCards = [...document.querySelectorAll('.pp-list-group [data-paper]')];
+  let activeCat = 'ALL';
+
+  const numOrNull = (val) => {
+    if (val === '' || val == null) return null;
+    const n = Number(val);
+    return Number.isFinite(n) ? n : null;
+  };
+  const matchCard = (card, term, st) => {
+    if (activeCat !== 'ALL' && card.dataset.group !== activeCat) return false;
+    if (term && !card.dataset.search.toLowerCase().includes(term)) return false;
+    if (st === 'running' && card.dataset.status !== 'running') return false;
+    if (st === 'pending' && Number(card.dataset.pending || 0) <= 0) return false;
+    if (st === 'waiting' && card.dataset.status === 'running') return false;
+    return true;
+  };
+  const cmp = (mode, a, b) => {
+    const key = mode.startsWith('daily') ? 'daily' : mode.startsWith('obs') ? 'obs' : mode.startsWith('nav') ? 'nav' : 'days';
+    const av = numOrNull(a.dataset[key]);
+    const bv = numOrNull(b.dataset[key]);
+    if (av == null && bv == null) return 0;
+    if (av == null) return 1;
+    if (bv == null) return -1;
+    return mode.endsWith('_asc') ? av - bv : bv - av;
+  };
+  const apply = () => {
+    const term = input.value.trim().toLowerCase();
+    const st = statusSel.value;
+    const mode = sortSel.value;
+    const isDirty = Boolean(term) || activeCat !== 'ALL' || st !== 'all' || mode !== 'group';
+    resetBtn.hidden = !isDirty;
+
+    if (mode === 'group') {
+      flatGrid.hidden = true;
+      flatHint.hidden = true;
+      flatGrid.innerHTML = '';
+      let count = 0;
+      groups.forEach(group => {
+        let vis = 0;
+        group.querySelectorAll('[data-paper]').forEach(card => {
+          const ok = matchCard(card, term, st);
+          card.hidden = !ok;
+          if (ok) { vis++; count++; }
+        });
+        group.hidden = vis === 0;
       });
-      group.hidden = before === count;
-    });
-    document.getElementById('paper-matches').textContent = count ? `找到 ${count} 个组合盘` : '没有匹配的组合';
+      matches.textContent = count ? `显示 ${count} / ${allCards.length} 个组合盘` : '没有匹配的组合';
+    } else {
+      groups.forEach(g => { g.hidden = true; });
+      const hits = allCards.filter(card => matchCard(card, term, st)).sort((a, b) => cmp(mode, a, b));
+      flatGrid.innerHTML = '';
+      hits.forEach((orig, idx) => {
+        const clone = orig.cloneNode(true);
+        clone.hidden = false;
+        const titleEl = clone.querySelector('.pp-card-top .k');
+        if (titleEl) {
+          const tag = document.createElement('span');
+          tag.className = 'pp-rank-tag';
+          tag.textContent = `#${idx + 1} · ${orig.dataset.groupTitle || orig.dataset.group}`;
+          titleEl.prepend(tag);
+        }
+        flatGrid.appendChild(clone);
+      });
+      flatGrid.hidden = hits.length === 0;
+      flatHint.hidden = hits.length === 0;
+      matches.textContent = hits.length ? `排序显示 ${hits.length} / ${allCards.length} 个组合盘` : '没有匹配的组合';
+    }
+  };
+
+  chips.forEach(btn => btn.addEventListener('click', () => {
+    activeCat = btn.dataset.cat;
+    chips.forEach(b => b.classList.toggle('active', b === btn));
+    apply();
+  }));
+  input.addEventListener('input', apply);
+  statusSel.addEventListener('change', apply);
+  sortSel.addEventListener('change', apply);
+  resetBtn.addEventListener('click', () => {
+    input.value = '';
+    statusSel.value = 'all';
+    sortSel.value = 'group';
+    activeCat = 'ALL';
+    chips.forEach(b => b.classList.toggle('active', b.dataset.cat === 'ALL'));
+    apply();
   });
+})();
 </script>
 
 {% if pp.detail %}{% set d = pp.detail %}{% set a = d.account %}
