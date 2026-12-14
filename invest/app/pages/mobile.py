@@ -338,6 +338,8 @@ def paper_detail(account_id: str, device: dict = Depends(device_from_request)):
                                           "nn_meta", "small_cap_return", "small_cap_start")}
     if detail.get("nn_auction_warning"):
         payload["nn_stale_warning"] = " ".join(filter(None, (payload["nn_stale_warning"], detail["nn_auction_warning"])))
+    if detail.get("premium_review"):
+        payload["nn_stale_warning"] = "\n".join(filter(None, (payload["nn_stale_warning"], detail["premium_review"])))
     payload["strategy_info"] = strategy_info
     payload["rebalance_rule"] = pp.rebalance_label(acct) if "rebalance_days" in acct else pp.scheme_rule(ref)
     return _plain(payload)

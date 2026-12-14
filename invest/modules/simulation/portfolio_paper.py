@@ -39,6 +39,7 @@ from invest.modules.allocation.lots import domestic_qty, sell_qty as domestic_se
 from invest.modules.data.index_bars import load_index_daily
 from invest.modules.screening import alpha_rules
 from invest.modules.simulation.opening_auction import execution_review, reference_auction as _reference_auction, trade_amount
+from invest.modules.simulation.paper_premium import premium_review
 from invest.platform.calendar.trading_calendar import (
     is_trading_day,
     next_trading_day,
@@ -2887,6 +2888,7 @@ def portfolio_detail(account_id: str, db_path: Path | str | None = None) -> dict
     for o in pending_orders:
         o["instrument_type"] = _instrument_type_of(o["code"])
 
+    estimates = _pending_estimates(pending_orders, positions, float(acct["cash"]), close_day)
     buy_pending = sum(1 for o in pending_orders if o["side"] == "BUY")
     sell_pending = sum(1 for o in pending_orders if o["side"] == "SELL")
     floating = round(sum(item["unrealized_pnl"] for item in positions), 2)
@@ -2911,12 +2913,13 @@ def portfolio_detail(account_id: str, db_path: Path | str | None = None) -> dict
         "position_ratio": (mv / ending_nav) if ending_nav > 0 else 0.0,
         "nn_stale_warning": nn_stale_warning,
         "nn_auction_warning": nn_auction_warning,
+        "premium_review": premium_review(positions, pending_orders, db_path) if acct["strategy_kind"] == "allocation" else "",
         "nn_meta": nn_meta,
         "small_cap_return": small_cap_return,
         "small_cap_start": small_cap_start,
         "holdings": positions,
         "pending_orders": pending_orders,
-        "pending_estimates": _pending_estimates(pending_orders, positions, float(acct["cash"]), close_day),
+        "pending_estimates": estimates,
         "buy_pending_count": buy_pending,
         "sell_pending_count": sell_pending,
         "recent_fills": recent_fills,

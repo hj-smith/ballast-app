@@ -202,6 +202,9 @@ svg.chart { max-width: 100%; height: auto; display: block; }
       {% if d.nn_auction_warning %}
       <div class="note warn" style="margin-top:8px;white-space:pre-line">{{ d.nn_auction_warning }}</div>
       {% endif %}
+      {% if d.premium_review %}
+      <div class="note" style="margin-top:8px;white-space:pre-line">{{ d.premium_review }}</div>
+      {% endif %}
       {% if a.strategy_ref == 'nn4_all' %}
       <div class="sub">
         {% if d.nn_meta %}最近成交使用 {{ d.nn_meta.basket_rebalance_day }} 名单，距估值日 {{ d.nn_meta.stale_days }} 个交易日。{% endif %}
