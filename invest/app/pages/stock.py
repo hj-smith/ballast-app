@@ -93,8 +93,12 @@ def stock_page(request: Request, code: str, account: str = "", kind: str = ""):
     if sec is None:
         return kit.page(request, "stock_index.html", account, q=code, recent=_hot_codes(),
                         error=f"没找到 {code}")
-    bars = kit.cached(("bars", sec["security_id"], "none"), 300,
-                      lambda: kit.daily_bars(sec["security_id"], adjust="none"))
+    latest_bars = sorted(kit.DAILY_ROOT.glob("*.parquet"))[-2:] if kit.DAILY_ROOT.is_dir() else []
+    bars = kit.cached_sig(
+        ("bars", sec["security_id"], "none"),
+        (kit.files_sig(latest_bars), kit.db_sig()),
+        lambda: kit.daily_bars(sec["security_id"], adjust="none"),
+    )
     head = _header(bars)
     off_exchange = sec["instrument_type"] in kit.OFF_EXCHANGE
     listed_fund = sec["instrument_type"] in kit.LISTED_FUND_DAILY

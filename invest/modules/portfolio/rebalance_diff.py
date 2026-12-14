@@ -446,8 +446,13 @@ def fetch_market_snapshots(
 
     db_file = Path(paths.BUSINESS_DB if db_path is None else db_path).resolve()
     db_key = str(db_file)
-    snaps, market_day = cached(("rb-mkt-snaps-v3", tuple(code_list), db_key, db_sig(db_file), valuation_day, session, file_sig(SECURITIES_PATH)),
-                               60, _query)
+    bars_dir = paths.STD_ROOT / "daily_bars"
+    bars_sig = tuple(file_sig(p) for p in sorted(bars_dir.glob("*.parquet"))[-2:]) if bars_dir.is_dir() else ()
+    snaps, market_day = cached_sig(
+        ("rb-mkt-snaps-v4", tuple(code_list), db_key, valuation_day, session),
+        (db_sig(db_file), file_sig(SECURITIES_PATH), bars_sig),
+        _query,
+    )
     return {k: dict(v) for k, v in snaps.items()}, market_day
 
 
