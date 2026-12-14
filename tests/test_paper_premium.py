@@ -109,6 +109,30 @@ class PaperPremiumTest(TestCase):
                         self.assertEqual(prior[key], final[key])
                     with patch.object(portfolio_paper, "portfolio_detail", return_value=final):
                         self.assertEqual(paper_detail("test", {})["nn_stale_warning"].count(final["premium_review"]), 1)
+                        phone = paper_detail("test", {}, separate_reviews=True)
+                        self.assertEqual(phone["premium_review"], final["premium_review"])
+                        self.assertEqual(phone["nn_auction_warning"], final["nn_auction_warning"])
+                        self.assertFalse(phone["nn_stale_warning"])
+
+    def test_phone_separates_signal_auction_and_all_premium_days_without_changing_old_clients(self):
+        from invest.app.pages.mobile import paper_detail
+
+        review = "2026-12-09 跨境模拟成交\n300 份\n\n2026-11-27 跨境模拟成交\n110,400 份"
+        for stale in ("", "请核对最新信号。"):
+            for auction in ("", "首日模拟买入 5 只。"):
+                for premium in ("", review):
+                    detail = dict(account={"strategy_ref": "test"}, nn_stale_warning=stale,
+                                  nn_auction_warning=auction, premium_review=premium)
+                    with self.subTest(stale=stale, auction=auction, premium=premium), \
+                            patch.object(portfolio_paper, "portfolio_detail", return_value=detail):
+                        phone = paper_detail("test", {}, separate_reviews=True)
+                        legacy = paper_detail("test", {})
+                        self.assertEqual(phone.pop("premium_review"), premium)
+                        self.assertEqual(phone.pop("nn_auction_warning"), auction)
+                        self.assertEqual(phone.pop("nn_stale_warning"), stale)
+                        expected = f"{stale} {auction}".strip()
+                        self.assertEqual(legacy.pop("nn_stale_warning"), f"{expected}\n{premium}".strip())
+                        self.assertEqual(phone, legacy)
 
     def test_sale_uses_received_cash_excludes_replays_and_never_uses_stale_prices(self):
         fill = dict(code="513100", side="SELL", trading_date="2026-12-10", qty=1000, price=2.101,
@@ -256,8 +280,12 @@ class PaperPremiumTest(TestCase):
                 fetch.assert_called_once_with({"513110"}, db_path=path)
         with patch.object(portfolio_paper, "portfolio_detail", return_value=detail):
             phone = paper_detail("test", {})
+            separate = paper_detail("test", {}, separate_reviews=True)
         self.assertIn("-37,743.00 元", detail["premium_review"])
         self.assertEqual(phone["nn_stale_warning"], detail["premium_review"])
+        self.assertEqual(separate["premium_review"], detail["premium_review"])
+        self.assertFalse(separate["nn_stale_warning"])
+        self.assertFalse(separate["nn_auction_warning"])
         self.assertFalse(detail["nn_auction_warning"])
         self.assertEqual(phone["total_fees"], 0.)
         self.assertFalse(phone["recent_fills"])

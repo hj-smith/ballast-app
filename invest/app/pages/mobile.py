@@ -277,7 +277,7 @@ def candidates(device: dict = Depends(device_from_request)):
 
 
 @router.get("/api/m/paper/{account_id}")
-def paper_detail(account_id: str, device: dict = Depends(device_from_request)):
+def paper_detail(account_id: str, device: dict = Depends(device_from_request), separate_reviews: bool = False):
     from invest.modules.allocation import engine as alloc
     from invest.modules.screening import alpha_rules
     from invest.modules.simulation import portfolio_paper as pp
@@ -336,10 +336,13 @@ def paper_detail(account_id: str, device: dict = Depends(device_from_request)):
                                           "observation_series", "observation_benchmark_return", "benchmark_start",
                                           "floating_pnl", "other_pnl", "min5_pnl", "backtest_cost_pnl", "nn_stale_warning",
                                           "nn_meta", "small_cap_return", "small_cap_start")}
-    if detail.get("nn_auction_warning"):
-        payload["nn_stale_warning"] = " ".join(filter(None, (payload["nn_stale_warning"], detail["nn_auction_warning"])))
-    if detail.get("premium_review"):
-        payload["nn_stale_warning"] = "\n".join(filter(None, (payload["nn_stale_warning"], detail["premium_review"])))
+    auction = detail.get("nn_auction_warning") or ""
+    review = detail.get("premium_review") or ""
+    if separate_reviews:
+        payload.update(nn_auction_warning=auction, premium_review=review)
+    else:
+        notice = " ".join(filter(None, (payload["nn_stale_warning"], auction)))
+        payload["nn_stale_warning"] = "\n".join(filter(None, (notice, review)))
     payload["strategy_info"] = strategy_info
     payload["rebalance_rule"] = pp.rebalance_label(acct) if "rebalance_days" in acct else pp.scheme_rule(ref)
     return _plain(payload)
