@@ -2405,6 +2405,7 @@ def post_missing_dividend(conn, code, record_date, ex_date, pay_date, per_share)
 
 _TIMED_FILLS = """
     SELECT f.*, f.rowid AS sequence,
+           datetime(o.created_at, '+8 hours') AS order_time_bj,
            CASE WHEN julianday(a.created_at) <= julianday(o.created_at)
                   AND julianday(o.created_at) < julianday(f.trading_date || 'T09:25:00+08:00')
                 THEN 0 ELSE 1 END AS replay
@@ -2413,6 +2414,15 @@ _TIMED_FILLS = """
     LEFT JOIN port_paper_order o
       ON o.account_id = f.account_id AND f.fill_id = 'FILL:' || o.order_id || ':' || f.trading_date
 """
+
+
+def _fill_detail(row):
+    item = dict(row)
+    del item["sequence"]
+    item["replay"] = bool(row["replay"])
+    gross = trade_amount(row["qty"], row["price"])
+    item["net_cash"] = round((gross if row["side"] == "SELL" else -gross) - row["fee"], 2)
+    return item
 
 
 def _performance(conn, account_id=None):
@@ -2770,21 +2780,12 @@ def portfolio_detail(account_id: str, db_path: Path | str | None = None) -> dict
                 (account_id,),
             ).fetchall()
         ]
-        recent_fills = [
-            dict(r)
-            for r in conn.execute(
-                """SELECT * FROM port_paper_fill
-                   WHERE account_id = ?
-                   ORDER BY trading_date DESC, rowid DESC
-                   LIMIT 30""",
-                (account_id,),
-            ).fetchall()
-        ]
         nav_rows = _performance(conn, account_id).get(account_id, [])
         all_fills = conn.execute(
             _TIMED_FILLS + " WHERE f.account_id = ? ORDER BY f.trading_date DESC, sequence DESC",
             (account_id,),
         ).fetchall()
+        recent_fills = [_fill_detail(row) for row in all_fills[:30]]
         fills = [row for row in all_fills if nav_rows and row["trading_date"] <= nav_rows[-1]["trading_date"]]
         partial_orders = [
             dict(r)

@@ -396,15 +396,26 @@ class PaperPerformanceTest(TestCase):
                 detail = paper.portfolio_detail("test", self.path)
                 notice = detail["nn_auction_warning"]
                 self.assertEqual(detail["replay_count"], replay)
+                fill, = detail["recent_fills"]
+                self.assertIs(fill["replay"], bool(replay))
+                self.assertEqual(fill["net_cash"], -431655.91)
+                self.assertEqual(fill["price"], 1.243)
+                self.assertNotIn("sequence", fill)
+                if not replay:
+                    self.assertEqual(fill["order_time_bj"], "2026-12-11 09:24:59")
                 self.assertEqual("首日模拟买入" in notice, not replay)
                 self.assertEqual("已从竞价核对中排除" in notice, bool(replay))
                 self.assertEqual(detail["total_pnl"], 608.09)
                 with patch.object(paper, "portfolio_detail", return_value=detail):
-                    self.assertEqual(paper_detail("test", {})["nn_stale_warning"], notice)
+                    phone = paper_detail("test", {})
+                    self.assertEqual(phone["nn_stale_warning"], notice)
+                    self.assertEqual(phone["recent_fills"], [fill])
         with closing(paper._connect(self.path)) as conn, conn:
             conn.execute("DELETE FROM port_paper_order")
         detail = paper.portfolio_detail("test", self.path)
         self.assertEqual(detail["replay_count"], 1)
+        self.assertIsNone(detail["recent_fills"][0]["order_time_bj"])
+        self.assertTrue(detail["recent_fills"][0]["replay"])
         self.assertNotIn("首日模拟买入", detail["nn_auction_warning"])
 
     def test_cost_replay_and_same_open_benchmark(self):
@@ -582,6 +593,7 @@ class PaperPerformanceTest(TestCase):
         result = paper.portfolio_detail("test", self.path)
         self.assertEqual(result["cash"], 10250.20)
         self.assertEqual(result["ending_nav"], 10250.20)
+        self.assertEqual([item["net_cash"] for item in result["recent_fills"]], [250.20, -250.30])
         self.assertIn("卖出到账 250.20 元，交易现金净额 +250.20 元", result["nn_auction_warning"])
         self.assertIn("不含上述补算", result["nn_auction_warning"])
         self.assertEqual(result["pnl_by_security"]["rows"][0]["sold"], 250.25)
@@ -647,6 +659,9 @@ class PaperPerformanceTest(TestCase):
             self.assertEqual(paper.fill_pending_orders_at_morning_open(self.day)["filled_sells"], 1)
         intraday = paper.portfolio_detail("test", self.path)
         self.assertEqual(intraday["intraday_day"], "2026-12-14")
+        sale, buy = intraday["recent_fills"]
+        self.assertEqual(sale["net_cash"], 431483.29)
+        self.assertAlmostEqual(sale["net_cash"] + buy["net_cash"], intraday["account"]["cash"] - 1_000_000)
         self.assertIn("模拟账户现金为 999,827.38 元", intraday["nn_auction_warning"])
         self.assertEqual(intraday["cash"], 568344.09)
         self.assertIn("卖出到账 431,483.29 元，交易现金净额 +431,483.29 元", intraday["nn_auction_warning"])

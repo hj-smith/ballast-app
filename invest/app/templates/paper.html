@@ -420,20 +420,23 @@ svg.chart { max-width: 100%; height: auto; display: block; }
     <div>
       <h3 style="margin: 0 0 8px;">历史成交记录 <span class="hint">最近 {{ d.recent_fills|length }} 笔</span></h3>
       {% if d.recent_fills %}
+      <p class="sub">按北京时间核对。建户后且在成交日 09:25 前提交的委托计入开盘核对，时间不明或不符的记录标为开盘补算。现金变动已扣费用。</p>
       <div class="tablewrap">
         <table>
           <thead>
-            <tr><th class="l">成交日</th><th class="l">方向</th><th class="l">代码 / 名称</th><th>股数</th><th>成交价</th><th>费用</th><th class="l">原因</th></tr>
+            <tr><th class="l">成交日</th><th class="l">委托时间</th><th class="l">方向</th><th class="l">代码 / 名称</th><th>数量</th><th>成交价</th><th>费用</th><th>现金变动（元）</th><th class="l">原因</th></tr>
           </thead>
           <tbody>
             {% for f in d.recent_fills %}
             <tr>
-              <td class="l">{{ f.trading_date }}</td>
+              <td class="l">{{ f.trading_date }}<br><span class="hint">{{ '开盘补算' if f.replay else '开盘前委托' }}</span></td>
+              <td class="l">{{ f.order_time_bj or '时间未记录' }}</td>
               <td class="l"><span class="pp-side {{ 'buy' if f.side == 'BUY' else 'sell' }}">{{ '买入' if f.side == 'BUY' else '卖出' }}</span></td>
               <td class="l">{{ f.code|stock(f.name) }}</td>
               <td class="num">{{ f.qty|qty }}</td>
               <td class="num">{{ f.price|price }}</td>
               <td class="num">{{ f.fee|money }}</td>
+              <td class="num">{{ '+' if f.net_cash > 0 else '' }}{{ f.net_cash|money }}</td>
               <td class="l wrap sub">{{ f.reason }}</td>
             </tr>
             {% endfor %}
