@@ -117,6 +117,7 @@ STEP_MODULE_FILES = {
     ),
     "multi_year_refresh": ("invest/modules/backtest/multi_year.py",),
     "multi_assets": ("invest/modules/data/multi_asset_nav.py", "invest/modules/data/otc_funds.py"),
+    "hk_connect": ("invest/modules/data/hk_connect.py", "invest/modules/simulation/hk_paper.py"),
     "semantic_gate": ("invest/modules/research/semantic_gate.py",),
 }
 
@@ -136,7 +137,7 @@ STEP_REVISIONS = {
     "paper": "6",      # 6：ETF 双源分红去重 + 缩股合份与相反取整规则 + 浓缩补齐
     "valuation": "2", "daily_view": "2", "candidate_review": "4",
     "phase12_live_refresh": "2", "multi_year_refresh": "1", "multi_assets": "1",
-    "semantic_gate": "1",
+    "hk_connect": "1", "semantic_gate": "1",
 }
 
 DEFAULT_MAX_MEMORY_GB = 12.0
@@ -603,6 +604,19 @@ def step_multi_year_refresh(day, options):
     }
 
 
+def step_hk_connect(day: date, _options):
+    """盘后增量刷新港股通行情、汇率、入通清单、逐日回购与南向持股，并推进原生港股通模拟盘。"""
+    from invest.modules.data.hk_connect import refresh_hk_connect_daily
+    from invest.modules.simulation.hk_paper import ensure_hk_paper_account, step_hk_portfolios
+
+    refreshed = refresh_hk_connect_daily(day)
+    acct = ensure_hk_paper_account(start_day=day)
+    stepped = step_hk_portfolios(day)
+    errs = refreshed.get("errors") or {}
+    status = STATUS_OK if not errs else STATUS_FAILED
+    return status, {"刷新": refreshed, "建户": acct, "推进": stepped}
+
+
 def step_semantic_gate(day: date, _options):
     """每日收盘后用 `gemini-4-hydrogen-low` 对二代 AI 双核 Top-30 最新公告跑五层脱敏 8 条硬排雷闸。"""
     from invest.modules.research import semantic_gate as sg
@@ -627,6 +641,7 @@ STEPS = (
     ("scan", "扫描", step_scan),
     ("paper", "推进模拟账户", step_paper),
     ("multi_assets", "场外基金净值与积存金克价", step_multi_assets),
+    ("hk_connect", "港股通行情与原生模拟盘", step_hk_connect),
     ("valuation", "持仓估值", step_valuation),
     ("daily_view", "每日结论", step_daily_view),
     ("candidate_review", "候选评级", step_candidate_review),

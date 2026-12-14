@@ -11,6 +11,7 @@ from fastapi.responses import RedirectResponse
 
 from invest.modules.allocation import engine as alloc_engine
 from invest.modules.screening import alpha_rules
+from invest.modules.simulation import hk_paper
 from invest.modules.simulation import portfolio_paper as pp
 
 router = APIRouter()
@@ -158,6 +159,7 @@ def build_portfolio_context(port: str = "", msg: str = "", account: str = "") ->
         "latest_day": latest_day,
         "alloc_schemes": {key: alloc_engine.SCHEMES[key] for key in pp.ALLOCATION_POLICIES},
         "alpha_rules": alpha_rules.ALPHA_RULES,
+        "hk_portfolios": hk_paper.list_hk_portfolios(),
     }
 
 

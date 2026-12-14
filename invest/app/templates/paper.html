@@ -216,6 +216,28 @@ svg.chart { max-width: 100%; height: auto; display: block; }
 </div>
 </div>
 {% endfor %}
+{% if pp.hk_portfolios %}
+<div class="pp-group-head" style="margin-top:16px">
+  <h2>港股通原生模拟账本 <span class="hint">{{ pp.hk_portfolios|length }} 个</span></h2>
+  <span class="sub">独立港股通模拟账本（与 A 股 132 户隔离）：严格按两地交易日、真实港股每手股数、官方上交所港币结算汇率、双边 0.10% 印花税与除净日 20%/28% 红利税核算。</span>
+</div>
+<div class="pp-grid">
+  {% for hp in pp.hk_portfolios %}
+  <a class="kpi pick pp-card" href="{{ url('/allocation', account=account, scheme=hp.strategy_ref) }}">
+    <div class="pp-card-top">
+      <div class="k">{{ hp.name }}</div>
+      <span class="pp-pill running">{{ '待建仓' if hp.pending_count and not hp.positions_count else '运行中' }}</span>
+    </div>
+    <div class="pp-result"><span>{{ hp.current_day }} 估值</span>
+      <strong>{{ "%.2f"|format(hp.nav) }} 元（{{ "%+.2f%%"|format(hp.return_pct) }}）</strong></div>
+    <div class="n">
+      {{ hp.start_day }} 起 · 初始本金 {{ "%.0f"|format(hp.opening_cash) }} 元
+      <br>{{ hp.rebal_label }} · 持仓 {{ hp.positions_count }} 只 · 待执行 {{ hp.pending_count }} 笔
+    </div>
+  </a>
+  {% endfor %}
+</div>
+{% endif %}
 <script>
 (() => {
   const input = document.getElementById('paper-filter');
