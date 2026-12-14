@@ -1,7 +1,7 @@
 """第 1–2 期全部 6 个新策略模块（A1/A2/A3/B1/B2/B3）每日盘后轻量实时快照刷新。
 
 设计纪律：
-- 仅刷新 6 份模型 JSON 中的当日实时快照字段（A2 仅在最新交易日 > data_cutoff 时增量追加日频 ERP 序列并重算最新行滚动 5 年分位）；
+- 仅刷新 6 份模型 JSON 中的当日实时快照字段（A2 增量追加日频 ERP，同日补采可重算末行和对应的滚动 5 年分位）；
 - 100% 完整保留既有 8–11 年历史回测段、对照表、曲线与 GNN 对决档案，绝不在 16:10 盘后重跑多年历史回测；
 - 6 个模块完全容错隔离，记录每项耗时、最新 as_of、摘要与原文错误；
 - 所有 JSON 写回均先清洗 NaN/Infinity、校验 allow_nan=False，再写同目录临时 .tmp 文件并 os.replace 原子替换。
@@ -159,7 +159,7 @@ def _refresh_a1_from_veto(target_str: str, live_veto: dict[str, Any], veto_secon
 
 
 def _refresh_a2(target_str: str) -> dict[str, Any]:
-    """A2 增量刷新：仅在 target_str > data_cutoff 时增量计算缺失交易日并追加到 erp_daily_series。"""
+    """追加新交易日，同日补采只重算末日，避免沿用前一日的国债收益率和指数估值。"""
     t0 = time.perf_counter()
     path = erp_allocation.ERP_MODEL_JSON_PATH
     payload = _load_existing_json(path)
@@ -171,7 +171,7 @@ def _refresh_a2(target_str: str) -> dict[str, Any]:
 
     old_cutoff = str(meta.get("data_cutoff") or dates[-1])
     last_series_date = dates[-1]
-    if target_str <= old_cutoff and target_str <= last_series_date:
+    if target_str < last_series_date:
         live_as_of = str((payload.get("live_erp_state") or {}).get("as_of") or old_cutoff)
         return {
             "module": "A2",
@@ -192,8 +192,12 @@ def _refresh_a2(target_str: str) -> dict[str, Any]:
     # 从最近截止日前 10 个自然日起步计算短窗口 PIT ERP 面板，保证股票池与国债/指数面板完整对齐
     inc_start = (date.fromisoformat(last_series_date) - timedelta(days=10)).isoformat()
     inc_panel = erp_allocation.build_pit_erp_panel(start=inc_start, end=target_str)
-    new_panel = inc_panel[inc_panel.index > pd.Timestamp(last_series_date)]
-    new_panel = new_panel[new_panel.index <= pd.Timestamp(target_str)]
+    replace_last = target_str == last_series_date
+    if replace_last:
+        new_panel = inc_panel.loc[inc_panel.index == pd.Timestamp(target_str)]
+    else:
+        new_panel = inc_panel.loc[(inc_panel.index > pd.Timestamp(last_series_date)) &
+                                  (inc_panel.index <= pd.Timestamp(target_str))]
 
     if new_panel.empty:
         return {
@@ -212,7 +216,7 @@ def _refresh_a2(target_str: str) -> dict[str, Any]:
             "error": None,
         }
 
-    n_old = len(dates)
+    n_old = len(dates) - int(replace_last)
     new_dates = [d.strftime("%Y-%m-%d") for d in new_panel.index]
     _cf = erp_allocation._clean_float
 
@@ -235,7 +239,7 @@ def _refresh_a2(target_str: str) -> dict[str, Any]:
         ("erp_hs300", 6),
     )
 
-    updated_series: dict[str, list[Any]] = {k: list(v) for k, v in series.items()}
+    updated_series: dict[str, list[Any]] = {k: v[:n_old] for k, v in series.items()}
     updated_series["dates"].extend(new_dates)
     for col, fmt in raw_col_specs:
         arr = new_panel[col].to_numpy()
@@ -246,7 +250,13 @@ def _refresh_a2(target_str: str) -> dict[str, Any]:
         else:
             updated_series[col].extend(_cf(x, int(fmt)) for x in arr)
 
-    # 基于完整合并后的历史序列，仅对新增交易日计算严格 PIT 滚动 5 年统计（旧历史行保持 100% 不动）
+    if replace_last and all(updated_series[col][-1] == series[col][-1] for col, _ in raw_col_specs):
+        return {
+            "module": "A2", "name": MODULE_NAMES["A2"], "ok": True, "status": "已是最新",
+            "as_of": last_series_date, "seconds": round(time.perf_counter() - t0, 2), "json_path": str(path),
+            "summary": {"action": "unchanged", "data_cutoff": last_series_date, "appended_days": 0}, "error": None,
+        }
+
     full_idx = pd.DatetimeIndex(pd.to_datetime(updated_series["dates"]))
     full_erp_mcap = pd.Series(updated_series["erp_mcap"], index=full_idx, dtype=np.float64)
     full_erp_hs300 = pd.Series(updated_series["erp_hs300"], index=full_idx, dtype=np.float64)
@@ -297,10 +307,10 @@ def _refresh_a2(target_str: str) -> dict[str, Any]:
         "seconds": round(time.perf_counter() - t0, 2),
         "json_path": str(path),
         "summary": {
-            "action": "incremental_append",
+            "action": "refresh_latest" if replace_last else "incremental_append",
             "old_cutoff": old_cutoff,
             "new_cutoff": latest_dt,
-            "appended_days": len(new_dates),
+            "appended_days": len(new_dates) - int(replace_last),
             "erp": live_state.get("erp"),
             "erp_percentile_5y": live_state.get("erp_percentile_5y"),
             "temperature_band": live_state.get("temperature_band"),
@@ -424,15 +434,17 @@ def _refresh_b3(target_str: str) -> dict[str, Any]:
     live_dash = derivatives_hedging.compute_live_derivatives_dashboard(as_of_day=target_str)
 
     as_of = str(live_dash["as_of_day"])
-    payload["live_dashboard_snapshot"] = live_dash
-    payload.setdefault("meta", {})["live_refreshed_at_bj"] = _bj_now_str()
-    atomic_write_json(path, payload, compact=False)
+    current = as_of == target_str
+    if current:
+        payload["live_dashboard_snapshot"] = live_dash
+        payload.setdefault("meta", {})["live_refreshed_at_bj"] = _bj_now_str()
+        atomic_write_json(path, payload, compact=False)
 
     return {
         "module": "B3",
         "name": MODULE_NAMES["B3"],
-        "ok": True,
-        "status": "成功",
+        "ok": current,
+        "status": "成功" if current else "待补",
         "as_of": as_of,
         "seconds": round(time.perf_counter() - t0, 2),
         "json_path": str(path),
@@ -440,7 +452,7 @@ def _refresh_b3(target_str: str) -> dict[str, Any]:
             "source_update": src_res,
             "varieties": list((live_dash.get("varieties") or {}).keys()),
         },
-        "error": None,
+        "error": None if current else f"期现行情截至 {as_of}，未取得 {target_str} 的快照，保留原记录",
     }
 
 

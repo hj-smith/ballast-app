@@ -80,7 +80,7 @@ from invest.modules.simulation import portfolio_paper
 from invest.modules.simulation.paper import step_all
 from invest.modules.valuation import value_many
 from invest.platform.calendar import is_trading_day
-from invest.platform.runtime.paths import BUSINESS_DB, DATA_ROOT, SEED_ROOT, SYSTEM_ROOT
+from invest.platform.runtime.paths import BUSINESS_DB, DATA_ROOT, SEED_ROOT, STD_ROOT, SYSTEM_ROOT
 
 BJ = timezone(timedelta(hours=8))
 MARKET_CLOSE_GATE_BJ = dtime(15, 5)   # 北京时间 15:05 收盘门禁，防太平洋夏令时提前开跑
@@ -113,6 +113,7 @@ STEP_MODULE_FILES = {
         "invest/modules/jobs/phase12_live_refresh.py",
         "invest/modules/data/strategy_sources.py",
         "invest/modules/research/dca_kelly.py",
+        "invest/modules/research/erp_allocation.py",
     ),
     "multi_year_refresh": ("invest/modules/backtest/multi_year.py",),
     "multi_assets": ("invest/modules/data/multi_asset_nav.py", "invest/modules/data/otc_funds.py"),
@@ -630,8 +631,8 @@ STEPS = (
     ("daily_view", "每日结论", step_daily_view),
     ("candidate_review", "候选评级", step_candidate_review),
     ("semantic_gate", "Hydrogen脱敏公告排雷闸", step_semantic_gate),
-    ("phase12_live_refresh", "策略快照刷新", step_phase12_live_refresh),
     ("multi_year_refresh", "11年回测曲线刷新", step_multi_year_refresh),
+    ("phase12_live_refresh", "策略快照刷新", step_phase12_live_refresh),
 )
 
 
@@ -642,6 +643,13 @@ def _input_stamp(key: str, day: date | None) -> str:
     parts = [day.isoformat()]
     if key in ("wait_collect", "scan", "paper", "phase12_live_refresh"):
         parts.append(f"bars={portfolio_paper.market_day_rows(day)}")
+    if key == "phase12_live_refresh":
+        from invest.modules.backtest.multi_year import CURVES_JSON_PATH
+
+        for dataset in ("treasury_yield", "index_daily"):
+            source = STD_ROOT / dataset / f"year={day.year}" / "part-000.parquet"
+            parts.append(f"{dataset}={source.stat().st_mtime_ns if source.is_file() else 'missing'}")
+        parts.append(f"curves={CURVES_JSON_PATH.stat().st_mtime_ns if CURVES_JSON_PATH.is_file() else 'missing'}")
     if key == "paper":
         for path in portfolio_paper.signal_files():
             parts.append(f"{path.name}={path.stat().st_mtime_ns if path.is_file() else 'missing'}")
