@@ -21,6 +21,14 @@ class SpdManifoldRadarTests(unittest.TestCase):
         payload = live_risk_radars.build_all_live_radars()
         self.assertIn("spd_manifold", payload)
         self.assertTrue(payload["spd_manifold"]["available"])
+        self.assertIn("absorption_ratio", payload)
+        ar = payload["absorption_ratio"]
+        self.assertTrue(ar["available"], ar.get("note"))
+        self.assertGreater(ar["ar_pct"], 30.0)
+        self.assertLessEqual(ar["ar_pct"], 100.0)
+        self.assertIn(ar["level"], ("ok", "live", "warn"))
+        self.assertGreaterEqual(ar["suggested_cut_pct"], 0.0)
+        self.assertLessEqual(ar["suggested_cut_pct"], 30.0)
 
 
 if __name__ == "__main__":

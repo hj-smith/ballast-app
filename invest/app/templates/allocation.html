@@ -1271,6 +1271,25 @@
   {% endif %}
 </section>
 {% endif %}
+{% if live_radars.absorption_ratio %}
+{% set ar = live_radars.absorption_ratio %}
+<section class="alloc-card" style="margin-bottom:16px;" aria-label="全球跨资产系统性吸收率共振雷达">
+  <h3>
+    <span>全球跨资产系统性吸收率共振雷达（6 资产 Kritzman ΔAR 提示灯）</span>
+    {% if ar.available %}
+    <span class="alloc-badge {{ ar.level }}">{{ ar.regime_label }}</span>
+    {% endif %}
+  </h3>
+  {% if ar.available %}
+  <div class="sub" style="margin-bottom:8px;">
+    截至 <strong>{{ ar.as_of }}</strong> · 63日吸收率 AR = <strong>{{ "%.2f%%"|format(ar.ar_pct) }}</strong>（15日均值 {{ "%.2f%%"|format(ar.ar15_pct) }} / 252日均值 {{ "%.2f%%"|format(ar.ar252_pct) }}，1年分位 <strong>{{ "%.1f%%"|format(ar.pct_1y) }}</strong>）· 标准化突变 ΔAR = <strong>{{ "%+.2f"|format(ar.z_shift) }}σ</strong>{% if ar.suggested_cut_pct > 0 %} · 离线参考降股幅度 <strong>{{ "%.1f%%"|format(ar.suggested_cut_pct) }}</strong>（转国债/黄金各半）{% endif %}
+  </div>
+  <p class="sub" style="margin:0;">{{ ar.policy_note }}</p>
+  {% else %}
+  <p class="sub" style="margin:0;">{{ ar.note }}</p>
+  {% endif %}
+</section>
+{% endif %}
 {% endif %}
 
 <div class="alloc-card">
