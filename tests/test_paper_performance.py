@@ -560,10 +560,14 @@ class PaperPerformanceTest(TestCase):
             card = paper.list_portfolios(self.path)[0]
             self.assertEqual(detail["valuation_day"], valuation)
             self.assertEqual(detail["intraday_day"], "2026-12-11")
+            for result in (card, detail):
+                self.assertEqual((result["unsettled_count"], result["unsettled_fees"]), (1, 86.31))
             self.assertIn("盘中成交后，模拟账户现金为 568,344.09 元", detail["nn_auction_warning"])
             self.assertIn("现金、累计费用和净值将在收盘结算后更新", detail["nn_auction_warning"])
             with patch.object(paper, "portfolio_detail", return_value=detail):
-                self.assertEqual(paper_detail("test", {})["nn_stale_warning"], detail["nn_auction_warning"])
+                phone = paper_detail("test", {})
+                self.assertEqual(phone["nn_stale_warning"], detail["nn_auction_warning"])
+                self.assertEqual((phone["unsettled_count"], phone["unsettled_fees"]), (1, 86.31))
             self.assertIn("买入支出 431,655.91 元", detail["nn_auction_warning"])
             self.assertIn("已计费用 86.31 元", detail["nn_auction_warning"])
             self.assertEqual(detail["total_fees"], 0.)
@@ -575,6 +579,7 @@ class PaperPerformanceTest(TestCase):
         self.close_day()
         closed = paper.portfolio_detail("test", self.path)
         self.assertIsNone(closed["intraday_day"])
+        self.assertEqual((closed["unsettled_count"], closed["unsettled_fees"], closed["total_fees"]), (0, 0., 86.31))
         self.assertNotIn("盘中成交后", closed["nn_auction_warning"])
         self.assertEqual(closed["nn_auction_warning"], detail["nn_auction_warning"].split("\n", 1)[1])
         self.assertEqual(closed["cash"], 568344.09)

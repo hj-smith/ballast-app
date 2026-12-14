@@ -501,7 +501,7 @@ def model_status(day: date, *, latest: bool = False) -> dict:
             last = dates[visible].max().date().isoformat()
         current = table.loc[visible & (dates >= pd.Timestamp(day.replace(day=1)))]
         valid = current["last"] < current.index.get_level_values("date")
-        iv_schemes = set(monthly.ROTATIONS) | {"fund_bg_r108a12_iv20", "fund_bg_r108a12_spd"}
+        iv_schemes = set(monthly.ROTATIONS).union(monthly.IV_OBSERVATIONS)
         rotation = current.index.get_level_values("scheme").isin(iv_schemes)
         if rotation.any():
             valid.loc[rotation] &= current.loc[rotation].apply(monthly.rotation_ready, axis=1)
@@ -2554,6 +2554,19 @@ def _portfolio_labels(account):
     return dict(name=name, category=category)
 
 
+def _fill_summary(batches, close_day):
+    total = unsettled = 0
+    fees = 0.
+    latest = None
+    for day, count, fee in batches:
+        total += count
+        if day > close_day:
+            unsettled += count
+            fees += fee
+            latest = max(day, latest or day)
+    return dict(fill_count=total, unsettled_count=unsettled, unsettled_fees=round(fees, 2), intraday_day=latest)
+
+
 def list_portfolios(db_path: Path | str | None = None) -> list[dict]:
     """列出全部组合模拟账户及其最新净值、累计收益、持仓数、待执行委托数与成交数。"""
     with closing(_connect(db_path)) as conn:
@@ -2575,11 +2588,11 @@ def list_portfolios(db_path: Path | str | None = None) -> list[dict]:
         )
         pending = {row[0]: (row[1], row[2]) for row in conn.execute(
             "SELECT account_id, COUNT(*), MIN(exec_day) FROM port_paper_order WHERE status='PENDING' GROUP BY account_id")}
-        fill_counts = dict(
-            conn.execute(
-                "SELECT account_id, COUNT(*) FROM port_paper_fill GROUP BY account_id"
-            ).fetchall()
-        )
+        daily_fills = {}
+        for account, day, count, fee in conn.execute(
+            "SELECT account_id, trading_date, COUNT(*), SUM(fee) FROM port_paper_fill GROUP BY account_id, trading_date"
+        ):
+            daily_fills.setdefault(account, []).append((day, count, fee))
         histories = _performance(conn)
 
     items = []
@@ -2621,7 +2634,7 @@ def list_portfolios(db_path: Path | str | None = None) -> list[dict]:
             "next_exec_day": pending.get(aid, (0, None))[1],
             "waiting_signal": waiting[aid] or aid in gaps,
             "waiting_codes": gaps.get(aid, []),
-            "fill_count": int(fill_counts.get(aid, 0)),
+            **_fill_summary(daily_fills.get(aid, ()), nav_row["trading_date"] if nav_row else ""),
             "is_default": is_default,
             "sort_key": (0, DEFAULT_ORDER_INDEX[aid]) if is_default else (1, a["created_at"]),
         })
@@ -2866,8 +2879,9 @@ def portfolio_detail(account_id: str, db_path: Path | str | None = None, *, incl
             scenario = premium_review(positions, pending_orders, db_path, close_day=close_day, gaps=gaps,
                                       conn=conn, load_bars=load_review_bars)
             cross_review = "\n\n".join(filter(None, (cross_fills, scenario)))
-        trade_day = recent_fills[0]["trading_date"] if recent_fills else ""
-        intraday = trade_day > close_day
+        fill_summary = _fill_summary(((row["trading_date"], 1, row["fee"]) for row in all_fills), close_day)
+        trade_day = fill_summary["intraday_day"] or ""
+        intraday = bool(trade_day)
         booked_dividends = [dict(row) for row in conn.execute(
             """SELECT code,ex_date,pay_date,qty_before,cash_per_share,cash_amount,corrected_through
                FROM port_paper_corp_action WHERE account_id=? AND cash_amount>0 AND ex_date<=?
@@ -2956,7 +2970,7 @@ def portfolio_detail(account_id: str, db_path: Path | str | None = None, *, incl
         "account": {**dict(acct), **_portfolio_labels(acct)},
         **summary,
         "pnl_by_security": _pnl_by_security(positions, all_fills, booked_dividends, holdings_nav - opening),
-        "intraday_day": trade_day if intraday else None,
+        **fill_summary,
         "observation_series": observed_series,
         "observation_benchmark_return": benchmark_return,
         "benchmark_start": benchmark_start,

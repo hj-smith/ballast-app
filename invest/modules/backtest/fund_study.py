@@ -39,6 +39,8 @@ V2_FAMILY = DATA_ROOT / "回测" / "v2_family_study.parquet"
 V2_FAMILY_VERIFIED = "cc76f7ee6530846db35059abe954d2d062155803f645d25290cd87cdd22a8acc"
 R124_STUDY = DATA_ROOT / "回测" / "r124_study.parquet"
 R124_STUDY_VERIFIED = "be3ba205578cd6f3ad9bd09ad7e77f830ed4a4060c142a269487916f7fc49876"
+GATED52_STUDY = DATA_ROOT / "回测" / "gated52_study.parquet"
+GATED52_VERIFIED = "6ff75896e55e0fc2cdfa02009b96cb7734c40ecb754e4091a2c0cac0b71f7d70"
 INTRADAY_METHODS = {
     "reference": "原双轨重建",
     "merged": "增强双轨重建",
@@ -163,8 +165,13 @@ def load():
         r124_methods = {scheme.removeprefix("fund_"): fund_portfolios.CATALOG[scheme][0]
                         for scheme in ("fund_bg_pub12_iv20", "fund_bg_pub12_base", "fund_bg_r108a12_iv20",
                                        "fund_bg_r108a12_spd", "fund_iv20", "fund_main_boost_gate", "fund_public_core")}
+        gated = _load_table(GATED52_STUDY, GATED52_VERIFIED)
+        if gated is not None:
+            r124 = pd.concat([r124, gated], verify_integrity=True)
+            r124_methods.update({scheme.removeprefix("fund_"): fund_portfolios.CATALOG[scheme][0]
+                                 for scheme in fund_portfolios.GATED52})
         groups[:0] = _groups(r124, {
-            "normal": ("新默认与进攻门控对照", "三方独立盲审一致放行的新默认「进攻门控 · 隐波20精选12」（零新增 ML、股票上限 75%、精选前 12 股、调仓目标单股上限 12%）及其零隐波降级伴侣、严格 T-2 多模态 12 股和平滑 SPD 护盾，同起点对照上代默认与进攻双平滑门控。"),
+            "normal": ("新默认与进攻门控对照", "精选 12 股按总资产的 12% 限制单股调仓目标。52 周高点观察可分别与精选 12 股和进攻双平滑门控 15 股比较。二月原配版在二月照常选股，只跳过高点加权。"),
             "restart": ("新默认与进攻门控 · 2021 年重启", "2021 年 12 月从现金重新建仓，与全期样本重叠。"),
             "double": ("新默认与进攻门控 · 双倍交易摩擦", "将滑点和冲击成本加倍。点击方案查看常规成本曲线。"),
         }, r124_methods)

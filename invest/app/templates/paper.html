@@ -148,6 +148,7 @@ svg.chart { max-width: 100%; height: auto; display: block; }
     <option value="all">全部状态</option>
     <option value="running">仅看运行中</option>
     <option value="pending">仅有待执行委托</option>
+    <option value="unsettled">已成交待结算</option>
     <option value="waiting">等待信号 / 溢价 / 暂停</option>
   </select>
   <select id="paper-sort" aria-label="排序方式">
@@ -187,6 +188,7 @@ svg.chart { max-width: 100%; height: auto; display: block; }
      data-group-title="{{ grp.title }}"
      data-status="{{ 'paused' if p.status != 'RUNNING' else 'waiting' if (p.waiting_codes or p.waiting_signal) else 'running' }}"
      data-pending="{{ p.pending_count or 0 }}"
+     data-unsettled="{{ p.unsettled_count or 0 }}"
      data-daily="{{ '' if p.daily_return is none else p.daily_return }}"
      data-obs="{{ '' if (not p.observation_days or p.observation_return is none) else p.observation_return }}"
      data-nav="{{ '' if p.ending_nav is none else p.ending_nav }}"
@@ -205,6 +207,7 @@ svg.chart { max-width: 100%; height: auto; display: block; }
     <div class="n">
       {{ p.observation_start }} 起 · {{ '总资产' if p.valuation_day else '初始本金' }} {{ p.ending_nav|money }} 元
       <br>{{ p.rebal_label }} · 持仓 {{ p.position_count }} 只 · 待执行 {{ p.pending_count }} 笔
+      {% if p.unsettled_count %}<br>已成交待结算 {{ p.unsettled_count }} 笔 · 已扣费 {{ p.unsettled_fees|money }} 元{% endif %}
       {% if p.next_exec_day %}<br>最早 {{ p.next_exec_day }} 开盘模拟撮合{% endif %}
       {% if p.replay_count %}<br>原账含 {{ p.replay_count }} 笔开盘补算，观察期已扣除该段{% endif %}
     </div>
@@ -237,6 +240,7 @@ svg.chart { max-width: 100%; height: auto; display: block; }
     if (term && !card.dataset.search.toLowerCase().includes(term)) return false;
     if (st === 'running' && card.dataset.status !== 'running') return false;
     if (st === 'pending' && Number(card.dataset.pending || 0) <= 0) return false;
+    if (st === 'unsettled' && Number(card.dataset.unsettled || 0) <= 0) return false;
     if (st === 'waiting' && card.dataset.status === 'running') return false;
     return true;
   };
@@ -361,7 +365,7 @@ svg.chart { max-width: 100%; height: auto; display: block; }
   {% if d.replay_count %}
   <div class="note warn">原账含 {{ d.replay_count }} 笔无法核实为开盘前提交的成交。观察期从 {{ d.observation_start }} 收盘重新计起，沿用当时持仓。原账累计仅供对账。</div>
   {% endif %}
-  {% if d.intraday_day %}<div class="note warn">{{ d.intraday_day }} 已有盘中成交。<b>盘中现金 {{ a.cash|money }} 元</b>，已扣成交费用。持仓明细按盘中快照展示。{% if d.valuation_day %}资产和收益仍截至 {{ d.valuation_day }} 收盘。{% endif %}</div>{% endif %}
+  {% if d.intraday_day %}<div class="note warn">截至 {{ d.intraday_day }}，已成交待结算 {{ d.unsettled_count }} 笔。<b>盘中现金 {{ a.cash|money }} 元</b>，已扣这批成交的费用 {{ d.unsettled_fees|money }} 元。持仓明细已更新。{% if d.valuation_day %}资产和收益仍截至 {{ d.valuation_day }} 收盘。{% endif %}</div>{% endif %}
   {% if d.valuation_day %}
   <div class="kpis" style="margin-bottom: 14px;">
     <div class="kpi">
@@ -382,7 +386,7 @@ svg.chart { max-width: 100%; height: auto; display: block; }
     <div class="kpi">
       <div class="k">原账累计 · 已扣费</div>
       <div class="v {{ d.total_return|signed }}">{{ d.total_return|pct }}</div>
-      <div class="n">盈亏 {{ d.total_pnl|money }} 元 · 已扣 {{ d.total_fees|money }} 元</div>
+      <div class="n">盈亏 {{ d.total_pnl|money }} 元 · 已结算费用 {{ d.total_fees|money }} 元</div>
     </div>
     <div class="kpi">
       <div class="k">收盘持仓市值</div>
