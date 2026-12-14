@@ -14,18 +14,29 @@ def _amount(quantity, change):
 
 
 def fill_review(conn, fills, close_day, load_bars):
-    trades = [row for row in fills if not row["replay"] and row["code"] in CROSS_BORDER_ETFS]
-    if not trades:
+    batches = {}
+    for row in fills:
+        if not row["replay"] and row["code"] in CROSS_BORDER_ETFS:
+            batches.setdefault(row["trading_date"], []).append(row)
+    if not batches:
         return ""
-    day = max(row["trading_date"] for row in trades)
-    batch = [row for row in trades if row["trading_date"] == day]
+    navs = {}
+    closed = [day for day in batches if day <= close_day]
+    if closed and conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='etf_nav'").fetchone():
+        rows = conn.execute("SELECT as_of, code, unit_nav FROM etf_nav WHERE as_of BETWEEN ? AND ? AND unit_nav>0",
+                            (min(closed), max(closed)))
+        navs = {(day, code): value for day, code, value in rows}
+    reviews = []
+    for day in sorted(batches, reverse=True):
+        batch = batches[day]
+        bars = load_bars({row["code"] for row in batch}, date.fromisoformat(day)) if day <= close_day else None
+        reviews.append(_day_review(day, batch, bars, navs))
+    return "\n\n".join(reviews)
+
+
+def _day_review(day, batch, bars, navs):
     lines = [f"{day} 跨境模拟成交（不含开盘补算）"]
-    closed = day <= close_day
-    if closed:
-        bars = load_bars({row["code"] for row in batch}, date.fromisoformat(day))
-        navs = {}
-        if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='etf_nav'").fetchone():
-            navs = dict(conn.execute("SELECT code, unit_nav FROM etf_nav WHERE as_of=? AND unit_nav>0", (day,)))
+    if bars is not None:
         lines.append("正数表示扣费后买得更低或卖得更高。两项差额分别比较，只作事后参考，不重复入账。")
     else:
         lines.append("等待当日收盘和单位净值，届时分别比较扣费后的成交金额。")
@@ -36,10 +47,10 @@ def fill_review(conn, fills, close_day, load_bars):
         fee = Decimal(str(row["fee"]))
         amount = _amount(quantity, Decimal(str(row["price"]))) + (fee if buy else -fee)
         text = f"{code} {side} {quantity:,} 份，费用 {fee:,.2f} 元，含费每份 {amount / quantity:.5f} 元"
-        if closed:
+        if bars is not None:
             bar = bars.get(code, {})
             close = bar.get("close") if (bar.get("volume") or 0) > 0 else None
-            for label, price, digits in (("当日收盘价", close, 3), ("当日单位净值", navs.get(code), 4)):
+            for label, price, digits in (("当日收盘价", close, 3), ("当日单位净值", navs.get((day, code)), 4)):
                 if price and isfinite(price) and price > 0:
                     difference = _amount(quantity, Decimal(str(price))) - amount
                     text += f"，较{label} {price:.{digits}f} 元 {difference if buy else -difference:+,.2f} 元"

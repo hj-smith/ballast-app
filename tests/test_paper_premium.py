@@ -4,7 +4,7 @@ from datetime import date
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import TestCase
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import pandas as pd
 
@@ -121,7 +121,7 @@ class PaperPremiumTest(TestCase):
 
             def load(codes, day):
                 self.assertEqual(set(codes), {"513100"})
-                self.assertEqual(day, date(2026, 12, 10))
+                self.assertIn(day, [date(2026, 12, 10), date(2026, 12, 9)])
                 return {"513100": dict(close=2.2, volume=0)}
 
             text = paper_premium.fill_review(conn, rows, "2026-12-11", load)
@@ -129,9 +129,33 @@ class PaperPremiumTest(TestCase):
             self.assertIn("513100 卖出 1,000 份，费用 0.42 元，含费每份 2.10058 元", text)
             self.assertIn("当日收盘价待补", text)
             self.assertIn("较当日单位净值 2.0000 元 +100.58 元", text)
-            self.assertNotIn("7,000", text)
+            self.assertIn("7,000 份", text)
+            self.assertIn("当日单位净值待补", text.split("2026-12-09 跨境模拟成交")[1])
             self.assertNotIn("518880", text)
             self.assertEqual(paper_premium.fill_review(conn, rows[:2], "2026-12-11", load), "")
+
+    def test_late_nav_is_shown_for_older_fills_even_during_a_new_trade_day(self):
+        old = dict(code="513500", side="BUY", trading_date="2026-11-27", qty=50200, price=2.505,
+                   fee=25.15, replay=False)
+        recent = dict(old, trading_date="2026-12-14", qty=300)
+        fills = [old, recent, dict(old, code="513100", qty=60200, price=2.1, fee=25.28)]
+        with closing(portfolio_paper._connect(":memory:")) as conn:
+            conn.execute("CREATE TABLE etf_nav (code TEXT, as_of TEXT, unit_nav REAL)")
+            conn.execute("INSERT INTO etf_nav VALUES ('513500','2026-11-27',2.0)")
+            loader = Mock(return_value={"513500": dict(close=2.51, volume=500)})
+            text = paper_premium.fill_review(conn, fills, "2026-12-11", loader)
+            loader.assert_called_once_with({"513100", "513500"}, date(2026, 11, 27))
+            self.assertEqual(text.count("跨境模拟成交"), 2)
+            latest, earlier = text.split("\n\n")
+            self.assertIn("等待当日收盘", latest)
+            self.assertNotIn("较当日", latest)
+            self.assertIn("2026-11-27 跨境模拟成交", earlier)
+            self.assertIn("当日单位净值 2.0000 元 -25,376.15 元", earlier)
+            self.assertIn("当日单位净值待补", earlier)
+            conn.execute("INSERT INTO etf_nav VALUES ('513100','2026-11-27',1.9)")
+            updated = paper_premium.fill_review(conn, fills, "2026-12-11", loader)
+            self.assertIn("当日单位净值 1.9000 元 -12,065.28 元", updated)
+            self.assertEqual(latest, updated.split("\n\n")[0])
 
     def test_price_and_nav_share_a_date_and_existing_cash_limits_fills(self):
         orders = [order("513110", 200000), order("513650", 22900)]
