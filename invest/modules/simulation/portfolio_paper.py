@@ -2750,6 +2750,7 @@ def portfolio_detail(account_id: str, db_path: Path | str | None = None) -> dict
         ).fetchone()
         if not acct:
             return None
+        gaps = _quote_gaps(conn, account_id, date.fromisoformat(acct["current_day"] or acct["start_day"]))
         positions = [
             dict(r)
             for r in conn.execute(
@@ -2913,7 +2914,8 @@ def portfolio_detail(account_id: str, db_path: Path | str | None = None) -> dict
         "position_ratio": (mv / ending_nav) if ending_nav > 0 else 0.0,
         "nn_stale_warning": nn_stale_warning,
         "nn_auction_warning": nn_auction_warning,
-        "premium_review": premium_review(positions, pending_orders, db_path) if acct["strategy_kind"] == "allocation" else "",
+        "premium_review": premium_review(positions, pending_orders, db_path, close_day=close_day, gaps=gaps)
+        if acct["strategy_kind"] == "allocation" else "",
         "nn_meta": nn_meta,
         "small_cap_return": small_cap_return,
         "small_cap_start": small_cap_start,

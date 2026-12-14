@@ -5,6 +5,8 @@ from tempfile import TemporaryDirectory
 from unittest import TestCase
 from unittest.mock import patch
 
+import pandas as pd
+
 from invest.modules.data.etf_premium import etf_quote
 from invest.modules.simulation import paper_premium, portfolio_paper
 
@@ -33,6 +35,7 @@ class PaperPremiumTest(TestCase):
             self.assertIn("2026-12-10 收盘溢价 17.31%", review)
             self.assertIn("价格变化 -14.76%", review)
             self.assertIn("109,400 份（-37,743.00 元）", review)
+            self.assertIn("委托买 200,000 份，预计可买 109,400 份", review)
             self.assertIn("待单预计成交后合计 -37,743.00 元", review)
             orders[1]["projected_qty"] = 22900
             before = deepcopy(orders)
@@ -97,3 +100,31 @@ class PaperPremiumTest(TestCase):
         self.assertEqual(phone["total_fees"], 0.)
         self.assertFalse(phone["recent_fills"])
         self.assertEqual(phone["cash"], detail["account"]["opening_cash"])
+        self.assertIn("待单份额按 2026-12-11 收盘价", detail["premium_review"])
+
+    def test_split_and_consolidation_between_nav_and_holding_dates(self):
+        prices = {"513110": quote("513110", 2.338, 1.993)}
+        events = pd.DataFrame([dict(code="513110", ex_date=day, split_ratio=ratio)
+                               for day, ratio in [("2026-12-10", 3), ("2026-12-11", 2),
+                                                  ("2026-12-14", .25), ("2026-12-15", 4)]])
+        with patch.object(paper_premium, "fetch_market_snapshots", return_value=(prices, "2026-12-11")), \
+                patch.object(paper_premium, "ETF_ACTIONS_PATH") as path, \
+                patch.object(paper_premium, "load_etf_actions", return_value=events):
+            path.is_file.return_value = True
+            for day, quantity in [("2026-12-10", 1000), ("2026-12-11", 2000), ("2026-12-14", 500)]:
+                position = dict(code="513110", qty=quantity, updated_day=day)
+                text = paper_premium.premium_review([position], [])
+                self.assertIn("（-345.00 元）", text)
+                self.assertIn("价格变化 -14.76%", text)
+            text = paper_premium.premium_review([], [order("513110", 2000)], close_day="2026-12-11")
+            self.assertIn("2,000 份（-345.00 元）", text)
+
+    def test_waiting_target_and_unavailable_sale_proceeds(self):
+        pending = dict(order("513110", 500), cash_only_qty=100)
+        prices = {"513110": quote("513110", 2.338, 1.993)}
+        with patch.object(paper_premium, "fetch_market_snapshots", return_value=(prices, "2026-12-11")):
+            text = paper_premium.premium_review([], [pending], gaps={"513650"})
+            self.assertIn("若卖款未到账，预计可买 100 份", text)
+            self.assertIn("513650 等待行情或溢价恢复", text)
+            self.assertIn("500 份（-172.50 元）", text)
+        self.assertIn("待定目标份额未纳入试算", paper_premium.premium_review([], [], gaps={"513650"}))

@@ -1,6 +1,7 @@
 from decimal import Decimal, ROUND_HALF_UP
 from itertools import groupby
 
+from invest.modules.data.etf_actions import ETF_ACTIONS_PATH, load_etf_actions
 from invest.modules.data.etf_premium import CROSS_BORDER_ETFS
 from invest.modules.portfolio.rebalance_diff import fetch_market_snapshots
 
@@ -17,12 +18,49 @@ def _impact(quantity, change):
     return f"{quantity:,} 份（{_amount(quantity, change):+,.2f} 元）"
 
 
-def premium_review(positions, pending_orders, db_path=None) -> str:
+def _split_factors(codes, quotes, dates):
+    factors = {code: Decimal(1) for code in codes}
+    if not ETF_ACTIONS_PATH.is_file():
+        return factors
+    events = load_etf_actions()
+    for event in events[events.code.isin(codes) & events.split_ratio.gt(0) & events.split_ratio.ne(1)].itertuples():
+        day = quotes.get(event.code, {}).get("nav_date")
+        units_day = dates[event.code]
+        if day and units_day:
+            split = str(event.ex_date)[:10]
+            if day < split <= units_day:
+                factors[event.code] *= Decimal(str(event.split_ratio))
+            elif units_day < split <= day:
+                factors[event.code] /= Decimal(str(event.split_ratio))
+    return factors
+
+
+def _order_note(order):
+    filled = order["projected_qty"]
+    if filled is None:
+        return ""
+    side = "买" if order["side"] == "BUY" else "卖"
+    notes = []
+    if filled < order["qty"]:
+        notes.append(f"委托{side} {order['qty']:,} 份，预计可{side} {filled:,} 份")
+    cash = order.get("cash_only_qty")
+    if cash is not None and cash < filled:
+        notes.append(f"若卖款未到账，预计可买 {cash:,} 份")
+    return "，".join(notes)
+
+
+def premium_review(positions, pending_orders, db_path=None, *, close_day="", gaps=()) -> str:
     held = {row["code"]: int(row["qty"]) for row in positions}
     codes = CROSS_BORDER_ETFS.intersection(held.keys() | {row["code"] for row in pending_orders})
+    waiting = sorted(CROSS_BORDER_ETFS.intersection(gaps))
+    pending = f"{'、'.join(waiting)} 等待行情或溢价恢复，待定目标份额未纳入试算。" if waiting else ""
     if not codes:
-        return ""
+        return pending
     quotes, market_day = fetch_market_snapshots(codes, db_path=db_path)
+    updated = {row["code"]: row.get("updated_day") for row in positions}
+    dates = {code: updated.get(code) or close_day or market_day for code in codes}
+    factors = _split_factors(codes, quotes, dates)
+    has_orders = any(row["code"] in codes for row in pending_orders)
     lines = []
     impacts = []
     for code in sorted(codes):
@@ -41,6 +79,11 @@ def premium_review(positions, pending_orders, db_path=None) -> str:
             prefix = f"{latest} 折溢价未知，历史参考为 "
         price = Decimal(str(close))
         change = Decimal(str(quote["unit_nav"])) - price
+        spread = f"溢价 {premium:.2%}" if premium > 0 else f"折价 {-premium:.2%}" if premium < 0 else "平价"
+        description = f"{code} {prefix}{day} 收盘{spread}，回到净值的价格变化 {change / price:+.2%}。"
+        if factors[code] != 1:
+            change /= factors[code]
+            description += f"已按 {dates[code]} 的拆分或合份比例换算。"
         quantity = held.get(code, 0)
         amounts = [f"现持 {_impact(quantity, change)}"]
         orders = [row for row in pending_orders if row["code"] == code]
@@ -51,17 +94,21 @@ def premium_review(positions, pending_orders, db_path=None) -> str:
                     quantity = None
                     break
                 quantity += filled if order["side"] == "BUY" else -filled
+                note = _order_note(order)
+                if note:
+                    amounts.append(note)
             amounts.append(f"{exec_day} 待单预计成交后 {_impact(quantity, change)}")
             if quantity is None:
                 break
         if quantity is not None:
             impacts.append((day, _amount(held.get(code, 0), change), _amount(quantity, change)))
-        spread = f"溢价 {premium:.2%}" if premium > 0 else f"折价 {-premium:.2%}" if premium < 0 else "平价"
-        lines.append(f"{code} {prefix}{day} 收盘{spread}，回到净值的价格变化 {change / price:+.2%}。"
-                     + "，".join(amounts) + "。")
+        lines.append(description + "，".join(amounts) + "。")
     if len(impacts) == len(codes) > 1 and len({item[0] for item in impacts}) == 1:
         total = f"按 {impacts[0][0]} 收盘试算，现持合计 {sum(item[1] for item in impacts):+,.2f} 元"
-        if any(row["code"] in codes for row in pending_orders):
+        if has_orders:
             total += f"，待单预计成交后合计 {sum(item[2] for item in impacts):+,.2f} 元"
         lines.insert(0, total + "。")
-    return "跨境基金从收盘价回到同日单位净值的市值变化（未扣费，不计入模拟盈亏）\n" + "\n".join(lines)
+    title = "跨境基金从收盘价回到同日单位净值的市值变化（未扣费，不计入模拟盈亏）"
+    if has_orders and close_day:
+        title += f"\n待单份额按 {close_day} 收盘价及可用资金估算。"
+    return "\n".join(filter(None, (title, pending, *lines)))
