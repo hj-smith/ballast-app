@@ -119,6 +119,20 @@ class PaperPremiumTest(TestCase):
             self.assertIn("待买 513110 与回测标的 513100 缺少同日折溢价", paper_premium.premium_review([], orders))
         self.assertEqual(orders, before)
 
+    def test_invalid_projected_buys_and_zero_quotes_do_not_create_comparisons(self):
+        quotes = {"513110": quote("513110", 2.2, 2.), "513100": quote("513100", 1.15, 1.)}
+        with patch.object(paper_premium, "fetch_market_snapshots", return_value=(quotes, "2026-12-11")):
+            invalid = dict(order("513110", 200), projected_qty=-100)
+            review = paper_premium.premium_review([], [invalid])
+            self.assertIn("待单预计成交后 份额待定", review)
+            self.assertNotIn("待买 513110", review)
+            for field in ("historical_close", "unit_nav"):
+                with patch.dict(quotes["513110"], {field: 0}):
+                    review = paper_premium.premium_review([dict(code="513110", qty=100)], [])
+                    self.assertIn("折溢价未知", review)
+                    self.assertIn("暂不比较", review)
+                    self.assertNotIn("个百分点", review)
+
     def test_comparison_projects_in_date_order_through_split_and_sale(self):
         orders = [order("513110", 200, "SELL", "2026-12-15"), order("513110", 100)]
         quotes = {"513110": quote("513110", 2.2, 2.), "513100": quote("513100", 1.15, 1.)}
@@ -166,6 +180,11 @@ class PaperPremiumTest(TestCase):
             self.assertIn("2026-12-09 纳斯达克100，实持 513110 +10.00%", review)
             self.assertIn("相差 -5.00 个百分点（-100.00 元）", review)
             self.assertIn("现持 2,000 份（-240.00 元）", review)
+            for invalid in (-2.2, 0, float("nan"), float("inf")):
+                with patch.dict(quotes["513110"]["close_by_date"], {"2026-12-10": invalid}):
+                    self.assertEqual(paper_premium.premium_review(holdings, [], conn=conn, load_bars=lookup), review)
+            with patch.dict(bars["2026-12-10"]["513110"], close=float("inf"), volume=100):
+                self.assertEqual(paper_premium.premium_review(holdings, [], conn=conn, load_bars=lookup), review)
             quotes["513110"]["premium"] = None
             review = paper_premium.premium_review([], [order("513110", 200)], close_day="2026-12-11",
                                                   conn=conn, load_bars=lookup)
@@ -297,6 +316,31 @@ class PaperPremiumTest(TestCase):
             self.assertNotIn("518880", text)
             self.assertEqual(paper_premium.fill_review(conn, rows[:2], "2026-12-11", load), "")
 
+    def test_daily_comparison_nets_buys_and_sales_and_waits_for_each_complete_price_set(self):
+        buy = dict(code="513500", side="BUY", trading_date="2026-12-09", qty=300, price=2.5,
+                   fee=.15, replay=False)
+        sell = dict(buy, code="513100", side="SELL", qty=100, price=2.123, fee=.04)
+        rows = [buy, sell, dict(buy, replay=True), dict(sell, code="518880")]
+        bars = {"513500": dict(close=2.51, volume=500), "513100": dict(close=2.10, volume=0)}
+        loader = Mock(return_value={"2026-12-09": bars})
+        with closing(portfolio_paper._connect(":memory:")) as conn:
+            conn.execute("CREATE TABLE etf_nav (code TEXT, as_of TEXT, unit_nav REAL)")
+            conn.execute("INSERT INTO etf_nav VALUES ('513100','2026-12-09',1.7939)")
+            intraday = paper_premium.fill_review(conn, rows, "2026-12-08", loader)
+            loader.assert_not_called()
+            self.assertIn("共 2 笔，费用合计 0.19 元。", intraday)
+            self.assertNotIn("扣费后较", intraday)
+            partial = paper_premium.fill_review(conn, rows, "2026-12-09", loader)
+            self.assertIn("收盘价还缺 1 笔，暂不合计，单位净值还缺 1 笔，暂不合计", partial)
+            self.assertNotIn("扣费后较", partial)
+            bars["513100"]["volume"] = 200
+            closed = paper_premium.fill_review(conn, rows, "2026-12-09", loader)
+            self.assertIn("扣费后较收盘价合计 +5.11 元，单位净值还缺 1 笔，暂不合计", closed)
+            conn.execute("INSERT INTO etf_nav VALUES ('513500','2026-12-09',2.3021)")
+            complete = paper_premium.fill_review(conn, rows, "2026-12-09", loader)
+            self.assertIn("扣费后较收盘价合计 +5.11 元，扣费后较单位净值合计 -26.65 元", complete)
+            self.assertNotIn("暂不合计", complete)
+
     def test_earlier_large_purchases_remain_visible_after_later_small_sales(self):
         buy = dict(trading_date="2026-11-27", side="BUY", replay=False)
         sell = dict(trading_date="2026-12-09", side="SELL", replay=False)
@@ -320,6 +364,9 @@ class PaperPremiumTest(TestCase):
             self.assertEqual(recent, before.split("\n\n")[0])
             for line in ("2026-12-09", "+50.48 元", "+32.87 元"):
                 self.assertIn(line, recent)
+            self.assertIn("收盘价还缺 2 笔，暂不合计，扣费后较单位净值合计 +83.35 元", recent)
+            self.assertIn("费用合计 50.43 元", earlier)
+            self.assertIn("扣费后较单位净值合计 -28,569.51 元", earlier)
             for line in ("2026-11-27", "50,200 份", "60,200 份", "-9,593.27 元", "-18,976.24 元"):
                 self.assertIn(line, earlier)
 

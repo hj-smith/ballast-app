@@ -16,6 +16,10 @@ def _amount(quantity, change):
     return (quantity * change).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
 
 
+def _positive(value):
+    return value is not None and isfinite(value) and value > 0
+
+
 def fill_review(conn, fills, close_day, load_bars, *, history=None):
     batches = {}
     for row in fills:
@@ -49,6 +53,8 @@ def fill_review(conn, fills, close_day, load_bars, *, history=None):
 
 def _day_review(day, batch, bars, navs, *, explain):
     lines = [f"{day} 跨境模拟成交（不含开盘补算）"]
+    fees = Decimal(0)
+    differences = {"收盘价": [], "单位净值": []}
     if bars is None:
         lines.append("等待当日收盘和单位净值，届时分别比较扣费后的成交金额。")
     elif explain:
@@ -59,18 +65,31 @@ def _day_review(day, batch, bars, navs, *, explain):
         buy = row["side"] == "BUY"
         side = "买入" if buy else "卖出"
         fee = Decimal(str(row["fee"]))
+        fees += fee
         amount = _amount(quantity, Decimal(str(row["price"]))) + (fee if buy else -fee)
         text = f"{code} {side} {quantity:,} 份，费用 {fee:,.2f} 元，含费每份 {amount / quantity:.5f} 元"
         if bars is not None:
             bar = bars.get(code, {})
             close = bar.get("close") if (bar.get("volume") or 0) > 0 else None
-            for label, price, digits in (("当日收盘价", close, 3), ("当日单位净值", navs.get((day, code)), 4)):
-                if price and isfinite(price) and price > 0:
+            for label, price, digits in (("收盘价", close, 3), ("单位净值", navs.get((day, code)), 4)):
+                if _positive(price):
                     difference = _amount(quantity, Decimal(str(price))) - amount
-                    text += f"，较{label} {price:.{digits}f} 元 {difference if buy else -difference:+,.2f} 元"
+                    if not buy:
+                        difference = -difference
+                    differences[label].append(difference)
+                    text += f"，较当日{label} {price:.{digits}f} 元 {difference:+,.2f} 元"
                 else:
-                    text += f"，{label}待补"
+                    text += f"，当日{label}待补"
         lines.append(text + "。")
+    if len(batch) > 1:
+        summary = [f"共 {len(batch)} 笔，费用合计 {fees:,.2f} 元"]
+        if bars is not None:
+            for label, values in differences.items():
+                if len(values) == len(batch):
+                    summary.append(f"扣费后较{label}合计 {sum(values):+,.2f} 元")
+                else:
+                    summary.append(f"{label}还缺 {len(batch) - len(values)} 笔，暂不合计")
+        lines.insert(1, "，".join(summary) + "。")
     return "\n".join(lines)
 
 
@@ -134,7 +153,7 @@ def _project_orders(orders, events, quantity, units_day):
         units_day = exec_day
         for order in batch:
             filled = order["projected_qty"]
-            if filled is None:
+            if filled is None or not isfinite(filled) or filled < 0:
                 quantity = None
                 break
             quantity += filled if order["side"] == "BUY" else -filled
@@ -150,7 +169,8 @@ def _common_prices(conn, load_bars, code, anchor, actual, reference):
     day = actual.get("nav_date")
     if day and day == reference.get("nav_date"):
         for field, key in (("premium", "close"), ("historical_premium", "historical_close")):
-            if actual.get(field) is not None and reference.get(field) is not None:
+            if all(quote.get(field) is not None and _positive(quote.get(key)) and _positive(quote.get("unit_nav"))
+                   for quote in (actual, reference)):
                 return day, actual[key], actual["unit_nav"], reference[key], reference["unit_nav"]
     if conn is None or load_bars is None or not day or not reference.get("nav_date"):
         return None
@@ -167,13 +187,14 @@ def _common_prices(conn, load_bars, code, anchor, actual, reference):
     latest, held_nav, benchmark_nav = dates[0]
     price = actual.get("close_by_date", {}).get(latest)
     benchmark = reference.get("close_by_date", {}).get(latest)
-    if price and benchmark:
+    if all(_positive(value) for value in (price, held_nav, benchmark, benchmark_nav)):
         return latest, price, held_nav, benchmark, benchmark_nav
     bars = load_bars({code, anchor}, date.fromisoformat(dates[-1][0]), date.fromisoformat(dates[0][0]))
     for stamp, unit, benchmark in dates:
         pair = bars.get(stamp, {})
-        if all((pair.get(symbol, {}).get("volume") or 0) > 0 and (pair[symbol].get("close") or 0) > 0
-               for symbol in (code, anchor)):
+        if _positive(unit) and _positive(benchmark) and all(
+                _positive(pair.get(symbol, {}).get("volume")) and _positive(pair[symbol].get("close"))
+                for symbol in (code, anchor)):
             return stamp, pair[code]["close"], unit, pair[anchor]["close"], benchmark
     return None
 
@@ -214,7 +235,7 @@ def _pending_nav_review(codes, quotes, order_codes):
     pending = False
     for code in sorted(codes):
         quote = quotes.get(code, {})
-        if quote.get("current_price") and quote.get("premium") is None:
+        if quote.get("current_price") and _positive(quote.get("close")) and quote.get("premium") is None:
             price = Decimal(str(quote["close"]))
             minimum = (price / (1 + limit)).quantize(Decimal("0.0001"), rounding=ROUND_CEILING)
             lines.append(f"{code} {quote['price_date']} 收盘 {price:.3f} 元，同日单位净值至少需 {minimum:.4f} 元。")
@@ -234,7 +255,7 @@ def premium_review(positions, pending_orders, db_path=None, *, close_day="", gap
     if not codes:
         return pending
     buying = {row["code"] for row in pending_orders
-              if row["code"] in codes and row["side"] == "BUY" and row["projected_qty"]}
+              if row["code"] in codes and row["side"] == "BUY" and _positive(row["projected_qty"])}
     benchmarks = {code: (anchor, index) for anchor, (index, choices) in EXPOSURES.items()
                   for code in choices if code in codes and code != anchor and (held.get(code, 0) > 0 or code in buying)}
     quotes, market_day = fetch_market_snapshots(codes | {anchor for anchor, _ in benchmarks.values()}, db_path=db_path)
@@ -259,9 +280,10 @@ def premium_review(positions, pending_orders, db_path=None, *, close_day="", gap
         if premium is None:
             premium = quote.get("historical_premium")
             close = quote.get("historical_close")
-            if premium is None:
-                lines.append(f"{code} 缺少同日收盘价或单位净值，折溢价未知。")
-                continue
+        if premium is None or not _positive(close) or not _positive(quote.get("unit_nav")):
+            lines.append(f"{code} 缺少同日收盘价或单位净值，折溢价未知。")
+            continue
+        if quote.get("premium") is None:
             latest = market_day if market_day and market_day > day else "最新"
             prefix = f"{latest} 折溢价未知，历史参考为 "
         price = Decimal(str(close))
