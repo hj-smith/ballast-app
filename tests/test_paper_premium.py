@@ -50,6 +50,9 @@ class PaperPremiumTest(TestCase):
             positions = [dict(code="513110", qty=200, updated_day="2026-12-14")]
             text = paper_premium.premium_review(positions, [])
             self.assertIn("至少需 1.0981 元", text)
+            self.assertIn("实际净值待公布）", text)
+            self.assertNotIn("待单", text)
+            self.assertNotIn("待单不变", paper_premium.premium_review(positions, [order("513500", 100)]))
             self.assertIn("现持 200 份（-34.50 元）", text)
             for flag in ("is_suspended", "is_missing_price"):
                 quotes["513110"] = etf_quote({**inputs, flag: True}, "2026-12-14")
@@ -79,7 +82,8 @@ class PaperPremiumTest(TestCase):
         fetch.assert_called_once_with(set(quotes), db_path=None)
         self.assertIn("2026-12-10 纳斯达克100，实持 513110 +10.00%，回测标的 513100 +15.00%，相差 -5.00 个百分点（-100.00 元）", result)
         self.assertIn("标普500，实持 513650 -1.00%，回测标的 513500 -2.00%，相差 +1.00 个百分点（+40.00 元）", result)
-        self.assertIn("负数表示实持溢价更低", result)
+        self.assertIn("负数表示实持或待买基金的溢价更低", result)
+        self.assertIn("（-100.00 元），2026-12-14 待单预计成交后 200 份（-20.00 元）", result)
         self.assertIn("现持合计 -160.00 元，待单预计成交后合计 +0.00 元", result)
         self.assertNotIn("513100 2026", result)
 
@@ -88,7 +92,7 @@ class PaperPremiumTest(TestCase):
         quotes = {"513300": quote("513300", 2.20, 2., "2026-12-11"),
                   "513100": quote("513100", 1.18, 1.), "513650": quote("513650", 3., 3.)}
         with patch.object(paper_premium, "fetch_market_snapshots", return_value=(quotes, "2026-12-11")) as fetch:
-            result = paper_premium.premium_review(positions, [order("513650", 100)])
+            result = paper_premium.premium_review(positions, [dict(order("513650", 100), projected_qty=0)])
             fetch.assert_called_once_with(set(quotes), db_path=None)
             self.assertIn("实持 513300 与回测标的 513100 缺少同日折溢价", result)
             self.assertNotIn("个百分点", result)
@@ -98,6 +102,34 @@ class PaperPremiumTest(TestCase):
             self.assertNotIn("同指数", paper_premium.premium_review([dict(code="513100", qty=100)], []))
             del quotes["513100"]
             self.assertIn("暂不比较", paper_premium.premium_review(positions, []))
+
+    def test_new_account_compares_only_projected_buys_with_their_benchmarks(self):
+        orders = [dict(order("513110", 1000), projected_qty=400), dict(order("513650", 500), projected_qty=None)]
+        quotes = {"513110": quote("513110", 2.2, 2.), "513100": quote("513100", 1.15, 1.),
+                  "513650": quote("513650", 1.98, 2.)}
+        before = deepcopy(orders)
+        with patch.object(paper_premium, "fetch_market_snapshots", return_value=(quotes, "2026-12-11")) as fetch:
+            result = paper_premium.premium_review([], orders)
+            fetch.assert_called_once_with(set(quotes), db_path=None)
+            self.assertIn("2026-12-10 纳斯达克100，待买 513110 +10.00%，回测标的 513100 +15.00%，"
+                          "相差 -5.00 个百分点，2026-12-14 待单预计成交后 400 份（-40.00 元）", result)
+            self.assertNotIn("实持 513110", result)
+            self.assertNotIn("标普500", result)
+            del quotes["513100"]
+            self.assertIn("待买 513110 与回测标的 513100 缺少同日折溢价", paper_premium.premium_review([], orders))
+        self.assertEqual(orders, before)
+
+    def test_comparison_projects_in_date_order_through_split_and_sale(self):
+        orders = [order("513110", 200, "SELL", "2026-12-15"), order("513110", 100)]
+        quotes = {"513110": quote("513110", 2.2, 2.), "513100": quote("513100", 1.15, 1.)}
+        holdings = [dict(code="513110", qty=100, updated_day="2026-12-11")]
+        with patch.object(paper_premium, "fetch_market_snapshots", return_value=(quotes, "2026-12-11")), \
+                patch.object(paper_premium, "split_events", return_value={"513110": [("2026-12-15", 2, "floor")]}):
+            review = paper_premium.premium_review(holdings, orders)
+            self.assertIn("（-10.00 元），2026-12-15 待单预计成交后 200 份（-10.00 元）", review)
+            orders[0]["projected_qty"] = None
+            self.assertIn("（-10.00 元），2026-12-15 待单预计成交后 份额待定",
+                          paper_premium.premium_review(holdings, orders))
 
     def test_index_comparison_converts_splits_before_rounding(self):
         positions = [dict(code="513110", qty=2000, updated_day="2026-12-11")]
@@ -134,6 +166,11 @@ class PaperPremiumTest(TestCase):
             self.assertIn("2026-12-09 纳斯达克100，实持 513110 +10.00%", review)
             self.assertIn("相差 -5.00 个百分点（-100.00 元）", review)
             self.assertIn("现持 2,000 份（-240.00 元）", review)
+            quotes["513110"]["premium"] = None
+            review = paper_premium.premium_review([], [order("513110", 200)], close_day="2026-12-11",
+                                                  conn=conn, load_bars=lookup)
+            self.assertIn("2026-12-09 纳斯达克100，待买 513110", review)
+            self.assertIn("相差 -5.00 个百分点，2026-12-14 待单预计成交后 200 份（-10.00 元）", review)
             del bars["2026-12-09"]["513100"]
             self.assertIn("暂不比较", paper_premium.premium_review(holdings, [], conn=conn, load_bars=lookup))
 
@@ -394,7 +431,7 @@ class PaperPremiumTest(TestCase):
         from invest.app.pages.mobile import paper_detail
 
         target = {"items": [dict(code="513110", qty=109400, name="纳指", note="试算")]}
-        prices = {"513110": quote("513110", 2.338, 1.993)}
+        prices = {"513110": quote("513110", 2.338, 1.993), "513100": quote("513100", 1.1, 1.)}
         with TemporaryDirectory() as folder:
             path = Path(folder) / "test.db"
             with patch.object(portfolio_paper, "_now_iso", return_value="2026-12-11T17:00:00+08:00"):
@@ -404,11 +441,13 @@ class PaperPremiumTest(TestCase):
                     patch.object(portfolio_paper, "_reference_auction", return_value=({}, {}, {})), \
                     patch.object(paper_premium, "fetch_market_snapshots", return_value=(prices, "2026-12-11")) as fetch:
                 detail = portfolio_paper.portfolio_detail("test", path)
-                fetch.assert_called_once_with({"513110"}, db_path=path)
+                fetch.assert_called_once_with({"513110", "513100"}, db_path=path)
         with patch.object(portfolio_paper, "portfolio_detail", return_value=detail):
             phone = paper_detail("test", {})
             separate = paper_detail("test", {}, separate_reviews=True)
         self.assertIn("-37,743.00 元", detail["premium_review"])
+        self.assertIn("待买 513110", separate["premium_review"])
+        self.assertIn("109,400 份（+15,939.58 元）", separate["premium_review"])
         self.assertEqual(phone["nn_stale_warning"], detail["premium_review"])
         self.assertEqual(separate["premium_review"], detail["premium_review"])
         self.assertFalse(separate["nn_stale_warning"])

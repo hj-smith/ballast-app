@@ -124,6 +124,28 @@ def _order_note(order):
     return "，".join(notes)
 
 
+def _project_orders(orders, events, quantity, units_day):
+    for exec_day, batch in groupby(sorted(orders, key=lambda row: row["exec_day"]), key=lambda row: row["exec_day"]):
+        notes = []
+        adjusted = split_quantity(events, quantity, units_day, exec_day)
+        if adjusted != quantity or split_factor(events, units_day, exec_day) != 1:
+            notes.append(f"{exec_day} 拆合份后、成交前 {adjusted:,} 份")
+        quantity = adjusted
+        units_day = exec_day
+        for order in batch:
+            filled = order["projected_qty"]
+            if filled is None:
+                quantity = None
+                break
+            quantity += filled if order["side"] == "BUY" else -filled
+            note = _order_note(order)
+            if note:
+                notes.append(note)
+        yield exec_day, quantity, notes
+        if quantity is None:
+            break
+
+
 def _common_prices(conn, load_bars, code, anchor, actual, reference):
     day = actual.get("nav_date")
     if day and day == reference.get("nav_date"):
@@ -156,57 +178,79 @@ def _common_prices(conn, load_bars, code, anchor, actual, reference):
     return None
 
 
-def _index_comparison(held, benchmarks, quotes, splits, dates, conn, load_bars):
+def _index_comparison(held, projected, benchmarks, quotes, splits, dates, conn, load_bars):
     lines = []
     for code, (anchor, index) in sorted(benchmarks.items()):
+        quantity = held.get(code, 0)
+        label = "实持" if quantity else "待买"
         pair = _common_prices(conn, load_bars, code, anchor, quotes.get(code, {}), quotes.get(anchor, {}))
         if not pair:
-            lines.append(f"{index} 实持 {code} 与回测标的 {anchor} 缺少同日折溢价，暂不比较。")
+            lines.append(f"{index} {label} {code} 与回测标的 {anchor} 缺少同日折溢价，暂不比较。")
             continue
         day = pair[0]
         price, unit, benchmark, nav = (Decimal(str(value)) for value in pair[1:])
         ratio = benchmark / nav
-        factor = split_factor(splits.get(code, ()), day, dates[code])
-        difference = _amount(held[code], (price - unit * ratio) / factor)
-        lines.append(f"{day} {index}，实持 {code} {price / unit - 1:+.2%}，回测标的 {anchor} {ratio - 1:+.2%}，"
-                     f"相差 {(price / unit - ratio) * 100:+.2f} 个百分点（{difference:+,.2f} 元）。")
+        difference = price - unit * ratio
+        events = splits.get(code, ())
+        text = (f"{day} {index}，{label} {code} {price / unit - 1:+.2%}，回测标的 {anchor} {ratio - 1:+.2%}，"
+                f"相差 {(price / unit - ratio) * 100:+.2f} 个百分点")
+        if quantity:
+            current = _amount(quantity, difference / split_factor(events, day, dates[code]))
+            text += f"（{current:+,.2f} 元）"
+        if code in projected:
+            exec_day, after = projected[code]
+            change = difference / split_factor(events, day, exec_day)
+            text += f"，{exec_day} 待单预计成交后 {_impact(after, change)}"
+        lines.append(text + "。")
     if lines:
-        lines.insert(0, "同指数收盘折溢价对照（取最近共同日，实持减回测标的，负数表示实持溢价更低。"
-                        "按现持份额对应的相同净值金额试算，不计入盈亏）")
+        lines.insert(0, "同指数收盘折溢价对照（取最近共同日，负数表示实持或待买基金的溢价更低。"
+                        "按相同净值金额试算价差，未扣费，不计入盈亏）")
     return lines
 
 
-def _pending_nav_review(codes, quotes):
+def _pending_nav_review(codes, quotes, order_codes):
     limit = Decimal(str(CROSS_BORDER_PREMIUM_BLOCK))
     lines = []
+    pending = False
     for code in sorted(codes):
         quote = quotes.get(code, {})
         if quote.get("current_price") and quote.get("premium") is None:
             price = Decimal(str(quote["close"]))
             minimum = (price / (1 + limit)).quantize(Decimal("0.0001"), rounding=ROUND_CEILING)
             lines.append(f"{code} {quote['price_date']} 收盘 {price:.3f} 元，同日单位净值至少需 {minimum:.4f} 元。")
+            pending = pending or code in order_codes
     if lines:
-        lines.insert(0, f"溢价不超过 {limit:.0%} 需要多少净值（按四位小数核对，实际净值待公布，待单不变）")
+        note = "，待单不变" if pending else ""
+        lines.insert(0, f"溢价不超过 {limit:.0%} 需要多少净值（按四位小数核对，实际净值待公布{note}）")
     return lines
 
 
 def premium_review(positions, pending_orders, db_path=None, *, close_day="", gaps=(), conn=None, load_bars=None) -> str:
     held = {row["code"]: int(row["qty"]) for row in positions}
-    codes = CROSS_BORDER_ETFS.intersection(held.keys() | {row["code"] for row in pending_orders})
+    order_codes = CROSS_BORDER_ETFS.intersection(row["code"] for row in pending_orders)
+    codes = CROSS_BORDER_ETFS.intersection(held) | order_codes
     waiting = sorted(CROSS_BORDER_ETFS.intersection(gaps))
     pending = f"{'、'.join(waiting)} 等待行情或溢价恢复，待定目标份额未纳入试算。" if waiting else ""
     if not codes:
         return pending
+    buying = {row["code"] for row in pending_orders
+              if row["code"] in codes and row["side"] == "BUY" and row["projected_qty"]}
     benchmarks = {code: (anchor, index) for anchor, (index, choices) in EXPOSURES.items()
-                  for code in choices if code in codes and held.get(code, 0) > 0 and code != anchor}
+                  for code in choices if code in codes and code != anchor and (held.get(code, 0) > 0 or code in buying)}
     quotes, market_day = fetch_market_snapshots(codes | {anchor for anchor, _ in benchmarks.values()}, db_path=db_path)
     updated = {row["code"]: row.get("updated_day") for row in positions}
     dates = {code: updated.get(code) or close_day or market_day for code in codes}
     splits = split_events(codes)
-    has_orders = any(row["code"] in codes for row in pending_orders)
     lines = []
     impacts = []
+    projected = {}
     for code in sorted(codes):
+        events = splits.get(code, ())
+        quantity = held.get(code, 0)
+        orders = [row for row in pending_orders if row["code"] == code]
+        projections = list(_project_orders(orders, events, quantity, dates[code]))
+        if projections:
+            projected[code] = projections[-1][:2]
         quote = quotes.get(code, {})
         day = quote.get("nav_date")
         premium = quote.get("premium")
@@ -224,46 +268,27 @@ def premium_review(positions, pending_orders, db_path=None, *, close_day="", gap
         spread_per_unit = Decimal(str(quote["unit_nav"])) - price
         spread = f"溢价 {premium:.2%}" if premium > 0 else f"折价 {-premium:.2%}" if premium < 0 else "平价"
         description = f"{code} {prefix}{day} 收盘{spread}，回到净值的价格变化 {spread_per_unit / price:+.2%}。"
-        events = splits.get(code, ())
-        units_day = dates[code]
-        factor = split_factor(events, day, units_day)
+        factor = split_factor(events, day, dates[code])
         change = spread_per_unit / factor
         if factor != 1:
             description += f"已按 {dates[code]} 的拆分或合份比例换算。"
-        quantity = held.get(code, 0)
         current = _amount(quantity, change)
         amounts = [f"现持 {_impact(quantity, change)}"]
-        orders = [row for row in pending_orders if row["code"] == code]
-        for exec_day, batch in groupby(orders, key=lambda row: row["exec_day"]):
-            adjusted = split_quantity(events, quantity, units_day, exec_day)
-            if adjusted != quantity or split_factor(events, units_day, exec_day) != 1:
-                amounts.append(f"{exec_day} 拆合份后、成交前 {adjusted:,} 份")
-            quantity = adjusted
-            units_day = exec_day
+        for exec_day, quantity, notes in projections:
+            amounts.extend(notes)
             change = spread_per_unit / split_factor(events, day, exec_day)
-            for order in batch:
-                filled = order["projected_qty"]
-                if filled is None:
-                    quantity = None
-                    break
-                quantity += filled if order["side"] == "BUY" else -filled
-                note = _order_note(order)
-                if note:
-                    amounts.append(note)
             amounts.append(f"{exec_day} 待单预计成交后 {_impact(quantity, change)}")
-            if quantity is None:
-                break
         if quantity is not None:
             impacts.append((day, current, _amount(quantity, change)))
         lines.append(description + "，".join(amounts) + "。")
     if len(impacts) == len(codes) > 1 and len({item[0] for item in impacts}) == 1:
         total = f"按 {impacts[0][0]} 收盘试算，现持合计 {sum(item[1] for item in impacts):+,.2f} 元"
-        if has_orders:
+        if order_codes:
             total += f"，待单预计成交后合计 {sum(item[2] for item in impacts):+,.2f} 元"
         lines.insert(0, total + "。")
     title = "跨境基金从收盘价回到同日单位净值的市值变化（未扣费，不计入模拟盈亏）"
-    if has_orders and close_day:
+    if order_codes and close_day:
         title += f"\n待单份额按 {close_day} 收盘价及可用资金估算。"
-    lines.extend(_index_comparison(held, benchmarks, quotes, splits, dates, conn, load_bars))
-    sections = [_pending_nav_review(codes, quotes), [title, pending, *lines]]
+    lines.extend(_index_comparison(held, projected, benchmarks, quotes, splits, dates, conn, load_bars))
+    sections = [_pending_nav_review(codes, quotes, order_codes), [title, pending, *lines]]
     return "\n\n".join("\n".join(filter(None, section)) for section in sections if section)
