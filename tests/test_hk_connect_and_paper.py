@@ -90,6 +90,28 @@ class HkPaperNativeTests(unittest.TestCase):
             self.assertEqual(listed[0]["positions_count"], 2)
             self.assertEqual(listed[0]["pending_count"], 0)
 
+    def test_paper_return_summary_computes_drawdown_sharpe_and_excess(self):
+        from invest.modules.simulation import portfolio_paper as pp
+
+        history = [
+            {"trading_date": "2026-12-01", "nav": 1000000.0, "opening_cash": 1000000.0, "fees": 0.0, "replay": 0},
+            {"trading_date": "2026-12-02", "nav": 1020000.0, "opening_cash": 1000000.0, "fees": 100.0, "replay": 0},
+            {"trading_date": "2026-12-03", "nav": 999600.0, "opening_cash": 1000000.0, "fees": 0.0, "replay": 0},
+            {"trading_date": "2026-12-04", "nav": 1010000.0, "opening_cash": 1000000.0, "fees": 0.0, "replay": 0},
+            {"trading_date": "2026-12-07", "nav": 1030000.0, "opening_cash": 1000000.0, "fees": 0.0, "replay": 0},
+            {"trading_date": "2026-12-08", "nav": 1040000.0, "opening_cash": 1000000.0, "fees": 0.0, "replay": 0},
+        ]
+        idx = {"2026-12-01": 4000.0, "2026-12-08": 4040.0}
+        s = pp._return_summary(history, "2026-12-01", index_prices=idx)
+        self.assertAlmostEqual(s["observation_return"], 0.04, places=6)
+        self.assertAlmostEqual(s["max_drawdown"], 999600.0 / 1020000.0 - 1.0, places=6)
+        self.assertAlmostEqual(s["current_drawdown"], 0.0, places=6)
+        self.assertAlmostEqual(s["ret_5d"], 0.04, places=6)
+        self.assertAlmostEqual(s["win_rate"], 0.8, places=4)
+        self.assertIsNotNone(s["sharpe"])
+        self.assertIsNotNone(s["return_over_dd"])
+        self.assertAlmostEqual(s["excess_return"], 0.03, places=6)
+
 
 if __name__ == "__main__":
     unittest.main()

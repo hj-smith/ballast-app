@@ -220,11 +220,12 @@ def _plain(obj):
 @router.get("/api/m/today")
 def today(device: dict = Depends(device_from_request)):
     from invest.app import server
-    from invest.modules.simulation import portfolio_paper as pp
+    from invest.modules.simulation import hk_paper, portfolio_paper as pp
 
     status = server._data_status()
     research = status.get("research") or {}
     ports = pp.list_portfolios()
+    hk_ports = hk_paper.list_hk_portfolios()
     anchor = next((p for p in ports if p.get("is_default")), ports[0] if ports else None)
     return _plain({
         "server_time": datetime.now(kit.BJ).isoformat(timespec="seconds"),
@@ -247,11 +248,14 @@ def today(device: dict = Depends(device_from_request)):
             "summary": server._paper_summary(),
             "coverage": pp.allocation_coverage(ports),
             "anchor": anchor,
+            "hk_portfolios": hk_ports,
             "portfolios": [{k: p.get(k) for k in ("account_id", "name", "category", "unit_nav", "total_return",
                                                     "rebalance_rule", "pending_count", "next_exec_day", "waiting_signal", "waiting_codes", "status",
-                                                    "ending_nav", "current_day", "position_count", "is_default",
+                                                    "ending_nav", "current_day", "position_count", "position_ratio", "is_default",
                                                     "valuation_day", "previous_day", "observation_start", "observation_days",
                                                     "daily_return", "daily_pnl", "observation_return", "observation_pnl",
+                                                    "max_drawdown", "current_drawdown", "ret_5d", "ret_20d",
+                                                    "win_rate", "annual_vol", "sharpe", "return_over_dd", "excess_return",
                                                     "replay_count", "total_pnl", "total_fees",
                                                     "intraday_day", "unsettled_count", "unsettled_fees")}
                            for p in ports],

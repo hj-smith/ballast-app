@@ -23,6 +23,7 @@ from __future__ import annotations
 
 from contextlib import closing
 from datetime import date, datetime, timedelta, timezone
+import math
 from itertools import groupby
 from math import isfinite
 from numbers import Real
@@ -2547,15 +2548,56 @@ def _performance(conn, account_id=None):
     return histories
 
 
-def _return_summary(history, start_day=None):
+def _return_summary(history, start_day=None, index_prices=None):
+    empty = dict(valuation_day=None, previous_day=None, daily_pnl=None, daily_return=None,
+                 total_pnl=0., total_fees=0., replay_count=0, observation_start=start_day,
+                 observation_pnl=None, observation_return=None, observation_days=0,
+                 max_drawdown=None, current_drawdown=None, ret_5d=None, ret_20d=None,
+                 win_rate=None, annual_vol=None, sharpe=None, return_over_dd=None,
+                 excess_return=None)
     if not history:
-        return dict(valuation_day=None, previous_day=None, daily_pnl=None, daily_return=None,
-                    total_pnl=0., total_fees=0., replay_count=0, observation_start=start_day,
-                    observation_pnl=None, observation_return=None, observation_days=0)
+        return empty
     latest = history[-1]
     anchor = next((row for row in reversed(history) if row["replay"]), history[0])
     previous = history[-2] if len(history) > 1 else None
     observed = latest["trading_date"] > anchor["trading_date"]
+    window = [row for row in history if row["trading_date"] >= anchor["trading_date"]]
+    navs = [float(row["nav"]) for row in window if row.get("nav") is not None and row["nav"] > 0]
+
+    max_dd = cur_dd = ret_5d = ret_20d = win_rate = ann_vol = sharpe = ret_over_dd = excess_ret = None
+    obs_ret = latest["nav"] / anchor["nav"] - 1 if observed and anchor["nav"] > 0 else None
+    if len(navs) >= 2:
+        peak = navs[0]
+        worst_dd = 0.0
+        for v in navs[1:]:
+            if v > peak:
+                peak = v
+            dd = v / peak - 1.0
+            if dd < worst_dd:
+                worst_dd = dd
+        max_dd = round(worst_dd, 6)
+        cur_dd = round(navs[-1] / peak - 1.0, 6)
+        daily_rets = [navs[i] / navs[i - 1] - 1.0 for i in range(1, len(navs))]
+        win_rate = round(sum(1 for r in daily_rets if r > 0) / len(daily_rets), 4)
+        if len(navs) >= 6:
+            ret_5d = round(navs[-1] / navs[-6] - 1.0, 6)
+        if len(navs) >= 21:
+            ret_20d = round(navs[-1] / navs[-21] - 1.0, 6)
+        if len(daily_rets) >= 5:
+            mean_r = sum(daily_rets) / len(daily_rets)
+            var_r = sum((r - mean_r) ** 2 for r in daily_rets) / (len(daily_rets) - 1)
+            std_r = math.sqrt(var_r) if var_r > 0 else 0.0
+            ann_vol = round(std_r * math.sqrt(242.0), 6)
+            if std_r > 1e-12:
+                sharpe = round(((mean_r - 0.02 / 242.0) / std_r) * math.sqrt(242.0), 3)
+        if obs_ret is not None and max_dd < -1e-6:
+            ret_over_dd = round(obs_ret / abs(max_dd), 3)
+        if obs_ret is not None and index_prices:
+            d0, d1 = anchor["trading_date"], latest["trading_date"]
+            p0, p1 = index_prices.get(d0), index_prices.get(d1)
+            if p0 and p1 and p0 > 0:
+                excess_ret = round(obs_ret - (p1 / p0 - 1.0), 6)
+
     return {
         "valuation_day": latest["trading_date"],
         "previous_day": previous["trading_date"] if previous else None,
@@ -2566,8 +2608,17 @@ def _return_summary(history, start_day=None):
         "replay_count": sum(row["replay"] for row in history),
         "observation_start": anchor["trading_date"],
         "observation_pnl": round(latest["nav"] - anchor["nav"], 2) if observed else None,
-        "observation_return": latest["nav"] / anchor["nav"] - 1 if observed and anchor["nav"] > 0 else None,
+        "observation_return": obs_ret,
         "observation_days": sum(row["trading_date"] > anchor["trading_date"] for row in history),
+        "max_drawdown": max_dd,
+        "current_drawdown": cur_dd,
+        "ret_5d": ret_5d,
+        "ret_20d": ret_20d,
+        "win_rate": win_rate,
+        "annual_vol": ann_vol,
+        "sharpe": sharpe,
+        "return_over_dd": ret_over_dd,
+        "excess_return": excess_ret,
     }
 
 
@@ -2652,6 +2703,18 @@ def list_portfolios(db_path: Path | str | None = None) -> list[dict]:
             daily_fills.setdefault(account, []).append((day, count, fee))
         histories = _performance(conn)
 
+    # 一次性读取沪深 300 收盘序列，供所有模拟盘计算同观察期超额收益
+    all_dates = [row["trading_date"] for h in histories.values() for row in h if row.get("trading_date")]
+    index_prices: dict[str, float] = {}
+    if all_dates:
+        try:
+            idx_df = load_index_daily("000300", date.fromisoformat(min(all_dates)), date.fromisoformat(max(all_dates)))
+            for r in idx_df.itertuples():
+                if pd.notna(r.close) and float(r.close) > 0:
+                    index_prices[r.trading_date.isoformat()] = float(r.close)
+        except Exception:
+            index_prices = {}
+
     items = []
     for a in accts:
         aid = a["account_id"]
@@ -2676,7 +2739,7 @@ def list_portfolios(db_path: Path | str | None = None) -> list[dict]:
             "ending_nav": ending_nav,
             "unit_nav": float(nav_row["unit_nav"]) if nav_row else 1.0,
             "total_return": total_return,
-            **_return_summary(history, a["start_day"]),
+            **_return_summary(history, a["start_day"], index_prices=index_prices),
             "position_ratio": (mv / ending_nav) if ending_nav > 0 else 0.0,
             "rebalance_days": int(a["rebalance_days"]),
             "rebalance_rule": rebalance_label(a),
