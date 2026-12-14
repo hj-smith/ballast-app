@@ -22,6 +22,47 @@ def order(code, quantity, side="BUY", day="2026-12-14"):
 
 
 class PaperPremiumTest(TestCase):
+    def test_index_comparison_uses_held_units_and_equal_nav_amount(self):
+        positions = [dict(code="513110", qty=1000), dict(code="513650", qty=2000)]
+        orders = [order("513110", 800, "SELL")]
+        quotes = {"513110": quote("513110", 2.2, 2.), "513100": quote("513100", 1.15, 1.),
+                  "513650": quote("513650", 1.98, 2.), "513500": quote("513500", 3.92, 4.)}
+        with patch.object(paper_premium, "fetch_market_snapshots", return_value=(quotes, "2026-12-11")) as fetch:
+            result = paper_premium.premium_review(positions, orders)
+        fetch.assert_called_once_with(set(quotes), db_path=None)
+        self.assertIn("2026-12-10 纳斯达克100，实持 513110 +10.00%，回测标的 513100 +15.00%，相差 -5.00 个百分点（-100.00 元）", result)
+        self.assertIn("标普500，实持 513650 -1.00%，回测标的 513500 -2.00%，相差 +1.00 个百分点（+40.00 元）", result)
+        self.assertIn("现持合计 -160.00 元，待单预计成交后合计 +0.00 元", result)
+        self.assertNotIn("513100 2026", result)
+
+    def test_index_comparison_requires_same_day_and_excludes_unfilled_orders(self):
+        positions = [dict(code="513300", qty=200)]
+        quotes = {"513300": quote("513300", 2.20, 2., "2026-12-11"),
+                  "513100": quote("513100", 1.18, 1.), "513650": quote("513650", 3., 3.)}
+        with patch.object(paper_premium, "fetch_market_snapshots", return_value=(quotes, "2026-12-11")) as fetch:
+            result = paper_premium.premium_review(positions, [order("513650", 100)])
+            fetch.assert_called_once_with(set(quotes), db_path=None)
+            self.assertIn("实持 513300 与回测标的 513100 缺少同日折溢价", result)
+            self.assertNotIn("个百分点", result)
+            self.assertNotIn("513500", result)
+            quotes["513100"] = quote("513100", 1.18, 1., "2026-12-11")
+            self.assertIn("相差 -8.00 个百分点（-32.00 元）", paper_premium.premium_review(positions, []))
+            self.assertNotIn("同指数", paper_premium.premium_review([dict(code="513100", qty=100)], []))
+            del quotes["513100"]
+            self.assertIn("暂不比较", paper_premium.premium_review(positions, []))
+
+    def test_index_comparison_converts_splits_before_rounding(self):
+        positions = [dict(code="513110", qty=2000, updated_day="2026-12-11")]
+        quotes = {"513110": quote("513110", 2.338, 1.993), "513100": quote("513100", 1.23, 1.1)}
+        events = pd.DataFrame([dict(code="513110", ex_date="2026-12-11", split_ratio=2)])
+        with patch.object(paper_premium, "fetch_market_snapshots", return_value=(quotes, "2026-12-11")), \
+                patch.object(paper_premium, "ETF_ACTIONS_PATH") as path, \
+                patch.object(paper_premium, "load_etf_actions", return_value=events):
+            path.is_file.return_value = True
+            result = paper_premium.premium_review(positions, [])
+        self.assertIn("现持 2,000 份（-345.00 元）", result)
+        self.assertIn("相差 +5.49 个百分点（+109.46 元）", result)
+
     def test_cross_border_fill_waits_for_close_and_matching_nav_then_updates_without_rebooking(self):
         from invest.app.pages.mobile import paper_detail
 

@@ -3,6 +3,7 @@ from decimal import Decimal, ROUND_HALF_UP
 from itertools import groupby
 from math import isfinite
 
+from invest.modules.allocation.fund_portfolios import EXPOSURES
 from invest.modules.data.etf_actions import ETF_ACTIONS_PATH, load_etf_actions
 from invest.modules.data.etf_premium import CROSS_BORDER_ETFS
 from invest.modules.portfolio.rebalance_diff import fetch_market_snapshots
@@ -87,6 +88,28 @@ def _order_note(order):
     return "，".join(notes)
 
 
+def _index_comparison(held, benchmarks, quotes, factors):
+    lines = []
+    for code, (anchor, index) in sorted(benchmarks.items()):
+        actual = quotes.get(code, {})
+        reference = quotes.get(anchor, {})
+        day = actual.get("nav_date")
+        field = "premium" if actual.get("premium") is not None else "historical_premium"
+        price_key = "close" if field == "premium" else "historical_close"
+        if not day or day != reference.get("nav_date") or actual.get(field) is None or reference.get(field) is None:
+            lines.append(f"{index} 实持 {code} 与回测标的 {anchor} 缺少同日折溢价，暂不比较。")
+            continue
+        price = Decimal(str(actual[price_key]))
+        unit = Decimal(str(actual["unit_nav"]))
+        ratio = Decimal(str(reference[price_key])) / Decimal(str(reference["unit_nav"]))
+        difference = _amount(held[code], (price - unit * ratio) / factors[code])
+        lines.append(f"{day} {index}，实持 {code} {actual[field]:+.2%}，回测标的 {anchor} {reference[field]:+.2%}，"
+                     f"相差 {(price / unit - ratio) * 100:+.2f} 个百分点（{difference:+,.2f} 元）。")
+    if lines:
+        lines.insert(0, "同指数收盘折溢价对照（实持减回测标的，按现持份额对应的相同净值金额试算，不计入盈亏）")
+    return lines
+
+
 def premium_review(positions, pending_orders, db_path=None, *, close_day="", gaps=()) -> str:
     held = {row["code"]: int(row["qty"]) for row in positions}
     codes = CROSS_BORDER_ETFS.intersection(held.keys() | {row["code"] for row in pending_orders})
@@ -94,7 +117,9 @@ def premium_review(positions, pending_orders, db_path=None, *, close_day="", gap
     pending = f"{'、'.join(waiting)} 等待行情或溢价恢复，待定目标份额未纳入试算。" if waiting else ""
     if not codes:
         return pending
-    quotes, market_day = fetch_market_snapshots(codes, db_path=db_path)
+    benchmarks = {code: (anchor, index) for anchor, (index, choices) in EXPOSURES.items()
+                  for code in choices if code in codes and held.get(code, 0) > 0 and code != anchor}
+    quotes, market_day = fetch_market_snapshots(codes | {anchor for anchor, _ in benchmarks.values()}, db_path=db_path)
     updated = {row["code"]: row.get("updated_day") for row in positions}
     dates = {code: updated.get(code) or close_day or market_day for code in codes}
     factors = _split_factors(codes, quotes, dates)
@@ -149,4 +174,5 @@ def premium_review(positions, pending_orders, db_path=None, *, close_day="", gap
     title = "跨境基金从收盘价回到同日单位净值的市值变化（未扣费，不计入模拟盈亏）"
     if has_orders and close_day:
         title += f"\n待单份额按 {close_day} 收盘价及可用资金估算。"
+    lines.extend(_index_comparison(held, benchmarks, quotes, factors))
     return "\n".join(filter(None, (title, pending, *lines)))
