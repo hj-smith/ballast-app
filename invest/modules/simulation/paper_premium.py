@@ -1,12 +1,12 @@
 from datetime import date
-from decimal import Decimal, ROUND_HALF_UP
+from decimal import Decimal, ROUND_CEILING, ROUND_HALF_UP
 from itertools import groupby
 from math import isfinite
 
 from invest.modules.allocation.fund_portfolios import EXPOSURES
 from invest.modules.data.etf_actions import ETF_ACTIONS_PATH, apply_etf_split_shares, load_etf_actions
 from invest.modules.data.etf_premium import CROSS_BORDER_ETFS, last_closed_session
-from invest.modules.portfolio.rebalance_diff import fetch_market_snapshots
+from invest.modules.portfolio.rebalance_diff import CROSS_BORDER_PREMIUM_BLOCK, fetch_market_snapshots
 
 
 REVIEW_DAYS = 10
@@ -176,6 +176,20 @@ def _index_comparison(held, benchmarks, quotes, splits, dates, conn, load_bars):
     return lines
 
 
+def _pending_nav_review(codes, quotes):
+    limit = Decimal(str(CROSS_BORDER_PREMIUM_BLOCK))
+    lines = []
+    for code in sorted(codes):
+        quote = quotes.get(code, {})
+        if quote.get("current_price") and quote.get("premium") is None:
+            price = Decimal(str(quote["close"]))
+            minimum = (price / (1 + limit)).quantize(Decimal("0.0001"), rounding=ROUND_CEILING)
+            lines.append(f"{code} {quote['price_date']} 收盘 {price:.3f} 元，同日单位净值至少需 {minimum:.4f} 元。")
+    if lines:
+        lines.insert(0, f"溢价不超过 {limit:.0%} 需要多少净值（按四位小数核对，实际净值待公布，待单不变）")
+    return lines
+
+
 def premium_review(positions, pending_orders, db_path=None, *, close_day="", gaps=(), conn=None, load_bars=None) -> str:
     held = {row["code"]: int(row["qty"]) for row in positions}
     codes = CROSS_BORDER_ETFS.intersection(held.keys() | {row["code"] for row in pending_orders})
@@ -251,4 +265,5 @@ def premium_review(positions, pending_orders, db_path=None, *, close_day="", gap
     if has_orders and close_day:
         title += f"\n待单份额按 {close_day} 收盘价及可用资金估算。"
     lines.extend(_index_comparison(held, benchmarks, quotes, splits, dates, conn, load_bars))
-    return "\n".join(filter(None, (title, pending, *lines)))
+    sections = [_pending_nav_review(codes, quotes), [title, pending, *lines]]
+    return "\n\n".join("\n".join(filter(None, section)) for section in sections if section)

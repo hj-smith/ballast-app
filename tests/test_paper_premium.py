@@ -23,6 +23,38 @@ def order(code, quantity, side="BUY", day="2026-12-14"):
 
 
 class PaperPremiumTest(TestCase):
+    def test_pending_nav_uses_current_close_and_rounds_minimum_up(self):
+        quotes = {"513110": etf_quote(dict(code="513110", price_date="2026-12-14", close=2.306), "2026-12-14"),
+                  "513650": etf_quote(dict(code="513650", price_date="2026-12-14", close=1.9), "2026-12-14"),
+                  "513500": etf_quote(dict(code="513500", price_date="2026-12-11", close=1.05), "2026-12-14")}
+        orders = [order("513650", 200), order("513500", 100)]
+        positions = [dict(code="513110", qty=100)]
+        with patch.object(paper_premium, "fetch_market_snapshots", return_value=(quotes, "2026-12-14")):
+            review = paper_premium.premium_review(positions, orders)
+            self.assertEqual(review.count("溢价不超过 5%"), 1)
+            self.assertIn("513110 2026-12-14 收盘 2.306 元，同日单位净值至少需 2.1962 元", review)
+            self.assertIn("513650 2026-12-14 收盘 1.900 元，同日单位净值至少需 1.8096 元", review)
+            self.assertEqual(review.count("同日单位净值至少需"), 2)
+            self.assertIn("实际净值待公布，待单不变", review)
+            quotes["513650"] = etf_quote(dict(code="513650", price_date="2026-12-14", close=2.1), "2026-12-14")
+            self.assertIn("至少需 2.0000 元", paper_premium.premium_review([], orders))
+            quotes["513650"] = quote("513650", 2.1, 2., "2026-12-14", "2026-12-14")
+            self.assertNotIn("至少需", paper_premium.premium_review([], orders))
+
+    def test_pending_nav_does_not_reuse_a_pre_split_price_or_suspended_quote(self):
+        inputs = dict(code="513110", price_date="2026-12-14", close=1.153, unit_nav=1.993,
+                      nav_date="2026-12-10", close_by_date={"2026-12-10": 2.338})
+        quotes = {"513110": etf_quote(inputs, "2026-12-14")}
+        with patch.object(paper_premium, "fetch_market_snapshots", return_value=(quotes, "2026-12-14")), \
+                patch.object(paper_premium, "split_events", return_value={"513110": [("2026-12-11", 2, "floor")]}):
+            positions = [dict(code="513110", qty=200, updated_day="2026-12-14")]
+            text = paper_premium.premium_review(positions, [])
+            self.assertIn("至少需 1.0981 元", text)
+            self.assertIn("现持 200 份（-34.50 元）", text)
+            for flag in ("is_suspended", "is_missing_price"):
+                quotes["513110"] = etf_quote({**inputs, flag: True}, "2026-12-14")
+                self.assertNotIn("至少需", paper_premium.premium_review(positions, []))
+
     def test_common_prices_only_loads_thirty_joint_days_and_needs_a_loader(self):
         dates = pd.date_range("2026-10-01", periods=45)
         actual = {"nav_date": str(dates[-1].date())}
@@ -125,10 +157,12 @@ class PaperPremiumTest(TestCase):
                 held = [dict(code="513100", qty=100)]
                 loader = Mock(return_value={day: {"513100": dict(close=2.1, volume=20000)}})
                 self.assertIn("折溢价未知", paper_premium.premium_review(held, [], path))
+                self.assertIn("至少需 2.0000 元", paper_premium.premium_review(held, [], path))
                 self.assertIn("单位净值待补", paper_premium.fill_review(conn, [fill], day, loader))
                 conn.execute("INSERT INTO etf_nav VALUES ('513100',?,2.0,NULL)", (day,))
                 conn.commit()
                 self.assertIn("收盘溢价 5.00%", paper_premium.premium_review(held, [], path))
+                self.assertNotIn("至少需", paper_premium.premium_review(held, [], path))
                 self.assertIn("当日单位净值 2.0000 元 -0.04 元", paper_premium.fill_review(conn, [fill], day, loader))
 
     def test_cross_border_fill_waits_for_close_and_matching_nav_then_updates_without_rebooking(self):
