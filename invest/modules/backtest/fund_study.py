@@ -31,6 +31,8 @@ MATCHED = DATA_ROOT / "回测" / "round73_matched_study.parquet"
 MATCHED_VERIFIED = "fe96ad9d310115495985b6ee4bface7709fdbf181c90c1f17606e2c618ccad86"
 ROTATION = DATA_ROOT / "回测" / "tilt_rotation_study.parquet"
 ROTATION_VERIFIED = "a9973aedc684886c988567522eaecf2b5d1e64bea5bf94f810be6bbb3fb9e5a7"
+HIGH52 = DATA_ROOT / "回测" / "high52_rotation_study.parquet"
+HIGH52_VERIFIED = "db3acf9e0b79d32357a93b07aa6aedcec7239432ddaebfff6f1d249ecb7c4e06"
 MAINLINE = DATA_ROOT / "回测" / "mainline_obs_study.parquet"
 MAINLINE_VERIFIED = "283ea6e36cad2f916e83c3602c0ec97920eb461446837b82ec6b88af1851c210"
 V2_FAMILY = DATA_ROOT / "回测" / "v2_family_study.parquet"
@@ -143,10 +145,14 @@ def load():
         }, m_methods)
     rotation = _load_table(ROTATION, ROTATION_VERIFIED)
     if rotation is not None:
+        high52 = _load_table(HIGH52, HIGH52_VERIFIED)
+        if high52 is not None:
+            rotation = pd.concat([rotation, high52], verify_integrity=True)
         methods = {scheme.removeprefix("fund_"): fund_portfolios.CATALOG[scheme][0]
-                   for scheme in ("fund_public_core", *fund_portfolios.ROTATIONS)}
+                   for scheme in ("fund_public_core", *fund_portfolios.ROTATIONS)
+                   if high52 is not None or scheme not in (fund_portfolios.HIGH52, fund_portfolios.HIGH52_FEB)}
         groups[:0] = _groups(rotation, {
-            "normal": ("美股与黄金 · 隐波观察", "股票采用公募优先规则。联动比较美股与黄金隐波分位，黄金单项只用黄金分位。纳指增配沿用联动 20 点，将美股预算的 15% 从标普转给纳指。"),
+            "normal": ("美股与黄金 · 隐波观察", "股票采用公募优先规则。联动比较美股与黄金隐波分位，黄金单项只用黄金分位。纳指增配沿用联动 20 点，将美股预算的 15% 从标普转给纳指。52 周高点只在同权股票之间调配，二月原配版在二月跳过这一步。"),
             "restart": ("美股与黄金 · 2021 年重启", "2021 年 12 月从现金重新建仓，与全期样本重叠。"),
             "double": ("美股与黄金 · 双倍交易摩擦", "将滑点和冲击成本加倍。点击方案查看常规成本曲线。"),
         }, methods)

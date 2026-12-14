@@ -48,6 +48,34 @@ class RotationTests(unittest.TestCase):
             self.assertFalse(paper._monthly_due(current, date(2026, 12, 14)))
             self.assertTrue(paper._monthly_due(current, date(2027, 1, 4)))
 
+    def test_peak_observations_keep_the_base_sleeves_and_distinguish_february(self):
+        rows = pd.DataFrame([
+            dict(scheme=scheme, capital=capital, date=pd.Timestamp(day), last=pd.Timestamp(last),
+                 us_day=pd.Timestamp(us_day), shift=.01, equity=.5, cash=.05,
+                 funds='{"513500":0.15,"518880":0.3}', stocks='{"600000":0.6,"600001":0.4}')
+            for scheme in (funds.HIGH52, funds.HIGH52_FEB)
+            for capital in (1000000, 3000000)
+            for day, last, us_day in (("2026-02-02", "2026-01-29", "2026-01-28"),
+                                      ("2026-03-02", "2026-02-26", "2026-02-25"))
+        ]).set_index(["scheme", "capital", "date"]).sort_index()
+        with patch.object(funds, "table", return_value=rows):
+            for scheme in (funds.HIGH52, funds.HIGH52_FEB):
+                self.assertNotEqual(scheme, engine.DEFAULT_SCHEME)
+                self.assertIn("手选研究观察方案", funds.basis(scheme))
+                for amount in (1000000, 3000000):
+                    feb = funds.target(scheme, "2026-02-09", amount)
+                    march = funds.target(scheme, "2026-03-06", amount)
+                    self.assertEqual(feb["tier"], amount)
+                    self.assertEqual(feb["equity"], march["equity"])
+                    self.assertEqual(feb["funds"], march["funds"])
+                    self.assertEqual("二月沿用" in funds.rotation_note(feb), scheme == funds.HIGH52_FEB)
+                    self.assertIn("52 周高点", funds.rotation_note(march))
+                    self.assertIn("研究观察", funds.rotation_note(march))
+                    self.assertFalse(march["promoted"])
+            rows["us_day"] = rows["last"]
+            with self.assertRaises(funds.SignalUnavailable):
+                funds.target(funds.HIGH52_FEB, "2026-02-09")
+
     def test_nasdaq_tilt_uses_the_us_budget_and_keeps_the_rotation_clock(self):
         scheme = funds.NASDAQ_TILT
         rows = pd.DataFrame([

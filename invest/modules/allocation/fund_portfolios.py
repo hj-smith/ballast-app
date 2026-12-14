@@ -27,6 +27,12 @@ FINGERPRINTS = {
     TARGETS: "f02abd721d2a75eee43c04796d09a53e4255d0ab5566e423cd4c16eea813ae79",
     SELECTION: "0be7fb9914c4656cde69c60a73d02d2e081822b18a58e75f9f75529d3ff3f673",
 }
+HIGH52_TABLES = {
+    CURVES: ("high52_portfolio_curves.parquet", "f721cb0ee45f9b6ef635dff71f4d9b657c4e6ab83da24922848bd04902d3c35a"),
+    PROXY: ("high52_portfolio_proxy.parquet", "f0c1a2de4258040c4d9db83e21c56b12b503c97152fc4ccf151b6f390fe11276"),
+    TARGETS: ("high52_portfolio_targets.parquet", "4773c2aea192de9a5d3243fbf1fbebff196ba5cfaf5f6d54083a16af96c248b2"),
+    SELECTION: ("high52_portfolio_selection.parquet", "4c62105b46d48d10646479459d28b39bfc2312e77fa6ebf6ff6f9a82e4ac4196"),
+}
 CATALOG = {
     "fund_core": ("只调 A 股", "按股票波动调节 A 股仓位，美股和黄金保持基础比例，余量配国债。", "#007d72"),
     "fund_three": ("三比一组合", "只调 A 股与商品留现金按三比一合并目标。", "#c05a18"),
@@ -116,6 +122,11 @@ for base in ("three", "boost", "core", "reference"):
 
 
 NASDAQ_TILT = "fund_iv2015"
+HIGH52 = "fund_iv2052"
+HIGH52_FEB = "fund_iv205202"
+HIGH52_RULE = ("在原配权重相同的股票中，按观察日收盘价与过去 52 周最高收盘价的比值，从高低两端配对。"
+               "离高点较远的一只让出自身权重的 25% 给较近的一只。只看复权收盘，期内有效成交不足 200 天、"
+               "观察日未成交、同分或未配对的股票保持原权重。")
 PROMOTED_ROTATION = "fund_iv20"
 ROTATION_EXECUTION = (
     "跨境 ETF 已知同日溢价超过 5% 时暂停新增买入。当日净值未公布时，溢价未知，仍按市价估算，"
@@ -131,6 +142,8 @@ ROTATIONS = {
     "fund_gvz10": ("黄金单项", 10, "#ae7020"),
     "fund_gvz20": ("黄金单项", 20, "#ab452d"),
     NASDAQ_TILT: ("美股黄金", 20, "#315895"),
+    HIGH52: ("美股黄金", 20, "#905023"),
+    HIGH52_FEB: ("美股黄金", 20, "#12675c"),
 }
 ROTATION_CHOICES = [{"id": "fund_public_core", "label": "公募原方案"}]
 for scheme, (kind, points, color) in ROTATIONS.items():
@@ -144,6 +157,13 @@ for scheme, (kind, points, color) in ROTATIONS.items():
         label = "联动 20 点 · 增配纳指"
         split = ("美股总预算与联动 20 点相同。每月把美股预算的 15% 从标普 500 转给纳指 100，"
                  "纳指在美股中的占比由 70.18% 提高至 85.18%。持仓更集中，纳指落后时可能亏得更多。")
+    if scheme in (HIGH52, HIGH52_FEB):
+        label = "52 周高点" if scheme == HIGH52 else "52 周高点 · 二月原配"
+        title = f"{label} · 观察"
+        split += HIGH52_RULE
+        if scheme == HIGH52_FEB:
+            split += "二月正常调仓，只跳过高点加减权。这个月份的优势可能出于偶然。"
+        split += "与隐波 20 点相比，2021 年 12 月重启及 2024 年以来的扣费年化均较低。"
     lead = "当前默认方案。" if is_promoted else "研究观察。"
     tail = (
         f"{ROTATION_EXECUTION}相对公募原方案，预计长期年化增量约 0.2–0.4 个百分点。"
@@ -269,15 +289,21 @@ SWITCH = "2015-06-01"
 LEARNED = {"fund_price", "fund_adaptive"}
 
 
+def _verified_table(path, fingerprint):
+    content = path.read_bytes()
+    if sha256(content).hexdigest() != fingerprint:
+        raise SignalUnavailable(f"{path.name} 与已发布数据不符。")
+    return pd.read_parquet(BytesIO(content))
+
+
 @lru_cache(maxsize=4)
 def _read(path, modified):
-    content = path.read_bytes()
-    if sha256(content).hexdigest() != FINGERPRINTS[path]:
-        raise SignalUnavailable(f"{path.name} 与已发布数据不符。")
-    data = pd.read_parquet(BytesIO(content))
+    data = _verified_table(path, FINGERPRINTS[path])
+    filename, fingerprint = HIGH52_TABLES[path]
+    high52 = _verified_table(path.with_name(filename), fingerprint)
     if path in (TARGETS, SELECTION):
-        return data.set_index(["scheme", "capital", "date"]).sort_index()
-    return data.set_index("date")
+        return pd.concat([data, high52], ignore_index=True).set_index(["scheme", "capital", "date"]).sort_index()
+    return data.set_index("date").join(high52.set_index("date"), validate="1:1")
 
 
 def table(path):
@@ -546,6 +572,8 @@ def target(scheme, session, capital=1000000):
             raise SignalUnavailable(f"{CATALOG[scheme][0]} 暂缺有效的境外观察数据。")
         if scheme == NASDAQ_TILT:
             observation["nasdaq_tilt"] = True
+        if scheme in (HIGH52, HIGH52_FEB):
+            observation["high52"] = "二月沿用原股票权重" if scheme == HIGH52_FEB and row.name.month == 2 else "按 52 周高点调整股票权重"
     return dict(date=row.name.date().isoformat(), last=row["last"].date().isoformat(),
                 carried=row.name.to_period("M") != stamp.to_period("M"), tier=tier(capital),
                 equity=float(row.equity), cash=float(row.cash),
@@ -572,6 +600,8 @@ def rotation_note(plan):
         split = (f"纳指占美股预算的 {nasdaq / us:.2%}。按整个账户计算，纳指占 {nasdaq:.2%}，"
                  f"标普占 {us - nasdaq:.2%}，较联动 20 点向纳指转移 {us * 15:.2f} 个百分点。")
     prefix = "当前默认方案。" if plan.get("promoted") else "研究观察。"
+    if plan.get("high52"):
+        prefix += plan["high52"] + "，股票总预算不变。"
     return (f"{prefix}{replay}{change}。"
             f"目标为美股 {us:.2%}、黄金 {gold:.2%}。{split}盘中价格和整手取整会影响实际占比。")
 
@@ -647,6 +677,15 @@ def selection_notes(scheme, plan):
                 reason += (f"，{int(row.window)} 日涨幅 {row.momentum:.2%}，同权 {int(row.count_group)} 只排第 "
                            f"{int(row.rank_trend)}，排序名额 {int(row.seats)}")
             reason += f"，分配前乘 {row.factor:.4g}。"
+            if scheme in (HIGH52, HIGH52_FEB):
+                if scheme == HIGH52_FEB and plan["date"][5:7] == "02":
+                    reason += "二月保留原配权重。"
+                elif pd.isna(row.peak_ratio):
+                    reason += f"52 周内有效成交 {int(row.sessions52)} 天，未满足配对条件，保留原配权重。"
+                else:
+                    adjustment = round((row.peak_scale - 1) * 100)
+                    action = f"原配权重调整 {adjustment:+d}%" if adjustment else "保留原配权重"
+                    reason += f"收盘价为 52 周最高收盘价的 {row.peak_ratio:.2%}，{action}。"
             if row.capped:
                 reason += "单股目标已调至本期总资产的 10%。"
             notes[row.code] = reason + notes[row.code]
@@ -672,6 +711,8 @@ def selection_notes(scheme, plan):
                     note += "本期无符合规则的样本报告，按 21 日涨幅排序。"
             if added:
                 note += "两方案按各自模型原持仓选股，名单差异在分配权重前已产生。"
+        if scheme in (HIGH52, HIGH52_FEB):
+            note += "二月沿用原权重。" if scheme == HIGH52_FEB and plan["date"][5:7] == "02" else HIGH52_RULE
         note += "按原股票预算分摊。另选精选清单会改为等权。"
     elif shared:
         note += f"两侧共同选中 {int(rows.shared.sum())} 只，原权重先乘 {multiplier}，再按股票总预算分摊。另选精选清单会改为等权。"
