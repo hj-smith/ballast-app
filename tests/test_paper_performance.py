@@ -603,6 +603,7 @@ class PaperPerformanceTest(TestCase):
         self.create()
         quotes = {"512890": dict(self.bar, volume=0)}
         with patch.object(paper.paths, "BUSINESS_DB", self.path), \
+                patch.object(paper, "_now_iso", return_value="2026-12-11T09:35:12+08:00") as clock, \
                 patch.object(paper, "fetch_live_morning_open_bars", return_value=quotes), \
                 patch.object(paper, "load_corporate_actions_for_day", return_value={}):
             self.assertEqual(paper.fill_pending_orders_at_morning_open(self.day)["deferred"], 1)
@@ -610,12 +611,20 @@ class PaperPerformanceTest(TestCase):
             self.assertEqual(pending["pending_orders"][0]["exec_day"], self.day.isoformat())
             self.assertFalse(pending["recent_fills"])
             self.assertEqual(pending["account"]["cash"], 1000000.)
+            clock.return_value = "2026-12-11T10:35:14+08:00"
             quotes["512890"] = self.bar
             self.assertEqual(paper.fill_pending_orders_at_morning_open(self.day)["filled_buys"], 1)
             self.assertEqual(paper.fill_pending_orders_at_morning_open(self.day)["filled_buys"], 0)
         self.close_day()
         detail = paper.portfolio_detail("test", self.path)
         self.assertEqual(len(detail["recent_fills"]), 1)
+        fill, = detail["recent_fills"]
+        self.assertEqual(fill["order_time_bj"], "2026-12-10 18:00:00")
+        self.assertIn("按开盘价模拟，处理时间 2026-12-11 10:35:14 北京时间", fill["reason"])
+        self.assertNotIn("09:35", fill["reason"])
+        self.assertFalse(fill["replay"])
+        with closing(paper._connect(self.path)) as conn:
+            self.assertEqual(conn.execute("SELECT reason FROM port_paper_order").fetchone()[0], fill["reason"])
         self.assertEqual(detail["total_fees"], 86.31)
         self.assertFalse(detail["pending_orders"])
 

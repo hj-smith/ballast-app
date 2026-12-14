@@ -2995,7 +2995,7 @@ def fetch_live_morning_open_bars(codes: list[str], day: date) -> dict[str, dict]
 
 
 def fill_pending_orders_at_morning_open(day: date | None = None) -> dict:
-    """交易日 09:35 开盘后按真实开盘价先行撮合当日待执行模拟委托（幂等、绝不提前推进 current_day 与官方收盘净值）。
+    """交易日开盘后按真实开盘价撮合当日待执行模拟委托，补采仍使用开盘价，不提前推进 current_day 与收盘净值。
 
     盘后 16:10 官方 `step_all_portfolios(day)` 会自动跳过已成交委托，仅按交易所正式收盘价重估持仓、写入当日官方净值并推进 `current_day`。
     """
@@ -3039,6 +3039,7 @@ def fill_pending_orders_at_morning_open(day: date | None = None) -> dict:
         if not bars_all:
             return {"day": day_str, "accounts": len(acct_ids), "filled_buys": 0, "filled_sells": 0, "error": "实时开盘行情暂未获取到当日数据，保持PENDING等盘后撮合"}
 
+        processed_at = _now_iso()[:19].replace("T", " ")
         next_day_str = next_trading_day("SSE", day).isoformat()
         tot_buys = tot_sells = tot_deferred = tot_cancelled = tot_partial = 0
         details: list[dict] = []
@@ -3122,20 +3123,21 @@ def fill_pending_orders_at_morning_open(day: date | None = None) -> dict:
                             blocked_sells.append(code)
                         conn.execute(
                             "UPDATE port_paper_order SET exec_day = ?, reason = ? WHERE order_id = ?",
-                            (next_day_str, f"{order['reason']} · {day_str} 09:35 {block_reason}，顺延次日", order["order_id"]),
+                            (next_day_str, f"{order['reason']} · {processed_at} {block_reason}，顺延次日", order["order_id"]),
                         )
                         continue
 
                     open_px = float(bar["open"])
                     inst_type = bar.get("instrument_type") or _instrument_type_of(code)
                     sec_name = bar.get("name") or order["name"]
+                    fill_reason = f"{order['reason']} [按开盘价模拟，处理时间 {processed_at} 北京时间]"
 
                     if side == "SELL":
                         pos = positions.get(code)
                         if not pos or pos["qty"] <= 0:
                             conn.execute(
                                 "UPDATE port_paper_order SET status = 'CANCELLED', reason = ? WHERE order_id = ?",
-                                (f"{day_str} 09:35 无可卖持仓", order["order_id"]),
+                                (f"{processed_at} 无可卖持仓", order["order_id"]),
                             )
                             a_can += 1
                             continue
@@ -3156,14 +3158,14 @@ def fill_pending_orders_at_morning_open(day: date | None = None) -> dict:
                                (fill_id, account_id, trading_date, code, name, side, qty, price, fee, reason)
                                VALUES (?, ?, ?, ?, ?, 'SELL', ?, ?, ?, ?)""",
                             (f"FILL:{order['order_id']}:{day_str}", account_id, day_str, code, sec_name,
-                             exec_qty, open_px, fee, f"{order['reason']} [09:35开盘实时撮合]"),
+                             exec_qty, open_px, fee, fill_reason),
                         )
                         st_o = "FILLED" if exec_qty >= req_qty else "PARTIAL"
                         if st_o == "PARTIAL":
                             a_part += 1
                         conn.execute(
                             "UPDATE port_paper_order SET status = ?, filled_qty = ?, reason = ? WHERE order_id = ?",
-                            (st_o, exec_qty, f"{order['reason']} [09:35开盘实时撮合]", order["order_id"]),
+                            (st_o, exec_qty, fill_reason, order["order_id"]),
                         )
                         a_sells += 1
                     else:
@@ -3173,13 +3175,13 @@ def fill_pending_orders_at_morning_open(day: date | None = None) -> dict:
                             if not unquoted_sells:
                                 conn.execute(
                                     "UPDATE port_paper_order SET exec_day = ?, reason = ? WHERE order_id = ?",
-                                    (next_day_str, f"{order['reason']} · {day_str} 09:35 卖出款待回笼，顺延次日", order["order_id"]),
+                                    (next_day_str, f"{order['reason']} · {processed_at} 卖出款待回笼，顺延次日", order["order_id"]),
                                 )
                             continue
                         if exec_qty <= 0:
                             conn.execute(
                                 "UPDATE port_paper_order SET status = 'CANCELLED', reason = ? WHERE order_id = ?",
-                                (f"{day_str} 09:35 可用现金不足1手", order["order_id"]),
+                                (f"{processed_at} 可用现金不足1手", order["order_id"]),
                             )
                             a_can += 1
                             continue
@@ -3212,14 +3214,14 @@ def fill_pending_orders_at_morning_open(day: date | None = None) -> dict:
                                (fill_id, account_id, trading_date, code, name, side, qty, price, fee, reason)
                                VALUES (?, ?, ?, ?, ?, 'BUY', ?, ?, ?, ?)""",
                             (f"FILL:{order['order_id']}:{day_str}", account_id, day_str, code, sec_name,
-                             exec_qty, open_px, fee, f"{order['reason']} [09:35开盘实时撮合]"),
+                             exec_qty, open_px, fee, fill_reason),
                         )
                         st_o = "FILLED" if exec_qty >= req_qty else "PARTIAL"
                         if st_o == "PARTIAL":
                             a_part += 1
                         conn.execute(
                             "UPDATE port_paper_order SET status = ?, filled_qty = ?, reason = ? WHERE order_id = ?",
-                            (st_o, exec_qty, f"{order['reason']} [09:35开盘实时撮合]", order["order_id"]),
+                            (st_o, exec_qty, fill_reason, order["order_id"]),
                         )
                         a_buys += 1
 
