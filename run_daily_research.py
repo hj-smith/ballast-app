@@ -462,10 +462,17 @@ def held_ids(account_id):
 
 
 def step_multi_assets(day, options):
-    """持仓里的场外基金拉当日净值、积存金拉 Au99.99 克价。"""
+    """持仓里的场外基金拉当日净值、积存金拉 Au99.99 克价，并同步刷新场内/跨境 ETF 交易所收盘 IOPV。"""
+    from invest.modules.allocation import engine as alloc_engine
     from invest.modules.data import refresh_held_multi_assets
+    from invest.modules.data.etf_premium import CROSS_BORDER_ETFS, MONITOR_ETF_CODES
+    from invest.modules.industry import etf
+
     result = refresh_held_multi_assets()
-    detail = {"更新": len(result["updated"]), "缺口": result["errors"]}
+    iopv_codes = sorted(set(MONITOR_ETF_CODES) | set(CROSS_BORDER_ETFS) | set(etf.ETF_UNIVERSE) | {c for c, *_ in alloc_engine.GLOBAL_ETFS})
+    iopv_res = etf.fetch_iopv(iopv_codes)
+    detail = {"更新": len(result["updated"]), "缺口": result["errors"],
+              "ETF_IOPV刷新": {"条数": iopv_res["saved"], "日期": iopv_res["latest_date"], "错误": iopv_res["errors"]}}
     if result["errors"]:
         raise StepFailed(f"{len(result['errors'])} 只场外资产没取到价格", detail)
     return STATUS_OK, detail

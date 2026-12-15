@@ -265,3 +265,33 @@ class PremiumDatesTest(TestCase):
         self.assertEqual(result["stages"][0]["buys"][0]["amount"], 14900.)
         self.assertEqual(result["stages"][0]["est_fee"], 2.98)
         self.assertEqual(result["stages"][0]["cash_end"], 70097.02)
+
+    def test_same_day_iopv_computes_qdii_premium_and_triggers_5pct_block(self):
+        from invest.modules.allocation import fund_portfolios as fp
+
+        # 官宣净值滞后（T-1），但同日交易所 IOPV 已到（close=2.09, iopv=1.7329 => +20.61% > 5%）
+        qdii_high = dict(self.snapshot(1.7581, self.earlier), close=2.09, iopv=1.7329, iopv_date=self.day,
+                         amt20=1.4e8, close_by_date={self.earlier: 2.05})
+        q_high = rd.etf_quote(qdii_high, self.day)
+        self.assertEqual(q_high["premium_basis"], "same_date_iopv")
+        self.assertAlmostEqual(q_high["premium"], 2.09 / 1.7329 - 1.0, places=6)
+        self.assertTrue(q_high["premium_alert"])
+        self.assertTrue(q_high["premium_date_matched"])
+
+        # choose_funds 必须凭同日 IOPV 真实触发 >5% 拦截（不再因官宣净值 T+2 滞后而形同虚设）
+        picked, = fp.choose_funds({"513100": 0.15}, {"513100": q_high}, self.day)
+        self.assertFalse(picked["choices"][0]["ready"])
+        self.assertIn("IOPV", picked["reason"])
+        self.assertIn("超过 5%", picked["reason"])
+
+        # 若同日 IOPV 溢价 <= 5%，应正常放行并标注 IOPV 口径
+        qdii_ok = dict(self.snapshot(1.7581, self.earlier), close=1.80, iopv=1.75, iopv_date=self.day, amt20=1.4e8)
+        q_ok = rd.etf_quote(qdii_ok, self.day)
+        self.assertAlmostEqual(q_ok["premium"], 1.80 / 1.75 - 1.0, places=6)
+        picked_ok, = fp.choose_funds({"513100": 0.15}, {"513100": q_ok}, self.day)
+        self.assertTrue(picked_ok["choices"][0]["ready"])
+        self.assertIn("IOPV", picked_ok["reason"])
+
+        # 若仅有昨日过期 IOPV（iopv_date != session），依然严格判 None 不跨日错配
+        qdii_stale = dict(self.snapshot(1.7581, self.earlier), close=2.09, iopv=1.7329, iopv_date=self.earlier)
+        self.assertIsNone(rd.etf_quote(qdii_stale, self.day)["premium"])

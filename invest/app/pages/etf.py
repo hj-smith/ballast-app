@@ -115,6 +115,7 @@ def refresh_etf_nav_daily(codes: list[str] | None = None, pages: int = 2) -> dic
     target_codes = list(codes) if codes else list(MONITOR_ETF_CODES)
     with ThreadPoolExecutor(max_workers=2) as pool:
         results = list(pool.map(lambda c: _fetch_lsjz_pages(c, pages=pages), target_codes))
+    iopv_res = analytics.fetch_iopv(target_codes)
     analytics.bump()
     ok_rows = [r for r in results if r["ok"]]
     failed_rows = [r for r in results if not r["ok"]]
@@ -127,6 +128,8 @@ def refresh_etf_nav_daily(codes: list[str] | None = None, pages: int = 2) -> dic
         "ok_count": len(ok_rows),
         "failed_count": len(failed_rows),
         "saved_rows": sum(r.get("saved", 0) for r in results),
+        "iopv_saved": iopv_res.get("saved", 0),
+        "iopv_date": iopv_res.get("latest_date", ""),
         "latest_nav_date": latest_nav_date,
         "errors": [f"{r['code']}（页码 {r['failed_page'] or '—'}）：{r['error']}" for r in failed_rows],
         "results": results,

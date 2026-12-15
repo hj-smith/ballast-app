@@ -648,6 +648,7 @@ def etf_nav_job(ctx):
                 raise RuntimeError(res["error"] or f"{c} 净值抓取失败")
             return res
         ctx.item(f"etf_nav:{code}", "tiantian", "etf_nav", fetch, {"code": code})
+    ctx.item("etf_iopv:all", "tencent", "etf_nav", lambda: etf.fetch_iopv(codes), {"count": len(codes)})
 
 
 def otc_funds_job(ctx):

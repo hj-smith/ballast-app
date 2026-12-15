@@ -1374,6 +1374,8 @@ def mobile_asset_detail(
         etf_meta = {
             "unit_nav": quote.get("unit_nav"),
             "nav_date": quote.get("nav_date") or "",
+            "iopv": quote.get("iopv"),
+            "iopv_date": quote.get("iopv_date") or "",
             "premium_pct": premium,
             "premium_session": session, "premium_pending": premium is None,
             "pending_reason": pending_reason,

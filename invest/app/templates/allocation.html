@@ -238,7 +238,7 @@
     {% for item in data.fund_choices if item.choices|length > 1 %}
       <details><summary>{{ item.exposure }} · {{ item.code }} · {{ item.reason }}</summary>
       {% for choice in item.choices %}<p class="sub">{{ choice.code }} · 近 20 日日均成交 {{ "%.0f"|format(choice.amount/10000) }} 万元
-        {% if choice.premium is not none %} · 同日溢价 {{ "%.2f%%"|format(choice.premium * 100) }}{% else %} · 净值 {{ choice.nav_date or '待更新' }}，当日溢价未知{% if choice.historical_premium is not none %} · 历史溢价 {{ "%.2f%%"|format(choice.historical_premium * 100) }}{% endif %}{% endif %}</p>{% endfor %}
+        {% if choice.premium is not none %} · {{ '同日交易所IOPV溢价' if choice.premium_basis == 'same_date_iopv' else '同日溢价' }} {{ "%+.2f%%"|format(choice.premium * 100) }}{% else %} · 净值 {{ choice.nav_date or '待更新' }}，当日溢价未知{% if choice.historical_premium is not none %} · 历史溢价 {{ "%.2f%%"|format(choice.historical_premium * 100) }}{% endif %}{% endif %}</p>{% endfor %}
       </details>
     {% endfor %}
     {% endif %}
@@ -762,7 +762,11 @@
               {% else %}
               <span class="{{ 'up' if prem_info.premium > 0 else 'down' if prem_info.premium < 0 else '' }}">{{ "%+.2f%%"|format(prem_info.premium * 100) }}</span>
               {% endif %}
+              {% if prem_info.premium_basis == 'same_date_iopv' %}
+              <span class="s">交易所IOPV {{ prem_info.iopv_date[5:] if prem_info.iopv_date else '' }}</span>
+              {% else %}
               <span class="s">净值日 {{ prem_info.nav_date[5:] }}</span>
+              {% endif %}
             {% elif prem_info %}溢价未知
               {% if prem_info.historical_premium is not none %}
               <span class="s {{ 'lim-stop' if prem_info.historical_warning else '' }}">历史参考 · {{ prem_info.nav_date }} {{ "%+.2f%%"|format(prem_info.historical_premium * 100) }}</span>

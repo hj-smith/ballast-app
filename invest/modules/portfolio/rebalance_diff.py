@@ -302,7 +302,7 @@ def _read_security_maps() -> tuple[dict[str, dict], dict[str, dict], dict[str, d
 
 
 def _fetch_etf_nav_map(codes: list[str], db_path: Path | str | None = None) -> dict[str, dict]:
-    """只读查询 `etf_nav` 获取各 ETF 最新单位净值与日期，用于计算实时折溢价。"""
+    """只读查询 `etf_nav` 分别获取各 ETF 最新官宣单位净值（unit_nav）与最新交易所参考净值（iopv）。"""
     etf_codes = sorted({c for c in codes if c})
     if not etf_codes:
         return {}
@@ -313,23 +313,43 @@ def _fetch_etf_nav_map(codes: list[str], db_path: Path | str | None = None) -> d
         has_tbl = conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='etf_nav'").fetchone()
         if not has_tbl:
             return {}
+        cols = {r[1] for r in conn.execute("PRAGMA table_info(etf_nav)").fetchall()}
+        has_iopv = "iopv" in cols
         ph = ",".join("?" for _ in etf_codes)
-        rows = conn.execute(
-            f"""SELECT code, as_of, unit_nav, iopv
+        nav_rows = conn.execute(
+            f"""SELECT code, as_of, unit_nav
                 FROM etf_nav
                 WHERE code IN ({ph}) AND unit_nav IS NOT NULL AND unit_nav > 0
                 ORDER BY code, as_of DESC""",
             etf_codes,
         ).fetchall()
+        iopv_rows = (
+            conn.execute(
+                f"""SELECT code, as_of, iopv
+                    FROM etf_nav
+                    WHERE code IN ({ph}) AND iopv IS NOT NULL AND iopv > 0
+                    ORDER BY code, as_of DESC""",
+                etf_codes,
+            ).fetchall()
+            if has_iopv
+            else []
+        )
     out: dict[str, dict] = {}
-    for r in rows:
+    for r in nav_rows:
         code = str(r["code"])
         if code not in out:
             out[code] = {
                 "nav_date": str(r["as_of"]),
                 "unit_nav": float(r["unit_nav"]),
-                "iopv": float(r["iopv"]) if r["iopv"] is not None else None,
+                "iopv": None,
+                "iopv_date": "",
             }
+    for r in iopv_rows:
+        code = str(r["code"])
+        entry = out.setdefault(code, {"nav_date": "", "unit_nav": None, "iopv": None, "iopv_date": ""})
+        if entry["iopv"] is None:
+            entry["iopv"] = float(r["iopv"])
+            entry["iopv_date"] = str(r["as_of"])
     return out
 
 
@@ -418,6 +438,7 @@ def fetch_market_snapshots(
                 nav_date = nav_info["nav_date"] if nav_info else None
                 unit_nav = nav_info["unit_nav"] if nav_info else None
                 iopv = nav_info.get("iopv") if nav_info else None
+                iopv_date = nav_info.get("iopv_date") if nav_info else None
                 snaps[code] = etf_quote({
                     "code": code,
                     "close": close,
@@ -433,6 +454,7 @@ def fetch_market_snapshots(
                     "near_limit_down": near_limit_down,
                     "low_liquidity": (0 < amt20 < LOW_LIQUIDITY_AMT20),
                     "iopv": iopv,
+                    "iopv_date": iopv_date,
                     "nav_date": nav_date,
                     "unit_nav": unit_nav,
                     "is_cross_border": meta["instrument_type"] == "ETF" and is_cross_border_etf(code, meta),

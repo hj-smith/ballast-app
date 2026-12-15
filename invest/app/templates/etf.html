@@ -416,7 +416,7 @@
       <td class="num">{{ '%.3f'|format(row.close) }}</td>
       <td class="num">{{ '%.4f'|format(row.nav) if row.nav is not none else '缺口' }}</td>
       <td class="num">{{ '%.4f'|format(row.iopv) if row.iopv is not none else '—' }}</td>
-      <td class="l">{{ row.close_date }} / {{ row.nav_date }}</td>
+      <td class="l">{{ row.close_date }} / {{ row.nav_date or '—' }}{% if row.premium_basis == 'same_date_iopv' %}<span class="s">IOPV {{ row.iopv_date }}</span>{% endif %}</td>
       <td class="num {{ 'up' if prem_val is not none and prem_val > 0 else 'down' if prem_val is not none and prem_val < 0 else '' }}">
         {{ prem_val|pct if prem_val is not none else '—' }}</td>
       <td class="num">{{ iopv_prem_val|pct if iopv_prem_val is not none else '—' }}</td>
@@ -424,6 +424,7 @@
         {% if row.stale %}<span class="lim-stop">{{ '净值滞后' if row.nav_date < row.close_date else '同日数据待核' }}</span>
           {% if row.historical_premium is not none %}<span class="s {{ 'lim-stop' if row.historical_warning else '' }}">历史参考 · {{ row.nav_date }} 收盘 {{ '%.3f'|format(row.historical_close) }}，折溢价 {{ row.historical_premium|pct }}</span>{% endif %}
         {% endif %}
+        {% if row.premium_basis == 'same_date_iopv' %}<span class="sub">按同日交易所IOPV核算</span>{% endif %}
         {% if row.warning %}<span class="warn">折溢价预警</span>{% endif %}
         {% if not row.warning and not row.stale %}<span class="oknum">正常</span>{% endif %}
       </td>

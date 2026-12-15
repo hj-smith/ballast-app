@@ -968,11 +968,14 @@ def choose_funds(funds, quotes, session, held=()):
             if (quote.get("price_date") != session or quote.get("is_suspended") or quote.get("is_missing_price")
                     or price is None or not isfinite(price) or price <= 0):
                 continue
-            premium = quote.get("premium") if quote.get("nav_date") == session else None
+            same_day_prem = quote.get("nav_date") == session or quote.get("iopv_date") == session
+            premium = quote.get("premium") if same_day_prem else None
+            premium_basis = quote.get("premium_basis") if same_day_prem else None
             foreign = anchor in ("513100", "513500", "160216")
             ready = not foreign or premium is None or premium <= CROSS_BORDER_PREMIUM_BLOCK
             choices.append(dict(code=code, held=code in held, ready=ready, amount=quote.get("amt20") or 0.,
-                                price_date=session, nav_date=quote.get("nav_date"), premium=premium,
+                                price_date=session, nav_date=quote.get("nav_date"), iopv_date=quote.get("iopv_date"),
+                                premium=premium, premium_basis=premium_basis,
                                 historical_premium=quote.get("historical_premium")))
         if not choices:
             raise SignalUnavailable(f"{exposure} 暂无 {session} 的有效收盘行情。")
@@ -984,10 +987,20 @@ def choose_funds(funds, quotes, session, held=()):
                     -item["amount"], item["code"])
         choices.sort(key=priority)
         chosen = choices[0]
-        reason = ("同日溢价超过 5%，暂停新增买入，列出目标差额" if not chosen["ready"]
-                  else f"按市价估算，净值日 {chosen['nav_date'] or '暂无'}，当日溢价未知" if foreign and chosen["premium"] is None
-                  else "沿用持仓" if chosen["held"]
-                  else "同日溢价较低" if foreign else "近 20 日成交额优先")
+        is_iopv = chosen.get("premium_basis") == "same_date_iopv"
+        if not chosen["ready"]:
+            if is_iopv:
+                reason = f"按 {session} 交易所 IOPV 估算溢价 {chosen['premium']:+.2%}（超过 5%，暂停新增买入，列出目标差额）"
+            else:
+                reason = "同日溢价超过 5%，暂停新增买入，列出目标差额"
+        elif foreign and chosen["premium"] is None:
+            reason = f"按市价估算，净值日 {chosen['nav_date'] or '暂无'}，当日溢价未知"
+        elif chosen["held"]:
+            reason = f"沿用持仓（{session} IOPV 溢价 {chosen['premium']:+.2%}）" if is_iopv else "沿用持仓"
+        elif foreign:
+            reason = f"同日交易所 IOPV 溢价较低（{chosen['premium']:+.2%}）" if is_iopv else "同日溢价较低"
+        else:
+            reason = "近 20 日成交额优先"
         if foreign and chosen["premium"] is None and chosen["historical_premium"] is not None:
             basis = f"{chosen['nav_date']} 收盘价与同日净值相比" if chosen["nav_date"] else "最近一次已知溢价（日期待核）"
             reason = (f"按 {session} 市价估算，当日溢价未知。"

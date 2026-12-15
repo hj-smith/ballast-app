@@ -319,7 +319,10 @@ def _etf_premiums(etf_rows: list[dict], as_of: str) -> dict[str, dict]:
         out[c] = {
             'nav': quote.get('unit_nav'),
             'nav_date': quote['nav_date'],
+            'iopv': quote.get('iopv'),
+            'iopv_date': quote.get('iopv_date'),
             'premium': quote['premium'],
+            'premium_basis': quote.get('premium_basis'),
             'historical_premium': quote['historical_premium'],
             'historical_warning': quote['historical_warning'],
             'is_cross_border': quote['is_cross_border'],

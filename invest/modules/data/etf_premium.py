@@ -6,14 +6,16 @@ from invest.platform.calendar import CalendarCoverageError, session_close_utc, t
 
 CROSS_BORDER_ETFS = frozenset({
     "160216",
-    "513100", "513500", "513650", "513300", "513110", "513030", "513520",
-    "159920", "159941", "159655", "159612", "159529", "513050", "513400",
+    "513100", "513500", "513650", "513300", "513110", "513390", "513870",
+    "513030", "513520", "513050", "513400", "513630",
+    "159920", "159941", "159655", "159612", "159632", "159659", "159501", "159509", "159513", "159529",
 })
 MONITOR_ETF_CODES = (
     "510300", "510310", "510500", "512890", "510050", "159915", "588000", "159919",
     "513100", "513500", "513030", "513520", "159920", "518880", "511010", "510880",
     "511260", "511220", "511380", "511880", "159941", "159612", "518800", "511090",
-    "513650", "159655", "513300", "513110", "159529", "513050", "513400", "160216",
+    "513650", "159655", "513300", "513110", "513390", "513870", "159632", "159659",
+    "159501", "159509", "159513", "159529", "513050", "513400", "160216",
     "159934", "159937", "511130",
 )
 
@@ -50,16 +52,25 @@ def closing_premium(price, price_date, nav, nav_date, session: str) -> float | N
 def etf_quote(snap: dict, session: str) -> dict:
     price_day = snap.get("price_date")
     nav_day = snap.get("nav_date") or ""
+    iopv_day = snap.get("iopv_date") or ""
     price = None if snap.get("is_suspended") or snap.get("is_missing_price") else snap.get("close")
     nav = snap.get("unit_nav")
-    premium = closing_premium(price, price_day, nav, nav_day, session)
+    iopv = snap.get("iopv")
+    nav_premium = closing_premium(price, price_day, nav, nav_day, session)
+    iopv_premium = closing_premium(price, price_day, iopv, iopv_day, session)
+    if nav_premium is not None:
+        premium, basis = nav_premium, "same_date_nav"
+    elif iopv_premium is not None:
+        premium, basis = iopv_premium, "same_date_iopv"
+    else:
+        premium, basis = None, None
     previous = (snap.get("close_by_date") or {}).get(nav_day) if nav_day and nav_day < (session or price_day or "") else None
     prior = closing_premium(previous, nav_day, nav, nav_day, nav_day)
     cross = is_cross_border_etf(snap.get("code", ""), snap)
     threshold = .02 if cross else .01
-    return {**snap, "is_cross_border": cross, "nav_date": nav_day,
+    return {**snap, "is_cross_border": cross, "nav_date": nav_day, "iopv_date": iopv_day,
             "current_price": bool(session and price_day == session and price and isfinite(price) and price > 0),
-            "premium": premium, "premium_basis": "same_date_nav" if premium is not None else None,
+            "premium": premium, "iopv_premium": iopv_premium, "premium_basis": basis,
             "premium_date_matched": premium is not None,
             "premium_alert": premium is not None and premium >= threshold,
             "premium_warning": premium is not None and abs(premium) >= threshold,

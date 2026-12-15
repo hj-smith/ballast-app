@@ -265,15 +265,23 @@ def premium_monitor(limit_codes: list[str] | None = None) -> dict:
 
     def build():
         latest: dict[str, dict] = {}
+        latest_iopv: dict[str, dict] = {}
         for row in store.navs(codes):
-            if not row.get("unit_nav") or row["unit_nav"] <= 0:
-                continue
-            if row["code"] not in latest or row["as_of"] > latest[row["code"]]["as_of"]:
-                latest[row["code"]] = row
+            c = row["code"]
+            if row.get("unit_nav") and row["unit_nav"] > 0:
+                if c not in latest or row["as_of"] > latest[c]["as_of"]:
+                    latest[c] = row
+            if row.get("iopv") and row["iopv"] > 0:
+                if c not in latest_iopv or row["as_of"] > latest_iopv[c]["as_of"]:
+                    latest_iopv[c] = row
+        all_codes = sorted(set(latest) | set(latest_iopv))
         rows, gaps = [], []
-        for code, nav_row in latest.items():
+        for code in all_codes:
+            nav_row = latest.get(code) or {}
+            iopv_row = latest_iopv.get(code) or {}
             sec = kit.find_security(code)
-            nav_date = str(nav_row["as_of"])[:10]
+            nav_date = str(nav_row["as_of"])[:10] if nav_row.get("as_of") else ""
+            iopv_date = str(iopv_row["as_of"])[:10] if iopv_row.get("as_of") else ""
             bars = kit.daily_bars(sec["security_id"], end - timedelta(days=45), end, adjust="none") \
                 if sec else pd.DataFrame()
             if not bars.empty:
@@ -282,30 +290,115 @@ def premium_monitor(limit_codes: list[str] | None = None) -> dict:
                 gaps.append(f"{code} 近期缺少有效成交收盘价")
                 continue
             bar = bars.iloc[-1]
-            nav = nav_row["unit_nav"]
-            iopv = nav_row.get("iopv")
+            nav = nav_row.get("unit_nav")
+            iopv = iopv_row.get("iopv")
             close_date = str(bar["trading_date"])[:10]
             price = float(bar["close"])
-            iopv_premium = closing_premium(price, close_date, iopv, nav_date, session)
-            quote = etf_quote({**sec, "code": code, "price_date": close_date, "close": price,
+            iopv_premium = closing_premium(price, close_date, iopv, iopv_date, session)
+            quote = etf_quote({**(sec or {}), "code": code, "price_date": close_date, "close": price,
                                "nav_date": nav_date, "unit_nav": nav,
+                               "iopv": iopv, "iopv_date": iopv_date,
                                "close_by_date": dict(zip(bars["trading_date"].astype(str).str[:10], bars["close"]))}, session)
             rows.append({"code": code, "name": sec["name"] if sec else code,
-                         "nav_date": nav_date, "nav": nav, "iopv": iopv, "is_cross_border": quote["is_cross_border"],
+                         "nav_date": nav_date, "nav": nav, "iopv": iopv, "iopv_date": iopv_date,
+                         "is_cross_border": quote["is_cross_border"],
                          "iopv_premium": iopv_premium,
+                         "premium_basis": quote["premium_basis"],
                          "close_date": close_date, "close": price, "historical_close": quote["historical_close"],
                          "historical_premium": quote["historical_premium"], "historical_warning": quote["historical_warning"],
                          "premium": quote["premium"], "stale": not quote["premium_date_matched"],
                          "warning": quote["premium_warning"],
-                         "source": nav_row.get("source")})
+                         "source": (iopv_row.get("source") if quote["premium_basis"] == "same_date_iopv" else nav_row.get("source"))})
         rows.sort(key=lambda r: (r["premium"] is None, -(r["premium"] or 0)))
         return {"rows": rows, "gaps": gaps, "session": session,
-                "missing": [code for code in codes if code not in latest],
-                "rules": "只比较最近已收盘交易日的收盘价与同日单位净值。跨境折溢价绝对值达到 2%、其他 ETF 达到 1% 时提示。境内外收盘时间不同，历史值和 IOPV 只供参考。"}
+                "missing": [code for code in codes if code not in all_codes],
+                "rules": "优先比较最近已收盘交易日的收盘价与同日单位净值；美股等跨境 QDII 官宣净值 T+2 公布，当日自动改用交易所官方收盘 IOPV 计算折溢价（历史官宣净值留作对照）。跨境折溢价绝对值达到 2%、其他 ETF 达到 1% 时提示。"}
     return _cached(f"premium:{session}:{','.join(sorted(codes))}", 300, build)
 
 
 _LSJZ_DOWN = False  # lsjz 所在域名本进程内超时过一次，后面的基金直接走 pingzhongdata
+
+
+def _etf_prefix(code: str) -> str:
+    return "sh" if str(code).startswith(("5", "6")) else "sz"
+
+
+def fetch_iopv(codes: list[str]) -> dict:
+    """批量抓取交易所官方实时/收盘 IOPV（主源腾讯 qt.gtimg.cn f78，备源东财 push2 f441），落库 etf_nav.iopv。
+
+    不覆盖已有官宣单位净值 `unit_nav`；美股等 QDII 官宣净值 T+2 发布前，凭同日 IOPV 即可实时算准折溢价。
+    """
+    import requests
+
+    clean_codes = sorted({str(c).strip() for c in codes if c and str(c).strip().isdigit()})
+    if not clean_codes:
+        return {"saved": 0, "dates": {}, "errors": []}
+
+    store.init_schema()
+    found: dict[str, tuple[str, float, str]] = {}
+    errors: list[str] = []
+
+    # 1. 主源：腾讯行情批量接口（50 只/批，parts[30][:8]=交易日 YYYYMMDD，parts[78]=交易所官方 IOPV）
+    for i in range(0, len(clean_codes), 40):
+        batch = clean_codes[i:i + 40]
+        q = ",".join(f"{_etf_prefix(c)}{c}" for c in batch)
+        try:
+            resp = requests.get(f"https://qt.gtimg.cn/q={q}", headers=UA, timeout=10)
+            resp.encoding = "gbk"
+            for line in resp.text.splitlines():
+                if '="' not in line:
+                    continue
+                lhs, rhs = line.split('="', 1)
+                parts = rhs.rstrip('";').split("~")
+                if len(parts) <= 78:
+                    continue
+                code = str(parts[2]).strip()
+                raw_dt = str(parts[30]).strip()[:8]
+                raw_iopv = str(parts[78]).strip()
+                if len(raw_dt) == 8 and raw_dt.isdigit() and raw_iopv:
+                    try:
+                        val = float(raw_iopv)
+                    except ValueError:
+                        continue
+                    if val > 0:
+                        as_of = f"{raw_dt[:4]}-{raw_dt[4:6]}-{raw_dt[6:8]}"
+                        found[code] = (as_of, val, "交易所IOPV（腾讯行情）")
+        except requests.RequestException as exc:
+            errors.append(f"腾讯IOPV批量抓取失败: {exc}")
+
+    # 2. 备源：东方财富 push2（仅补查腾讯未返回有效 IOPV 的代码，f441=IOPV，f297=交易日）
+    missing = [c for c in clean_codes if c not in found]
+    if missing:
+        secids = ",".join(f"{'1' if c.startswith(('5', '6')) else '0'}.{c}" for c in missing)
+        try:
+            url = (
+                "https://push2.eastmoney.com/api/qt/ulist.np/get"
+                f"?fltt=2&secids={secids}&fields=f12,f441,f297"
+            )
+            data = requests.get(url, headers={**UA, "Referer": "https://quote.eastmoney.com/"}, timeout=10).json()
+            for item in ((data.get("data") or {}).get("diff") or []):
+                code = str(item.get("f12") or "").strip()
+                raw_dt = str(item.get("f297") or "").strip()
+                val = item.get("f441")
+                if code and len(raw_dt) == 8 and raw_dt.isdigit() and isinstance(val, (int, float)) and val > 0:
+                    as_of = f"{raw_dt[:4]}-{raw_dt[4:6]}-{raw_dt[6:8]}"
+                    found[code] = (as_of, float(val), "交易所IOPV（东方财富）")
+        except Exception as exc:
+            errors.append(f"东财IOPV补采失败: {exc}")
+
+    saved = 0
+    for code, (as_of, iopv_val, src) in found.items():
+        store.save_nav(code, as_of, None, src, iopv=iopv_val)
+        saved += 1
+    if saved:
+        analytics.bump()
+    return {
+        "saved": saved,
+        "total": len(clean_codes),
+        "latest_date": max((v[0] for v in found.values()), default=""),
+        "missing": [c for c in clean_codes if c not in found],
+        "errors": errors,
+    }
 
 
 def fetch_nav(codes: list[str], pages: int = 6) -> list[dict]:
