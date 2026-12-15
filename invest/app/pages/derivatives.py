@@ -395,11 +395,18 @@ def derivatives_page(request: Request, account: str = ""):
         ),
     )
     user_assets = _resolve_user_total_assets()
-    initial_shield = kit.cached(
-        ("derivatives-cxsjc-shield", int(round(user_assets))),
-        120,
-        lambda: kit.clean_json(dh.compute_cxsjc_and_synlong_live(total_assets=user_assets)),
-    )
+    if user_assets is not None and user_assets > 0:
+        initial_shield = kit.cached(
+            ("derivatives-cxsjc-shield", int(round(user_assets))),
+            120,
+            lambda: kit.clean_json(dh.compute_cxsjc_and_synlong_live(total_assets=user_assets)),
+        )
+    else:
+        initial_shield = {
+            "status": "NO_ASSETS",
+            "message": "当前暂无在用实盘账户总资产，请在上方输入拟试算资金（任意正金额）。",
+            "total_assets_rmb": None,
+        }
     cta_live = _load_commodity_cta_live()
 
     return page(
@@ -431,17 +438,22 @@ def derivatives_dashboard_api(as_of: str = ""):
 
 
 def _resolve_user_total_assets() -> float | None:
-    """读取用户当前在用实盘账本真实总资产（持仓市值 + 可用现金）；无实盘账本时返回 None，绝不伪造固定金额。"""
+    """读取用户当前在用实盘账本真实总资产（已估值持仓市值 + 可用现金）；无实盘账本时返回 None，绝不伪造固定金额。"""
     from invest.app import server
     from invest.modules.portfolio.checkup import batch_checkup
 
     real_ids = [a["account_id"] for a in server._accounts() if a.get("account_type") == "REAL"]
     if not real_ids:
         return None
+    snaps = batch_checkup(real_ids, server._today())
     total = 0.0
-    for aid in real_ids:
-        snap = batch_checkup(aid, server._today())
-        val = float((snap.get("summary") or {}).get("total_assets") or 0.0)
+    for snap in snaps.values():
+        totals = snap.get("totals") or {}
+        mv = totals.get("market_value")
+        if mv is None:
+            mv = totals.get("valued_market_value") or 0.0
+        cash = totals.get("cash") or 0.0
+        val = float(mv) + float(cash)
         if val > 0:
             total += val
     return total if total > 0 else None
