@@ -806,3 +806,17 @@ def mobile_dca_plans_delete(plan_id: str, device: dict = Depends(device_from_req
 @router.post("/api/m/dca-plans/run")
 def mobile_dca_plans_run(body: OtcDcaRunBody, device: dict = Depends(device_from_request)):
     return _dca_run_impl(body)
+
+
+@router.get("/api/system/auto-heal")
+def system_auto_heal_status():
+    from invest.modules.jobs import auto_heal
+
+    incidents = auto_heal.open_incidents()
+    return _plain({
+        "status": "open" if incidents else "healthy",
+        "open_count": len(incidents),
+        "incidents": incidents,
+        "alerts": auto_heal.health_alert_lines(),
+        "ticket_path": str(auto_heal.TICKET_MD_PATH),
+    })

@@ -31,6 +31,19 @@ def main():
     parser.add_argument("--sample", type=int, help="每类只取前 N 只证券/板块；全量快照不截断")
     args = parser.parse_args()
     result = run_daily(args.date, args.jobs.split(",") if args.jobs else None, args.sample)
+    if args.sample is None:
+        from invest.modules.jobs import auto_heal
+
+        failed_jobs = [
+            {"step": j.get("job", "collect"), "name": f"采集:{j.get('job', 'collect')}",
+             "error": f"失败 {j.get('failed')} 项（ok={j.get('ok')}）", "retries": 0}
+            for j in (result.get("jobs") or [])
+            if j.get("failed")
+        ]
+        if failed_jobs:
+            auto_heal.record_failure("daily_collect", args.date, failed_jobs, result.get("runlog"))
+        else:
+            auto_heal.resolve_source("daily_collect", args.date)
     return 1 if result["failed"] else 0
 
 

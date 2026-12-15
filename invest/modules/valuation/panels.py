@@ -44,7 +44,8 @@ def financial_rows(security_id):
             return conn.sql(f"SELECT {','.join(columns)} FROM read_parquet(?,hive_partitioning=false) WHERE security_id=?",
                             params=[[str(file) for file in files], security_id]).to_arrow_table().to_pandas()
 
-    return kit.cached(("research-financials", security_id), 300, read)
+    fin_files = sorted(FINANCIALS_ROOT.glob("year=*/*.parquet"))[-2:] if FINANCIALS_ROOT.is_dir() else []
+    return kit.cached_sig(("research-financials", security_id), kit.files_sig(fin_files), read)
 
 
 def chosen(rows):
@@ -103,11 +104,13 @@ def recent_bars(security_id, years=10):
                             "WHERE security_id=? AND trading_date<=? ORDER BY trading_date",
                             params=[files, security_id, end]).to_arrow_table().to_pandas()
 
-    return kit.cached(("research-raw-bars", security_id, years), 300, read)
+    bar_files = sorted(DAILY_ROOT.glob("year=*/*.parquet"))[-2:] if DAILY_ROOT.is_dir() else []
+    return kit.cached_sig(("research-raw-bars", security_id, years), (kit.today(), kit.files_sig(bar_files)), read)
 
 
 def cash_actions(security_id):
-    return kit.cached(("research-actions", security_id), 300, lambda: kit.actions_of(security_id))
+    ca_path = kit.STD_ROOT / "corporate_actions" / "corporate_actions.parquet"
+    return kit.cached_sig(("research-actions", security_id), kit.file_sig(ca_path), lambda: kit.actions_of(security_id))
 
 
 def market_shares(sec):

@@ -716,34 +716,39 @@ def _load_pit_stock_features(last_day: date) -> pd.DataFrame:
     if ca_path.is_file():
         try:
             ca = pd.read_parquet(ca_path)
-            if not ca.empty and {"security_id", "ex_dividend_date"}.issubset(ca.columns):
+            if not ca.empty and {"security_id", "ex_date", "action_type"}.issubset(ca.columns):
                 ca = ca[ca["security_id"].isin(set(bars["security_id"]))].copy()
-                ca["ex_dt"] = pd.to_datetime(ca["ex_dividend_date"]).dt.normalize()
+                ca["ex_dt"] = pd.to_datetime(ca["ex_date"], errors="coerce").dt.normalize()
                 ca = ca[(ca["ex_dt"] >= pd.Timestamp(start_q)) & (ca["ex_dt"] <= pd.Timestamp(end_q))]
                 if not ca.empty:
-                    cash_col = next((c for c in ("cash_dividend_per_10", "cash_div_per_10", "cash_dividend") if c in ca.columns), None)
-                    bonus_col = next((c for c in ("bonus_shares_per_10", "bonus_per_10") if c in ca.columns), None)
-                    trans_col = next((c for c in ("transfer_shares_per_10", "transfer_per_10") if c in ca.columns), None)
-                    if cash_col or bonus_col or trans_col:
-                        ca["div_ps"] = pd.to_numeric(ca[cash_col], errors="coerce").fillna(0.0) / 10.0 if cash_col else 0.0
-                        ca["shr_ps"] = (
-                            (pd.to_numeric(ca[bonus_col], errors="coerce").fillna(0.0) / 10.0 if bonus_col else 0.0)
-                            + (pd.to_numeric(ca[trans_col], errors="coerce").fillna(0.0) / 10.0 if trans_col else 0.0)
-                        )
-                        ca_agg = ca.groupby(["security_id", "ex_dt"], as_index=False)[["div_ps", "shr_ps"]].sum()
-                        bars = bars.merge(
-                            ca_agg.rename(columns={"ex_dt": "trading_date"}),
-                            on=["security_id", "trading_date"],
-                            how="left",
-                        )
-                        bars["div_ps"] = bars["div_ps"].fillna(0.0)
-                        bars["shr_ps"] = bars["shr_ps"].fillna(0.0)
-                        bars = bars.sort_values(["security_id", "trading_date"])
-                        prev_c = bars.groupby("security_id")["close"].shift(1)
-                        ex_ref = (prev_c - bars["div_ps"]) / (1.0 + bars["shr_ps"])
-                        step_fac = np.where((bars["div_ps"] > 0) | (bars["shr_ps"] > 0), np.where(ex_ref > 0, prev_c / ex_ref, 1.0), 1.0)
-                        bars["_fac"] = pd.Series(step_fac, index=bars.index).groupby(bars["security_id"]).cumprod()
-                        bars["adj_close"] = bars["close"] * bars["_fac"]
+                    ca["div_ps"] = np.where(
+                        ca["action_type"].eq("CASH_DIVIDEND"),
+                        pd.to_numeric(ca["cash_per_share"], errors="coerce").fillna(0.0),
+                        0.0,
+                    )
+                    ca["shr_ps"] = np.where(
+                        ca["action_type"].isin(["BONUS_SHARE", "TRANSFER_SHARE"]),
+                        pd.to_numeric(ca["ratio_per_share"], errors="coerce").fillna(0.0),
+                        0.0,
+                    )
+                    ca_agg = ca.groupby(["security_id", "ex_dt"], as_index=False)[["div_ps", "shr_ps"]].sum()
+                    bars = bars.merge(
+                        ca_agg.rename(columns={"ex_dt": "trading_date"}),
+                        on=["security_id", "trading_date"],
+                        how="left",
+                    )
+                    bars["div_ps"] = bars["div_ps"].fillna(0.0)
+                    bars["shr_ps"] = bars["shr_ps"].fillna(0.0)
+                    bars = bars.sort_values(["security_id", "trading_date"])
+                    prev_c = bars.groupby("security_id")["close"].shift(1)
+                    ex_ref = (prev_c - bars["div_ps"]) / (1.0 + bars["shr_ps"])
+                    step_fac = np.where(
+                        (bars["div_ps"] > 0) | (bars["shr_ps"] > 0),
+                        np.where(ex_ref > 0, prev_c / ex_ref, 1.0),
+                        1.0,
+                    )
+                    bars["_fac"] = pd.Series(step_fac, index=bars.index).groupby(bars["security_id"]).cumprod()
+                    bars["adj_close"] = bars["close"] * bars["_fac"]
         except Exception:
             pass
 

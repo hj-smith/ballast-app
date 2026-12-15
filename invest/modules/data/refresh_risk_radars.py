@@ -394,6 +394,17 @@ def main():
     log = DATA_ROOT / "runlog" / f"risk_radars_{started:%Y%m%d_%H%M%S_%f}.json"
     output = json.dumps(result, default=str, ensure_ascii=False, indent=2)
     log.write_text(output, encoding="utf8")
+    from invest.modules.jobs import auto_heal
+
+    if failed:
+        fail_items = [
+            {"step": k, "name": f"风险雷达:{k}", "error": result[k].get("error", ""), "retries": 2}
+            for k in ("sfc", "qvix", "cboe")
+            if isinstance(result.get(k), dict) and result[k].get("error")
+        ]
+        auto_heal.record_failure("risk_radars", started.date(), fail_items, log)
+    else:
+        auto_heal.resolve_source("risk_radars", started.date())
     print(output)
     if failed:
         raise failed[0]

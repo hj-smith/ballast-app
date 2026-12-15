@@ -626,6 +626,7 @@ def other_assets_job(ctx):
         data = pd.read_parquet(OTHER_ASSETS_ROOT / f"{path}.parquet", columns=[asset, "trading_date"])
         summary[name] = {"assets": int(data[asset].nunique()), "rows": len(data),
                          "min": str(data.trading_date.min()), "max": str(data.trading_date.max())}
+    summary["updated_at_bj"] = datetime.now(timezone(timedelta(hours=8))).strftime("%Y-%m-%d %H:%M:%S")
     manifest.write_text(json.dumps(summary, ensure_ascii=False, indent=2), encoding="utf-8")
 
 

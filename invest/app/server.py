@@ -1588,6 +1588,7 @@ def _data_status_sig() -> tuple:
         _path_sig(ff_latest) if ff_latest else None,
         _path_sig(ind_latest) if ind_latest else None,
         _path_sig(con_latest) if con_latest else None,
+        _path_sig(DATA_ROOT / "runlog" / "auto_heal_latest.json"),
     )
 
 
@@ -1639,6 +1640,8 @@ def _data_status():
 
         expected_day = _expected_market_day()
         watermarks, health_alerts = _collect_watermarks(expected_day, job, bars, actions)
+        from invest.modules.jobs import auto_heal
+        health_alerts = [*auto_heal.health_alert_lines(), *health_alerts]
         job_rows = [
             {
                 "name": JOB_NAME_LABELS.get(j.get("job", ""), j.get("job", "")),

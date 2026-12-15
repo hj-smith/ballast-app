@@ -32,6 +32,12 @@ def security(code):
     return sec
 
 
+def _valuation_sig():
+    bar_files = sorted(kit.DAILY_ROOT.glob("year=*/*.parquet"))[-2:] if kit.DAILY_ROOT.is_dir() else []
+    ca_path = kit.STD_ROOT / "corporate_actions" / "corporate_actions.parquet"
+    return (kit.files_sig(bar_files), kit.file_sig(ca_path), kit.db_sig())
+
+
 def context(sec):
     def load():
         run = p.research_run(sec)
@@ -42,7 +48,7 @@ def context(sec):
         values = p.model_inputs(sec, visible, run, market, shares)
         return run, visible, shares, market, values
 
-    return kit.cached(("valuation-panel-inputs", sec["security_id"]), 300, load)
+    return kit.cached_sig(("valuation-panel-inputs", sec["security_id"]), _valuation_sig(), load)
 
 
 def _peer_values():
@@ -54,7 +60,7 @@ def _peer_values():
                     FROM valuation_run
                 ) WHERE rank=1
             """)]
-    return kit.cached("valuation-panel-peers", 300, load)
+    return kit.cached_sig("valuation-panel-peers", kit.db_sig(), load)
 
 
 def _comparison_row(sec, values, as_of, category, stats=None):

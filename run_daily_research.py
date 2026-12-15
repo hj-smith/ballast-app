@@ -124,6 +124,7 @@ STEP_MODULE_FILES = {
     "multi_assets": ("invest/modules/data/multi_asset_nav.py", "invest/modules/data/otc_funds.py", "invest/modules/industry/etf.py"),
     "otc_dca": ("invest/modules/portfolio/otc_dca.py",),
     "hk_connect": ("invest/modules/data/hk_connect.py", "invest/modules/simulation/hk_paper.py"),
+    "reference_refresh": ("invest/modules/data/name_history.py", "invest/modules/data/erp.py"),
     "semantic_gate": ("invest/modules/research/semantic_gate.py",),
     "ai_committee": ("invest/modules/research/ai_committee.py",),
 }
@@ -144,11 +145,18 @@ STEP_REVISIONS = {
     "scan": "4",       # 4：规则生命周期（停用亏 80%–99.7% 旧短线）+ 输入数据指纹
     "monthly_targets": "1",  # 1：全 97 套方案月度目标自动滚算（T-2 因果 + Cboe 隐波刷新）
     "paper": "6",      # 6：ETF 双源分红去重 + 缩股合份与相反取整规则 + 浓缩补齐
-    "valuation": "2", "daily_view": "2", "candidate_review": "4",
-    "phase12_live_refresh": "2", "multi_year_refresh": "2", "multi_assets": "2",
+    "valuation": "3", "daily_view": "2", "candidate_review": "4",
+    "phase12_live_refresh": "2", "multi_year_refresh": "2", "multi_assets": "3",
     "otc_dca": "1",
-    "hk_connect": "1", "semantic_gate": "1", "ai_committee": "1",
+    "hk_connect": "1", "reference_refresh": "1", "semantic_gate": "1", "ai_committee": "1",
 }
+
+# 允许自动退避重试的瞬断型步骤（先自动兜底重试，耗尽再上报掌门工单）
+RETRYABLE_STEPS = frozenset({
+    "treasury", "index_bars", "disclosures", "multi_assets",
+    "hk_connect", "monthly_targets", "reference_refresh",
+})
+RETRY_BACKOFF_SECONDS = (5.0, 15.0)
 
 DEFAULT_MAX_MEMORY_GB = 12.0
 _JOB_HANDLE = None
@@ -472,24 +480,31 @@ def held_ids(account_id):
 
 
 def step_multi_assets(day, options):
-    """持仓与定投计划中的场外基金拉当日净值、积存金拉 Au99.99 克价，并同步刷新场内/跨境 ETF 官方单位净值与收盘 IOPV。"""
+    """刷新持仓/目录/定投场外基金净值、积存金 Au99.99 克价，以及全量监控 ETF 的官方单位净值与收盘 IOPV。"""
     from invest.modules.allocation import engine as alloc_engine
-    from invest.modules.data import otc_funds, refresh_held_multi_assets
+    from invest.modules.data import multi_asset_nav, otc_funds, refresh_held_multi_assets
     from invest.modules.data.etf_premium import CROSS_BORDER_ETFS, MONITOR_ETF_CODES
     from invest.modules.industry import etf
     from invest.modules.portfolio import otc_dca
 
     result = refresh_held_multi_assets()
-    # 同时拉取已启用定投计划里尚无底仓的场外基金净值
+    # 同步刷新全量 OTC_UNIVERSE 目录净值（晚间官方净值公布后再补刷一遍）
+    otc_univ_res = {}
+    try:
+        otc_univ_res = otc_funds.refresh_otc_funds() or {}
+    except Exception as exc:
+        otc_univ_res = {"error": str(exc)}
+
+    # 同时拉取已启用定投计划里尚无底仓的场外基金净值（写入 user_nav/<code>.parquet）
     dca_otc_codes = sorted({
         p["code"] for p in otc_dca.list_plans(as_of=day)
         if p.get("enabled") and p.get("instrument_type") == "OTC_FUND"
     })
     dca_otc_refreshed = 0
-    if dca_otc_codes:
+    for code in dca_otc_codes:
         try:
-            otc_res = otc_funds.ingest_otc_funds(dca_otc_codes, lookback_days=30)
-            dca_otc_refreshed = int(otc_res.get("saved", 0)) if isinstance(otc_res, dict) else len(dca_otc_codes)
+            multi_asset_nav.ensure_otc_fund(code)
+            dca_otc_refreshed += 1
         except Exception:
             pass
 
@@ -498,8 +513,9 @@ def step_multi_assets(day, options):
     nav_saved = sum(int(r.get("saved", 0)) for r in nav_rows if isinstance(r, dict))
     iopv_res = etf.fetch_iopv(etf_codes)
     detail = {
-        "更新": len(result["updated"]),
+        "持仓场外更新": len(result["updated"]),
         "缺口": result["errors"],
+        "目录场外刷新": {"count": otc_univ_res.get("count"), "as_of": otc_univ_res.get("as_of"), "error": otc_univ_res.get("error")},
         "定投场外净值补充": dca_otc_refreshed,
         "ETF_官方净值刷新": {"标的数": len(etf_codes), "写入条数": nav_saved},
         "ETF_IOPV刷新": {"条数": iopv_res["saved"], "日期": iopv_res["latest_date"], "错误": iopv_res["errors"]},
@@ -527,21 +543,109 @@ def step_otc_dca(day, options):
 
 
 def step_valuation(day, options):
+    """每日刷新全部真实持仓、现役默认组合前12股、自选股以及同行对照库（valuation_run）的估值、PE/PB/股息率。"""
+    from invest.modules.allocation import engine as alloc_engine, fund_portfolios
+    from invest.modules.data import get_security, resolve
+
     accounts = real_accounts()
-    if not accounts:
-        return STATUS_SKIPPED, {"账户": 0, "说明": "未建真实户（ledger_account 没有 account_type=REAL）"}
-    detail = {"账户": len(accounts), "估值只数": 0, "每账户": []}
-    from invest.modules.data import get_security
+    detail = {"账户": len(accounts), "估值只数": 0, "每账户": [], "扩展刷新数": 0}
+    valued_ids: set[str] = set()
     for account in accounts:
-        # 公司估值只对场内股票、基金做；场外基金和积存金按净值 / 克价估，不走这一步
         ids = [sid for sid in held_ids(account)
                if get_security(sid, day)["instrument_type"] not in ("OTC_FUND", "GOLD_ACCUM")]
         if not ids:
             detail["每账户"].append({"account": account, "只数": 0, "说明": "无场内持仓"})
             continue
         runs = value_many(ids, day)
+        valued_ids.update(ids)
         detail["估值只数"] += len(ids)
         detail["每账户"].append({"account": account, "只数": len(ids), "估值运行": len(runs)})
+
+    # 额外覆盖：现役默认组合 Top-12 + 自选股 + valuation_run 既有同行对照库中滞后于当日的标的（保证全站估值与股息率日日最新）
+    extra_ids: set[str] = set()
+    try:
+        plan = fund_portfolios.target(alloc_engine.DEFAULT_SCHEME, day.isoformat(), 1000000)
+        for code in (plan.get("stocks") or {}):
+            hit = resolve(code, day)
+            if hit:
+                extra_ids.add(hit["security_id"])
+    except Exception:
+        pass
+    if BUSINESS_DB.is_file():
+        with closing(sqlite3.connect(BUSINESS_DB)) as conn:
+            tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            if "valuation_run" in tables:
+                for sid, max_asof in conn.execute("SELECT security_id, MAX(as_of) FROM valuation_run GROUP BY security_id"):
+                    if sid and (not max_asof or str(max_asof)[:10] < day.isoformat()):
+                        extra_ids.add(str(sid))
+            for wt in ("user_watchlist", "invest_watchlist"):
+                if wt in tables:
+                    cols = {r[1] for r in conn.execute(f"PRAGMA table_info({wt})")}
+                    c_col = "security_id" if "security_id" in cols else ("code" if "code" in cols else None)
+                    if c_col:
+                        for (val,) in conn.execute(f"SELECT DISTINCT {c_col} FROM {wt}"):
+                            if val:
+                                if str(val).startswith("SEC"):
+                                    extra_ids.add(str(val))
+                                else:
+                                    hit = resolve(str(val), day)
+                                    if hit:
+                                        extra_ids.add(hit["security_id"])
+
+    todo_extra = []
+    for sid in sorted(extra_ids - valued_ids):
+        try:
+            if get_security(sid, day)["instrument_type"] not in ("OTC_FUND", "GOLD_ACCUM"):
+                todo_extra.append(sid)
+        except Exception:
+            continue
+    if todo_extra:
+        runs_extra = value_many(todo_extra, day)
+        detail["扩展刷新数"] = len(runs_extra)
+        detail["估值只数"] += len(todo_extra)
+
+    if not accounts and not todo_extra:
+        return STATUS_SKIPPED, {"账户": 0, "说明": "未建真实户且无待更新估值标的"}
+    return STATUS_OK, detail
+
+
+def step_reference_refresh(day, options):
+    """周期性自动刷新 ST/退市曾用名库（每 7 天）与 Damodaran ERP 风险溢价库（每 30 天或跨年缺项）。"""
+    if not is_trading_day("SSE", day):
+        return STATUS_SKIPPED, {"说明": "非交易日，跳过基准参考库刷新"}
+    from invest.modules.data import erp, name_history
+
+    detail: dict = {}
+    errors: list[str] = []
+
+    # 1. ST/退市与更名历史（每周刷新一次）
+    nh_path = STD_ROOT / "name_history" / "name_history.parquet"
+    nh_age_days = (time.time() - nh_path.stat().st_mtime) / 86400.0 if nh_path.is_file() else 999.0
+    if nh_age_days >= 7.0:
+        try:
+            detail["name_history"] = name_history.refresh_name_history()
+        except Exception as exc:
+            detail["name_history"] = {"error": str(exc)}
+            errors.append(f"name_history: {exc}")
+    else:
+        detail["name_history"] = {"status": "fresh", "age_days": round(nh_age_days, 1)}
+
+    # 2. Damodaran 权益风险溢价 ERP（当年缺失或超过 30 天自动检查一次）
+    erp_dir = STD_ROOT / "equity_risk_premium"
+    erp_year_file = erp_dir / f"year={day.year}" / "part-000.parquet"
+    erp_files = sorted(erp_dir.rglob("*.parquet")) if erp_dir.is_dir() else []
+    erp_age = (time.time() - max(p.stat().st_mtime for p in erp_files)) / 86400.0 if erp_files else 999.0
+    if (not erp_year_file.is_file()) or erp_age >= 30.0:
+        try:
+            detail["erp"] = erp.ingest_equity_risk_premium()
+        except Exception as exc:
+            detail["erp"] = {"error": str(exc)}
+            errors.append(f"erp: {exc}")
+    else:
+        detail["erp"] = {"status": "fresh", "age_days": round(erp_age, 1)}
+
+    if errors:
+        raise StepFailed("; ".join(errors), detail)
     return STATUS_OK, detail
 
 
@@ -750,7 +854,8 @@ STEPS = (
     ("multi_assets", "场外基金净值与积存金克价", step_multi_assets),
     ("otc_dca", "场外定时定投自动调仓", step_otc_dca),
     ("hk_connect", "港股通行情与原生模拟盘", step_hk_connect),
-    ("valuation", "持仓估值", step_valuation),
+    ("reference_refresh", "ST名录与ERP基准刷新", step_reference_refresh),
+    ("valuation", "持仓与同行估值刷新", step_valuation),
     ("daily_view", "每日结论", step_daily_view),
     ("candidate_review", "候选评级", step_candidate_review),
     ("semantic_gate", "Hydrogen脱敏公告排雷闸", step_semantic_gate),
@@ -890,12 +995,23 @@ def main():
                 continue
             stale.append(key)
         clock = time.perf_counter()
-        try:
-            status, detail = function(day, options)
-            error = error_trace = None
-        except Exception as exc:            # 一步失败照原文记下，继续下一步
-            status, detail = STATUS_FAILED, getattr(exc, "detail", {})
-            error, error_trace = f"{type(exc).__name__}: {exc}", traceback.format_exc()
+        retries_used = 0
+        max_attempts = (1 + len(RETRY_BACKOFF_SECONDS)) if key in RETRYABLE_STEPS else 1
+        while True:
+            try:
+                status, detail = function(day, options)
+                error = error_trace = None
+                break
+            except Exception as exc:            # 一步失败先对瞬断步骤做自动退避重试，耗尽后照原文记下并继续下一步
+                if retries_used < max_attempts - 1:
+                    wait_s = RETRY_BACKOFF_SECONDS[retries_used]
+                    retries_used += 1
+                    say(f"{label} 第 {retries_used} 次异常（{type(exc).__name__}: {exc}），{wait_s:.0f} 秒后自动重试兜底…")
+                    time.sleep(wait_s)
+                    continue
+                status, detail = STATUS_FAILED, getattr(exc, "detail", {})
+                error, error_trace = f"{type(exc).__name__}: {exc}", traceback.format_exc()
+                break
         gc.collect()
         _pa.default_memory_pool().release_unused()
         if status in (STATUS_OK, STATUS_CARRIED) and key in ("wait_collect", "index_bars"):
@@ -904,6 +1020,7 @@ def main():
         step_statuses[key] = status
         record["steps"].append({"step": key, "名称": label, "status": status,
                                 "fingerprint": fingerprint,
+                                "retries": retries_used,
                                 "started_at": started.isoformat(),
                                 "finished_at": datetime.now(BJ).isoformat(),
                                 "seconds": round(time.perf_counter() - clock, 3),
@@ -927,9 +1044,23 @@ def main():
     path = RUNLOG_ROOT / f"research_{day.isoformat()}.json"
     record["runlog"] = str(path)
     path.write_text(json.dumps(record, ensure_ascii=False, indent=2, default=str), encoding="utf-8")
+
+    # 兜底上报闭环：有任何步骤失败则自动写掌门待修工单；全绿则自动闭环历史工单
+    from invest.modules.jobs import auto_heal
+
+    failed_steps = [
+        {"step": st["step"], "name": st["名称"], "error": st.get("error") or "未知错误", "retries": st.get("retries", 0)}
+        for st in record["steps"]
+        if st["status"] == STATUS_FAILED
+    ]
+    if failed_steps:
+        auto_heal.record_failure("daily_research", day, failed_steps, path)
+    else:
+        auto_heal.resolve_source("daily_research", day)
+
     say(f"结束：{[(step['名称'], step['status']) for step in record['steps']]}；峰值提交内存 {final_mem['peak_commit_mb']:.0f}MB")
     say(f"runlog：{path}")
-    return 1 if any(step["status"] == STATUS_FAILED for step in record["steps"]) else 0
+    return 1 if failed_steps else 0
 
 
 if __name__ == "__main__":

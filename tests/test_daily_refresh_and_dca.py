@@ -254,3 +254,37 @@ class OtcDcaEngineTests(TestCase):
             self.assertFalse(toggled["enabled"])
             otc_dca.delete_plan(plan["plan_id"], db_path=db_path)
             self.assertEqual(otc_dca.list_plans("测试支付宝", db_path=db_path), [])
+
+
+class AutoHealEscalationTests(TestCase):
+    def test_record_failure_and_auto_resolve_lifecycle(self):
+        from invest.modules.jobs import auto_heal
+
+        with TemporaryDirectory() as tmpdir:
+            folder = Path(tmpdir)
+            lp = folder / "auto_heal_latest.json"
+            qp = folder / "auto_heal_queue.jsonl"
+            tp = folder / "掌门待修工单.md"
+
+            inc = auto_heal.record_failure(
+                "daily_research",
+                date(2026, 12, 15),
+                [{"step": "index_bars", "name": "指数增量", "error": "timeout", "retries": 2}],
+                folder / "research_2026-12-15.json",
+                latest_path=lp, queue_path=qp, ticket_path=tp,
+            )
+            self.assertEqual(inc["status"], "OPEN")
+            self.assertEqual(len(auto_heal.open_incidents(latest_path=lp)), 1)
+            alerts = auto_heal.health_alert_lines(latest_path=lp)
+            self.assertEqual(len(alerts), 1)
+            self.assertIn("已上报掌门", alerts[0])
+            self.assertIn("指数增量", tp.read_text(encoding="utf-8"))
+
+            resolved = auto_heal.resolve_source(
+                "daily_research", date(2026, 12, 16),
+                latest_path=lp, queue_path=qp, ticket_path=tp,
+            )
+            self.assertTrue(resolved)
+            self.assertEqual(auto_heal.open_incidents(latest_path=lp), [])
+            self.assertEqual(auto_heal.health_alert_lines(latest_path=lp), [])
+            self.assertIn("无未闭环工单", tp.read_text(encoding="utf-8"))

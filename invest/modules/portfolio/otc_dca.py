@@ -479,10 +479,26 @@ def _lookup_official_nav(
         val = float(hit[p_col].iloc[-1])
         return (Decimal(str(val)), exec_day.isoformat()) if val > 0 else (None, None)
 
+    clean_code = str(code).zfill(6)
+    # 1. 优先读 user_nav/<code>.parquet（用户持仓与定投场外基金的专属逐日官方净值）
+    if otc_nav_path is None:
+        user_p = STD_ROOT / "otc_funds" / "user_nav" / f"{clean_code}.parquet"
+        if user_p.is_file():
+            udf = pd.read_parquet(user_p)
+            if not udf.empty and "unit_nav" in udf.columns:
+                d_col = "trading_date" if "trading_date" in udf.columns else "nav_date"
+                udf[d_col] = pd.to_datetime(udf[d_col]).dt.normalize()
+                hit = udf.loc[udf[d_col] == target_ts]
+                if not hit.empty:
+                    val = float(hit["unit_nav"].iloc[-1])
+                    if val > 0:
+                        return Decimal(str(val)), exec_day.isoformat()
+
+    # 2. 回退查全市场常用场外目录 nav_history.parquet
     np_path = otc_nav_path or OTC_NAV_PATH
     if not np_path.is_file():
         return None, None
-    df = pd.read_parquet(np_path, filters=[("code", "==", str(code).zfill(6))])
+    df = pd.read_parquet(np_path, filters=[("code", "==", clean_code)])
     if df.empty:
         return None, None
     d_col = "nav_date" if "nav_date" in df.columns else "trading_date"
