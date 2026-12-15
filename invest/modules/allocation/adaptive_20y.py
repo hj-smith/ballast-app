@@ -85,6 +85,7 @@ _LIVE_TAIL_ETF_MAP: dict[str, str] = {
     "bond10y_tr": "511260",
     "bond5y_tr": "511010",
     "cash_1y_tr": "511360",
+    "hsi_cny": "159920",
     "hk_div_proxy_cny_tr": "159920",
     "spy_usd_tr": "513500",
     "efa_usd_tr": "513030",

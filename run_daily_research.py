@@ -106,6 +106,7 @@ STEP_MODULE_FILES = {
     "index_bars": ("invest/modules/data/index_bars.py",),
     "disclosures": ("invest/modules/data/disclosures.py", "invest/modules/data/financials.py"),
     "scan": ("invest/modules/screening/alpha_rules.py", "invest/modules/screening/scan.py"),
+    "monthly_targets": ("invest/modules/allocation/monthly_roll.py", "invest/modules/allocation/fund_portfolios.py"),
     "paper": ("invest/modules/simulation/portfolio_paper.py", "invest/modules/allocation/engine.py",
               "invest/modules/allocation/fund_portfolios.py", "invest/modules/allocation/signal_history.py"),
     "candidate_review": ("invest/modules/research/candidate_review.py", "invest/modules/screening/alpha_rules.py"),
@@ -115,15 +116,22 @@ STEP_MODULE_FILES = {
         "invest/modules/research/dca_kelly.py",
         "invest/modules/research/erp_allocation.py",
     ),
-    "multi_year_refresh": ("invest/modules/backtest/multi_year.py",),
-    "multi_assets": ("invest/modules/data/multi_asset_nav.py", "invest/modules/data/otc_funds.py"),
+    "multi_year_refresh": (
+        "invest/modules/backtest/multi_year.py",
+        "invest/modules/backtest/long_horizon.py",
+        "invest/modules/allocation/adaptive_20y.py",
+    ),
+    "multi_assets": ("invest/modules/data/multi_asset_nav.py", "invest/modules/data/otc_funds.py", "invest/modules/industry/etf.py"),
+    "otc_dca": ("invest/modules/portfolio/otc_dca.py",),
     "hk_connect": ("invest/modules/data/hk_connect.py", "invest/modules/simulation/hk_paper.py"),
     "semantic_gate": ("invest/modules/research/semantic_gate.py",),
+    "ai_committee": ("invest/modules/research/ai_committee.py",),
 }
 
 # 强依赖上游：前一步失败时直接阻断下游，不在缺行情/缺扫描上盲跑
 STEP_DEPS = {
     "scan": ("wait_collect",),
+    "monthly_targets": ("wait_collect",),
     "paper": ("wait_collect",),
     "candidate_review": ("scan",),
     "phase12_live_refresh": ("wait_collect",),
@@ -134,10 +142,12 @@ STEP_DEPS = {
 STEP_REVISIONS = {
     "wait_collect": "4", "treasury": "1", "index_bars": "2", "disclosures": "3",
     "scan": "4",       # 4：规则生命周期（停用亏 80%–99.7% 旧短线）+ 输入数据指纹
+    "monthly_targets": "1",  # 1：全 97 套方案月度目标自动滚算（T-2 因果 + Cboe 隐波刷新）
     "paper": "6",      # 6：ETF 双源分红去重 + 缩股合份与相反取整规则 + 浓缩补齐
     "valuation": "2", "daily_view": "2", "candidate_review": "4",
-    "phase12_live_refresh": "2", "multi_year_refresh": "1", "multi_assets": "1",
-    "hk_connect": "1", "semantic_gate": "1",
+    "phase12_live_refresh": "2", "multi_year_refresh": "2", "multi_assets": "2",
+    "otc_dca": "1",
+    "hk_connect": "1", "semantic_gate": "1", "ai_committee": "1",
 }
 
 DEFAULT_MAX_MEMORY_GB = 12.0
@@ -462,20 +472,58 @@ def held_ids(account_id):
 
 
 def step_multi_assets(day, options):
-    """持仓里的场外基金拉当日净值、积存金拉 Au99.99 克价，并同步刷新场内/跨境 ETF 交易所收盘 IOPV。"""
+    """持仓与定投计划中的场外基金拉当日净值、积存金拉 Au99.99 克价，并同步刷新场内/跨境 ETF 官方单位净值与收盘 IOPV。"""
     from invest.modules.allocation import engine as alloc_engine
-    from invest.modules.data import refresh_held_multi_assets
+    from invest.modules.data import otc_funds, refresh_held_multi_assets
     from invest.modules.data.etf_premium import CROSS_BORDER_ETFS, MONITOR_ETF_CODES
     from invest.modules.industry import etf
+    from invest.modules.portfolio import otc_dca
 
     result = refresh_held_multi_assets()
-    iopv_codes = sorted(set(MONITOR_ETF_CODES) | set(CROSS_BORDER_ETFS) | set(etf.ETF_UNIVERSE) | {c for c, *_ in alloc_engine.GLOBAL_ETFS})
-    iopv_res = etf.fetch_iopv(iopv_codes)
-    detail = {"更新": len(result["updated"]), "缺口": result["errors"],
-              "ETF_IOPV刷新": {"条数": iopv_res["saved"], "日期": iopv_res["latest_date"], "错误": iopv_res["errors"]}}
+    # 同时拉取已启用定投计划里尚无底仓的场外基金净值
+    dca_otc_codes = sorted({
+        p["code"] for p in otc_dca.list_plans(as_of=day)
+        if p.get("enabled") and p.get("instrument_type") == "OTC_FUND"
+    })
+    dca_otc_refreshed = 0
+    if dca_otc_codes:
+        try:
+            otc_res = otc_funds.ingest_otc_funds(dca_otc_codes, lookback_days=30)
+            dca_otc_refreshed = int(otc_res.get("saved", 0)) if isinstance(otc_res, dict) else len(dca_otc_codes)
+        except Exception:
+            pass
+
+    etf_codes = sorted(set(MONITOR_ETF_CODES) | set(CROSS_BORDER_ETFS) | set(etf.ETF_UNIVERSE) | {c for c, *_ in alloc_engine.GLOBAL_ETFS})
+    nav_rows = etf.fetch_nav(etf_codes, pages=1)
+    nav_saved = sum(int(r.get("saved", 0)) for r in nav_rows if isinstance(r, dict))
+    iopv_res = etf.fetch_iopv(etf_codes)
+    detail = {
+        "更新": len(result["updated"]),
+        "缺口": result["errors"],
+        "定投场外净值补充": dca_otc_refreshed,
+        "ETF_官方净值刷新": {"标的数": len(etf_codes), "写入条数": nav_saved},
+        "ETF_IOPV刷新": {"条数": iopv_res["saved"], "日期": iopv_res["latest_date"], "错误": iopv_res["errors"]},
+    }
     if result["errors"]:
         raise StepFailed(f"{len(result['errors'])} 只场外资产没取到价格", detail)
     return STATUS_OK, detail
+
+
+def step_otc_dca(day, options):
+    """盘后场外净值落盘后，自动核对并结算全部启用中的场外基金/积存金定时定投计划（幂等、严守官方真实净值）。"""
+    if not is_trading_day("SSE", day):
+        return STATUS_SKIPPED, {"说明": "非交易日，跳过场外定投结算"}
+    from invest.modules.portfolio import otc_dca
+
+    res = otc_dca.run_due_dca_plans(as_of=day, dry_run=False)
+    if res["failed"] > 0:
+        raise StepFailed(f"{res['failed']} 笔到期定投自动记账失败", res)
+    return STATUS_OK, {
+        "检查计划": res["plans_checked"],
+        "本次入账": res["applied"],
+        "待官方净值": res["waiting_nav"],
+        "已记跳过": res["skipped"],
+    }
 
 
 def step_valuation(day, options):
@@ -587,28 +635,62 @@ def step_phase12_live_refresh(day, options):
     return STATUS_OK, summary
 
 
-def step_multi_year_refresh(day, options):
-    """盘后滚动刷新 11 年多资产回测曲线（multi_year_curves.json），避免持仓回测与方案对比停在旧日期。"""
+def step_monthly_targets(day, options):
+    """每月初首交易日自动按 T−2 滚算全 97 套跨资产方案月度目标并刷新 Cboe 隐波，月内已齐则直接跳过。"""
     if not is_trading_day("SSE", day):
-        return STATUS_SKIPPED, {"说明": "非交易日，跳过 11 年回测曲线刷新"}
-    from invest.modules.backtest import multi_year as my
+        return STATUS_SKIPPED, {"说明": "非交易日，跳过月度目标滚算"}
+    from invest.modules.allocation import monthly_roll
+
+    res = monthly_roll.ensure_monthly_targets(day, refresh_cboe=True)
+    return STATUS_OK, res
+
+
+def step_multi_year_refresh(day, options):
+    """盘后滚动刷新 11 年（multi_year_curves.json）与 20.8 年（long_horizon_20y_curves.json）多资产回测曲线。"""
+    if not is_trading_day("SSE", day):
+        return STATUS_SKIPPED, {"说明": "非交易日，跳过多年度回测曲线刷新"}
+    from invest.modules.backtest import long_horizon as lh, multi_year as my
 
     target_str = day.isoformat()
+    need_11y = True
+    cur_last = ""
     if my.CURVES_JSON_PATH.exists():
         try:
             cur = json.loads(my.CURVES_JSON_PATH.read_text(encoding="utf-8"))
             cur_last = (cur.get("dates") or [""])[-1]
             if cur_last >= target_str:
-                return STATUS_OK, {"截至": cur_last, "说明": "11 年原账已覆盖当日，外部研究曲线以各自末日为准"}
+                need_11y = False
         except Exception:
             pass
-    out = my.recompute_clean_11y(save=True)
-    m = out.get("meta") or {}
-    return STATUS_OK, {
-        "窗口": f"{m.get('start_date')}..{m.get('end_date')}",
-        "交易日": m.get("trading_days"),
-        "策略数": len(out.get("strategies") or []),
-    }
+
+    detail: dict = {}
+    if need_11y:
+        out = my.recompute_clean_11y(save=True)
+        m = out.get("meta") or {}
+        detail.update({
+            "窗口": f"{m.get('start_date')}..{m.get('end_date')}",
+            "交易日": m.get("trading_days"),
+            "策略数": len(out.get("strategies") or []),
+        })
+    else:
+        detail["截至"] = cur_last
+
+    # 同步刷新 20.8 年长周期曲线包（隔离单测目录：仅当与 CURVES_JSON_PATH 同目录且底层原件存在时触发）
+    if lh.LONG_CURVES_PATH.parent == my.CURVES_JSON_PATH.parent and lh.LONG_ASSETS_PATH.is_file():
+        lh_last = ""
+        if lh.LONG_CURVES_PATH.exists():
+            try:
+                lh_cur = json.loads(lh.LONG_CURVES_PATH.read_text(encoding="utf-8"))
+                lh_last = (lh_cur.get("dates") or [""])[-1]
+            except Exception:
+                pass
+        if need_11y or lh_last < target_str:
+            lh_out = lh.build_long_horizon_20y(save=True)
+            lm = lh_out.get("meta") or {}
+            detail["20年长周期"] = f"{lm.get('start_date')}..{lm.get('end_date')} ({lm.get('trading_days')}日)"
+        else:
+            detail["20年长周期"] = f"已覆盖至 {lh_last}"
+    return STATUS_OK, detail
 
 
 def step_hk_connect(day: date, _options):
@@ -640,21 +722,41 @@ def step_semantic_gate(day: date, _options):
     }
 
 
+def step_ai_committee(day: date, _options):
+    """盘后全部 6 模块快照刷新完成后，召开当日 AI 投委会动态研判并落盘（同交易日命中缓存自动跳过）。"""
+    if not is_trading_day("SSE", day):
+        return STATUS_SKIPPED, {"说明": "非交易日，跳过 AI 投委会研判"}
+    from invest.modules.research import ai_committee
+
+    try:
+        doc = ai_committee.run_committee_decision(force=False)
+    except Exception as exc:
+        return STATUS_WAITING, {"说明": f"AI 投委会暂未完成（网关/模型不可用，不阻塞核心日更）：{exc}"}
+    return STATUS_OK, {
+        "截至": doc.get("as_of"),
+        "模型": doc.get("model"),
+        "状态": "ok" if doc.get("ok") else "degraded",
+    }
+
+
 STEPS = (
     ("wait_collect", "等采集完成", step_wait_collect),
     ("treasury", "国债增量", step_treasury),
     ("index_bars", "指数增量", step_index_bars),
     ("disclosures", "新披露财报", step_disclosures),
     ("scan", "扫描", step_scan),
+    ("monthly_targets", "全方案月度目标滚算", step_monthly_targets),
     ("paper", "推进模拟账户", step_paper),
     ("multi_assets", "场外基金净值与积存金克价", step_multi_assets),
+    ("otc_dca", "场外定时定投自动调仓", step_otc_dca),
     ("hk_connect", "港股通行情与原生模拟盘", step_hk_connect),
     ("valuation", "持仓估值", step_valuation),
     ("daily_view", "每日结论", step_daily_view),
     ("candidate_review", "候选评级", step_candidate_review),
     ("semantic_gate", "Hydrogen脱敏公告排雷闸", step_semantic_gate),
-    ("multi_year_refresh", "11年回测曲线刷新", step_multi_year_refresh),
+    ("multi_year_refresh", "多年度回测曲线刷新", step_multi_year_refresh),
     ("phase12_live_refresh", "策略快照刷新", step_phase12_live_refresh),
+    ("ai_committee", "AI投委会动态研判", step_ai_committee),
 )
 
 

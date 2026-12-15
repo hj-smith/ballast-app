@@ -20,6 +20,7 @@ ENTRY_LABELS = ["股票", "标普500", "纳斯达克100", "黄金", "商品", "�
 logger = logging.getLogger(__name__)
 PROXY = DATA_ROOT / "回测" / "tilt_portfolio_proxy.parquet"
 TARGETS = DATA_ROOT / "回测" / "tilt_portfolio_targets.parquet"
+LIVE_TARGETS_NAME = "live_monthly_targets.parquet"
 SELECTION = DATA_ROOT / "回测" / "tilt_portfolio_selection.parquet"
 LOF = STD_ROOT / "other_assets" / "commodity_lofs.parquet"
 FINGERPRINTS = {
@@ -407,7 +408,7 @@ def _read(path, modified):
     active_groups = [(label, mapping, _optional_peers(path, mapping))
                      for label, mapping in OPTIONAL_TABLE_GROUPS if path in mapping]
     total_opt = sum(len(peers) for _, _, peers in active_groups)
-    raw_stamps = (modified[2:] if isinstance(modified, tuple) and len(modified) == 2 + total_opt
+    raw_stamps = (modified[2:2 + total_opt] if isinstance(modified, tuple) and len(modified) >= 2 + total_opt
                   else (True,) * total_opt)
     offset = 0
     for label, mapping, peers in active_groups:
@@ -443,7 +444,39 @@ def _read(path, modified):
         if opt_frame is not None:
             extras.append(opt_frame)
     if path in (TARGETS, SELECTION):
-        result = pd.concat([data, *extras], ignore_index=True).set_index(["scheme", "capital", "date"]).sort_index()
+        frames = [data, *extras]
+        combined = pd.concat(frames, ignore_index=True)
+        if path == TARGETS:
+            live_path = path.with_name(LIVE_TARGETS_NAME)
+            live_stamp = (modified[2 + total_opt]
+                          if isinstance(modified, tuple) and len(modified) > 2 + total_opt
+                          else (True if live_path.is_file() else None))
+            if type(live_stamp) is object:
+                transient_error = True
+                logger.warning("跳过暂时不可读的动态月度目标 %s", LIVE_TARGETS_NAME)
+            elif live_stamp is not None and live_path.is_file():
+                try:
+                    live_df = pd.read_parquet(live_path)
+                    if not live_df.empty and {"scheme", "capital", "date", "last"}.issubset(live_df.columns):
+                        sealed_max = pd.to_datetime(combined["date"]).max()
+                        live_df = live_df.copy()
+                        live_df["date"] = pd.to_datetime(live_df["date"])
+                        live_df["last"] = pd.to_datetime(live_df["last"])
+                        valid_live = live_df[
+                            live_df["scheme"].isin(CATALOG)
+                            & live_df["capital"].isin((1000000, 3000000))
+                            & (live_df["date"] > sealed_max)
+                            & (live_df["last"] < live_df["date"])
+                        ]
+                        if not valid_live.empty:
+                            combined = pd.concat([combined, valid_live], ignore_index=True)
+                            combined = combined.drop_duplicates(subset=["scheme", "capital", "date"], keep="first")
+                except OSError as error:
+                    transient_error = True
+                    logger.warning("跳过暂时不可读的动态月度目标 %s，%s", LIVE_TARGETS_NAME, error)
+                except Exception as error:
+                    logger.warning("跳过异常动态月度目标 %s，%s", LIVE_TARGETS_NAME, error)
+        result = combined.set_index(["scheme", "capital", "date"]).sort_index()
     else:
         result = data.set_index("date")
         for frame in extras:
@@ -462,6 +495,8 @@ def table_sources(path):
     for _label, mapping in OPTIONAL_TABLE_GROUPS:
         if path in mapping:
             sources.append(path.with_name(mapping[path][0]))
+    if path == TARGETS:
+        sources.append(path.with_name(LIVE_TARGETS_NAME))
     return tuple(sources)
 
 
@@ -484,6 +519,16 @@ def _table_signature(path):
                 stamps.append(object())
             else:
                 stamps.append((stat.st_mtime_ns, stat.st_size, stat.st_ino))
+    if path == TARGETS:
+        live_opt = path.with_name(LIVE_TARGETS_NAME)
+        try:
+            stat = live_opt.stat()
+        except FileNotFoundError:
+            stamps.append(None)
+        except OSError:
+            stamps.append(object())
+        else:
+            stamps.append((stat.st_mtime_ns, stat.st_size, stat.st_ino))
     return tuple(stamps)
 
 

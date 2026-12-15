@@ -30,13 +30,21 @@ ETF_COLUMNS = {"510050": 1, "510300": 9, "510500": 67}
 SSE_SOURCE_TAG = "sse_official_30d_atm_iv"
 
 
-def fetch(source, dataset, url):
-    requested = datetime.now(timezone.utc)
-    with urlopen(Request(url, headers={"User-Agent": "Mozilla/5.0"}), timeout=30) as response:
-        raw = response.read()
-        modified = response.headers.get("Last-Modified")
-        write_http_bytes(source, dataset, url, {"last_modified": modified}, raw, requested, response.status)
-    return raw, modified
+def fetch(source, dataset, url, retries: int = 3):
+    last_error = None
+    for attempt in range(1, max(1, retries) + 1):
+        try:
+            requested = datetime.now(timezone.utc)
+            with urlopen(Request(url, headers={"User-Agent": "Mozilla/5.0"}), timeout=30) as response:
+                raw = response.read()
+                modified = response.headers.get("Last-Modified")
+                write_http_bytes(source, dataset, url, {"last_modified": modified}, raw, requested, response.status)
+            return raw, modified
+        except Exception as exc:
+            last_error = exc
+            if attempt < retries:
+                time.sleep(1.0 * attempt)
+    raise last_error
 
 
 def sfc_week(raw, day, observed, modified):

@@ -16,6 +16,7 @@ import json
 import math
 import os
 import re
+import sqlite3
 from contextlib import closing
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
@@ -28,7 +29,7 @@ from scipy.cluster.hierarchy import leaves_list, linkage
 from scipy.spatial.distance import squareform
 
 from invest.modules.allocation import fund_portfolios
-from invest.platform.runtime.paths import DATA_ROOT, PROJECT_ROOT, RAW_ROOT, STD_ROOT
+from invest.platform.runtime.paths import BUSINESS_DB, DATA_ROOT, PROJECT_ROOT, RAW_ROOT, STD_ROOT
 
 BJ = timezone(timedelta(hours=8))
 RF_ANNUAL = 0.02
@@ -39,6 +40,9 @@ CURVES_JSON_PATH = BACKTEST_DATA_DIR / "multi_year_curves.json"
 CLEAN_METRICS_PATH = BACKTEST_DATA_DIR / "clean_11y_metrics.json"
 LONG_HORIZON_20Y_PATH = BACKTEST_DATA_DIR / "long_horizon_20y_curves.json"
 LONG_HORIZON_20Y_RULES_PATH = BACKTEST_DATA_DIR / "long_horizon_20y_rules_navs.parquet"
+PAPER_DB_PATH = BUSINESS_DB
+# 明确禁止与模拟盘拼接的外部研究曲线（名单/口径与模拟盘不同，单测与披露均严禁拼接）
+NO_PAPER_STITCH_IDS = frozenset({"nn4_all", "dual_core_nn_balanced"})
 ROUND11B_AI_NAVS_PATH = BACKTEST_DATA_DIR / "round11b_nn_v2_navs.parquet"
 ROUND11B_AI_19Y_NAVS_PATH = BACKTEST_DATA_DIR / "round11b_nn_v2_19y_navs.parquet"
 ROUND16_V4_KM_19Y_NAVS_PATH = BACKTEST_DATA_DIR / "round16_v4_km_3seed_navs.parquet"
@@ -3099,6 +3103,28 @@ def _augment_with_long_horizon_20y(data: dict) -> dict:
                     out[i] = round(pre_aligned[i] * scale, 6)
         return out
 
+    def splice_forward(arch_aligned: list[float | None], live_aligned: list[float | None]) -> list[float | None]:
+        """保留 20 年长周期主曲线既有历史不变；当每日重算的 11 年原账已有更新交易日时，自末日按精确比例前向接续而不倒退。"""
+        out = list(arch_aligned)
+        last_arch_i = next((i for i in range(n_all - 1, -1, -1) if arch_aligned[i] is not None and arch_aligned[i] > 0), None)
+        if last_arch_i is None:
+            return list(live_aligned)
+        last_live_i = next((i for i in range(n_all - 1, -1, -1) if live_aligned[i] is not None and live_aligned[i] > 0), None)
+        if last_live_i is None or last_live_i <= last_arch_i:
+            return out
+        anchor_live = live_aligned[last_arch_i]
+        if anchor_live is None or anchor_live <= 0:
+            for back in range(1, 6):
+                if last_arch_i - back >= 0 and live_aligned[last_arch_i - back] is not None and live_aligned[last_arch_i - back] > 0:
+                    anchor_live = live_aligned[last_arch_i - back]
+                    break
+        if anchor_live is not None and anchor_live > 0:
+            scale = arch_aligned[last_arch_i] / anchor_live
+            for i in range(last_arch_i + 1, n_all):
+                if live_aligned[i] is not None and live_aligned[i] > 0:
+                    out[i] = round(live_aligned[i] * scale, 6)
+        return out
+
     # 读取 20.6 年全市场实证规则与经典短线回补净值（2006-05-08 起）
     rules_20y_aligned: dict[str, list[float | None]] = {}
     if LONG_HORIZON_20Y_RULES_PATH.exists():
@@ -3527,9 +3553,9 @@ def _augment_with_long_horizon_20y(data: dict) -> dict:
             if sid in ("dual_core_nn_balanced", "nn4_all"):
                 nav_al = base_al
             elif sid in rules_20y_aligned:
-                nav_al = rules_20y_aligned[sid]
+                nav_al = splice_forward(rules_20y_aligned[sid], base_al)
             elif lh_hit and lh_hit.get("nav"):
-                nav_al = align_series(lh_dates, lh_hit["nav"])
+                nav_al = splice_forward(align_series(lh_dates, lh_hit["nav"]), base_al)
             else:
                 nav_al = base_al
             # 默认首屏聚焦 20 年双审主力 + 五项基本面 + 沪深300，避免 10+ 曲线堆叠杂乱
@@ -3655,12 +3681,140 @@ def _attach_fund_portfolios(data, capital=1000000):
     data["meta"]["strategy_count"] = len(data["strategies"])
 
 
+def _paper_stitch_enabled() -> bool:
+    """隔离单测：仅在默认生产路径或显式覆盖 PAPER_DB_PATH 时读取前向模拟盘净值接续。"""
+    if not PAPER_DB_PATH.is_file():
+        return False
+    return (CURVES_JSON_PATH == BACKTEST_DATA_DIR / "multi_year_curves.json") or (PAPER_DB_PATH != BUSINESS_DB)
+
+
+def _paper_nav_sig() -> tuple | None:
+    """读取前向模拟盘（A股+港股通）净值表的轻量水位指纹，仅在净值新增/变更时失效缓存。"""
+    if not _paper_stitch_enabled():
+        return None
+    try:
+        with closing(sqlite3.connect(f"file:{PAPER_DB_PATH}?mode=ro", uri=True, timeout=2.0)) as conn:
+            tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            p_sig = (None, 0)
+            if "port_paper_nav" in tables:
+                row = conn.execute("SELECT MAX(trading_date), COUNT(*) FROM port_paper_nav").fetchone()
+                p_sig = (row[0], int(row[1] or 0))
+            h_sig = (None, 0)
+            if "hk_paper_nav" in tables:
+                row = conn.execute("SELECT MAX(trading_date), COUNT(*) FROM hk_paper_nav").fetchone()
+                h_sig = (row[0], int(row[1] or 0))
+            return (p_sig, h_sig)
+    except sqlite3.Error:
+        return None
+
+
+def _load_live_paper_navs() -> dict[str, tuple[str, dict[str, float]]]:
+    """加载各策略前向模拟盘日净值映射：strategy_id -> (account_id, {YYYY-MM-DD: unit_nav})。"""
+    if not _paper_stitch_enabled():
+        return {}
+    result: dict[str, tuple[str, dict[str, float]]] = {}
+    try:
+        with closing(sqlite3.connect(f"file:{PAPER_DB_PATH}?mode=ro", uri=True, timeout=2.0)) as conn:
+            tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+            if "port_paper_nav" in tables:
+                ref_by_acct: dict[str, str] = {}
+                if "port_paper_account" in tables:
+                    for aid, sref in conn.execute("SELECT account_id, strategy_ref FROM port_paper_account"):
+                        if aid and sref:
+                            ref_by_acct[str(aid)] = str(sref)
+                by_acct: dict[str, dict[str, float]] = {}
+                for aid, d_str, u_nav in conn.execute(
+                    "SELECT account_id, trading_date, unit_nav FROM port_paper_nav WHERE unit_nav IS NOT NULL AND unit_nav > 0 ORDER BY trading_date"
+                ):
+                    by_acct.setdefault(str(aid), {})[str(d_str)[:10]] = float(u_nav)
+                # 优先 PORT:<sid>，其次 PORT:rule:<sid> 或按 strategy_ref 映射
+                for aid, series in sorted(by_acct.items(), key=lambda kv: (0 if kv[0].startswith("PORT:") and not kv[0].startswith("PORT:rule:") else 1, kv[0])):
+                    sid = ref_by_acct.get(aid) or aid.removeprefix("PORT:rule:").removeprefix("PORT:")
+                    if sid and sid not in result:
+                        result[sid] = (aid, series)
+            if "hk_paper_nav" in tables:
+                hk_by_acct: dict[str, dict[str, float]] = {}
+                for aid, d_str, u_nav in conn.execute(
+                    "SELECT account_id, trading_date, unit_nav FROM hk_paper_nav WHERE unit_nav IS NOT NULL AND unit_nav > 0 ORDER BY trading_date"
+                ):
+                    hk_by_acct.setdefault(str(aid), {})[str(d_str)[:10]] = float(u_nav)
+                for aid, series in sorted(hk_by_acct.items()):
+                    sid = aid.removeprefix("HK_PORT:")
+                    if sid and sid not in result:
+                        result[sid] = (aid, series)
+    except sqlite3.Error:
+        return {}
+    return result
+
+
+def _stitch_live_paper_tails(data: dict) -> None:
+    """对封存历史曲线末日早于主时间轴末日的策略，按真实前向模拟盘日净值无缝接续尾段（零篡改原件、零造假缺口收益）。"""
+    paper_map = _load_live_paper_navs()
+    if not paper_map:
+        return
+    dates: list[str] = data.get("dates") or []
+    if not dates:
+        return
+    n_all = len(dates)
+    bench_id = (data.get("meta") or {}).get("benchmark_id")
+    date_to_idx = {d: i for i, d in enumerate(dates)}
+
+    for st in data.get("strategies") or []:
+        sid = st.get("id")
+        if not sid or sid == bench_id or sid in NO_PAPER_STITCH_IDS or not st.get("available", True):
+            continue
+        nav = list(st.get("nav") or [])
+        if len(nav) != n_all:
+            continue
+        last_idx = next((i for i in range(n_all - 1, -1, -1) if nav[i] is not None and math.isfinite(nav[i]) and nav[i] > 0), None)
+        if last_idx is None or last_idx >= n_all - 1:
+            continue
+        hit = paper_map.get(sid)
+        if not hit:
+            continue
+        acct_id, series = hit
+        sealed_end = dates[last_idx]
+        last_val = float(nav[last_idx])
+        after_pts = [
+            (date_to_idx[d], d, val)
+            for d, val in sorted(series.items())
+            if d > sealed_end and d in date_to_idx and math.isfinite(val) and val > 0
+        ]
+        if not after_pts:
+            continue
+
+        if sealed_end in series and math.isfinite(series[sealed_end]) and series[sealed_end] > 0:
+            anchor_p = float(series[sealed_end])
+            for pos, _d, p_nav in after_pts:
+                nav[pos] = round(last_val * (p_nav / anchor_p), 6)
+            stitch_from = after_pts[0][1]
+            gap_note = ""
+        else:
+            # 模拟盘开户晚于封存末日：至少有 2 个真实前向交易日（含真实日收益）才接续；中间未开盘日保持 None 不造假
+            if len(after_pts) < 2:
+                continue
+            anchor_pos, stitch_from, anchor_p = after_pts[0]
+            nav[anchor_pos] = round(last_val, 6)
+            for pos, _d, p_nav in after_pts[1:]:
+                nav[pos] = round(last_val * (p_nav / anchor_p), 6)
+            gap_note = f"（{sealed_end} 至 {stitch_from} 间未开盘交易日留空，不造假收益）" if anchor_pos > last_idx + 1 else ""
+
+        _refresh_observations(data, st, nav)
+        st["sealed_end_date"] = sealed_end
+        st["live_paper_stitch_from"] = stitch_from
+        st["live_paper_account_id"] = acct_id
+        new_end = st["end_date"]
+        note = f"封存历史至 {sealed_end}，{stitch_from} 起由前向模拟盘（{acct_id}）真实日净值接续至 {new_end}{gap_note}。"
+        st["status_note"] = note
+
+
 def for_capital(data, capital):
     if fund_portfolios.tier(capital) == 1000000:
         return data
     expanded = dict(data, meta=dict(data["meta"]), strategies=[
         row for row in data["strategies"] if row["id"] not in fund_portfolios.CATALOG])
     _attach_fund_portfolios(expanded, capital)
+    _stitch_live_paper_tails(expanded)
     return expanded
 
 
@@ -3675,16 +3829,26 @@ def multi_year_sources() -> tuple[Path, ...]:
     )
 
 
+def backtest_cache_sig() -> tuple:
+    """统一缓存签名：包含所有回测原件文件签名 + 前向模拟盘净值水位（不含无关 DB 写入）。"""
+    file_sigs = tuple(
+        (path.stat().st_mtime_ns, path.stat().st_size) if path.exists() else None
+        for path in multi_year_sources()
+    )
+    return (*file_sigs, _paper_nav_sig())
+
+
 def load_multi_year_data(rebuild_if_missing: bool = True) -> dict:
-    """读取沉淀的多年度净值数据，并自动融合 20.8 年双审主力与 20.6 年选股曲线（带双文件 mtime 内存缓存）。"""
+    """读取沉淀的多年度净值数据，并自动融合 20.8 年双审主力、20.6 年选股曲线与前向模拟盘日净值接续。"""
     if CURVES_JSON_PATH.exists():
-        sig = tuple((path.stat().st_mtime_ns, path.stat().st_size) if path.exists() else None for path in multi_year_sources())
+        sig = backtest_cache_sig()
         if _CACHE["mtime"] == sig and _CACHE["payload"] is not None:
             return _CACHE["payload"]  # type: ignore[return-value]
         raw = json.loads(CURVES_JSON_PATH.read_text(encoding="utf-8"))
         data = _augment_with_long_horizon_20y(raw)
         _restore_nn4_history(data)
         _attach_fund_portfolios(data)
+        _stitch_live_paper_tails(data)
         _CACHE["mtime"] = sig
         _CACHE["payload"] = data
         return data
@@ -3692,6 +3856,7 @@ def load_multi_year_data(rebuild_if_missing: bool = True) -> dict:
         data = _augment_with_long_horizon_20y(recompute_clean_11y(save=True))
         _restore_nn4_history(data)
         _attach_fund_portfolios(data)
+        _stitch_live_paper_tails(data)
         return data
     raise FileNotFoundError(f"多年度回测数据尚未生成：{CURVES_JSON_PATH}")
 
@@ -3774,6 +3939,9 @@ def query_multi_year(
             "desc": st["desc"],
             "start_date": st["start_date"],
             "end_date": st["end_date"],
+            "sealed_end_date": st.get("sealed_end_date"),
+            "live_paper_stitch_from": st.get("live_paper_stitch_from"),
+            "live_paper_account_id": st.get("live_paper_account_id"),
             "metrics": metrics,
             "metrics_is": st["metrics_is"],
             "metrics_oos": st["metrics_oos"],

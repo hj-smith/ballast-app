@@ -474,7 +474,8 @@ def _allocation_backtest_pack(scheme_id: str, capital=1000000) -> tuple[dict | N
         lh = long_horizon.load_long_horizon_20y(rebuild_if_missing=False)
         return data, erp, lh
 
-    packed = kit.cached(("mobile-alloc-my-curves-v5", alloc.fund_portfolios.tier(capital)), 300, _load)
+    sig = multi_year.backtest_cache_sig()
+    packed = kit.cached(("mobile-alloc-my-curves-v6", alloc.fund_portfolios.tier(capital), sig), 300, _load)
     if not packed:
         return None, [], []
     data, erp, lh = packed
@@ -1455,6 +1456,8 @@ def mobile_backtest_20y(device: dict = Depends(device_from_request),
                 "default_visible": bool(st.get("default_visible")),
                 "start_date": st.get("start_date"),
                 "end_date": st.get("end_date"),
+                "sealed_end_date": st.get("sealed_end_date"),
+                "live_paper_stitch_from": st.get("live_paper_stitch_from"),
                 "available": st.get("available", True),
                 "status_note": st.get("status_note"),
                 "desc": st.get("desc") or "",
@@ -1481,10 +1484,10 @@ def mobile_backtest_20y(device: dict = Depends(device_from_request),
             "fund_study": fund_study.load(),
         })
 
-    sig = tuple(kit.file_sig(path) for path in (*multi_year.multi_year_sources(), fund_study.SUMMARY,
+    sig = (*multi_year.backtest_cache_sig(), *(kit.file_sig(path) for path in (fund_study.SUMMARY,
                 fund_study.INTRADAY, fund_study.ALTERNATIVES, fund_study.FOCUS, fund_study.PEERS, fund_study.ORDERS,
                 fund_study.MARKET, fund_study.SHARED, fund_study.WEIGHTED, fund_study.MATCHED, fund_study.ROTATION,
-                fund_study.MAINLINE, fund_study.V2_FAMILY, fund_study.HIGH52, fund_study.R124_STUDY))
+                fund_study.MAINLINE, fund_study.V2_FAMILY, fund_study.HIGH52, fund_study.R124_STUDY)))
     return kit.cached_sig(("mobile-backtest-20y-v2", tier(capital)), sig, _build)
 
 

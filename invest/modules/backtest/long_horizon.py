@@ -150,17 +150,23 @@ def _chain_pre_and_audited(pre_nav: pd.Series, audited_dates: pd.DatetimeIndex, 
     pre_norm = pre_part / float(pre_part.iloc[0])
     anchor = float(pre_norm.iloc[-1])
     aud_chained = (aud_s / float(aud_s.iloc[0])) * anchor
-    comb = pd.concat([pre_norm.iloc[:-1], aud_chained]).reindex(full_dates).ffill()
+    last_aud_d = aud_s.index[-1]
+    comb = pd.concat([pre_norm.iloc[:-1], aud_chained]).reindex(full_dates)
+    # 仅在有真实数据覆盖范围内前向填充节假日缺口，绝不在末日之后伪造平盘收益
+    comb.loc[comb.index <= last_aud_d] = comb.loc[comb.index <= last_aud_d].ffill()
     return [round(float(v), 5) if pd.notna(v) and np.isfinite(v) else None for v in comb.to_numpy()]
 
 
 def build_long_horizon_20y(save: bool = True) -> dict[str, Any]:
     """构建 2006-03-01 至今（20.8 年）完整多周期回测曲线包并原子落盘。"""
     assets = _load_causal_long_assets()
-    my = multi_year.load_multi_year_data(rebuild_if_missing=False)
+    if multi_year.CURVES_JSON_PATH.is_file():
+        my = json.loads(multi_year.CURVES_JSON_PATH.read_text(encoding="utf-8"))
+    else:
+        my = multi_year.load_multi_year_data(rebuild_if_missing=False)
     my_dates = pd.to_datetime(my["dates"])
     my_by_id = {s["id"]: s for s in my["strategies"]}
-    full_dates = assets.index
+    full_dates = assets.index.union(my_dates).sort_values()
     pre_df = assets.loc[assets.index <= SPLICE_DATE].copy()
 
     # 预计算 2006–2015 阶段各代表策略在官方底层资产上的真实结构重放

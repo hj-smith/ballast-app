@@ -37,7 +37,28 @@ def latest_close():
 
 
 def radar_signature(files_sig):
-    return radar_clock(), latest_close(), files_sig([SFC_PARQUET, VRP_PARQUET, HK_LIVE_JSON, HK_OLD_JSON, LH_EXT_PARQUET])
+    bar_files = sorted((paths.STD_ROOT / "daily_bars").glob("year=*/*.parquet"))
+    extra = [bar_files[-1]] if bar_files else []
+    return radar_clock(), latest_close(), files_sig([SFC_PARQUET, VRP_PARQUET, HK_LIVE_JSON, HK_OLD_JSON, LH_EXT_PARQUET, *extra])
+
+
+def _load_live_extended_frame(asset_cols: list[str]) -> pd.DataFrame:
+    """读取长周期扩展面板，并自动桥接最新 std/daily_bars ETF 尾段（隔离单测：若 LH_EXT_PARQUET 被改写到测试路径则直读）。"""
+    from invest.modules.allocation import adaptive_20y
+
+    if LH_EXT_PARQUET == adaptive_20y.EXTENDED_PATH:
+        try:
+            full = adaptive_20y._load_extended_panel()["full"]
+            cols = [c for c in asset_cols if c in full.columns]
+            if len(cols) == len(asset_cols):
+                out = full[cols].copy().reset_index()
+                first_col = out.columns[0]
+                if first_col != "trading_date":
+                    out = out.rename(columns={first_col: "trading_date"})
+                return out
+        except Exception:
+            pass
+    return pd.read_parquet(LH_EXT_PARQUET, columns=["trading_date"] + asset_cols)
 
 
 def build_hk_sfc_crowding_radar(top_n: int = 8) -> dict:
@@ -456,7 +477,7 @@ def build_spd_manifold_regime_radar() -> dict:
         "hs300_tri", "csi_div_tri", "sp500_cny_tr", "ndx100_cny_tr",
         "gold_cny_tr", "hsi_cny", "bond10y_tr", "commodity_cny_tr",
     ]
-    df = pd.read_parquet(LH_EXT_PARQUET, columns=["trading_date"] + asset_cols)
+    df = _load_live_extended_frame(asset_cols)
     if df.empty:
         return {"available": False, "note": "8 资产扩展序列为空"}
 
@@ -538,7 +559,7 @@ def build_absorption_ratio_radar() -> dict:
         "hs300_tri", "sp500_cny_tr", "ndx100_cny_tr",
         "gold_cny_tr", "bond10y_tr", "commodity_cny_tr",
     ]
-    df = pd.read_parquet(LH_EXT_PARQUET, columns=["trading_date"] + asset_cols)
+    df = _load_live_extended_frame(asset_cols)
     if df.empty:
         return {"available": False, "note": "6 资产扩展序列为空"}
 

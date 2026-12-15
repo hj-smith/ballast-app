@@ -24,7 +24,7 @@ NAV: list[dict] = []
 
 
 def _backtest_sig():
-    return tuple(kit.file_sig(path) for path in multi_year.multi_year_sources())
+    return multi_year.backtest_cache_sig()
 
 
 def build_backtest_context() -> dict:
@@ -129,8 +129,12 @@ def api_backtest_multi_year_summary(start: str = "", end: str = "", group: str =
 
 @router.post("/api/backtest/recompute")
 def api_backtest_recompute():
-    """用最新干净财务、日线与复权 ETF 数据全量重算 11 年规则与跨资产指标并落盘。"""
+    """用最新干净财务、日线与复权 ETF 数据全量重算 11 年与 20.8 年规则及跨资产曲线并落盘。"""
+    from invest.modules.backtest import long_horizon
+
     payload = multi_year.recompute_clean_11y(save=True)
+    if long_horizon.LONG_ASSETS_PATH.is_file():
+        long_horizon.build_long_horizon_20y(save=True)
     clean_metrics = multi_year.load_clean_11y_metrics(rebuild_if_missing=False)
     return {
         "status": "ok",

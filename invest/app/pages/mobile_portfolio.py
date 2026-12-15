@@ -659,3 +659,150 @@ def batch_confirm(batch_id: str, device: dict = Depends(device_from_request)):
     view = _batch_view(batch_id)
     view["result"] = {k: len(v) for k, v in result.items() if isinstance(v, list)}
     return view
+
+
+# ---------- 场外基金 / 积存金定时定投自动调仓（Web + 手机端共用） ----------
+
+class OtcDcaPlanBody(BaseModel):
+    plan_id: str | None = None
+    account_id: str = Field(min_length=1)
+    security_id: str = ""
+    code: str = Field(min_length=1)
+    name: str = ""
+    instrument_type: str = "OTC_FUND"
+    amount: float = Field(gt=0)
+    fee_rate: float = Field(default=0.0015, ge=0, lt=0.1)
+    mode: Literal["snapshot", "trade"] = "snapshot"
+    schedule_type: Literal["daily", "weekly", "weekdays", "biweekly", "monthly", "interval_days"] = "weekly"
+    weekdays: list[int] = Field(default_factory=list)
+    month_day: int | None = None
+    interval_days: int | None = None
+    holiday_policy: Literal["next_trading_day", "skip"] = "next_trading_day"
+    start_date: str
+    end_date: str | None = None
+    enabled: bool = True
+    note: str = ""
+
+
+class OtcDcaRunBody(BaseModel):
+    account_id: str = ""
+    plan_id: str = ""
+    dry_run: bool = False
+
+
+def _dca_list_impl(account: str = "") -> dict:
+    from invest.app import server
+    from invest.modules.portfolio import otc_dca
+
+    return _plain({"plans": otc_dca.list_plans(account, as_of=server._today())})
+
+
+def _dca_upsert_impl(body: OtcDcaPlanBody) -> dict:
+    from invest.modules.portfolio import otc_dca
+
+    try:
+        plan = otc_dca.upsert_plan(
+            plan_id=body.plan_id,
+            account_id=body.account_id,
+            security_id=body.security_id,
+            code=body.code,
+            name=body.name,
+            instrument_type=body.instrument_type,
+            amount=body.amount,
+            fee_rate=body.fee_rate,
+            mode=body.mode,
+            schedule_type=body.schedule_type,
+            weekdays=body.weekdays,
+            month_day=body.month_day,
+            interval_days=body.interval_days,
+            holiday_policy=body.holiday_policy,
+            start_date=body.start_date,
+            end_date=body.end_date,
+            enabled=body.enabled,
+            note=body.note,
+        )
+    except (ValueError, LookupError) as exc:
+        raise HTTPException(400, str(exc)) from exc
+    return _plain({"ok": True, "plan": plan})
+
+
+def _dca_toggle_impl(plan_id: str) -> dict:
+    from invest.modules.portfolio import otc_dca
+
+    try:
+        plan = otc_dca.toggle_plan(plan_id)
+    except LookupError as exc:
+        raise HTTPException(404, str(exc)) from exc
+    return _plain({"ok": True, "plan": plan})
+
+
+def _dca_delete_impl(plan_id: str) -> dict:
+    from invest.modules.portfolio import otc_dca
+
+    try:
+        res = otc_dca.delete_plan(plan_id)
+    except LookupError as exc:
+        raise HTTPException(404, str(exc)) from exc
+    return _plain(res)
+
+
+def _dca_run_impl(body: OtcDcaRunBody) -> dict:
+    from invest.app import server
+    from invest.modules.portfolio import otc_dca
+
+    return _plain(otc_dca.run_due_dca_plans(
+        as_of=server._today(),
+        account_id=body.account_id,
+        plan_id=body.plan_id,
+        dry_run=body.dry_run,
+    ))
+
+
+@router.get("/api/dca-plans")
+def dca_plans_list(account: str = ""):
+    return _dca_list_impl(account)
+
+
+@router.post("/api/dca-plans")
+def dca_plans_upsert(body: OtcDcaPlanBody):
+    return _dca_upsert_impl(body)
+
+
+@router.post("/api/dca-plans/{plan_id}/toggle")
+def dca_plans_toggle(plan_id: str):
+    return _dca_toggle_impl(plan_id)
+
+
+@router.delete("/api/dca-plans/{plan_id}")
+def dca_plans_delete(plan_id: str):
+    return _dca_delete_impl(plan_id)
+
+
+@router.post("/api/dca-plans/run")
+def dca_plans_run(body: OtcDcaRunBody):
+    return _dca_run_impl(body)
+
+
+@router.get("/api/m/dca-plans")
+def mobile_dca_plans_list(account: str = "", device: dict = Depends(device_from_request)):
+    return _dca_list_impl(account)
+
+
+@router.post("/api/m/dca-plans")
+def mobile_dca_plans_upsert(body: OtcDcaPlanBody, device: dict = Depends(device_from_request)):
+    return _dca_upsert_impl(body)
+
+
+@router.post("/api/m/dca-plans/{plan_id}/toggle")
+def mobile_dca_plans_toggle(plan_id: str, device: dict = Depends(device_from_request)):
+    return _dca_toggle_impl(plan_id)
+
+
+@router.delete("/api/m/dca-plans/{plan_id}")
+def mobile_dca_plans_delete(plan_id: str, device: dict = Depends(device_from_request)):
+    return _dca_delete_impl(plan_id)
+
+
+@router.post("/api/m/dca-plans/run")
+def mobile_dca_plans_run(body: OtcDcaRunBody, device: dict = Depends(device_from_request)):
+    return _dca_run_impl(body)
