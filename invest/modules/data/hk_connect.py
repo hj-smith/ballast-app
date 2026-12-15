@@ -135,7 +135,7 @@ def refresh_hk_buybacks_incremental(root: Path = HK_ROOT, lookback_days: int = 1
     for c in ("avg_price", "buyback_shares", "buyback_pct", "buyback_amt_hkd", "repo_premium"):
         if c in new_df.columns:
             new_df[c] = pd.to_numeric(new_df[c], errors="coerce")
-    comb = pd.concat([old[keep] if len(old) else pd.DataFrame(), new_df], ignore_index=True)
+    comb = pd.concat([old.reindex(columns=keep) if len(old) else pd.DataFrame(), new_df], ignore_index=True)
     comb = comb.dropna(subset=["date"]).drop_duplicates(["code", "date", "buyback_shares"], keep="last").sort_values(["date", "code"]).reset_index(drop=True)
     comb.to_parquet(path.with_suffix(".parquet.tmp"), index=False)
     path.with_suffix(".parquet.tmp").replace(path)
@@ -179,7 +179,7 @@ def refresh_southbound_incremental(root: Path = HK_ROOT, lookback_days: int = 5)
     for c in keep:
         if c not in ("code", "date"):
             new_df[c] = pd.to_numeric(new_df[c], errors="coerce")
-    comb = pd.concat([old[keep] if len(old) else pd.DataFrame(), new_df], ignore_index=True)
+    comb = pd.concat([old.reindex(columns=keep) if len(old) else pd.DataFrame(), new_df], ignore_index=True)
     comb = comb.dropna(subset=["date"]).drop_duplicates(["code", "date"], keep="last").sort_values(["date", "code"]).reset_index(drop=True)
     comb.to_parquet(path.with_suffix(".parquet.tmp"), index=False)
     path.with_suffix(".parquet.tmp").replace(path)
