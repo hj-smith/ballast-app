@@ -15,7 +15,7 @@ from invest.app import kit
 from invest.modules.data.bars import DAILY_ROOT, PART_NAME
 from invest.modules.data.financials import FINANCIALS_ROOT, _visible
 from invest.modules.valuation import company, models, store
-from invest.platform.runtime.paths import BUSINESS_DB, RAW_ROOT
+from invest.platform.runtime.paths import BUSINESS_DB, RAW_ROOT, STD_ROOT
 
 D = Decimal
 ZERO, ONE = D(0), D(1)
@@ -109,7 +109,7 @@ def recent_bars(security_id, years=10):
 
 
 def cash_actions(security_id):
-    ca_path = kit.STD_ROOT / "corporate_actions" / "corporate_actions.parquet"
+    ca_path = STD_ROOT / "corporate_actions" / "corporate_actions.parquet"
     return kit.cached_sig(("research-actions", security_id), kit.file_sig(ca_path), lambda: kit.actions_of(security_id))
 
 

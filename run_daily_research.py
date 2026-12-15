@@ -124,6 +124,7 @@ STEP_MODULE_FILES = {
     "multi_assets": ("invest/modules/data/multi_asset_nav.py", "invest/modules/data/otc_funds.py", "invest/modules/industry/etf.py"),
     "otc_dca": ("invest/modules/portfolio/otc_dca.py",),
     "hk_connect": ("invest/modules/data/hk_connect.py", "invest/modules/simulation/hk_paper.py"),
+    "public_feeds": ("invest/modules/data/public_feeds.py",),
     "reference_refresh": ("invest/modules/data/name_history.py", "invest/modules/data/erp.py"),
     "semantic_gate": ("invest/modules/research/semantic_gate.py",),
     "ai_committee": ("invest/modules/research/ai_committee.py",),
@@ -148,13 +149,13 @@ STEP_REVISIONS = {
     "valuation": "3", "daily_view": "2", "candidate_review": "4",
     "phase12_live_refresh": "2", "multi_year_refresh": "2", "multi_assets": "3",
     "otc_dca": "1",
-    "hk_connect": "1", "reference_refresh": "1", "semantic_gate": "1", "ai_committee": "1",
+    "hk_connect": "1", "public_feeds": "1", "reference_refresh": "1", "semantic_gate": "1", "ai_committee": "1",
 }
 
 # 允许自动退避重试的瞬断型步骤（先自动兜底重试，耗尽再上报掌门工单）
 RETRYABLE_STEPS = frozenset({
     "treasury", "index_bars", "disclosures", "multi_assets",
-    "hk_connect", "monthly_targets", "reference_refresh",
+    "hk_connect", "public_feeds", "monthly_targets", "reference_refresh",
 })
 RETRY_BACKOFF_SECONDS = (5.0, 15.0)
 
@@ -561,14 +562,14 @@ def step_valuation(day, options):
         detail["估值只数"] += len(ids)
         detail["每账户"].append({"account": account, "只数": len(ids), "估值运行": len(runs)})
 
-    # 额外覆盖：现役默认组合 Top-12 + 自选股 + valuation_run 既有同行对照库中滞后于当日的标的（保证全站估值与股息率日日最新）
-    extra_ids: set[str] = set()
+    # 额外覆盖（按最旧估值优先，每日最多补刷 10 只以控时）：现役默认组合 Top-12 + 自选股 + valuation_run 同行对照库
+    extra_priority: dict[str, str] = {}
     try:
         plan = fund_portfolios.target(alloc_engine.DEFAULT_SCHEME, day.isoformat(), 1000000)
         for code in (plan.get("stocks") or {}):
             hit = resolve(code, day)
             if hit:
-                extra_ids.add(hit["security_id"])
+                extra_priority[hit["security_id"]] = "0000-00-00"
     except Exception:
         pass
     if BUSINESS_DB.is_file():
@@ -576,8 +577,9 @@ def step_valuation(day, options):
             tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
             if "valuation_run" in tables:
                 for sid, max_asof in conn.execute("SELECT security_id, MAX(as_of) FROM valuation_run GROUP BY security_id"):
-                    if sid and (not max_asof or str(max_asof)[:10] < day.isoformat()):
-                        extra_ids.add(str(sid))
+                    asof_d = str(max_asof)[:10] if max_asof else "0000-00-00"
+                    if sid and asof_d < day.isoformat():
+                        extra_priority[str(sid)] = min(extra_priority.get(str(sid), "9999-99-99"), asof_d)
             for wt in ("user_watchlist", "invest_watchlist"):
                 if wt in tables:
                     cols = {r[1] for r in conn.execute(f"PRAGMA table_info({wt})")}
@@ -586,14 +588,17 @@ def step_valuation(day, options):
                         for (val,) in conn.execute(f"SELECT DISTINCT {c_col} FROM {wt}"):
                             if val:
                                 if str(val).startswith("SEC"):
-                                    extra_ids.add(str(val))
+                                    extra_priority[str(val)] = "0000-00-00"
                                 else:
                                     hit = resolve(str(val), day)
                                     if hit:
-                                        extra_ids.add(hit["security_id"])
+                                        extra_priority[hit["security_id"]] = "0000-00-00"
 
+    ordered_extra = [sid for sid, _dt in sorted(extra_priority.items(), key=lambda kv: (kv[1], kv[0])) if sid not in valued_ids]
     todo_extra = []
-    for sid in sorted(extra_ids - valued_ids):
+    for sid in ordered_extra:
+        if len(todo_extra) >= 10:
+            break
         try:
             if get_security(sid, day)["instrument_type"] not in ("OTC_FUND", "GOLD_ACCUM"):
                 todo_extra.append(sid)
@@ -607,6 +612,18 @@ def step_valuation(day, options):
     if not accounts and not todo_extra:
         return STATUS_SKIPPED, {"账户": 0, "说明": "未建真实户且无待更新估值标的"}
     return STATUS_OK, detail
+
+
+def step_public_feeds(day, options):
+    """盘后多渠道采集公开宏观（两融/PMI/CPI/PPI/中美利差）、上交所 ETF 份额、龙虎榜机构、东财人气、机构调研与券商一致预期。"""
+    if not is_trading_day("SSE", day):
+        return STATUS_SKIPPED, {"说明": "非交易日，跳过公开多渠道采集"}
+    from invest.modules.data import public_feeds
+
+    res = public_feeds.refresh_all_public_feeds(day, include_consensus=True)
+    if res["ok_channels"] == 0:
+        raise StepFailed(f"全部公开多渠道采集失败：{res['errors']}", res)
+    return STATUS_OK, res
 
 
 def step_reference_refresh(day, options):
@@ -854,6 +871,7 @@ STEPS = (
     ("multi_assets", "场外基金净值与积存金克价", step_multi_assets),
     ("otc_dca", "场外定时定投自动调仓", step_otc_dca),
     ("hk_connect", "港股通行情与原生模拟盘", step_hk_connect),
+    ("public_feeds", "多渠道公开宏观与微观数据", step_public_feeds),
     ("reference_refresh", "ST名录与ERP基准刷新", step_reference_refresh),
     ("valuation", "持仓与同行估值刷新", step_valuation),
     ("daily_view", "每日结论", step_daily_view),

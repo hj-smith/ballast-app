@@ -12,7 +12,7 @@ from pydantic import BaseModel, Field
 
 from invest.app import kit
 from invest.modules.valuation import panels as p, store
-from invest.platform.runtime.paths import BUSINESS_DB
+from invest.platform.runtime.paths import BUSINESS_DB, STD_ROOT
 
 router = APIRouter()
 kit.STOCK_PANELS.append(dict(key="valuation", title="估值与同行", order=10))
@@ -34,7 +34,7 @@ def security(code):
 
 def _valuation_sig():
     bar_files = sorted(kit.DAILY_ROOT.glob("year=*/*.parquet"))[-2:] if kit.DAILY_ROOT.is_dir() else []
-    ca_path = kit.STD_ROOT / "corporate_actions" / "corporate_actions.parquet"
+    ca_path = STD_ROOT / "corporate_actions" / "corporate_actions.parquet"
     return (kit.files_sig(bar_files), kit.file_sig(ca_path), kit.db_sig())
 
 

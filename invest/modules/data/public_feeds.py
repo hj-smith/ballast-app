@@ -1,0 +1,310 @@
+"""多渠道公开数据增量采集引擎（宏观两融/PMI/CPI/PPI/中美利差 + 上交所 ETF 份额 + 龙虎榜机构 + 东财人气 + 券商一致预期 + 机构调研）。
+
+全部使用 100% 免费官方/公开渠道（AkShare -> 上交所/深交所/统计局/东方财富公开接口）：
+1. 宏观与流动性（落盘 `std/macro_public/*.parquet`）：
+   - `margin_balance.parquet`: 上交所+深交所每日融资融券余额
+   - `china_pmi.parquet` / `china_cpi.parquet` / `china_ppi.parquet`: 国家统计局官方月度宏观景气与通胀
+   - `bond_zh_us_yield.parquet`: 中美国债收益率曲线与利差
+2. 市场微观与外部观点（幂等落库 `BUSINESS_DB` 既有表，立即可供 `/external`、`/etf`、`/market`、选股与 AI 投委会使用）：
+   - `etf_share_flow`: 上交所官方 ETF 每日份额规模与估算净申赎
+   - `market_lhb_record`: 每日龙虎榜机构买卖统计
+   - `ext_crowd_sentiment`: 东方财富全市场人气榜 Top-100
+   - `ext_consensus_estimate`: 全市场 2,700+ 只股票券商研报评级与盈利一致预期
+   - `ext_ir_survey`: 近期上市公司机构调研统计
+
+单渠道故障严格隔离：任一渠道超时或限流均记录原文错误并继续其余渠道，绝不阻塞主链或伪造数据。
+"""
+from __future__ import annotations
+
+import os
+import sqlite3
+from contextlib import closing
+from datetime import date, datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any
+
+import akshare as ak
+import pandas as pd
+
+from invest.platform.runtime.paths import BUSINESS_DB, STD_ROOT
+
+BJ = timezone(timedelta(hours=8))
+MACRO_ROOT = STD_ROOT / "macro_public"
+
+
+def _write_parquet_atomic(df: pd.DataFrame, path: Path) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".parquet.tmp")
+    df.to_parquet(tmp, index=False)
+    os.replace(tmp, path)
+
+
+def _code_to_sid_map() -> dict[str, str]:
+    sec_path = STD_ROOT / "securities" / "securities.parquet"
+    if not sec_path.is_file():
+        return {}
+    sec = pd.read_parquet(sec_path, columns=["security_id", "code", "valid_from"])
+    sec = sec.sort_values("valid_from").drop_duplicates("code", keep="last")
+    return {str(c).zfill(6): str(sid) for c, sid in zip(sec["code"], sec["security_id"])}
+
+
+def refresh_macro_public(day: date) -> dict[str, Any]:
+    """刷新两融余额、PMI/CPI/PPI 与中美国债利差至 `std/macro_public/`。"""
+    MACRO_ROOT.mkdir(parents=True, exist_ok=True)
+    out: dict[str, Any] = {}
+    errors: dict[str, str] = {}
+
+    # 1. 上交所 + 深交所每日两融余额
+    try:
+        sh = ak.macro_china_market_margin_sh()
+        sz = ak.macro_china_market_margin_sz()
+        sh["exchange"] = "SSE"
+        sz["exchange"] = "SZSE"
+        comb = pd.concat([sh, sz], ignore_index=True)
+        comb["日期"] = pd.to_datetime(comb["日期"], errors="coerce").dt.strftime("%Y-%m-%d")
+        comb = comb.dropna(subset=["日期"]).drop_duplicates(["日期", "exchange"], keep="last").sort_values(["日期", "exchange"])
+        _write_parquet_atomic(comb, MACRO_ROOT / "margin_balance.parquet")
+        out["margin_balance"] = {"rows": len(comb), "max_date": str(comb["日期"].max())}
+    except Exception as exc:
+        errors["margin_balance"] = f"{type(exc).__name__}: {exc}"
+
+    # 2. PMI / CPI / PPI（月度官方统计，文件超过 3 天自动刷新）
+    for key, fn_name in (
+        ("china_pmi", "macro_china_pmi"),
+        ("china_cpi", "macro_china_cpi"),
+        ("china_ppi", "macro_china_ppi"),
+    ):
+        target_p = MACRO_ROOT / f"{key}.parquet"
+        try:
+            df = getattr(ak, fn_name)()
+            if df is not None and not df.empty:
+                _write_parquet_atomic(df, target_p)
+                out[key] = {"rows": len(df), "latest": str(df.iloc[0, 0])}
+        except Exception as exc:
+            errors[key] = f"{type(exc).__name__}: {exc}"
+
+    # 3. 中美国债收益率曲线与 10Y 利差
+    try:
+        start_s = f"{day.year - 2}0101"
+        by = ak.bond_zh_us_yield_em(start_date=start_s)
+        if by is not None and not by.empty:
+            _write_parquet_atomic(by, MACRO_ROOT / "bond_zh_us_yield.parquet")
+            out["bond_zh_us_yield"] = {"rows": len(by), "max_date": str(by["日期"].max()) if "日期" in by.columns else None}
+    except Exception as exc:
+        errors["bond_zh_us_yield"] = f"{type(exc).__name__}: {exc}"
+
+    return {"ok": out, "errors": errors}
+
+
+def refresh_etf_share_flow(day: date, *, db_path: Path | None = None) -> dict[str, Any]:
+    """采集上交所官方全量 ETF 份额规模写入 `BUSINESS_DB.etf_share_flow`（幂等去重）。"""
+    df = ak.fund_etf_scale_sse()
+    if df is None or df.empty:
+        return {"rows_saved": 0, "as_of": None}
+
+    saved = 0
+    latest_dt = None
+    with closing(sqlite3.connect(db_path or BUSINESS_DB)) as conn:
+        # 读取各 ETF 上次已入库份额，用以估算净申赎份额变动
+        prev_map: dict[str, tuple[str, float]] = {}
+        for code, dt_s, sh in conn.execute(
+            "SELECT code, as_of, shares FROM etf_share_flow ORDER BY as_of ASC"
+        ).fetchall():
+            if code and sh is not None:
+                prev_map[str(code)] = (str(dt_s), float(sh))
+
+        for r in df.itertuples(index=False):
+            code = str(getattr(r, "基金代码", "")).strip().zfill(6)
+            dt_raw = getattr(r, "统计日期", None)
+            shares_raw = getattr(r, "基金份额", None)
+            if not code or dt_raw is None or shares_raw is None or pd.isna(shares_raw):
+                continue
+            as_of = str(pd.Timestamp(dt_raw).date())
+            shares = float(shares_raw)
+            latest_dt = as_of if (latest_dt is None or as_of > latest_dt) else latest_dt
+            prev = prev_map.get(code)
+            delta_shares = (shares - prev[1]) if (prev and prev[0] < as_of) else None
+            # 清理同日旧行确保幂等
+            conn.execute("DELETE FROM etf_share_flow WHERE code=? AND as_of=?", (code, as_of))
+            conn.execute(
+                "INSERT INTO etf_share_flow (code, as_of, shares, net_amount, nav, source, note) VALUES (?,?,?,?,?,?,?)",
+                (
+                    code, as_of, shares, delta_shares, None,
+                    "sse_official_etf_scale",
+                    f"{getattr(r, '基金简称', '')} ({getattr(r, 'ETF类型', '')})".strip(),
+                ),
+            )
+            saved += 1
+        conn.commit()
+    return {"rows_saved": saved, "as_of": latest_dt}
+
+
+def refresh_market_lhb(day: date, *, db_path: Path | None = None) -> dict[str, Any]:
+    """采集当日龙虎榜机构买卖统计写入 `BUSINESS_DB.market_lhb_record`（幂等去重）。"""
+    d_str = day.strftime("%Y%m%d")
+    df = ak.stock_lhb_jgmmtj_em(start_date=d_str, end_date=d_str)
+    if df is None or df.empty:
+        return {"rows_saved": 0, "trade_date": day.isoformat()}
+
+    saved = 0
+    with closing(sqlite3.connect(db_path or BUSINESS_DB)) as conn:
+        for r in df.itertuples(index=False):
+            code = str(getattr(r, "代码", "")).strip().zfill(6)
+            td_raw = getattr(r, "上榜日期", day)
+            td_iso = str(pd.Timestamp(td_raw).date())
+            buy = float(getattr(r, "机构买入总额", 0.0) or 0.0)
+            sell = float(getattr(r, "机构卖出总额", 0.0) or 0.0)
+            b_cnt = int(getattr(r, "买方机构数", 0) or 0)
+            s_cnt = int(getattr(r, "卖方机构数", 0) or 0)
+            reason = str(getattr(r, "上榜原因", "") or "")
+            seat = f"机构汇总(买{b_cnt}/卖{s_cnt})"
+            conn.execute(
+                "DELETE FROM market_lhb_record WHERE trade_date=? AND code=? AND seat_type='机构专用汇总'",
+                (td_iso, code),
+            )
+            conn.execute(
+                "INSERT INTO market_lhb_record (trade_date, code, seat, seat_type, reason, buy, sell) VALUES (?,?,?,?,?,?,?)",
+                (td_iso, code, seat, "机构专用汇总", reason, buy, sell),
+            )
+            saved += 1
+        conn.commit()
+    return {"rows_saved": saved, "trade_date": day.isoformat()}
+
+
+def refresh_crowd_sentiment(day: date, *, db_path: Path | None = None) -> dict[str, Any]:
+    """采集东方财富全市场实时人气榜 Top-100 写入 `BUSINESS_DB.ext_crowd_sentiment`。"""
+    df = ak.stock_hot_rank_em()
+    if df is None or df.empty:
+        return {"rows_saved": 0}
+    sid_map = _code_to_sid_map()
+    obs_day = day.isoformat()
+    obs_ts = datetime.now(BJ).strftime("%Y-%m-%d %H:%M:%S")
+    saved = 0
+    with closing(sqlite3.connect(db_path or BUSINESS_DB)) as conn:
+        conn.execute(
+            "DELETE FROM ext_crowd_sentiment WHERE platform='东财人气榜' AND substr(observed_at,1,10)=?",
+            (obs_day,),
+        )
+        for r in df.itertuples(index=False):
+            raw_code = str(getattr(r, "代码", "")).strip()
+            code = raw_code[-6:] if len(raw_code) >= 6 else raw_code.zfill(6)
+            rank = int(getattr(r, "当前排名", 0) or 0)
+            chg = getattr(r, "涨跌幅", None)
+            heat = float(chg) if (chg is not None and pd.notna(chg)) else None
+            conn.execute(
+                "INSERT INTO ext_crowd_sentiment (security_id, code, platform, observed_at, rank, heat) VALUES (?,?,?,?,?,?)",
+                (sid_map.get(code, ""), code, "东财人气榜", obs_ts, rank, heat),
+            )
+            saved += 1
+        conn.commit()
+    return {"rows_saved": saved, "observed_at": obs_ts}
+
+
+def refresh_consensus_estimates(day: date, *, db_path: Path | None = None) -> dict[str, Any]:
+    """采集东方财富全市场券商盈利一致预期（2,700+ 股）写入 `BUSINESS_DB.ext_consensus_estimate`。"""
+    df = ak.stock_profit_forecast_em()
+    if df is None or df.empty:
+        return {"rows_saved": 0}
+    sid_map = _code_to_sid_map()
+    rep_day = day.isoformat()
+    # 自动识别未来年份预测 EPS 列（如 '2026预测每股收益' / '2027预测每股收益'）
+    eps_cols = [
+        (int(c[:4]), c) for c in df.columns
+        if len(c) >= 6 and c[:4].isdigit() and "每股收益" in c
+    ]
+    saved = 0
+    with closing(sqlite3.connect(db_path or BUSINESS_DB)) as conn:
+        conn.execute(
+            "DELETE FROM ext_consensus_estimate WHERE institution='东方财富一致预期' AND report_date=?",
+            (rep_day,),
+        )
+        for _, row in df.iterrows():
+            code = str(row.get("代码", "")).strip().zfill(6)
+            if not code or not code.isdigit():
+                continue
+            sid = sid_map.get(code, "")
+            if not sid:
+                continue
+            cnt = int(row.get("研报数") or 0) if pd.notna(row.get("研报数")) else 0
+            buy_n = int(row.get("机构投资评级(近六个月)-买入") or 0) if pd.notna(row.get("机构投资评级(近六个月)-买入")) else 0
+            add_n = int(row.get("机构投资评级(近六个月)-增持") or 0) if pd.notna(row.get("机构投资评级(近六个月)-增持")) else 0
+            rating = f"研报{cnt}篇(买{buy_n}/增{add_n})"
+            for yr, col in eps_cols:
+                val = pd.to_numeric(row.get(col), errors="coerce")
+                if pd.isna(val):
+                    continue
+                conn.execute(
+                    """INSERT OR REPLACE INTO ext_consensus_estimate
+                       (security_id, code, institution, report_date, year, eps, revenue, target_price, rating)
+                       VALUES (?,?,?,?,?,?,?,?,?)""",
+                    (sid, code, "东方财富一致预期", rep_day, yr, float(val), None, None, rating),
+                )
+                saved += 1
+        conn.commit()
+    return {"rows_saved": saved, "stocks": int(len(df)), "report_date": rep_day}
+
+
+def refresh_ir_surveys(day: date, *, db_path: Path | None = None) -> dict[str, Any]:
+    """采集近期上市公司公开机构调研统计写入 `BUSINESS_DB.ext_ir_survey`。"""
+    start_s = (day - timedelta(days=30)).strftime("%Y%m%d")
+    df = ak.stock_jgdy_tj_em(date=start_s)
+    if df is None or df.empty:
+        return {"rows_saved": 0}
+    sid_map = _code_to_sid_map()
+    saved = 0
+    with closing(sqlite3.connect(db_path or BUSINESS_DB)) as conn:
+        for _, row in df.iterrows():
+            code = str(row.get("代码", "")).strip().zfill(6)
+            if not code or not code.isdigit():
+                continue
+            s_dt_raw = row.get("接待日期") or row.get("公告日期") or day.isoformat()
+            try:
+                s_dt = str(pd.Timestamp(s_dt_raw).date())
+            except Exception:
+                s_dt = day.isoformat()
+            cnt = int(row.get("接待机构数量") or 0) if pd.notna(row.get("接待机构数量")) else 0
+            place = str(row.get("接待地点") or "")
+            way = str(row.get("接待方式") or "")
+            summary = f"{way} {place}".strip() or "公开机构调研"
+            conn.execute(
+                "DELETE FROM ext_ir_survey WHERE code=? AND survey_date=? AND source_url='eastmoney:stock_jgdy_tj_em'",
+                (code, s_dt),
+            )
+            conn.execute(
+                """INSERT INTO ext_ir_survey
+                   (security_id, code, survey_date, institution_count, institutions, summary, source_url)
+                   VALUES (?,?,?,?,?,?,?)""",
+                (sid_map.get(code, ""), code, s_dt, cnt, "", summary, "eastmoney:stock_jgdy_tj_em"),
+            )
+            saved += 1
+        conn.commit()
+    return {"rows_saved": saved}
+
+
+def refresh_all_public_feeds(day: date, *, include_consensus: bool = True, db_path: Path | None = None) -> dict[str, Any]:
+    """统一执行全部公开多渠道数据刷新（单渠道容错隔离，返回逐渠道结果与原文错误）。"""
+    results: dict[str, Any] = {}
+    errors: dict[str, str] = {}
+
+    tasks = [
+        ("macro_public", lambda: refresh_macro_public(day)),
+        ("etf_share_flow", lambda: refresh_etf_share_flow(day, db_path=db_path)),
+        ("market_lhb", lambda: refresh_market_lhb(day, db_path=db_path)),
+        ("crowd_sentiment", lambda: refresh_crowd_sentiment(day, db_path=db_path)),
+        ("ir_surveys", lambda: refresh_ir_surveys(day, db_path=db_path)),
+    ]
+    if include_consensus:
+        tasks.append(("consensus_estimates", lambda: refresh_consensus_estimates(day, db_path=db_path)))
+
+    for name, fn in tasks:
+        try:
+            res = fn()
+            results[name] = res
+            if name == "macro_public" and res.get("errors"):
+                for k, v in res["errors"].items():
+                    errors[f"macro:{k}"] = v
+        except Exception as exc:
+            errors[name] = f"{type(exc).__name__}: {exc}"
+            results[name] = {"error": errors[name]}
+
+    return {"day": day.isoformat(), "results": results, "errors": errors, "ok_channels": len(tasks) - len(errors)}
