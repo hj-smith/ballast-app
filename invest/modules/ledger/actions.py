@@ -188,14 +188,18 @@ def _record(security_id, action_type, ex_date, status, reason=None, *, per_share
     }
 
 
-def apply_corporate_actions(state, actions, through: date) -> list[dict]:
+def apply_corporate_actions(state, actions, through: date, *, conn: sqlite3.Connection | None = None,
+                            commit: bool = True) -> list[dict]:
     """把 (起点, through] 内的公司行动按除权日顺序入账，返回逐条处理记录。
 
     调用前 state 的批次状态应已反映 through 之前的成交；历史日期要从历史状态重放。
+    若传入外部 `conn` 且 `commit=False`，去重标记写入调用方当前事务，与 `save_state` 原子同提交。
     """
     merged = merge_actions(actions)
     account_id = state.account.account_id
-    conn = sqlite3.connect(ACCOUNTS_DB)
+    own_conn = conn is None
+    if own_conn:
+        conn = sqlite3.connect(ACCOUNTS_DB)
     init_applied_table(conn)
     applied = {(security_id, action_type, date.fromisoformat(ex_date))
                for security_id, action_type, ex_date in conn.execute(
@@ -297,8 +301,14 @@ def apply_corporate_actions(state, actions, through: date) -> list[dict]:
                                        source_key=action["source_key"]))
 
     state.advance_to(through)
-    with conn:
-        conn.executemany("INSERT OR IGNORE INTO ledger_action_applied VALUES (?, ?, ?, ?, ?, ?)",
-                         fresh)
-    conn.close()
+    if fresh:
+        if commit:
+            with conn:
+                conn.executemany("INSERT OR IGNORE INTO ledger_action_applied VALUES (?, ?, ?, ?, ?, ?)",
+                                 fresh)
+        else:
+            conn.executemany("INSERT OR IGNORE INTO ledger_action_applied VALUES (?, ?, ?, ?, ?, ?)",
+                             fresh)
+    if own_conn:
+        conn.close()
     return records

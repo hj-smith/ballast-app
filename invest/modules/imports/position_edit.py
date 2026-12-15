@@ -46,10 +46,12 @@ class PositionEdit(BaseModel):
             amount = amount.quantize(Decimal("0.000001") if fractional else Decimal(1), rounding=ROUND_DOWN)
         if not fractional and amount != int(amount):
             raise ValueError("场内证券请填写整数股或份，场外基金和积存金可填小数。")
-        if amount <= 0:
-            raise ValueError("请填大于零的数量，全部移除请选择清仓。")
         if self.action == "set":
+            if amount == 0:
+                return Decimal(0)
             return amount
+        if amount <= 0:
+            raise ValueError("加仓或减仓数量需大于零。")
         return self.expected_qty + (amount if self.action == "add" else -amount)
 
 
@@ -159,8 +161,8 @@ def adjust_position(edit: PositionEdit, today: date):
     with closing(staging._connect()) as conn:
         conn.execute("BEGIN" if edit.preview else "BEGIN IMMEDIATE")
         found = conn.execute("SELECT account_type FROM ledger_account WHERE account_id=?", (edit.account,)).fetchone()
-        if not found or found[0] != "REAL":
-            raise ValueError("请打开这笔持仓所属的具体实盘账户。")
+        if not found or found[0] not in ("REAL", "PAPER"):
+            raise ValueError("请打开这笔持仓所属的具体账户。")
         state = load_state(conn, edit.account, load_seed(SEED_ROOT / "A股交易规则种子.csv"))
         identity = edit.security_id
         if total_qty(state, identity) != edit.expected_qty:

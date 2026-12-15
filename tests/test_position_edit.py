@@ -71,12 +71,13 @@ class PositionEditTests(TestCase):
         self.post("add", "0.25", status=400)
         self.post("add", 100, unit="amount", status=400)
         self.post("set", 10, sellable=11, status=400)
-        self.post("set", 0, status=400)
+        cleared = self.post("set", 0)
+        self.assertEqual(cleared["after"], 0)
+        self.assertEqual(total_qty(self.state(), "STOCK"), 0)
         change = self.post("reduce", "0.0031", "12.35", security_id="FUND")
         self.assertEqual(change["after"], 12.3469)
         self.assertIsNone(change["cost"])
         self.assertEqual(total_qty(self.state(), "FUND"), Decimal("12.3469"))
-        self.assertEqual(total_qty(self.state(), "STOCK"), 200)
 
     def test_trade_cash_fifo_fees_and_history(self):
         trade = dict(mode="trade", traded_on="2026-12-10", price=13, fee=3)

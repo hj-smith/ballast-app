@@ -281,7 +281,7 @@
     </table>
   </div>
   <div class="actions" style="margin-top: 10px">
-    <form method="post" action="/settings/recent/clear" onsubmit="return confirm('清空最近调用记录？')">
+    <form method="post" action="/settings/recent/clear">
       <input type="hidden" name="account" value="{{ account or '' }}">
       <button class="small">清空调用记录</button>
     </form>
@@ -298,7 +298,7 @@
     <p class="muted">导出为 JSON 文件便于备份或迁移；默认导出自动清空明文 API Key，防止误传泄露。</p>
     <div class="actions" style="margin-top: 10px">
       <a class="btn primary" href="/settings/export?include_keys=0" download>导出 JSON（不含明文密钥）</a>
-      <a class="btn small" href="/settings/export?include_keys=1" download onclick="return confirm('确认导出包含明文 API 密钥的配置？请妥善保管文件。')">导出含密钥 JSON</a>
+      <a class="btn small" href="/settings/export?include_keys=1" download>导出含密钥 JSON</a>
     </div>
     <hr style="border: 0; border-top: 1px dashed var(--line); margin: 14px 0">
     <p class="muted">将服务商与 5 类任务路由恢复为初始默认预设（本机 Magpie 网关；同代号服务商的已有密钥会自动保留）。</p>

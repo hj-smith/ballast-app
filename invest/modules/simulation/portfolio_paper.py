@@ -29,7 +29,6 @@ from math import isfinite
 from numbers import Real
 from decimal import Decimal
 import importlib.util
-import json
 from pathlib import Path
 import sqlite3
 from typing import Callable
@@ -1610,64 +1609,6 @@ def ensure_default_portfolios(
                     ),
                 )
     return results
-
-
-def create_custom_portfolio(
-    strategy_kind: str,
-    strategy_ref: str,
-    opening_cash: float = DEFAULT_OPENING_CASH,
-    name: str = "",
-    rebalance_days: int | None = None,
-    band_threshold: float | None = None,
-    start_day: date | None = None,
-    db_path: Path | str | None = None,
-) -> dict:
-    """工作台一键新建任意策略自定义模拟盘（支持全部 9 实证规则 + 9 跨资产方案 + 五项合成 + 小神经影子盘）。"""
-    day = start_day or latest_bar_date()
-    capital = max(50_000.0, float(opening_cash or DEFAULT_OPENING_CASH))
-
-    if strategy_kind == "allocation":
-        scheme = alloc_engine.SCHEMES[strategy_ref]
-        auto_name = scheme["short"]
-        category = "跨资产配置"
-        if scheme.get("paper_unavailable"):
-            raise alloc_engine.SignalUnavailable(scheme["paper_unavailable"])
-        default_rebal = ALLOCATION_POLICIES[strategy_ref]["rebalance_days"]
-        default_band = ALLOCATION_POLICIES[strategy_ref]["band_threshold"]
-    elif strategy_kind == "alpha_rule":
-        rule = alpha_rules.ALPHA_RULES[strategy_ref]
-        auto_name = rule["name"]
-        category = "实证选股"
-        default_rebal = int(rule["defaults"].get("hold", 15))
-        default_band = None
-    elif strategy_kind == "five_core":
-        auto_name = "五项基本面等权纯股组合"
-        category = "合成与影子盘"
-        default_rebal = 15
-        default_band = None
-    elif strategy_kind == "nn_shadow":
-        auto_name = "三小神经网络12个月影子盘"
-        category = "合成与影子盘"
-        default_rebal = 0
-        default_band = None
-    else:
-        raise ValueError(f"不支持的策略类型: {strategy_kind}")
-
-    stamp = datetime.now(BJ).strftime("%m%d%H%M%S")
-    account_id = f"PORT:custom:{strategy_ref}:{stamp}"
-    final_name = (name or "").strip() or f"{auto_name}（自定义 {int(capital // 10000)}万）"
-    return create_portfolio(
-        account_id=account_id,
-        name=final_name,
-        category=category,
-        strategy_kind=strategy_kind,
-        strategy_ref=strategy_ref,
-        opening_cash=capital,
-        rebalance_days=default_rebal if rebalance_days is None else int(rebalance_days),
-        band_threshold=default_band if band_threshold is None else band_threshold,
-        start_day=day,
-        db_path=db_path,
-    )
 
 
 def toggle_portfolio(account_id: str, db_path: Path | str | None = None) -> str:

@@ -42,11 +42,7 @@ def _window(on_date: date) -> tuple[date, date]:
 
 def ttm_cash_per_share(security_id: str, on_date: date) -> Decimal:
     """除息日在 (on_date − 365 天, on_date] 的"实施"派息每股合计；没有就是 0。"""
-    start, end = _window(on_date)
-    return sum((action["cash_per_share"] for action in _actions(security_id)
-                if action["action_type"] == "CASH_DIVIDEND" and action["implemented"]
-                and action["cash_per_share"] and action["ex_date"] is not None
-                and start < action["ex_date"] <= end), ZERO)
+    return _ttm_from(_actions(security_id), on_date)
 
 
 def _ttm_from(actions: list[dict], on_date: date) -> Decimal:

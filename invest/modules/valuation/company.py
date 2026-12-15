@@ -574,9 +574,10 @@ def _industrial_methods(book, add, policy):
             sensitivity.append({"explicit_growth": growth, "g": terminal_g, "per_share": per_share,
                                 "status": result.status, "rule_id": result.rule_id, "reason": result.reason})
     # 辅证网格不重复进入主锚价格区间。
+    growth_txt = "/".join(f"{Decimal(str(x)) * 100:+.0f}%" for x in settings["fcff_growths"])
     g_txt = "/".join(f"{Decimal(str(x)) * 100:.2f}%" for x in settings["g_sensitivity"])
     add("FCFF_SENSITIVITY", "辅证", OperatorResult(None, "TABLE", intermediates={"grid": sensitivity},
-        formula=f"显式0/5/10%×永续{g_txt}；同一增长再投资耦合函数"))
+        formula=f"显式{growth_txt}×永续{g_txt}；同一增长再投资耦合函数"))
 
 
 def _cyclical_methods(book, add, policy):

@@ -32,8 +32,8 @@ def _nn4_reference():
         return None
     curve = frame[_NN4_COLUMN]
     if (not isinstance(curve.index, pd.DatetimeIndex) or not curve.index.is_unique
-            or not curve.index.is_monotonic_increasing or len(curve) != 2159
-            or curve.index[0] != pd.Timestamp("2018-01-02") or curve.index[-1] != pd.Timestamp("2026-11-26")
+            or not curve.index.is_monotonic_increasing or curve.empty
+            or curve.index[0] != pd.Timestamp("2018-01-02")
             or not np.isfinite(curve).all() or (curve <= 0).any() or curve.iloc[0] != 1):
         return None
     return curve.index.strftime("%Y-%m-%d").tolist(), curve.tolist()
@@ -77,20 +77,8 @@ def _sleeve(security: dict) -> str:
     kind = security.get("instrument_type")
     if kind == "CASH":
         return "CASH"
-    try:
-        from invest.modules.data.multi_asset_nav import classify_asset_sleeve
-    except ImportError:
-        code = security["code"]
-        name = security.get("name", "")
-        if kind == "GOLD_ACCUM" or code in ("518880", "000216") or "黄金" in name:
-            return "GOLD"
-        if code in ("513100", "513500") or any(word in name for word in ("纳指", "纳斯达克", "标普", "美股")):
-            return "US_EQ"
-        if code in ("511010", "511260", "511220", "001512") or "债" in name:
-            return "BOND"
-        if code == "511880" or any(word in name for word in ("货币", "日利", "现金")):
-            return "CASH"
-        return "STOCK" if kind in ("STOCK", "ETF", "OTC_FUND") else "OTHER"
+    from invest.modules.data.multi_asset_nav import classify_asset_sleeve
+
     return classify_asset_sleeve(security)
 
 
@@ -431,23 +419,20 @@ def _asset_prices(security: dict, start: date, end: date, *, allow_gold_proxy=Tr
             "security_id": resolve("SSE", "518880", end), "code": "518880",
             "exchange": "SSE", "instrument_type": "ETF", "name": "华安黄金ETF",
         }
-    try:
-        from invest.modules.data.multi_asset_nav import load_asset_price_series
-    except ImportError:
+    from invest.modules.data.multi_asset_nav import load_asset_price_series
+
+    raw, adjusted = load_asset_price_series(security, start, end)
+    if raw.empty and adjusted.empty:
         raw, adjusted, source = _direct_price(security, start, end)
+    elif security["instrument_type"] == "STOCK":
+        # 新浪因子是除权前收 / 参考价的累乘，价格须乘因子以消除除权跳变。
+        raw, adjusted, source = _adjust_stock(_series(raw, raw.index), security["security_id"], start, end)
     else:
-        raw, adjusted = load_asset_price_series(security, start, end)
-        if raw.empty and adjusted.empty:
-            raw, adjusted, source = _direct_price(security, start, end)
-        elif security["instrument_type"] == "STOCK":
-            # 新浪因子是除权前收 / 参考价的累乘，价格须乘因子以消除除权跳变。
-            raw, adjusted, source = _adjust_stock(_series(raw, raw.index), security["security_id"], start, end)
-        else:
-            source = "multi_asset_nav"
-            if security["instrument_type"] == "OTC_FUND":
-                source = "multi_asset_nav / user_nav"
-            elif security["instrument_type"] == "GOLD_ACCUM":
-                source = "multi_asset_nav / gold_au9999.parquet"
+        source = "multi_asset_nav"
+        if security["instrument_type"] == "OTC_FUND":
+            source = "multi_asset_nav / user_nav"
+        elif security["instrument_type"] == "GOLD_ACCUM":
+            source = "multi_asset_nav / gold_au9999.parquet"
     raw = _series(raw, raw.index).loc[str(start):str(end)]
     adjusted = _series(adjusted, adjusted.index).loc[str(start):str(end)]
     if security["instrument_type"] == "GOLD_ACCUM":

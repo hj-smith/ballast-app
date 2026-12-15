@@ -1839,7 +1839,9 @@ def compute_cxsjc_and_synlong_live(
     1) 510300 CXSJC 熊市盾（卖平值 Call + 买平值 Put + 买虚值 Call 申报认购熊市价差锁保证金）今日信号与精确整数张数；
     2) 510500 全现金覆盖季月合成多头（30% 现金留期权户 + 70% 现金买短债 ETF）实时隐含贴水与资金分账。
     """
-    total_assets = max(50_000.0, float(total_assets))
+    total_assets = float(total_assets)
+    if total_assets <= 0:
+        raise ValueError("试算总资产须大于 0")
     shield_pct = float(np.clip(shield_pct, 0.05, 0.30))
     cap_otm_pct = float(np.clip(cap_otm_pct, 0.05, 0.15))
     synlong_pct = float(np.clip(synlong_pct, 0.05, 0.40))

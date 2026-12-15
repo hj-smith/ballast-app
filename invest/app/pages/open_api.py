@@ -42,7 +42,7 @@ def import_watchlist(pool: str = Form(...), account: str = Form(''), file: Uploa
 def query(request: Request, sql: str = Form(...), privacy: bool = Form(False),
           output: str = Form('table'), account: str = Form(''), pool: str = Form('')):
     try:
-        result = tools.query_sql(sql, privacy)
+        result = tools.query_sql(sql, privacy, limit=200 if output == 'table' else None)
     except (ValueError, sqlite3.Error) as exc:
         if output != 'table':
             raise HTTPException(422, str(exc)) from exc

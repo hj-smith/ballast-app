@@ -218,11 +218,7 @@ def _stage_vision_rows(paths: list[str], account_id) -> str | None:
         digest = hashlib.sha256(raw_bytes).hexdigest()
         materials.append({"name": path.name, "sha256": digest})
         image_inputs.append((path.name, raw_bytes))
-    try:
-        parsed = parse_holdings_images(image_inputs)
-    except Exception as exc:
-        print(f"多模态识图失败，回退本机 OCR：{type(exc).__name__}: {exc}")
-        return None
+    parsed = parse_holdings_images(image_inputs)
 
     today_str = datetime.now(BJ).date().isoformat()
     staged_rows = []
@@ -263,7 +259,9 @@ def import_screenshots(paths: list[str], account_id) -> str:
     conn = _connect()
     for item in conn.execute("SELECT raw_fields FROM imports_row r JOIN imports_batch b USING(batch_id) "
                              "WHERE b.account_id=? AND b.source_kind='IMAGE'", (account_id,)):
-        seen.add(json.loads(item[0])["image_sha256"])
+        sha = json.loads(item[0]).get("image_sha256")
+        if sha:
+            seen.add(sha)
     conn.close()
     for filename in paths:
         path = Path(filename)

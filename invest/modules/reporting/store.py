@@ -10,8 +10,10 @@ from __future__ import annotations
 
 import hashlib
 import sqlite3
+from contextlib import contextmanager
 from datetime import date, datetime, timedelta, timezone
 from decimal import Decimal
+from pathlib import Path
 
 from invest.modules.ledger import load_seed, load_state
 from invest.platform.runtime.paths import ACCOUNTS_DB, BUSINESS_DB, SEED_ROOT
@@ -52,9 +54,10 @@ SCHEMA = (
         price_at REAL, price_date TEXT, created_at TEXT NOT NULL,
         UNIQUE (security_id, version))""",
     """CREATE TABLE IF NOT EXISTS daily_review_card (
-        day TEXT PRIMARY KEY, account TEXT, market_note TEXT, trade_review TEXT,
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        day TEXT NOT NULL, account TEXT, market_note TEXT, trade_review TEXT,
         discipline INTEGER, plan TEXT, watch_codes TEXT, created_at TEXT NOT NULL,
-        updated_at TEXT NOT NULL)""",
+        updated_at TEXT NOT NULL, deleted_at TEXT)""",
 )
 SETUP_TAGS = ("底部首板", "缩量回踩", "趋势突破", "价值加仓", "龙回头", "超跌反转", "情绪冲动追高", "其他")
 EVENT_TYPES = ("解禁", "股东大会", "业绩会", "分红派息", "调研", "其他")
@@ -67,22 +70,54 @@ def _now() -> str:
     return datetime.now(BJ).strftime("%Y-%m-%d %H:%M:%S")
 
 
-def connect() -> sqlite3.Connection:
-    return sqlite3.connect(BUSINESS_DB)
+@contextmanager
+def connect():
+    conn = sqlite3.connect(BUSINESS_DB)
+    try:
+        with conn:
+            yield conn
+    finally:
+        conn.close()
 
 
-_READY = False
+_READY_PATH: Path | None = None
 
 
 def ensure_tables() -> None:
-    """建表只做一次：数据库在网络盘上，每条 DDL 都要往返一次。"""
-    global _READY
-    if _READY:
+    """按当前 BUSINESS_DB 路径幂等建表与安全迁移软删列/复盘卡主键（兼容旧库与隔离测试库）。"""
+    global _READY_PATH
+    cur_path = Path(BUSINESS_DB)
+    if _READY_PATH == cur_path:
         return
     with connect() as conn:
         for sql in SCHEMA:
             conn.execute(sql)
-    _READY = True
+        # 为旧表安全补齐 deleted_at 回收站列
+        for tbl in ("invest_calendar_event", "kill_switch_rule", "rebalance_pair", "research_memo"):
+            cols = {row[1] for row in conn.execute(f"PRAGMA table_info({tbl})").fetchall()}
+            if "deleted_at" not in cols:
+                conn.execute(f"ALTER TABLE {tbl} ADD COLUMN deleted_at TEXT")
+        # 迁移旧版以 day 为唯一主键的 daily_review_card 到带独立 id + deleted_at 的结构，保留全部旧卡
+        card_cols = {row[1] for row in conn.execute("PRAGMA table_info(daily_review_card)").fetchall()}
+        if "id" not in card_cols:
+            conn.executescript(
+                """
+                ALTER TABLE daily_review_card RENAME TO daily_review_card_legacy;
+                CREATE TABLE daily_review_card (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    day TEXT NOT NULL, account TEXT, market_note TEXT, trade_review TEXT,
+                    discipline INTEGER, plan TEXT, watch_codes TEXT, created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL, deleted_at TEXT);
+                INSERT INTO daily_review_card
+                    (day, account, market_note, trade_review, discipline, plan, watch_codes, created_at, updated_at, deleted_at)
+                SELECT day, account, market_note, trade_review, discipline, plan, watch_codes, created_at, updated_at, NULL
+                FROM daily_review_card_legacy;
+                DROP TABLE daily_review_card_legacy;
+                """
+            )
+        elif "deleted_at" not in card_cols:
+            conn.execute("ALTER TABLE daily_review_card ADD COLUMN deleted_at TEXT")
+    _READY_PATH = cur_path
 
 
 def notice_key(source, security_id, published_at, title) -> str:
@@ -102,9 +137,19 @@ def state_of(account_id: str):
 
 
 def ledger_accounts() -> list[dict]:
-    """账本里的全部账户（含模拟）；真实账户排前面。"""
+    """账本里的全部在用账户（排除回收站已软删账户，兼容无 account_profile 的旧库）；真实账户排前面。"""
     with sqlite3.connect(ACCOUNTS_DB) as conn:
-        rows = conn.execute("SELECT account_id, account_type, as_of, cash FROM ledger_account").fetchall()
+        has_profile = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='account_profile'"
+        ).fetchone() is not None
+        if has_profile:
+            rows = conn.execute(
+                "SELECT a.account_id, a.account_type, a.as_of, a.cash "
+                "FROM ledger_account a LEFT JOIN account_profile p USING(account_id) "
+                "WHERE p.deleted_at IS NULL"
+            ).fetchall()
+        else:
+            rows = conn.execute("SELECT account_id, account_type, as_of, cash FROM ledger_account").fetchall()
     accounts = [{"account_id": account_id, "account_type": kind, "as_of": as_of, "cash": Decimal(cash)}
                 for account_id, kind, as_of, cash in rows]
     return sorted(accounts, key=lambda item: (item["account_type"] == "PAPER", item["account_id"]))
@@ -184,9 +229,10 @@ def drop_watch(account_id: str, security_id: str) -> None:
 
 # ---------------------------------------------------------------- 自定义事件
 
-def calendar_events(account_id: str, start: date | None = None, end: date | None = None) -> list[dict]:
+def calendar_events(account_id: str, start: date | None = None, end: date | None = None,
+                    include_deleted: bool = False) -> list[dict]:
     ensure_tables()
-    clause, params = "", [account_id]
+    clause, params = ("" if include_deleted else " AND deleted_at IS NULL"), [account_id]
     if start:
         clause, params = clause + " AND event_date>=?", params + [start.isoformat()]
     if end:
@@ -210,10 +256,40 @@ def add_event(account_id: str, security_id: str | None, event_date: date, event_
     return int(cursor.lastrowid)
 
 
+def update_event(account_id: str, event_id: int, *, security_id: str | None = None,
+                 event_date: date | None = None, event_type: str | None = None,
+                 title: str | None = None, note: str | None = None) -> None:
+    ensure_tables()
+    sets, params = [], []
+    if security_id is not None:
+        sets.append("security_id=?"); params.append(security_id)
+    if event_date is not None:
+        sets.append("event_date=?"); params.append(event_date.isoformat())
+    if event_type is not None:
+        sets.append("event_type=?"); params.append(event_type)
+    if title is not None:
+        sets.append("title=?"); params.append(title.strip())
+    if note is not None:
+        sets.append("note=?"); params.append(note.strip())
+    if not sets:
+        return
+    with connect() as conn:
+        conn.execute(f"UPDATE invest_calendar_event SET {', '.join(sets)} WHERE account=? AND id=?",
+                     (*params, account_id, event_id))
+
+
 def delete_event(account_id: str, event_id: int) -> None:
     ensure_tables()
     with connect() as conn:
-        conn.execute("DELETE FROM invest_calendar_event WHERE account=? AND id=?", (account_id, event_id))
+        conn.execute("UPDATE invest_calendar_event SET deleted_at=? WHERE account=? AND id=?",
+                     (_now(), account_id, event_id))
+
+
+def restore_event(account_id: str, event_id: int) -> None:
+    ensure_tables()
+    with connect() as conn:
+        conn.execute("UPDATE invest_calendar_event SET deleted_at=NULL WHERE account=? AND id=?",
+                     (account_id, event_id))
 
 
 # ---------------------------------------------------------------- 公告雷达
@@ -260,12 +336,13 @@ def drop_radar_keyword(word: str) -> None:
 
 # ---------------------------------------------------------------- 证伪条件 Kill-Switch
 
-def kill_switch_rules(account_id: str) -> list[dict]:
+def kill_switch_rules(account_id: str, include_deleted: bool = False) -> list[dict]:
     ensure_tables()
+    clause = "" if include_deleted else " AND deleted_at IS NULL"
     with connect() as conn:
         rows = conn.execute(
             "SELECT id, security_id, field, op, value, text, due_date, created_at, checked_at, "
-            "state, actual_value FROM kill_switch_rule WHERE account=? ORDER BY id", (account_id,)).fetchall()
+            f"state, actual_value FROM kill_switch_rule WHERE account=?{clause} ORDER BY id", (account_id,)).fetchall()
     return [{"id": row[0], "security_id": row[1], "field": row[2], "op": row[3],
              "value": None if row[4] is None else Decimal(str(row[4])), "text": row[5],
              "due_date": None if row[6] is None else date.fromisoformat(row[6]),
@@ -285,10 +362,39 @@ def add_kill_switch(account_id: str, security_id: str, field: str, op: str, valu
     return int(cursor.lastrowid)
 
 
+def update_kill_switch(account_id: str, rule_id: int, *, field: str | None = None, op: str | None = None,
+                       value: float | None = None, text: str | None = None, due_date: date | None = None) -> None:
+    ensure_tables()
+    sets, params = [], []
+    if field is not None:
+        sets.append("field=?"); params.append(field)
+    if op is not None:
+        sets.append("op=?"); params.append(op)
+    if value is not None:
+        sets.append("value=?"); params.append(value)
+    if text is not None:
+        sets.append("text=?"); params.append(text.strip())
+    if due_date is not None:
+        sets.append("due_date=?"); params.append(due_date.isoformat())
+    if not sets:
+        return
+    with connect() as conn:
+        conn.execute(f"UPDATE kill_switch_rule SET {', '.join(sets)} WHERE account=? AND id=?",
+                     (*params, account_id, rule_id))
+
+
 def delete_kill_switch(account_id: str, rule_id: int) -> None:
     ensure_tables()
     with connect() as conn:
-        conn.execute("DELETE FROM kill_switch_rule WHERE account=? AND id=?", (account_id, rule_id))
+        conn.execute("UPDATE kill_switch_rule SET deleted_at=? WHERE account=? AND id=?",
+                     (_now(), account_id, rule_id))
+
+
+def restore_kill_switch(account_id: str, rule_id: int) -> None:
+    ensure_tables()
+    with connect() as conn:
+        conn.execute("UPDATE kill_switch_rule SET deleted_at=NULL WHERE account=? AND id=?",
+                     (account_id, rule_id))
 
 
 def save_kill_state(rule_id: int, state: str, actual_value: float | None) -> None:
@@ -345,23 +451,52 @@ def fills(account_id: str, state=None) -> list[dict]:
 
 
 def round_trips(account_id: str, state=None) -> dict:
-    """先进先出把成交配成回合：一笔买入批次连同它的卖出平仓算一个回合。
+    """先进先出把持仓批次与卖出配成回合（与账本真实平仓分摊口径一致，含期初 OPENING 批次）。
 
-    盈亏 = 卖出净额（扣卖出费用）− 该批次的买入成本（含买入费用），收益率为对买入成本。
-    未平仓的批次状态 OPEN，只计笔数，不进胜率与盈亏比；配不上买入批次的卖出单列在
+    盈亏 = 卖出净额（扣卖出费用）− 该批次释放的买入/期初成本，收益率为对释放成本。
+    未平仓的批次状态 OPEN，只计笔数，不进胜率与盈亏比；配不上任何批次的卖出单列在
     `unmatched`（账本口径异常，不静默丢掉）。
     """
     state = state or state_of(account_id)
     fees = _fee_by_fill(state)
     open_lots: dict[str, list[dict]] = {}
     trips, unmatched = [], []
+
+    # 1. 先载入期初（OPENING）持仓批次，按账本平仓分摊还原初始数量与成本，防止卖出期初仓被误配到后买批次（修 N04）
+    alloc_by_lot: dict[str, list] = {}
+    for alloc in getattr(state, "lot_close_allocations", ()):
+        alloc_by_lot.setdefault(alloc.lot_id, []).append(alloc)
+    for lot in state.lots:
+        if lot.origin != "OPENING":
+            continue
+        closed_prev = sum((Decimal(a.qty) for a in alloc_by_lot.get(lot.lot_id, ())), Decimal(0))
+        init_qty = Decimal(lot.qty_remaining) + closed_prev
+        if init_qty <= 0:
+            continue
+        if lot.cost_basis is None:
+            init_cost = None
+        else:
+            released_known = [a.cost_released for a in alloc_by_lot.get(lot.lot_id, ())]
+            if any(c is None for c in released_known):
+                init_cost = None
+            else:
+                init_cost = Decimal(lot.cost_basis) + sum((Decimal(c) for c in released_known), ZERO)
+        open_lots.setdefault(lot.security_id, []).append({
+            "entry_fill": lot.lot_id, "security_id": lot.security_id,
+            "entry_date": lot.acquired_trading_date or state.account.opening_as_of,
+            "qty": init_qty, "left": init_qty,
+            "cost": init_cost, "closed_qty": Decimal(0), "proceeds": ZERO,
+            "exit_date": None,
+        })
+
+    # 2. 再按成交时间顺序接入 BUY 与核销 SELL
     for fill in sorted(state.fills, key=lambda f: (f.trading_date, f.executed_at, f.fill_id)):
         fee = fees.get(fill.fill_id, ZERO)
         if fill.side == "BUY":
             open_lots.setdefault(fill.security_id, []).append({
                 "entry_fill": fill.fill_id, "security_id": fill.security_id,
                 "entry_date": fill.trading_date, "qty": fill.qty, "left": fill.qty,
-                "cost": fill.price * fill.qty + fee, "closed_qty": 0, "proceeds": ZERO,
+                "cost": fill.price * fill.qty + fee, "closed_qty": Decimal(0), "proceeds": ZERO,
                 "exit_date": None})
             continue
         net = fill.price * fill.qty - fee
@@ -383,7 +518,8 @@ def round_trips(account_id: str, state=None) -> dict:
     for lots in open_lots.values():
         for lot in lots:
             closed = lot["closed_qty"]
-            cost_closed = lot["cost"] * Decimal(closed) / Decimal(lot["qty"]) if closed else None
+            cost_closed = (lot["cost"] * Decimal(closed) / Decimal(lot["qty"])
+                           if (closed and lot["cost"] is not None) else None)
             pnl = None if cost_closed is None else lot["proceeds"] - cost_closed
             trips.append({"entry_fill": lot["entry_fill"], "security_id": lot["security_id"],
                           "entry_date": lot["entry_date"], "exit_date": lot["exit_date"],
@@ -531,12 +667,13 @@ def lot_excursions(account_id: str, bars_of, day: date, state=None) -> list[dict
 
 # ---------------------------------------------------------------- 换仓机会成本
 
-def rebalance_pairs(account_id: str) -> list[dict]:
+def rebalance_pairs(account_id: str, include_deleted: bool = False) -> list[dict]:
     ensure_tables()
+    clause = "" if include_deleted else " AND deleted_at IS NULL"
     with connect() as conn:
         rows = conn.execute(
             "SELECT id, sell_security_id, sell_date, sell_amount, buy_security_id, buy_date, "
-            "buy_amount, reason, created_at FROM rebalance_pair WHERE account=? ORDER BY id DESC",
+            f"buy_amount, reason, created_at FROM rebalance_pair WHERE account=?{clause} ORDER BY id DESC",
             (account_id,)).fetchall()
     return [{"id": row[0], "sell_security_id": row[1], "sell_date": date.fromisoformat(row[2]),
              "sell_amount": None if row[3] is None else Decimal(str(row[3])),
@@ -558,10 +695,35 @@ def add_rebalance_pair(account_id: str, sell_security_id: str, sell_date: date,
     return int(cursor.lastrowid)
 
 
+def update_rebalance_pair(account_id: str, pair_id: int, *, sell_amount: float | None = None,
+                          buy_amount: float | None = None, reason: str | None = None) -> None:
+    ensure_tables()
+    sets, params = [], []
+    if sell_amount is not None:
+        sets.append("sell_amount=?"); params.append(sell_amount)
+    if buy_amount is not None:
+        sets.append("buy_amount=?"); params.append(buy_amount)
+    if reason is not None:
+        sets.append("reason=?"); params.append(reason.strip())
+    if not sets:
+        return
+    with connect() as conn:
+        conn.execute(f"UPDATE rebalance_pair SET {', '.join(sets)} WHERE account=? AND id=?",
+                     (*params, account_id, pair_id))
+
+
 def delete_rebalance_pair(account_id: str, pair_id: int) -> None:
     ensure_tables()
     with connect() as conn:
-        conn.execute("DELETE FROM rebalance_pair WHERE account=? AND id=?", (account_id, pair_id))
+        conn.execute("UPDATE rebalance_pair SET deleted_at=? WHERE account=? AND id=?",
+                     (_now(), account_id, pair_id))
+
+
+def restore_rebalance_pair(account_id: str, pair_id: int) -> None:
+    ensure_tables()
+    with connect() as conn:
+        conn.execute("UPDATE rebalance_pair SET deleted_at=NULL WHERE account=? AND id=?",
+                     (account_id, pair_id))
 
 
 def rebalance_result(pair: dict, bars_of, day: date) -> dict:
@@ -585,13 +747,14 @@ def rebalance_result(pair: dict, bars_of, day: date) -> dict:
             "net": None if sell_ret is None or buy_ret is None else buy_ret - sell_ret}
 
 
-# ---------------------------------------------------------------- 版本化备忘录
+# ---------------------------------------------------------------- 研究备忘录（支持新建、编辑与软删恢复）
 
-def memos(security_id: str) -> list[dict]:
+def memos(security_id: str, include_deleted: bool = False) -> list[dict]:
     ensure_tables()
+    clause = "" if include_deleted else " AND deleted_at IS NULL"
     with connect() as conn:
-        rows = conn.execute("SELECT id, version, core_logic, target_price, risks, price_at, "
-                            "price_date, created_at FROM research_memo WHERE security_id=? "
+        rows = conn.execute(f"SELECT id, version, core_logic, target_price, risks, price_at, "
+                            f"price_date, created_at FROM research_memo WHERE security_id=?{clause} "
                             "ORDER BY version DESC", (security_id,)).fetchall()
     return [{"id": row[0], "version": row[1], "core_logic": row[2],
              "target_price": None if row[3] is None else Decimal(str(row[3])), "risks": row[4],
@@ -599,12 +762,13 @@ def memos(security_id: str) -> list[dict]:
              "created_at": row[7]} for row in rows]
 
 
-def memo_feed(limit: int = 20) -> list[dict]:
+def memo_feed(limit: int = 20, include_deleted: bool = False) -> list[dict]:
     """全部标的的备忘录，最新在前——查看同一只股票历次版本时按标的筛。"""
     ensure_tables()
+    clause = "" if include_deleted else " WHERE deleted_at IS NULL"
     with connect() as conn:
-        rows = conn.execute("SELECT id, security_id, version, core_logic, target_price, risks, "
-                            "price_at, price_date, created_at FROM research_memo "
+        rows = conn.execute(f"SELECT id, security_id, version, core_logic, target_price, risks, "
+                            f"price_at, price_date, created_at FROM research_memo{clause} "
                             "ORDER BY created_at DESC, id DESC LIMIT ?", (limit,)).fetchall()
     return [{"id": row[0], "security_id": row[1], "version": row[2], "core_logic": row[3],
              "target_price": None if row[4] is None else Decimal(str(row[4])), "risks": row[5],
@@ -614,7 +778,7 @@ def memo_feed(limit: int = 20) -> list[dict]:
 
 def add_memo(security_id: str, core_logic: str, target_price: float | None, risks: str,
              price_at: float | None, price_date: date | None) -> int:
-    """按标的追加一版：版本号 = 已有最大版本 + 1，旧的版本原样保留（防事后诸葛亮）。"""
+    """新建一条研究备忘录（支持同标的多版留痕，也可随时编辑或软删恢复）。"""
     ensure_tables()
     with connect() as conn:
         version = conn.execute("SELECT COALESCE(MAX(version), 0) + 1 FROM research_memo "
@@ -627,42 +791,123 @@ def add_memo(security_id: str, core_logic: str, target_price: float | None, risk
     return int(cursor.lastrowid)
 
 
-# ---------------------------------------------------------------- 每日复盘卡
+def update_memo(memo_id: int, *, core_logic: str | None = None,
+                target_price: float | None = None, risks: str | None = None) -> None:
+    ensure_tables()
+    sets, params = [], []
+    if core_logic is not None:
+        sets.append("core_logic=?"); params.append(core_logic.strip())
+    if target_price is not None:
+        sets.append("target_price=?"); params.append(target_price)
+    if risks is not None:
+        sets.append("risks=?"); params.append(risks.strip())
+    if not sets:
+        return
+    with connect() as conn:
+        conn.execute(f"UPDATE research_memo SET {', '.join(sets)} WHERE id=?", (*params, memo_id))
 
-def review_card(day: date) -> dict | None:
+
+def delete_memo(memo_id: int) -> None:
     ensure_tables()
     with connect() as conn:
-        row = conn.execute("SELECT day, account, market_note, trade_review, discipline, plan, "
-                           "watch_codes, created_at, updated_at FROM daily_review_card WHERE day=?",
-                           (day.isoformat(),)).fetchone()
+        conn.execute("UPDATE research_memo SET deleted_at=? WHERE id=?", (_now(), memo_id))
+
+
+def restore_memo(memo_id: int) -> None:
+    ensure_tables()
+    with connect() as conn:
+        conn.execute("UPDATE research_memo SET deleted_at=NULL WHERE id=?", (memo_id,))
+
+
+# ---------------------------------------------------------------- 每日复盘卡（支持分户多卡、编辑与软删恢复）
+
+def review_card(day: date, account_id: str | None = None) -> dict | None:
+    ensure_tables()
+    with connect() as conn:
+        if account_id is not None:
+            row = conn.execute(
+                "SELECT id, day, account, market_note, trade_review, discipline, plan, watch_codes, "
+                "created_at, updated_at FROM daily_review_card "
+                "WHERE day=? AND account=? AND deleted_at IS NULL ORDER BY id DESC LIMIT 1",
+                (day.isoformat(), account_id),
+            ).fetchone()
+        else:
+            row = conn.execute(
+                "SELECT id, day, account, market_note, trade_review, discipline, plan, watch_codes, "
+                "created_at, updated_at FROM daily_review_card "
+                "WHERE day=? AND deleted_at IS NULL ORDER BY id DESC LIMIT 1",
+                (day.isoformat(),),
+            ).fetchone()
     if row is None:
         return None
-    return {"day": date.fromisoformat(row[0]), "account": row[1], "market_note": row[2],
-            "trade_review": row[3], "discipline": row[4], "plan": row[5], "watch_codes": row[6],
-            "created_at": row[7], "updated_at": row[8]}
+    return {"id": row[0], "day": date.fromisoformat(row[1]), "account": row[2], "market_note": row[3],
+            "trade_review": row[4], "discipline": row[5], "plan": row[6], "watch_codes": row[7],
+            "created_at": row[8], "updated_at": row[9]}
 
 
-def review_cards(limit: int = 30) -> list[dict]:
+def review_cards(limit: int = 30, account_id: str | None = None, include_deleted: bool = False) -> list[dict]:
     ensure_tables()
+    clauses, params = [], []
+    if not include_deleted:
+        clauses.append("deleted_at IS NULL")
+    if account_id is not None:
+        clauses.append("account=?"); params.append(account_id)
+    where = (" WHERE " + " AND ".join(clauses)) if clauses else ""
     with connect() as conn:
-        rows = conn.execute("SELECT day, account, market_note, trade_review, discipline, plan, "
-                            "watch_codes, created_at, updated_at FROM daily_review_card "
-                            "ORDER BY day DESC LIMIT ?", (limit,)).fetchall()
-    return [{"day": date.fromisoformat(row[0]), "account": row[1], "market_note": row[2],
-             "trade_review": row[3], "discipline": row[4], "plan": row[5], "watch_codes": row[6],
-             "created_at": row[7], "updated_at": row[8]} for row in rows]
+        rows = conn.execute(
+            "SELECT id, day, account, market_note, trade_review, discipline, plan, watch_codes, "
+            f"created_at, updated_at FROM daily_review_card{where} ORDER BY day DESC, id DESC LIMIT ?",
+            (*params, limit),
+        ).fetchall()
+    return [{"id": row[0], "day": date.fromisoformat(row[1]), "account": row[2], "market_note": row[3],
+             "trade_review": row[4], "discipline": row[5], "plan": row[6], "watch_codes": row[7],
+             "created_at": row[8], "updated_at": row[9]} for row in rows]
 
 
 def save_review_card(day: date, account_id: str | None, market_note: str, trade_review: str,
-                     discipline: int | None, plan: str, watch_codes: str) -> None:
+                     discipline: int | None, plan: str, watch_codes: str,
+                     card_id: int | None = None) -> int:
+    """按独立复盘卡保存：同一天不同账户各自保存不互相覆盖，指定 card_id 时原位更新。"""
     ensure_tables()
     stamp = _now()
     with connect() as conn:
-        conn.execute(
+        if card_id is not None:
+            conn.execute(
+                "UPDATE daily_review_card SET day=?, account=?, market_note=?, trade_review=?, "
+                "discipline=?, plan=?, watch_codes=?, updated_at=? WHERE id=?",
+                (day.isoformat(), account_id, market_note.strip(), trade_review.strip(), discipline,
+                 plan.strip(), watch_codes.strip(), stamp, card_id),
+            )
+            return int(card_id)
+        existing = conn.execute(
+            "SELECT id FROM daily_review_card WHERE day=? AND COALESCE(account,'')=? AND deleted_at IS NULL "
+            "ORDER BY id DESC LIMIT 1",
+            (day.isoformat(), account_id or ""),
+        ).fetchone()
+        if existing is not None:
+            conn.execute(
+                "UPDATE daily_review_card SET market_note=?, trade_review=?, discipline=?, plan=?, "
+                "watch_codes=?, updated_at=? WHERE id=?",
+                (market_note.strip(), trade_review.strip(), discipline, plan.strip(),
+                 watch_codes.strip(), stamp, existing[0]),
+            )
+            return int(existing[0])
+        cursor = conn.execute(
             "INSERT INTO daily_review_card (day, account, market_note, trade_review, discipline, "
-            "plan, watch_codes, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?) "
-            "ON CONFLICT(day) DO UPDATE SET account=excluded.account, market_note=excluded.market_note, "
-            "trade_review=excluded.trade_review, discipline=excluded.discipline, plan=excluded.plan, "
-            "watch_codes=excluded.watch_codes, updated_at=excluded.updated_at",
+            "plan, watch_codes, created_at, updated_at) VALUES (?,?,?,?,?,?,?,?,?)",
             (day.isoformat(), account_id, market_note.strip(), trade_review.strip(), discipline,
-             plan.strip(), watch_codes.strip(), stamp, stamp))
+             plan.strip(), watch_codes.strip(), stamp, stamp),
+        )
+        return int(cursor.lastrowid)
+
+
+def delete_review_card(card_id: int) -> None:
+    ensure_tables()
+    with connect() as conn:
+        conn.execute("UPDATE daily_review_card SET deleted_at=? WHERE id=?", (_now(), card_id))
+
+
+def restore_review_card(card_id: int) -> None:
+    ensure_tables()
+    with connect() as conn:
+        conn.execute("UPDATE daily_review_card SET deleted_at=NULL WHERE id=?", (card_id,))

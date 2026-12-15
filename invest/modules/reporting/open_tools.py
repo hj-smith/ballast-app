@@ -261,7 +261,7 @@ PRAGMA = re.compile(r'^PRAGMA\s+table_info\s*\(\s*(?:[\w]+|"[\w]+"|\'[\w]+\')\s*
 PRIVATE_PREFIXES = ('ledger_', 'imports_', 'strategy_', 'sim_', 'llm_', 'ai_', 'user_', 'excel_', 'ext_')
 
 
-def query_sql(sql, privacy=True, params=()):
+def query_sql(sql, privacy=False, params=(), limit: int | None = 200):
     sql = sql.strip()
     if not (re.match(r'^(?:SELECT|WITH)\b', sql, re.I) or PRAGMA.fullmatch(sql)):
         raise ValueError('只允许 SELECT、WITH 或 PRAGMA table_info(表名)')
@@ -283,7 +283,8 @@ def query_sql(sql, privacy=True, params=()):
     with closing(sqlite3.connect(BUSINESS_DB.as_uri() + '?mode=ro', uri=True)) as conn:
         conn.set_authorizer(authorize)
         result = conn.execute(sql, params)
-        return dict(columns=[column[0] for column in result.description], rows=result.fetchmany(200))
+        rows = result.fetchall() if limit is None else result.fetchmany(limit)
+        return dict(columns=[column[0] for column in result.description], rows=rows)
 
 
 def latest_close(security_id, end):
@@ -403,29 +404,35 @@ def refresh_workbook(content, profile, mappings, end, resolve, values=metric_val
             raise ValueError('请填写映射规则或选择已有配置')
         mappings = saved
     workbook = load_workbook(io.BytesIO(content), data_only=False)
-    rules, needed = [], {}
-    for line in csv.reader(io.StringIO(mappings), skipinitialspace=True):
+    rules, needed, skipped = [], {}, []
+    for idx, line in enumerate(csv.reader(io.StringIO(mappings), skipinitialspace=True), 1):
         if not line or not any(line):
             continue
         if len(line) != 4:
-            raise ValueError('每条映射需要四列：工作表名、单元格、证券代码、指标键')
+            skipped.append(f'第 {idx} 行跳过：需要四列（工作表名、单元格、证券代码、指标键）')
+            continue
         sheet, coordinate, code, metric = (field.strip() for field in line)
         if sheet == '工作表名' and metric == '指标键':
             continue
         security = resolve(code)
         if not security or metric not in METRICS:
-            raise ValueError(f'未识别证券或指标：{code}, {metric}')
+            skipped.append(f'第 {idx} 行跳过：未识别证券或指标（{code}, {metric}）')
+            continue
+        if sheet not in workbook.sheetnames:
+            skipped.append(f'第 {idx} 行跳过：工作表不存在（{sheet}）')
+            continue
         cell = workbook[sheet][coordinate]
         if not hasattr(cell, 'coordinate') or isinstance(cell, MergedCell) or cell.data_type == 'f':
-            raise ValueError(f'{sheet}!{coordinate} 需要可写的单个非公式单元格')
+            skipped.append(f'{sheet}!{coordinate} 跳过：非可写单个普通单元格（公式/合并单元格不覆盖）')
+            continue
         sid = security['security_id']
         needed.setdefault(sid, set()).add(metric)
         rules.append((sheet, cell.row, cell.coordinate, sid, metric))
     workbook.close()
-    if not rules:
+    if not rules and not skipped:
         raise ValueError('映射规则为空')
     data = {sid: values(sid, metrics, end) for sid, metrics in needed.items()}
-    edits, missing = {}, []
+    edits, missing = {}, list(skipped)
     for sheet, row, coordinate, sid, metric in rules:
         value = data[sid][metric]
         if value is None:

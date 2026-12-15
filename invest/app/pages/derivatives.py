@@ -430,17 +430,21 @@ def derivatives_dashboard_api(as_of: str = ""):
     return _get_live_dashboard_payload(as_of=as_of)
 
 
-def _resolve_user_total_assets() -> float:
-    """读取用户当前实盘账本总资产（含现金），无账本时回退 1,366,000 元。"""
-    try:
-        from invest.modules.portfolio import portfolio_pro as pp
-        snap = pp.build_portfolio_snapshot()
+def _resolve_user_total_assets() -> float | None:
+    """读取用户当前在用实盘账本真实总资产（持仓市值 + 可用现金）；无实盘账本时返回 None，绝不伪造固定金额。"""
+    from invest.app import server
+    from invest.modules.portfolio.checkup import batch_checkup
+
+    real_ids = [a["account_id"] for a in server._accounts() if a.get("account_type") == "REAL"]
+    if not real_ids:
+        return None
+    total = 0.0
+    for aid in real_ids:
+        snap = batch_checkup(aid, server._today())
         val = float((snap.get("summary") or {}).get("total_assets") or 0.0)
-        if val >= 50_000.0:
-            return val
-    except Exception:
-        pass
-    return 1_366_000.0
+        if val > 0:
+            total += val
+    return total if total > 0 else None
 
 
 @router.get("/api/derivatives/option-shield")
@@ -451,7 +455,17 @@ def derivatives_option_shield_api(
     cap_otm_pct: float = 0.10,
     synlong_pct: float = 0.10,
 ):
-    assets = float(total_assets) if total_assets and total_assets >= 50_000.0 else _resolve_user_total_assets()
+    if total_assets and total_assets > 0:
+        assets = float(total_assets)
+    else:
+        resolved = _resolve_user_total_assets()
+        if resolved is None:
+            return kit.clean_json({
+                "status": "NO_ASSETS",
+                "message": "当前暂无在用实盘账户总资产，请在上方输入拟试算资金（任意正金额）。",
+                "total_assets": None,
+            })
+        assets = resolved
     return kit.clean_json(
         dh.compute_cxsjc_and_synlong_live(
             total_assets=assets,

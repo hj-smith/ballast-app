@@ -1802,12 +1802,16 @@ def _refresh_job(account_id, end):
         target_ids = [a["account_id"] for a in _real_sub_accounts()] if account_id == ALL_REAL_ID else [account_id]
         applied_total = 0
         conn = _conn()
-        for tid in target_ids:
-            state = load_state(conn, tid, load_seed(SEED_ROOT / "A股交易规则种子.csv"))
-            records = apply_corporate_actions(state, actions_rec, end)
-            save_state(conn, state)
-            applied_total += sum(1 for r in records if r["status"] == "APPLIED")
-        conn.close()
+        try:
+            for tid in target_ids:
+                with conn:
+                    conn.execute("BEGIN IMMEDIATE")
+                    state = load_state(conn, tid, load_seed(SEED_ROOT / "A股交易规则种子.csv"))
+                    records = apply_corporate_actions(state, actions_rec, end, conn=conn, commit=False)
+                    save_state(conn, state)
+                applied_total += sum(1 for r in records if r["status"] == "APPLIED")
+        finally:
+            conn.close()
         status.update(state="done", rows=result["rows_written"], failed=failed, actions=applied_total)
     except Exception as error:   # 后台线程的错误要显示在页面上，不能只留在控制台
         status.update(state="error", message=f"{type(error).__name__}: {error}")
@@ -2264,16 +2268,29 @@ def account_cash(account: str = Form(...), cash: str = Form("")):
     if not re.fullmatch(r"[+-]?(?:(?:[0-9]+|[0-9]{1,3}(?:,[0-9]{3})+)(?:\.[0-9]*)?|\.[0-9]+)", cash):
         return _back("/accounts", account=account, cash_error="现金金额格式无效，请输入十进制金额，例如 125,000.50。")
     target = Decimal(cash.replace(",", ""))
-    state = _state(account)
-    difference = target - state.cash
-    if not difference:
-        return _back("/accounts", account=account)
-    state.cash = target
-    state.cash_movements.append(CashMovement("CASH_ADJUST", difference, _today(),
-                                             f"WORKBENCH:{datetime.now(kit.BJ):%Y%m%d%H%M%S}"))
     conn = _conn()
-    save_state(conn, state)
-    conn.close()
+    try:
+        with conn:
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute("SELECT cash FROM ledger_account WHERE account_id=?", (account,)).fetchone()
+            if row is None:
+                return _back("/accounts", account=account, cash_error="未找到该账户。")
+            before = Decimal(row[0])
+            difference = target - before
+            if difference:
+                seq = conn.execute(
+                    "SELECT COALESCE(MAX(seq), -1) + 1 FROM ledger_cash_movement WHERE account_id=?",
+                    (account,),
+                ).fetchone()[0]
+                conn.execute("UPDATE ledger_account SET cash=? WHERE account_id=?", (str(target), account))
+                conn.execute(
+                    "INSERT INTO ledger_cash_movement (account_id, seq, movement_type, signed_amount, effective_date, ref) "
+                    "VALUES (?, ?, 'CASH_ADJUST', ?, ?, ?)",
+                    (account, seq, str(difference), _today().isoformat(),
+                     f"WORKBENCH:{datetime.now(kit.BJ):%Y%m%d%H%M%S}"),
+                )
+    finally:
+        conn.close()
     return _back("/accounts", account=account)
 
 

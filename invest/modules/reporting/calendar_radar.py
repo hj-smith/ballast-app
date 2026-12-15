@@ -194,51 +194,6 @@ def month_events(events: list[dict]) -> dict[date, list[dict]]:
     return by_day
 
 
-# ---------------------------------------------------------------- 负面公告雷达
-
-def latest_disclosures(security_ids: list[str], days: list[date]) -> dict[str, dict]:
-    """每只证券最近一次定期报告公告：日期、报告类型与公告类别（days 是有落盘数据的公告日）。"""
-    wanted = set(security_ids)
-    latest: dict[str, dict] = {}
-    for one in days:
-        frame = load_disclosures(one)
-        if frame.empty:
-            continue
-        for row in frame[frame["security_id"].isin(wanted)].itertuples():
-            current = latest.get(row.security_id)
-            if current is None or one > current["day"]:
-                latest[row.security_id] = {"day": one, "report_type": row.report_type,
-                                          "notice_kind": row.notice_kind}
-    return latest
-
-
-def negative_announcements(days: list[date], keywords: list[str]) -> dict:
-    """days 内 std/disclosures 的公告按负面关键词过滤。
-
-    covered 是有落盘数据的日子；total 是这批日子里的公告条数，securities 是涉及的证券数，
-    两者一起用来说明覆盖范围（空结果不等于没有负面）。
-    """
-    rows, covered, securities, total = [], [], set(), 0
-    lowered = [(word, word.lower()) for word in keywords]
-    for one in days:
-        frame = load_disclosures(one)
-        if frame.empty:
-            continue
-        covered.append(one)
-        total += len(frame)
-        securities.update(frame["security_id"].tolist())
-        for row in frame.itertuples():
-            title = str(row.title)
-            hits = [word for word, low in lowered if low in title.lower()]
-            if not hits:
-                continue
-            rows.append({"day": one, "security_id": row.security_id, "code": row.code,
-                         "name": row.name, "title": title, "notice_kind": row.notice_kind,
-                         "published_at": str(row.published_at)[:19], "source": row.source,
-                         "url": row.url, "keywords": hits})
-    return {"rows": rows, "covered": covered, "total": total, "securities": len(securities)}
-
-
 # ---------------------------------------------------------------- 证伪条件核查
 
 @lru_cache(maxsize=512)

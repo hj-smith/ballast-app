@@ -266,10 +266,6 @@ def _normalize(raw, spec, kind, received_at):
             values[field] = str(number)
 
     unit = values["quantity_unit"] or spec.quantity_unit
-    if unit not in ("股", "份", "股/份", "克"):
-        for field in ("qty", "sellable_qty"):
-            if values[field] is not None:
-                pending(field, f"数量单位 {unit} 待确认，未换算")
     states["qty"]["unit"] = unit
     states["sellable_qty"]["unit"] = unit
     for field in ("cost_price", "price", *SNAPSHOT_MONEY, "fee_total", *FEE_FIELDS):
@@ -295,18 +291,29 @@ def _normalize(raw, spec, kind, received_at):
         text = values["executed_at"]
         if len(text) == 6 and text.isdigit():
             text = f"{text[:2]}:{text[2:4]}:{text[4:]}"
-        if values["trading_date"] and ":" in text and len(text) <= 8:
-            text = values["trading_date"] + " " + text
-        parsed = pd.to_datetime(text, errors="coerce") if ":" in text else pd.NaT
-        if pd.isna(parsed):
-            pending("executed_at", "缺少明确成交时刻，不编造时分秒")
+        # 仅含时分秒且无交易日时，严禁拿电脑当前日期偷补（修 N06）
+        is_time_only = bool(re.fullmatch(r"\d{1,2}:\d{2}(?::\d{2})?", text))
+        if is_time_only and not values["trading_date"]:
+            pending("executed_at", "仅有成交时刻、缺少成交日期，请补齐日期")
         else:
-            moment = parsed.to_pydatetime()
-            moment = moment.replace(tzinfo=BJ) if moment.tzinfo is None else moment
-            values["executed_at"] = moment.astimezone(timezone.utc).isoformat()
-            if values["trading_date"] is None and states["trading_date"]["status"] == "MISSING":
-                values["trading_date"] = moment.astimezone(BJ).date().isoformat()
-                states["trading_date"].update(status="CONFIRMED", reason="由明确成交时刻取得北京时间交易日")
+            if values["trading_date"] and is_time_only:
+                text = values["trading_date"] + " " + text
+            parsed = pd.to_datetime(text, errors="coerce") if ":" in text else pd.NaT
+            if pd.isna(parsed):
+                pending("executed_at", "缺少明确成交时刻，不编造时分秒")
+            else:
+                moment = parsed.to_pydatetime()
+                moment = moment.replace(tzinfo=BJ) if moment.tzinfo is None else moment
+                values["executed_at"] = moment.astimezone(timezone.utc).isoformat()
+                if values["trading_date"] is None and states["trading_date"]["status"] == "MISSING":
+                    values["trading_date"] = moment.astimezone(BJ).date().isoformat()
+                    states["trading_date"].update(status="CONFIRMED", reason="由明确成交时刻取得北京时间交易日")
+    elif kind == "FILLS" and values["trading_date"] is not None:
+        # 券商交割单有成交日期、仅缺时分秒时，默认按当日收盘时刻落账，不整行挡住入账（修 B4-02）
+        default_moment = datetime.fromisoformat(f"{values['trading_date']} 15:00:00").replace(tzinfo=BJ)
+        values["executed_at"] = default_moment.astimezone(timezone.utc).isoformat()
+        states["executed_at"] = {"status": "CONFIRMED", "reason": "原文件未含时分秒，暂按当日 15:00 记账",
+                                 "value": values["executed_at"]}
 
     snapshot = kind == "POSITION_SNAPSHOT"
     received_day = received_at.astimezone(BJ).date()
@@ -344,8 +351,8 @@ def _normalize(raw, spec, kind, received_at):
         required += ["side", "price", "trading_date", "executed_at"]
     if snapshot and (not raw.get("ocr_row") or raw.get("asset_image")):
         _derive_snapshot(values, states, security, day)
-    if qty_of(values["qty"]) == 0:
-        pending("qty", "零数量不生成账本事实")
+    if qty_of(values["qty"]) == 0 and not snapshot:
+        pending("qty", "成交明细零数量不生成成交事实")
     ready = all(states[field]["status"] == "CONFIRMED" for field in required)
     if raw.get("asset_image"):
         ready = ready and not any(states[field]["status"] == "PENDING" for field in SNAPSHOT_MONEY)
@@ -369,7 +376,7 @@ def stage_rows(account_id, rows, statement_kind, format_id, file_sha256=None,
             (account_id, file_sha256)).fetchone()
         conn.execute("INSERT INTO imports_batch VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                      (batch_id, account_id, source_kind, file_sha256, format_id, statement_kind,
-                      received_at.isoformat(), "DUPLICATE_FILE" if duplicate else "STAGED",
+                      received_at.isoformat(), "STAGED",
                       duplicate[0] if duplicate else None, raw_name, encoding, raw_content))
         for line, (raw, (values, states, status)) in enumerate(zip(rows, normalized), 2):
             key = None
@@ -378,8 +385,8 @@ def stage_rows(account_id, rows, statement_kind, format_id, file_sha256=None,
                     [account_id, "LINE", file_sha256 or batch_id, line])
             conn.execute("INSERT INTO imports_row VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                          (uuid4().hex, batch_id, line, _json(raw), _json(values), _json(states),
-                          "DUPLICATE" if duplicate else status,
-                          "重复文件" if duplicate else None, key, None))
+                          status, "曾导入过同内容文件（可核对后继续入账，已入账成交仍自动去重）" if duplicate else None,
+                          key, None))
     conn.close()
     return batch_id
 
@@ -647,7 +654,10 @@ def edit_row(batch_id, row_id, updates: dict):
                 raise ValueError(f"{field} 填的「{text}」不能为负数")
             value = number if field in ("qty", "sellable_qty") else str(number)
         elif field in ("trading_date", "statement_as_of"):
-            value = date.fromisoformat(text).isoformat()
+            parsed_dt = pd.to_datetime(text, errors="coerce")
+            if pd.isna(parsed_dt):
+                raise ValueError(f"{field} 填的「{text}」不是有效日期")
+            value = parsed_dt.date().isoformat()
         elif field == "executed_at":
             day = updates.get("trading_date") or values.get("trading_date")
             value = datetime.fromisoformat(f"{day} {text}").replace(tzinfo=BJ).astimezone(timezone.utc).isoformat()
@@ -689,13 +699,12 @@ def edit_row(batch_id, row_id, updates: dict):
         if security is None and values.get("security_id"):
             security = _snapshot_security(values["security_id"], day, received_day)
         _derive_snapshot(values, states, security, day)
-    if qty_of(values["qty"]) == 0:
+    if qty_of(values["qty"]) == 0 and not snapshot:
         values["qty"] = None
-        states["qty"].update(status="PENDING", reason="零数量不生成账本事实", value=None)
+        states["qty"].update(status="PENDING", reason="成交明细零数量不生成成交事实", value=None)
     if not snapshot:
         required += ["side", "price", "trading_date", "executed_at"]
-    ready = (all(states.get(field, {}).get("status") == "CONFIRMED" for field in required)
-             and not any(state["status"] == "PENDING" for state in states.values()))
+    ready = all(states.get(field, {}).get("status") == "CONFIRMED" for field in required)
     status = "CONFIRMED" if ready else "PENDING"
     with conn:
         conn.execute("UPDATE imports_row SET normalized_fields=?, field_states=?, row_status=?, reason=NULL "

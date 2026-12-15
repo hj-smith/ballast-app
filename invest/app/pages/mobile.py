@@ -161,7 +161,14 @@ def _qr_svg(code: str) -> str:
 @router.get("/pair", response_class=HTMLResponse)
 def pair_landing(code: str = ""):
     """手机系统相机扫码后打开的页面（公网可达、不需登录）：自动唤起 App，唤不起就显示配对码手动填。"""
-    deep = f"ballast://pair?code={code}&url={PUBLIC_URL}"
+    import html as _html
+    from urllib.parse import quote as _quote
+
+    clean_code = "".join(ch for ch in (code or "").strip() if ch.isalnum() or ch in "-_")
+    safe_code = _html.escape(clean_code)
+    deep = f"ballast://pair?code={_quote(clean_code)}&url={_quote(PUBLIC_URL, safe=':/')}"
+    safe_deep = _html.escape(deep, quote=True)
+    js_deep = json.dumps(deep)
     return f"""<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1"><title>连接 Ballast</title>
 <style>body{{margin:0;font:16px/1.6 -apple-system,"PingFang SC","Microsoft YaHei",sans-serif;background:#f5f6f8;color:#1e2228}}
@@ -170,11 +177,11 @@ def pair_landing(code: str = ""):
 a.b{{display:block;text-align:center;background:#1f5f8b;color:#fff;text-decoration:none;border-radius:12px;padding:14px;font-weight:600;margin:16px 0}}
 .n{{font-size:14px;color:#858b95}}</style></head><body><div class="w">
 <h1>连接电脑上的 Ballast</h1><p>点下面的按钮打开 Ballast App，会自动完成配对。</p>
-<a class="b" href="{deep}">在 Ballast App 里打开</a>
+<a class="b" href="{safe_deep}">在 Ballast App 里打开</a>
 <p>打不开时（比如在微信里扫的），打开 Ballast → 右上角齿轮（旧版是「更多」）→「扫码连接电脑」，在下面手动填这个配对码：</p>
-<div class="code">{code}</div>
-<p class="n">电脑地址：{PUBLIC_URL}　·　配对码 10 分钟内有效，用一次作废。</p>
-</div><script>setTimeout(function(){{location.href="{deep}"}},300)</script></body></html>"""
+<div class="code">{safe_code}</div>
+<p class="n">电脑地址：{_html.escape(PUBLIC_URL)}　·　配对码 10 分钟内有效，用一次作废。</p>
+</div><script>setTimeout(function(){{location.href={js_deep}}},300)</script></body></html>"""
 
 
 @router.get("/phone", response_class=HTMLResponse)

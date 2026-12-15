@@ -138,10 +138,10 @@ def _pick_vision_target():
 def _lookup_security_by_id(sid: str, today) -> dict | None:
     try:
         return _snapshot_security(sid, today, today)
-    except Exception:
+    except LookupError:
         try:
             return get_security(sid, today)
-        except Exception:
+        except LookupError:
             return None
 
 

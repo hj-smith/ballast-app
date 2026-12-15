@@ -33,7 +33,6 @@ BJ = timezone(timedelta(hours=8))
 
 # A 股真实交易费率（免五比例 vs 传统单笔最低 5 元佣金）
 STOCK_BUY_COMMISSION_RATE = 0.0003   # 股票买入：0.03%（佣金 + 过户费）
-STOCK_SELL_COMMISSION_RATE = 0.0003  # 股票卖出：0.03%（佣金 + 过户费）
 STOCK_STAMP_DUTY_RATE = 0.0005       # 股票卖出：0.05%（印花税，仅卖出收取）
 STOCK_SELL_TOTAL_RATE = 0.0008       # 股票卖出合计：0.08%
 ETF_FEE_RATE = 0.0002                # 场内 ETF 买卖双向：0.02%（免印花税）
@@ -461,21 +460,6 @@ def fetch_market_snapshots(
             copied["close_by_date"] = dict(copied["close_by_date"])
         out[k] = copied
     return out, market_day
-
-
-def fetch_latest_prices(codes: list[str] | set[str]) -> tuple[dict[str, float], str]:
-    """兼容接口：返回 `{code: close}` 与全市场最新行情日。"""
-    snaps, market_day = fetch_market_snapshots(codes)
-    prices = {c: float(s["close"]) for c, s in snaps.items() if s.get("close") and s["close"] > 0}
-    return prices, market_day
-
-
-def warmup_default_cache() -> None:
-    """预热证券主表、现役默认与示例持仓行情快照，消除首次打开冷启动等待。"""
-    with _ALLOC_WARM_LOCK:
-        _load_security_maps()
-        alloc_engine.compute_live_allocation(alloc_engine.DEFAULT_SCHEME, capital=1_000_000.0)
-        fetch_market_snapshots(["518880", "513650", "513110", "600036"])
 
 
 def list_strategy_catalog() -> dict:
@@ -3606,16 +3590,8 @@ def generate_rebalance_plan(
             resolved_id = "ALL"
         else:
             resolved_mode = "manual"
-            if not manual_holdings.strip():
-                manual_holdings = DEFAULT_MANUAL_HOLDINGS
-                manual_cash = DEFAULT_MANUAL_CASH
-                used_demo_fallback = True
     elif resolved_mode == "real" and not real_accounts:
         resolved_mode = "manual"
-        if not manual_holdings.strip():
-            manual_holdings = DEFAULT_MANUAL_HOLDINGS
-            manual_cash = DEFAULT_MANUAL_CASH
-            used_demo_fallback = True
     elif resolved_mode == "sim" and not resolved_id and sim_accounts:
         with_pos = next((s for s in sim_accounts if s["position_count"] > 0), sim_accounts[0])
         resolved_id = with_pos["source_id"]

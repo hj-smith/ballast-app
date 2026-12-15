@@ -55,7 +55,7 @@
   function display() {
     revision++;
     checked = null;
-    button.textContent = '核对调整';
+    button.textContent = fields.mode.value === 'trade' ? '保存成交记录' : '保存持仓调整';
     preview.textContent = '';
     const action = fields.action.value;
     const trade = fields.mode.value === 'trade';
@@ -118,22 +118,14 @@
     const version = revision;
     const values = Object.fromEntries([...new FormData(form)].filter(([,value]) => value !== ''));
     const body = { ...values, account:{{ account|tojson }}, security_id:position.adjustId, expected_qty:position.qty };
-    const saving = checked?.body === JSON.stringify(body);
     button.disabled = true;
     try {
       const response = await fetch('/positions/adjust', {method:'POST', headers:{'Content-Type':'application/json'},
-        body:JSON.stringify({...body,preview:!saving,revision:saving ? checked.revision : null})});
+        body:JSON.stringify({...body,preview:false,revision:null})});
       const data = await response.json();
       if (!response.ok) throw new Error(typeof data.detail === 'string' ? data.detail : '请核对数量、日期和价格。');
-      if (saving) { location.reload(); return; }
       if (version !== revision) return;
-      const lines = [`数量  ${data.before} → ${data.after}`];
-      if (data.after) lines.push('调整后均价  ' + (data.cost == null ? '未填' : data.cost.toFixed(4)));
-      if (body.mode === 'trade') lines.push(`现金  ${data.cash_before.toFixed(2)} → ${data.cash_after.toFixed(2)} 元`);
-      if (data.realized != null) lines.push(`本次已实现盈亏  ${data.realized.toFixed(2)} 元`);
-      preview.textContent = lines.join('\n');
-      checked = {body:JSON.stringify(body),revision:data.revision};
-      button.textContent = body.mode === 'trade' ? '确认记录成交' : '确认修改持仓';
+      location.reload();
     } catch (error) {
       if (version === revision) { display(); preview.textContent = error.message; }
     } finally { button.disabled = false; }

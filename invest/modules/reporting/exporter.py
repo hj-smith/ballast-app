@@ -60,8 +60,7 @@ def _text(value) -> str:
         return format(value, "f")
     if isinstance(value, (date, datetime)):
         return value.isoformat()
-    text = str(value)
-    return "'" + text if text.startswith("=") else text
+    return str(value)
 
 
 def csv_bytes(header: list[str], rows: list[list]) -> bytes:

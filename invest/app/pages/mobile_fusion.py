@@ -104,12 +104,14 @@ def _portfolio_prompt_context() -> str:
     today = server._today()
     accts = _real_accounts()
     lines = []
+    failed_accounts = []
     total_mv = Decimal(0)
     total_cash = Decimal(0)
     for a in accts:
         try:
             res = checkup(a["account_id"], today)
-        except Exception:
+        except Exception as exc:
+            failed_accounts.append(f"{a['name']}（{type(exc).__name__}: {exc}）")
             continue
         cash = res["totals"]["cash"] or Decimal(0)
         total_cash += cash
@@ -119,13 +121,20 @@ def _portfolio_prompt_context() -> str:
             cp = (h.cost_total / h.qty) if (h.cost_total is not None and h.qty) else None
             lines.append(
                 f"- {h.name}（{h.code}，{a['name']}）：数量 {h.qty}，成本 {f'{cp:.3f}' if cp is not None else '未知'}，"
-                f"现价 {h.price if h.price is not None else '未知'}，市值 {mv:,.0f} 元，"
+                f"现价 {h.price if h.price is not None else '未知'}，市值 {f'{mv:,.0f} 元' if h.market_value is not None else '缺价未知'}，"
                 f"盈亏 {f'{h.pnl_pct * 100:+.1f}%' if h.pnl_pct is not None else '未知'}"
             )
-    header = (
-        f"用户电脑实盘持仓（截至 {today.isoformat()}，总市值 {total_mv:,.0f} 元，可用现金 {total_cash:,.0f} 元）：\n"
-        + ("\n".join(lines) if lines else "（电脑账本暂无实盘持仓）")
-    )
+    if failed_accounts:
+        summary_line = (
+            f"用户电脑实盘持仓（截至 {today.isoformat()}，已读取账户合计市值 {total_mv:,.0f} 元，可用现金 {total_cash:,.0f} 元；"
+            f"注意以下账户读取失败未计入，不能视为空仓：{'；'.join(failed_accounts)}）：\n"
+        )
+    else:
+        summary_line = (
+            f"用户电脑实盘持仓（截至 {today.isoformat()}，总市值 {total_mv:,.0f} 元，可用现金 {total_cash:,.0f} 元）：\n"
+        )
+    body_text = "\n".join(lines) if lines else ("（存在未读取成功的账户，真实持仓未知）" if failed_accounts else "（电脑账本暂无实盘持仓）")
+    header = summary_line + body_text
     try:
         a2 = mr._model_json("phase1_a2_erp_allocation.json")
         erp = a2.get("live_erp_state") or {}
@@ -415,14 +424,6 @@ def _scheme_display_meta(sid: str, sc: dict) -> tuple[str, str | None]:
     if "11.4" in period:
         return ("11.4 年年化", None)
     return ("11 年年化", None)
-
-
-def _downsample_indices(n: int, max_pts: int = 180) -> list[int]:
-    if n <= max_pts:
-        return list(range(n))
-    step = (n - 1) / float(max_pts - 1)
-    idxs = sorted({int(round(i * step)) for i in range(max_pts)} | {0, n - 1})
-    return idxs
 
 
 def _yearly_from_series(dates: list[str], nav: list[float]) -> dict[int, float]:

@@ -45,7 +45,6 @@ _STRIP_ENV_EXACT = {
     "DSH_PERMISSION_MODE",
     "CLAUDE_AGENT_SDK_VERSION",
 }
-_VALID_EFFORTS = {"low", "medium", "high", "xhigh"}
 _EFFORT_SUFFIX_RE = re.compile(r"-(low|medium|high|xhigh)$", re.I)
 
 

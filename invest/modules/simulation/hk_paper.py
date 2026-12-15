@@ -179,14 +179,6 @@ def _load_hk_market(root: Path = HK_ROOT) -> tuple[pd.DataFrame, pd.DataFrame, p
     return raw, fx, meta, divs
 
 
-def latest_hk_trading_day(root: Path = HK_ROOT) -> date:
-    raw = pd.read_parquet(root / "hk_daily_raw.parquet", columns=["date"])
-    fx = pd.read_parquet(root / "sgt_fx.parquet", columns=["trading_date"])
-    d_raw = pd.to_datetime(raw["date"]).max().date()
-    d_fx = pd.to_datetime(fx["trading_date"]).max().date()
-    return min(d_raw, d_fx)
-
-
 def _hk_fee_cny(gross_hkd: float, fx_rate: float) -> float:
     comm_hkd = max(gross_hkd * HK_COMM_RATE, HK_COMM_MIN_HKD)
     fee_hkd = gross_hkd * (HK_STAMP_RATE + HK_LEVIES_RATE) + comm_hkd
@@ -204,10 +196,15 @@ def _cn_slippage(market: str) -> float:
     return CN_ETF_SLIPPAGE if market == "CN_ETF" else CN_STOCK_SLIPPAGE
 
 
-def _cn_lot_size(code: str, market: str) -> int:
+def _cn_lot_rules(code: str, market: str) -> tuple[int, int]:
+    """返回 A 股/ETF 的 (最低起购量, 递增步长)：科创板 200 起购、1 股递增，其余 100 股/份整手。"""
     if market == "CN_STOCK" and str(code).startswith(("688", "689")):
-        return 200
-    return 100
+        return 200, 1
+    return 100, 100
+
+
+def _cn_lot_size(code: str, market: str) -> int:
+    return _cn_lot_rules(code, market)[0]
 
 
 def _default_cn_bars(codes: list[str] | set[str], day: date) -> dict[str, dict]:
@@ -224,26 +221,27 @@ def _default_cn_actions(codes: list[str] | set[str], day: date) -> dict[str, dic
 
 def _default_ah30_plan(day: date, budget_cny: float, held_codes: set[str] | None = None) -> dict:
     from invest.modules.allocation import fund_portfolios as fp
+    from invest.modules.portfolio.rebalance_diff import fetch_market_snapshots
 
     plan = fp.target(fp.R132_AH30, day.isoformat(), budget_cny)
     funds_selected: dict[str, tuple[float, str]] = {}
+    pending_funds: set[str] = set()
     universe = [code for key in plan["funds"] for code in fp.EXPOSURES[key][1]]
-    try:
-        from invest.modules.portfolio.rebalance_diff import fetch_market_snapshots
-
-        quotes, _ = fetch_market_snapshots(universe)
-        choices = fp.choose_funds(plan["funds"], quotes, day.isoformat(), held_codes or set())
-        for item in choices:
-            if item["choices"][0]["ready"]:
-                funds_selected[item["code"]] = (float(item["weight"]), f"{item['exposure']}（{item['reason']}）")
-    except Exception:
-        for key, weight in plan["funds"].items():
-            funds_selected[fp.EXPOSURES[key][1][0]] = (float(weight), key)
+    quotes, _ = fetch_market_snapshots(universe)
+    choices = fp.choose_funds(plan["funds"], quotes, day.isoformat(), held_codes or set())
+    for item in choices:
+        if item["choices"][0]["ready"]:
+            funds_selected[item["code"]] = (float(item["weight"]), f"{item['exposure']}（{item['reason']}）")
+        else:
+            pending_funds.add(str(item["code"]))
+            for peer in fp.EXPOSURES.get(item.get("exposure_key", ""), ("", ()))[1]:
+                pending_funds.add(str(peer))
     return {
         "date": plan["date"],
         "carried": bool(plan["carried"]),
         "equity": float(plan["equity"]),
         "funds": funds_selected,
+        "pending_funds": sorted(pending_funds),
         "stocks": {str(k): float(v) for k, v in plan["stocks"].items()},
         "ah_swaps": dict(plan.get("ah_swaps") or {}),
     }
@@ -258,20 +256,21 @@ def _target_ah30_orders(
     plan_provider=None,
     cn_bars_provider=None,
     held_codes: set[str] | None = None,
-) -> tuple[list[dict], str]:
+) -> tuple[list[dict], str, set[str]]:
     plan = (plan_provider or _default_ah30_plan)(day, budget_cny, held_codes)
     if not plan:
-        return [], ""
+        return [], "", set()
     ts = pd.Timestamp(day)
     fx_avail = fx.loc[:ts]
     if fx_avail.empty:
-        return [], str(plan.get("date") or "")
+        return [], str(plan.get("date") or ""), set()
     buy_fx = float(fx_avail["buy_fx"].iloc[-1])
     hk_bars = raw[raw["date"] <= ts].sort_values("date").groupby("code").last()
 
     ah_swaps = plan.get("ah_swaps") or {}
     funds_map = plan.get("funds") or {}
     stocks_map = plan.get("stocks") or {}
+    missing_codes: set[str] = set(plan.get("pending_funds") or ())
     cn_codes = set(funds_map.keys()) | {c for c in stocks_map if c not in ah_swaps}
     cn_bars = (cn_bars_provider or _default_cn_bars)(cn_codes, day) if cn_codes else {}
 
@@ -282,6 +281,7 @@ def _target_ah30_orders(
         bar = cn_bars.get(code) or {}
         px = bar.get("close") or bar.get("prev_close")
         if px is None or not math.isfinite(float(px)) or float(px) <= 0:
+            missing_codes.add(str(code))
             continue
         lot_sz = 100
         lot_cny = float(px) * lot_sz * (1.0 + CN_ETF_FEE + CN_ETF_SLIPPAGE)
@@ -308,9 +308,11 @@ def _target_ah30_orders(
             sw = ah_swaps[a_code]
             hk_code = str(sw["hk_code"]).zfill(5)
             if hk_code not in hk_bars.index:
+                missing_codes.add(hk_code)
                 continue
             close_hkd = float(hk_bars.at[hk_code, "close"])
             if not math.isfinite(close_hkd) or close_hkd <= 0:
+                missing_codes.add(hk_code)
                 continue
             lot_sz = int(sw.get("lot_size") or (meta.at[hk_code, "lot_size"] if (hk_code in meta.index and pd.notna(meta.at[hk_code, "lot_size"])) else 100))
             tax_r = float(sw.get("div_tax", meta.at[hk_code, "div_tax_rate"] if (hk_code in meta.index and pd.notna(meta.at[hk_code, "div_tax_rate"])) else 0.20))
@@ -332,22 +334,24 @@ def _target_ah30_orders(
             bar = cn_bars.get(a_code) or {}
             px = bar.get("close") or bar.get("prev_close")
             if px is None or not math.isfinite(float(px)) or float(px) <= 0:
+                missing_codes.add(str(a_code))
                 continue
-            lot_sz = _cn_lot_size(a_code, "CN_STOCK")
-            lot_cny = float(px) * lot_sz * (1.0 + CN_STOCK_BUY_FEE + CN_STOCK_SLIPPAGE)
-            lots = int(target_cny // lot_cny) if lot_cny > 0 else 0
-            if lots <= 0:
+            min_qty, step_qty = _cn_lot_rules(a_code, "CN_STOCK")
+            unit_cny = float(px) * (1.0 + CN_STOCK_BUY_FEE + CN_STOCK_SLIPPAGE)
+            raw_qty = int(target_cny // unit_cny) if unit_cny > 0 else 0
+            qty = (raw_qty // step_qty) * step_qty if raw_qty >= min_qty else 0
+            if qty <= 0:
                 continue
             orders.append({
                 "code": str(a_code),
                 "name": str(bar.get("name") or a_code),
-                "qty": lots * lot_sz,
-                "lot_size": lot_sz,
+                "qty": qty,
+                "lot_size": step_qty,
                 "div_tax_rate": 0.0,
                 "market": "CN_STOCK",
                 "reason": f"A+H混合A股 · 未触发AH换持",
             })
-    return orders, str(plan.get("date") or "")
+    return orders, str(plan.get("date") or ""), missing_codes
 
 
 def _target_hk_orders(
@@ -469,7 +473,7 @@ def ensure_ah30_paper_account(
             pend = conn.execute("SELECT COUNT(*) FROM hk_paper_order WHERE account_id=? AND status='PENDING'", (spec["account_id"],)).fetchone()[0]
             return {"account_id": spec["account_id"], "created": False, "orders_queued": int(pend)}
 
-        orders, plan_date = _target_ah30_orders(
+        orders, plan_date, _ = _target_ah30_orders(
             spec["opening_cash"], day, raw, fx, meta,
             plan_provider=plan_provider, cn_bars_provider=cn_bars_provider,
         )
@@ -786,7 +790,7 @@ def step_hk_portfolios(
                         last_rebal = conn.execute("SELECT last_rebal_day FROM hk_paper_account WHERE account_id=?", (aid,)).fetchone()[0] or ""
                         pend_now = conn.execute("SELECT COUNT(*) FROM hk_paper_order WHERE account_id=? AND status='PENDING'", (aid,)).fetchone()[0]
                         if pend_now == 0:
-                            plan_orders, plan_date = _target_ah30_orders(
+                            plan_orders, plan_date, missing_codes = _target_ah30_orders(
                                 nav_cny, d, raw, fx, meta,
                                 plan_provider=plan_provider,
                                 cn_bars_provider=cn_bars_provider,
@@ -796,6 +800,9 @@ def step_hk_portfolios(
                                 exec_next = next_trading_day("SSE", d).isoformat()
                                 tgt_map = {o["code"]: o for o in plan_orders}
                                 for code, p in list(pos_rows.items()):
+                                    # 缺价或溢价暂未就绪的目标标的严禁误判清仓（修 N18）
+                                    if code in missing_codes:
+                                        continue
                                     tgt_qty = tgt_map[code]["qty"] if code in tgt_map else 0
                                     if p["qty"] > tgt_qty:
                                         sell_qty = p["qty"] - tgt_qty
@@ -820,7 +827,8 @@ def step_hk_portfolios(
                                             (oid, aid, d_str, exec_next, code, od["name"], buy_qty, od["lot_size"],
                                              od["reason"], now_iso, od["market"]),
                                         )
-                                conn.execute("UPDATE hk_paper_account SET last_rebal_day=? WHERE account_id=?", (plan_date, aid))
+                                if not missing_codes:
+                                    conn.execute("UPDATE hk_paper_account SET last_rebal_day=? WHERE account_id=?", (plan_date, aid))
                     stepped.append(d_str)
             results.append({"account_id": aid, "status": "OK", "stepped_days": stepped})
     return results

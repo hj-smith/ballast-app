@@ -14,7 +14,6 @@ from __future__ import annotations
 import json
 import math
 from datetime import date
-from pathlib import Path
 from typing import Any
 
 import numpy as np
@@ -101,75 +100,72 @@ def _append_live_etf_tail(df: pd.DataFrame) -> tuple[pd.DataFrame, int]:
         return df, 0
     last_dt = df.index[-1]
     latest_files = [str(p) for p in bar_files[-2:]]
-    try:
-        import duckdb
-        from invest.modules.data import etf_actions
+    import duckdb
+    from invest.modules.data import etf_actions
 
-        sec = pd.read_parquet(STD_ROOT / "securities" / "securities.parquet")
-        sec = sec.sort_values("valid_from").drop_duplicates("security_id", keep="last")
-        etf_codes = sorted(set(_LIVE_TAIL_ETF_MAP.values()))
-        sub = sec[sec["code"].isin(etf_codes) & sec["instrument_type"].eq("ETF")]
-        sid_to_code = dict(zip(sub["security_id"], sub["code"]))
-        if not sid_to_code:
-            return df, 0
-        # 多取 last_dt 前 10 天用于严密对齐基期
-        start_q = (last_dt - pd.Timedelta(days=15)).strftime("%Y-%m-%d")
-        with duckdb.connect(config={"threads": 4}) as con:
-            bars = con.execute(
-                """SELECT security_id, trading_date, close
-                   FROM read_parquet(?)
-                   WHERE security_id IN (SELECT UNNEST(?))
-                     AND trading_date >= ?
-                     AND close IS NOT NULL AND close > 0
-                   ORDER BY trading_date""",
-                [latest_files, list(sid_to_code.keys()), start_q],
-            ).df()
-        if bars.empty:
-            return df, 0
-        bars["code"] = bars["security_id"].map(sid_to_code)
-        bars["trading_date"] = pd.to_datetime(bars["trading_date"]).dt.normalize()
-        piv_raw = bars.pivot_table(index="trading_date", columns="code", values="close", aggfunc="last").sort_index().ffill()
-        new_dates = piv_raw.index[piv_raw.index > last_dt]
-        if len(new_dates) == 0:
-            return df, 0
-
-        all_acts = etf_actions.load_etf_actions()
-        piv_adj: dict[str, pd.Series] = {}
-        for code in piv_raw.columns:
-            s_r = piv_raw[code].dropna()
-            if len(s_r) < 2:
-                continue
-            adj_df = etf_actions.build_etf_total_return_series(
-                str(code),
-                pd.DataFrame({"trading_date": s_r.index, "close": s_r.to_numpy(dtype=np.float64)}),
-                actions=all_acts,
-            )
-            if not adj_df.empty:
-                piv_adj[str(code)] = pd.Series(
-                    adj_df["adj_close"].to_numpy(dtype=np.float64),
-                    index=pd.to_datetime(adj_df["trading_date"]).dt.normalize(),
-                )
-        adj_frame = pd.DataFrame(piv_adj).reindex(piv_raw.index).ffill()
-        adj_rets = adj_frame.pct_change().fillna(0.0)
-
-        ext_rows = []
-        prev_row = df.iloc[-1].copy()
-        for dt in new_dates:
-            cur_row = prev_row.copy()
-            for col, code in _LIVE_TAIL_ETF_MAP.items():
-                if col in cur_row.index and code in adj_rets.columns:
-                    r_val = float(adj_rets.loc[dt, code])
-                    if np.isfinite(r_val) and abs(r_val) < 0.25:
-                        cur_row[col] = float(prev_row[col]) * (1.0 + r_val)
-            ext_rows.append((dt, cur_row))
-            prev_row = cur_row
-        tail_df = pd.DataFrame({dt: r for dt, r in ext_rows}).T
-        tail_df.index = pd.DatetimeIndex(tail_df.index)
-        tail_df.index.name = df.index.name
-        combined = pd.concat([df, tail_df], axis=0)
-        return combined, len(new_dates)
-    except Exception:
+    sec = pd.read_parquet(STD_ROOT / "securities" / "securities.parquet")
+    sec = sec.sort_values("valid_from").drop_duplicates("security_id", keep="last")
+    etf_codes = sorted(set(_LIVE_TAIL_ETF_MAP.values()))
+    sub = sec[sec["code"].isin(etf_codes) & sec["instrument_type"].eq("ETF")]
+    sid_to_code = dict(zip(sub["security_id"], sub["code"]))
+    if not sid_to_code:
         return df, 0
+    # 多取 last_dt 前 10 天用于严密对齐基期
+    start_q = (last_dt - pd.Timedelta(days=15)).strftime("%Y-%m-%d")
+    with duckdb.connect(config={"threads": 4}) as con:
+        bars = con.execute(
+            """SELECT security_id, trading_date, close
+               FROM read_parquet(?)
+               WHERE security_id IN (SELECT UNNEST(?))
+                 AND trading_date >= ?
+                 AND close IS NOT NULL AND close > 0
+               ORDER BY trading_date""",
+            [latest_files, list(sid_to_code.keys()), start_q],
+        ).df()
+    if bars.empty:
+        return df, 0
+    bars["code"] = bars["security_id"].map(sid_to_code)
+    bars["trading_date"] = pd.to_datetime(bars["trading_date"]).dt.normalize()
+    piv_raw = bars.pivot_table(index="trading_date", columns="code", values="close", aggfunc="last").sort_index().ffill()
+    new_dates = piv_raw.index[piv_raw.index > last_dt]
+    if len(new_dates) == 0:
+        return df, 0
+
+    all_acts = etf_actions.load_etf_actions()
+    piv_adj: dict[str, pd.Series] = {}
+    for code in piv_raw.columns:
+        s_r = piv_raw[code].dropna()
+        if len(s_r) < 2:
+            continue
+        adj_df = etf_actions.build_etf_total_return_series(
+            str(code),
+            pd.DataFrame({"trading_date": s_r.index, "close": s_r.to_numpy(dtype=np.float64)}),
+            actions=all_acts,
+        )
+        if not adj_df.empty:
+            piv_adj[str(code)] = pd.Series(
+                adj_df["adj_close"].to_numpy(dtype=np.float64),
+                index=pd.to_datetime(adj_df["trading_date"]).dt.normalize(),
+            )
+    adj_frame = pd.DataFrame(piv_adj).reindex(piv_raw.index).ffill()
+    adj_rets = adj_frame.pct_change().fillna(0.0)
+
+    ext_rows = []
+    prev_row = df.iloc[-1].copy()
+    for dt in new_dates:
+        cur_row = prev_row.copy()
+        for col, code in _LIVE_TAIL_ETF_MAP.items():
+            if col in cur_row.index and code in adj_rets.columns:
+                r_val = float(adj_rets.loc[dt, code])
+                if np.isfinite(r_val) and abs(r_val) < 0.25:
+                    cur_row[col] = float(prev_row[col]) * (1.0 + r_val)
+        ext_rows.append((dt, cur_row))
+        prev_row = cur_row
+    tail_df = pd.DataFrame({dt: r for dt, r in ext_rows}).T
+    tail_df.index = pd.DatetimeIndex(tail_df.index)
+    tail_df.index.name = df.index.name
+    combined = pd.concat([df, tail_df], axis=0)
+    return combined, len(new_dates)
 
 
 def _m13612w(prices_arr: np.ndarray, t: int) -> np.ndarray:
@@ -483,13 +479,16 @@ def live_cb_thermostat_state(as_of_day: date | None = None) -> dict[str, Any]:
                 "source": "std_cb_causal_expanding",
             }
     if B1_JSON_PATH.is_file():
-        try:
-            obj = json.loads(B1_JSON_PATH.read_text(encoding="utf-8"))
-            mt = (obj.get("live_scan") or {}).get("market_temperature") or {}
-            pct = float(mt.get("double_low_hist_pctile") or 0.95)
+        obj = json.loads(B1_JSON_PATH.read_text(encoding="utf-8"))
+        mt = (obj.get("live_scan") or {}).get("market_temperature") or {}
+        b1_as_of = str(mt.get("as_of_day") or "")
+        raw_pct = mt.get("double_low_hist_pctile")
+        not_future = (as_of_day is None) or (bool(b1_as_of) and b1_as_of <= as_of_day.isoformat())
+        if raw_pct is not None and not_future:
+            pct = float(raw_pct)
             alloc_frac = 1.0 if pct <= 0.75 else (0.5 if pct <= 0.85 else 0.0)
             return {
-                "as_of": str(mt.get("as_of_day") or ""),
+                "as_of": b1_as_of,
                 "median_double_low": mt.get("median_double_low"),
                 "expanding_pctile": pct,
                 "n_bonds": None,
@@ -497,8 +496,6 @@ def live_cb_thermostat_state(as_of_day: date | None = None) -> dict[str, Any]:
                 "status": "高估休眠（0% 转债，20% 全部自动归位原生国债）" if alloc_frac == 0 else "温度计唤醒",
                 "source": "b1_json_fallback",
             }
-        except Exception:
-            pass
     return {
         "as_of": "",
         "median_double_low": None,
@@ -695,12 +692,6 @@ def build_20y_adaptive_curves(full_dates: pd.DatetimeIndex) -> dict[str, pd.Seri
         cb_r = cb_s.pct_change().reindex(dates)
         mask = cb_r.notna() & (dates >= pd.Timestamp("2018-01-01"))
         r_cb_reserve.loc[mask] = cb_r.loc[mask]
-    else:
-        # 严格用 511380 真实复权收益 + 因果温度计（无前视、不依赖任何 scratch 脚本）
-        cb_temp = load_cb_thermostat_series()
-        if cb_temp is not None:
-            # 用中证全债与可转债温度计做保守替代（仅在缺少 pure_pit_cb_c2_nav.parquet 时触发）
-            pass
 
     # 80/20 月度再平衡组合
     r_comb = 0.80 * r_pvm + 0.20 * r_cb_reserve

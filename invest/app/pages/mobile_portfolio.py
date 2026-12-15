@@ -10,6 +10,7 @@ from __future__ import annotations
 import base64
 import threading
 from contextlib import closing
+from datetime import datetime
 from decimal import Decimal, InvalidOperation
 from hashlib import sha256
 from typing import Literal
@@ -18,6 +19,7 @@ from uuid import uuid4
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile
 from pydantic import BaseModel, Field
 
+from invest.app import kit
 from invest.app.pages.mobile import _plain, device_from_request
 from invest.modules.imports.position_edit import PositionEdit, adjust_position
 
@@ -38,22 +40,22 @@ def _real_accounts():
 
 
 def _ensure_real_account(name: str, opening_cash: Decimal = Decimal("0")) -> str:
-    """若已有同名实盘账户则复用，否则自动新建一个实盘账户并返回 account_id。"""
+    """优先精确匹配未删除实盘账户 account_id；无精确编号且唯一命中显示名时复用；否则新建独立账户，绝不串户或写入回收站账户。"""
     from invest.app import server
     from invest.modules.ledger import Account, AccountState, save_state
 
     clean = (name or "").strip() or "我的账户"
-    # 若该名字是某个已有账户的别名（展示名），也直接复用
-    for a in _real_accounts():
-        if a["account_id"] == clean or a["name"] == clean:
+    active = _real_accounts()
+    # 1. 严格优先匹配未删除实盘账户的稳定 account_id（绝不被其他账户的同名别名劫走）
+    for a in active:
+        if a["account_id"] == clean:
             return a["account_id"]
+    # 2. 无精确 account_id 时，仅当显示名唯一命中一个在用实盘账户才复用
+    by_name = [a["account_id"] for a in active if a["name"] == clean]
+    if len(by_name) == 1:
+        return by_name[0]
     conn = server._conn()
     try:
-        row = conn.execute(
-            "SELECT account_id FROM ledger_account WHERE account_id=? AND account_type='REAL'", (clean,)
-        ).fetchone()
-        if row:
-            return row[0]
         used = {r[0] for r in conn.execute("SELECT account_id FROM ledger_account")}
         account_id, n = clean, 2
         while account_id in used:
@@ -98,7 +100,14 @@ def account_new(body: NewAccount, device: dict = Depends(device_from_request)):
     from invest.modules.ledger import Account, AccountState, save_state
 
     name = body.name.strip() or "我的账户"
-    cash = _to_decimal(body.cash, Decimal("0")) or Decimal("0")
+    raw_cash = (body.cash or "").strip()
+    if not raw_cash:
+        cash = Decimal("0")
+    else:
+        parsed_cash = _to_decimal(raw_cash)
+        if parsed_cash is None:
+            raise HTTPException(400, f"开户现金金额格式无效：{raw_cash}")
+        cash = parsed_cash
     conn = server._conn()
     try:
         used = {row[0] for row in conn.execute("SELECT account_id FROM ledger_account")}
@@ -112,10 +121,59 @@ def account_new(body: NewAccount, device: dict = Depends(device_from_request)):
     return _plain({"account_id": account_id, "accounts": _real_accounts()})
 
 
+class RenameAccountBody(BaseModel):
+    name: str
+
+
+@router.post("/api/m/accounts/{account_id}/rename")
+def account_rename(account_id: str, body: RenameAccountBody, device: dict = Depends(device_from_request)):
+    from invest.app import server
+
+    new_name = body.name.strip()
+    if not new_name:
+        raise HTTPException(400, "请输入新的账户名称。")
+    with closing(server._conn()) as conn, conn:
+        exists = conn.execute("SELECT 1 FROM ledger_account WHERE account_id=?", (account_id,)).fetchone()
+        if not exists:
+            raise HTTPException(404, "未找到该账户。")
+        conn.execute(
+            "INSERT INTO account_profile (account_id, name) VALUES (?, ?) "
+            "ON CONFLICT(account_id) DO UPDATE SET name=excluded.name",
+            (account_id, new_name),
+        )
+    return _plain({"ok": True, "account_id": account_id, "name": new_name, "accounts": _real_accounts()})
+
+
+@router.post("/api/m/accounts/{account_id}/delete")
+def account_soft_delete(account_id: str, device: dict = Depends(device_from_request)):
+    from invest.app import server
+
+    stamp = datetime.now(kit.BJ).isoformat(timespec="seconds")
+    with closing(server._conn()) as conn, conn:
+        exists = conn.execute("SELECT 1 FROM ledger_account WHERE account_id=?", (account_id,)).fetchone()
+        if not exists:
+            raise HTTPException(404, "未找到该账户。")
+        conn.execute(
+            "INSERT INTO account_profile (account_id, name, deleted_at) VALUES (?, ?, ?) "
+            "ON CONFLICT(account_id) DO UPDATE SET deleted_at=excluded.deleted_at",
+            (account_id, account_id, stamp),
+        )
+    return _plain({"ok": True, "account_id": account_id, "deleted_at": stamp, "accounts": _real_accounts()})
+
+
+@router.post("/api/m/accounts/{account_id}/restore")
+def account_restore(account_id: str, device: dict = Depends(device_from_request)):
+    from invest.app import server
+
+    with closing(server._conn()) as conn, conn:
+        conn.execute("UPDATE account_profile SET deleted_at=NULL WHERE account_id=?", (account_id,))
+    return _plain({"ok": True, "account_id": account_id, "accounts": _real_accounts()})
+
+
 class CashAdjustBody(BaseModel):
     account_id: str | None
     action: Literal["set", "deposit", "withdraw"]
-    amount: Decimal = Field(ge=0, max_digits=15, decimal_places=2)
+    amount: Decimal
     preview: bool = True
     revision: str | None = None
 
@@ -158,10 +216,7 @@ def _cash_change(account_id, action, amount, *, preview=False, revision=None, so
         balances = [Decimal(row[2]) for row in rows]
         before = sum(balances)
         delta = {"set": amount - before, "deposit": amount, "withdraw": -amount}[action]
-        if action == "withdraw" and amount > before:
-            if not preview:
-                raise HTTPException(400, "出金金额超过当前现金余额。")
-            return _plain(dict(preview=True, before=before, shortfall=amount - before))
+        shortfall = (amount - before) if (action == "withdraw" and amount > before) else Decimal(0)
         changes = []
         reference = f"{source}:{uuid4().hex}"
         for (identity, name, _, seq), cash, change in zip(rows, balances, _cash_shares(delta, balances)):
@@ -178,16 +233,16 @@ def _cash_change(account_id, action, amount, *, preview=False, revision=None, so
                 "VALUES (?,?,?,?,?,?)", (identity, seq, kind, str(change), day, reference)
             )
         return _plain(dict(preview=preview, revision=token, before=before, delta=delta, after=before + delta,
-                           rows=changes, shortfall=0))
+                           rows=changes, shortfall=shortfall))
 
 
 @router.post("/api/m/cash/adjust")
 def cash_adjust(body: CashAdjustBody, device: dict = Depends(device_from_request)):
-    """account_id 为 null 代表全部实盘账户。确认时在同一写事务内校验预览、追加流水。"""
-    if not body.amount and body.action != "set":
+    """account_id 为 null 代表全部实盘账户。支持一次直接保存，也兼容先预览后传 revision 防重放。"""
+    if not body.amount.is_finite():
+        raise HTTPException(400, "请输入有效的十进制金额。")
+    if body.action != "set" and body.amount <= 0:
         raise HTTPException(400, "入金或出金金额须大于零。")
-    if not body.preview and not body.revision:
-        raise HTTPException(409, "请先核对现金变动。")
     return _cash_change(body.account_id, body.action, body.amount, preview=body.preview,
                         revision=body.revision, source="MOBILE_CASH")
 
@@ -198,10 +253,10 @@ class SetCashBody(BaseModel):
 
 @router.post("/api/m/accounts/{account_id}/cash")
 def account_set_cash(account_id: str, body: SetCashBody, device: dict = Depends(device_from_request)):
-    """把该账户当前现金调整为指定金额（记录一笔资金调整，不丢历史）。"""
+    """把该账户当前现金调整为指定金额（允许任意精度与负余额，记录资金调整，不丢历史）。"""
     target = _to_decimal(body.cash)
-    if target is None or target < 0:
-        raise HTTPException(400, "请输入正确的非负现金金额")
+    if target is None:
+        raise HTTPException(400, "请输入正确的十进制现金金额")
     _cash_change(account_id, "set", target)
     return _plain({"ok": True, "account_id": account_id, "cash": target, "accounts": _real_accounts()})
 
@@ -279,16 +334,35 @@ def _commit_rows_to_account(account_name: str, rows: list[CommitRow], mode: str 
     if not rows:
         raise HTTPException(400, "没有可写入的持仓")
 
-    opening_cash = _to_decimal(cash, Decimal("0")) or Decimal("0")
-    account_id = _ensure_real_account(account_name, opening_cash=opening_cash)
     today = server._today()
     day_str = today.isoformat()
 
-    # 若账户原本已存在且用户明确给了现金余额，也同步调整到目标现金
-    if cash is not None:
-        target_cash = _to_decimal(cash)
-        if target_cash is not None and target_cash >= 0:
-            _cash_change(account_id, "set", target_cash, source="IMPORT_CASH")
+    # 先识别全部待写入证券；若整批零有效行，绝不提前建空户或改动账户现金（修 G08）
+    matched_rows = []
+    skipped = []
+    for item in rows:
+        code = (item.code or "").strip()
+        name = (item.name or "").strip()
+        is_fund = item.kind == "fund"
+        sid, reason = match_security(code, name, today, fund=is_fund, off_exchange=is_fund)
+        if not sid:
+            skipped.append({"name": name, "code": code, "reason": reason or "证券代码/名称无法识别"})
+            continue
+        sec = _snapshot_security(sid, today, today)
+        matched_rows.append((item, sid, sec))
+
+    if not matched_rows:
+        return {
+            "account_id": (account_name or "").strip() or "我的账户",
+            "applied": 0,
+            "pending": 0,
+            "observed": 0,
+            "skipped": skipped,
+            "error": skipped[0]["reason"] if skipped else "没有识别出有效证券",
+        }
+
+    opening_cash = _to_decimal(cash, Decimal("0")) or Decimal("0")
+    account_id = _ensure_real_account(account_name, opening_cash=opening_cash)
 
     # 若是 add 模式，先查当前账本里已有的同证券持仓，把数量与加权成本合并后再走标准快照确认
     existing_by_sid: dict[str, tuple[Decimal, Decimal | None, Decimal | None]] = {}
@@ -309,16 +383,7 @@ def _commit_rows_to_account(account_name: str, rows: list[CommitRow], mode: str 
             conn.close()
 
     staged_inputs = []
-    skipped = []
-    for item in rows:
-        code = (item.code or "").strip()
-        name = (item.name or "").strip()
-        is_fund = item.kind == "fund"
-        sid, reason = match_security(code, name, today, fund=is_fund, off_exchange=is_fund)
-        if not sid:
-            skipped.append({"name": name, "code": code, "reason": reason or "证券代码/名称无法识别"})
-            continue
-        sec = _snapshot_security(sid, today, today)
+    for item, sid, sec in matched_rows:
         q_dec = _to_decimal(item.qty)
         cost_dec = _to_decimal(item.cost_price)
         mv_dec = _to_decimal(item.market_value)
@@ -353,10 +418,9 @@ def _commit_rows_to_account(account_name: str, rows: list[CommitRow], mode: str 
             row_dict["ocr_confidence"] = 1.0
             row_dict["quantity_unit"] = "克"
         if q_dec is not None:
-            q_str = str(int(q_dec) if sec.get("exchange") in ("SSE", "SZSE", "BSE") else q_dec)
-            row_dict["qty"] = q_str
+            row_dict["qty"] = str(int(q_dec)) if q_dec == int(q_dec) else str(q_dec.normalize())
         if available is not None:
-            row_dict["sellable_qty"] = str(int(available) if sec.get("exchange") in ("SSE", "SZSE", "BSE") else available)
+            row_dict["sellable_qty"] = str(int(available)) if available == int(available) else str(available.normalize())
         if cost_dec is not None:
             row_dict["cost_price"] = str(cost_dec)
         if item.price is not None:
@@ -367,38 +431,19 @@ def _commit_rows_to_account(account_name: str, rows: list[CommitRow], mode: str 
             row_dict["unrealized_pnl"] = str(pnl_dec)
         staged_inputs.append(row_dict)
 
-    if not staged_inputs:
-        return {
-            "account_id": account_id,
-            "applied": 0,
-            "pending": 0,
-            "observed": 0,
-            "skipped": skipped,
-            "error": skipped[0]["reason"] if skipped else "没有识别出有效证券",
-        }
-
     batch_id = add_manual_rows(account_id, staged_inputs)
-    # 若某些行因缺成本/金额换算标记 PENDING，自动做一次整行确认提交，确保用户确认过的行都能顺畅入账
-    _, b_rows = batch_detail(batch_id)
-    for br in b_rows:
-        if br["row_status"] == "PENDING":
-            vals = br["normalized_fields"]
-            if vals.get("security_id") and vals.get("qty"):
-                try:
-                    edit_row(batch_id, br["row_id"], {
-                        "code": str(vals.get("code") or ""),
-                        "qty": str(vals.get("qty") or ""),
-                        "cost_price": "" if vals.get("cost_price") is None else str(vals["cost_price"]),
-                    })
-                except Exception:
-                    pass
-
     result = confirm(batch_id)
+    applied_list = result.get("applied") or []
+    # 仅在持仓实际确认入账后同步调整目标现金，避免持仓零入账却篡改现金
+    if cash is not None and applied_list:
+        target_cash = _to_decimal(cash)
+        if target_cash is not None:
+            _cash_change(account_id, "set", target_cash, source="IMPORT_CASH")
     _trigger_multi_asset_refresh()
     return {
         "account_id": account_id,
         "batch_id": batch_id,
-        "applied": len(result.get("applied") or []),
+        "applied": len(applied_list),
         "duplicates": len(result.get("duplicates") or []),
         "pending": len(result.get("pending") or []),
         "observed": len(result.get("observed") or []),

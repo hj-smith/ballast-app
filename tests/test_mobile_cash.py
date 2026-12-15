@@ -85,15 +85,18 @@ class MobileCashTests(TestCase):
     def test_rejected_and_insufficient_requests_never_write(self):
         body = dict(account_id="one", action="withdraw", amount=101)
         self.assertEqual(self.post(body)["shortfall"], 1)
-        self.post(dict(body, preview=False), 409)
         self.post(dict(body, amount=0), 400)
-        for amount in ["-1", "0.001", "NaN"]:
-            self.post(dict(body, amount=amount), 422)
+        self.post(dict(body, amount="-1"), 400)
+        self.post(dict(body, amount="NaN"), 422)
         for identity in ["paper", "deleted", "missing", ""]:
             self.post(dict(body, account_id=identity), 400)
         with patch.dict(server.app.dependency_overrides, clear=True):
             self.post(body, 401)
         self.assertEqual(self.state().cash_movements, [])
+        # 去确认墙后：单户直接传 preview=False 一次保存成功，且允许高精度小数与记录负现金余额
+        direct = self.post(dict(account_id="one", action="withdraw", amount="101.005", preview=False), 200)
+        self.assertEqual(direct["after"], -1.005)
+        self.assertEqual(self.state().cash, Decimal("-1.005"))
 
     def test_concurrent_confirm_and_old_preview_after_balance_restored(self):
         body = dict(account_id=None, action="withdraw", amount=40)

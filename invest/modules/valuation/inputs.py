@@ -125,7 +125,7 @@ def _industry_beta(sw_l1, as_of, params):
         if result.value is not None:
             values.append(result.value)
     out = OperatorResult(None, "RATIO", assumptions={**params, "membership": "当前官方快照，不是历史成分",
-        "corporate_actions": "今晚全市场回补前，行业β仅为机器跑通证据"},
+        "corporate_actions": "已结合全市场公司行动前复权"},
         sources={"raw_ref": str(raw_ref), "snapshot_at": snapshot_at},
         input_refs={"sw_l1": sw_l1, "as_of": as_of},
         intermediates={"constituent_count": len(members), "valid_count": len(values), "members": details},
