@@ -10,9 +10,11 @@
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import subprocess
+import urllib.request
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -139,6 +141,36 @@ def record_failure(
             )
         except Exception:
             pass
+
+    # 生产工单（未传测试用 latest_path 时）同步通过本地 webhook.txt 唤醒 Ballast 掌门自动修复
+    if latest_path is None:
+        webhook_file = DATA_ROOT / "反馈" / "webhook.txt"
+        if webhook_file.is_file():
+            url = webhook_file.read_text(encoding="utf-8").strip()
+            if url:
+                sig = hashlib.sha256(
+                    json.dumps([(f["step"], f["error"][:120]) for f in clean_failures], ensure_ascii=False).encode("utf-8")
+                ).hexdigest()[:8]
+                names = "、".join(f["name"] for f in clean_failures[:5])
+                payload = json.dumps({
+                    "id": f"autoheal-{source}-{day_str}-{sig}",
+                    "source": "auto_heal",
+                    "day": day_str,
+                    "summary": f"自动更新失败[{source} {day_str}]：{names}（共 {len(clean_failures)} 项）",
+                    "ticket": str(tp),
+                    "runlog": str(runlog_path) if runlog_path else "",
+                }, ensure_ascii=False).encode("utf-8")
+                req = urllib.request.Request(
+                    url,
+                    data=payload,
+                    method="POST",
+                    headers={"Content-Type": "application/json", "User-Agent": "Ballast-AutoHeal/1.0"},
+                )
+                try:
+                    with urllib.request.urlopen(req, timeout=15):
+                        pass
+                except Exception:
+                    pass
     return incident
 
 

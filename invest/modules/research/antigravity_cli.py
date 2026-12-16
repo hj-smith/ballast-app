@@ -302,7 +302,7 @@ def post_chat(
     prompt = _format_messages(messages, tools=tools if use_tools else None)
 
     started = perf_counter()
-    with tempfile.TemporaryDirectory(prefix="ballast-agy-") as tmpdir:
+    with tempfile.TemporaryDirectory(prefix="ballast-agy-", ignore_cleanup_errors=True) as tmpdir:
         tmp = Path(tmpdir)
         settings_path = tmp / "settings.json"
         settings_path.write_text(json.dumps({"permissions": {"allow": []}}), encoding="utf-8")
