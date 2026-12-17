@@ -23,8 +23,14 @@ def dumps(value):
     return json.dumps(value, ensure_ascii=False, default=_json_default, allow_nan=False)
 
 
+def _connect(db_path):
+    conn = sqlite3.connect(db_path, timeout=30.0)
+    conn.execute("PRAGMA busy_timeout = 30000")
+    return conn
+
+
 def ensure_tables():
-    with sqlite3.connect(ACCOUNTS_DB) as conn:
+    with _connect(ACCOUNTS_DB) as conn:
         conn.execute("""CREATE TABLE IF NOT EXISTS llm_daily_view (
             id INTEGER PRIMARY KEY, account TEXT, security_id TEXT, day TEXT,
             model TEXT, actual_model TEXT, prompt_version TEXT, fact_sheet_json TEXT,
@@ -41,7 +47,7 @@ def ensure_tables():
 def save_daily_view(record):
     ensure_tables()
     created_at = datetime.now(BJ).isoformat()
-    with sqlite3.connect(ACCOUNTS_DB) as conn:
+    with _connect(ACCOUNTS_DB) as conn:
         cursor = conn.execute("""INSERT INTO llm_daily_view
             (account, security_id, day, model, actual_model, prompt_version, fact_sheet_json,
              output_json, input_tokens, output_tokens, elapsed_seconds, created_at)
@@ -123,7 +129,7 @@ def load_trigger_checks(account, day):
 def ensure_candidate_review_table():
     """候选评级固定写业务库；与示例账户库的路由无关。"""
     from invest.platform.runtime.paths import BUSINESS_DB
-    with sqlite3.connect(BUSINESS_DB) as conn:
+    with _connect(BUSINESS_DB) as conn:
         conn.execute("""CREATE TABLE IF NOT EXISTS llm_candidate_review (
             id INTEGER PRIMARY KEY, day TEXT, scan_run_id TEXT, candidate_id TEXT,
             security_id TEXT, rule_id TEXT, model TEXT, actual_model TEXT,
@@ -137,7 +143,7 @@ def save_candidate_review(record):
     from invest.platform.runtime.paths import BUSINESS_DB
     ensure_candidate_review_table()
     created_at = datetime.now(BJ).isoformat()
-    with sqlite3.connect(BUSINESS_DB) as conn:
+    with _connect(BUSINESS_DB) as conn:
         cursor = conn.execute("""INSERT INTO llm_candidate_review
             (day, scan_run_id, candidate_id, security_id, rule_id, model, actual_model,
              prompt_version, fact_sheet_json, output_json, input_tokens, output_tokens,

@@ -157,7 +157,8 @@ def refresh_cboe_rotation(target_day: date | None = None, timeout: float = 12.0)
         return {"updated": False, "max_date": cur_max.isoformat() if cur_max else None, "rows_added": 0, "errors": errors}
 
     joined = pd.concat([fetched["VIX3M"], fetched["GVZ"]], axis=1, join="inner").dropna()
-    joined = joined.reset_index().rename(columns={"index": "date"})
+    joined.index.name = "date"
+    joined = joined.reset_index()
     joined["date"] = pd.to_datetime(joined["date"]).dt.normalize()
     now_bj = pd.Timestamp(datetime.now(BJ))
 
