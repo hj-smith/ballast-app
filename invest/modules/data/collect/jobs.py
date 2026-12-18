@@ -36,7 +36,17 @@ def calendar_job(ctx):
 
 
 def securities_job(ctx):
-    ctx.item("证券主数据", "exchanges", "securities", refresh_securities)
+    def _run():
+        last_err = None
+        for attempt in range(3):
+            try:
+                return refresh_securities()
+            except Exception as exc:
+                last_err = exc
+                if attempt < 2:
+                    time.sleep(5 * (attempt + 1))
+        raise last_err
+    ctx.item("证券主数据", "exchanges", "securities", _run)
 
 
 def _universe(ctx):
