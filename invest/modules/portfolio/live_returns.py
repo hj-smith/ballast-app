@@ -34,6 +34,16 @@ def total(values):
     return None if None in values else sum(values, ZERO)
 
 
+def _parse_utc(stamp):
+    if not stamp:
+        return datetime(1970, 1, 1, tzinfo=timezone.utc)
+    if isinstance(stamp, str):
+        stamp = datetime.fromisoformat(stamp)
+    if stamp.tzinfo is None:
+        stamp = stamp.replace(tzinfo=kit.BJ)
+    return stamp.astimezone(timezone.utc)
+
+
 def _start(state, imports):
     start = state.account.opening_as_of
     for lot in state.lots:
@@ -49,33 +59,55 @@ def _read(accounts, end):
         states = [load_state(conn, identity, advanced._rules()) for identity in accounts]
         imports = {}
         corrections = []
+        # 保留每次已生效持仓快照的完整时间轴，支持用户反复截图导入/修改持仓而不重置历史收益
+        snapshot_timeline = defaultdict(list)  # account_id -> [(day, utc_ts, row_id, sid, qty)]
+        snapshot_sids = set()
         if conn.execute("SELECT 1 FROM sqlite_master WHERE name='imports_row'").fetchone():
             for identity in accounts:
-                for ref, raw, received in conn.execute(
-                    "SELECT target_fact_ref, normalized_fields, received_at FROM imports_row JOIN imports_batch "
-                    "USING(batch_id) WHERE account_id=? AND statement_kind='POSITION_SNAPSHOT' AND row_status='APPLIED'",
+                for row_id, ref, raw, received in conn.execute(
+                    "SELECT r.row_id, r.target_fact_ref, r.normalized_fields, b.received_at "
+                    "FROM imports_row r JOIN imports_batch b USING(batch_id) "
+                    "WHERE b.account_id=? AND b.statement_kind='POSITION_SNAPSHOT' AND r.row_status='APPLIED' "
+                    "ORDER BY b.received_at, r.row_id",
                     (identity,),
                 ):
                     fields = json.loads(raw)
-                    day = fields.get("statement_as_of") or fields.get("trading_date")
-                    if day:
-                        imports[ref] = date.fromisoformat(day)
-                        if fields.get("position_edit"):
-                            corrections.append(imports[ref])
-                    else:
-                        stamp = datetime.fromisoformat(received)
-                        if stamp.tzinfo is None:
-                            stamp = stamp.replace(tzinfo=timezone.utc)
-                        imports[ref] = stamp.astimezone(kit.BJ).date()
-    snapshot_dates = [_start(state, imports) for state in states if any(lot.origin == "OPENING" for lot in state.lots)]
-    active_dates = [state.account.opening_as_of for state in states
-                    if state.account.opening_cash or state.fills or state.cash_movements or state.lots]
-    start = max(snapshot_dates + corrections) if snapshot_dates or corrections else min(active_dates, default=end)
+                    ts_utc = _parse_utc(received)
+                    day_str = fields.get("statement_as_of") or fields.get("trading_date")
+                    snap_day = date.fromisoformat(day_str) if day_str else ts_utc.astimezone(kit.BJ).date()
+                    imports[ref] = snap_day
+                    if fields.get("position_edit"):
+                        corrections.append(snap_day)
+                    sid = fields.get("security_id")
+                    if sid and fields.get("qty") is not None:
+                        snapshot_timeline[identity].append((snap_day, ts_utc, row_id, sid, Decimal(str(fields["qty"]))))
+                        snapshot_sids.add(sid)
+
+    if snapshot_timeline:
+        acct_firsts = {}
+        for state in states:
+            aid = state.account.account_id
+            days_for_acct = [item[0] for item in snapshot_timeline.get(aid, ())]
+            days_for_acct.extend(fill.trading_date for fill in state.fills)
+            if days_for_acct:
+                acct_firsts[aid] = min(days_for_acct)
+            elif state.account.opening_cash or state.cash_movements or state.lots:
+                acct_firsts[aid] = state.account.opening_as_of
+        start = min(acct_firsts.values(), default=end)
+        acct_starts = acct_firsts
+    else:
+        snapshot_dates = [_start(state, imports) for state in states if any(lot.origin == "OPENING" for lot in state.lots)]
+        active_dates = [state.account.opening_as_of for state in states
+                        if state.account.opening_cash or state.fills or state.cash_movements or state.lots]
+        start = max(snapshot_dates + corrections) if snapshot_dates or corrections else min(active_dates, default=end)
+        acct_starts = {state.account.account_id: _start(state, imports) for state in states}
+
     first = min(start, end) - timedelta(days=35)
     sessions = list(calendar.trading_days_between("SSE", first, end))
     ids = {lot.security_id for state in states for lot in state.lots}
     ids.update(fill.security_id for state in states for fill in state.fills)
     ids.update(item.security_id for state in states for item in state.receivables)
+    ids.update(snapshot_sids)
     securities = {}
     quotes = {}
     for sid in sorted(ids):
@@ -92,9 +124,7 @@ def _read(accounts, end):
         }
     index = load_index_daily("000300", first, end)
     bench = {row.trading_date: float(row.close) for row in index.itertuples() if row.close > 0}
-    return states, start, sessions, securities, quotes, bench, {
-        state.account.account_id: _start(state, imports) for state in states
-    }
+    return states, start, sessions, securities, quotes, bench, acct_starts, dict(snapshot_timeline)
 
 
 def _period_start(sessions, start, period):
@@ -239,9 +269,12 @@ def _ledger(states):
             sales, estimated, sorted(problems), deposits, trade_days)
 
 
-def calculate(states, start, sessions, securities, quotes, bench, names, period="all", acct_starts=None):
+def calculate(states, start, sessions, securities, quotes, bench, names, period="all", acct_starts=None,
+              snapshot_timeline=None):
     end = sessions[-1]
-    snapshot = any(lot.origin == "OPENING" for state in states for lot in state.lots) or any(
+    timeline_by_acct = snapshot_timeline or {}
+    has_timeline = bool(timeline_by_acct)
+    snapshot = has_timeline or any(lot.origin == "OPENING" for state in states for lot in state.lots) or any(
         start > state.account.opening_as_of for state in states if state.lots or state.fills)
     initial = sessions[bisect_right(sessions, start) - 1] if sessions[0] <= start <= end else None
     if initial is None:
@@ -265,12 +298,57 @@ def calculate(states, start, sessions, securities, quotes, bench, names, period=
      sales, estimated, problems, deposits, trade_days) = _ledger(states)
     if problems:
         return {"reason": "；".join(problems), "end": end}
-    keys = set(positions) | {key for changes in events.values() for key in changes} | {
-        key for changes in by_asset.values() for key in changes}
-    quantities = positions.copy()
+
+    # 为有持仓快照时间轴的账户构建按真实时间戳排序的事件流（SNAP / FILL / BONUS），实现快照连续不断流
+    timeline_accts = {state.account.account_id for state in states if timeline_by_acct.get(state.account.account_id)}
+    replay_events = defaultdict(list)  # day -> [(utc_ts, prio, seq, kind, key, val)]
+    post_end_snaps = 0
+    post_end_snap_keys = set()
+    for state in states:
+        aid = state.account.account_id
+        if aid not in timeline_accts:
+            continue
+        for snap_day, ts_utc, row_id, sid, qty in timeline_by_acct[aid]:
+            key = (aid, sid)
+            replay_events[snap_day].append((ts_utc, 0, row_id, "SNAP", key, qty))
+            if snap_day > end:
+                post_end_snaps += 1
+                post_end_snap_keys.add(key)
+        for idx, fill in enumerate(state.fills):
+            ts_utc = _parse_utc(fill.executed_at)
+            delta = fill.qty if fill.side == "BUY" else -fill.qty
+            replay_events[fill.trading_date].append((ts_utc, 1, idx, "FILL", (aid, fill.security_id), delta))
+        closed_bonus = Counter()
+        for sale in state.lot_close_allocations:
+            closed_bonus[sale.lot_id] += sale.qty
+        for idx, lot in enumerate(state.lots):
+            if lot.origin == "BONUS":
+                bday = _bonus_day(lot)
+                replay_events[bday].append((datetime.combine(bday, datetime.min.time(), tzinfo=timezone.utc),
+                                            0, idx, "FILL", (aid, lot.security_id),
+                                            lot.qty_remaining + closed_bonus[lot.lot_id]))
+
+    keys = (set(positions)
+            | {key for changes in events.values() for key in changes}
+            | {key for changes in by_asset.values() for key in changes}
+            | {item[4] for items in replay_events.values() for item in items})
+    quantities = Counter()
+    for key, qty in positions.items():
+        if key[0] not in timeline_accts:
+            quantities[key] = qty
     for day, changes in events.items():
         if day > first:
-            quantities.subtract(changes)
+            for key, delta in changes.items():
+                if key[0] not in timeline_accts:
+                    quantities[key] -= delta
+    for day in sorted(replay_events):
+        if day <= first:
+            for _, _, _, kind, key, val in sorted(replay_events[day]):
+                if kind == "SNAP":
+                    quantities[key] = val
+                else:
+                    quantities[key] += val
+
     # 精确回溯 end 之后（例如今天盘中）成交对持仓成本的影响，不再因今天卖出把昨日收盘成本整户置空
     for day, c_changes in cost_events.items():
         if day > end:
@@ -280,7 +358,9 @@ def calculate(states, start, sessions, securities, quotes, bench, names, period=
                     costs[key] = None
                 else:
                     costs[key] = base_c - delta_c
-    pending_today_trades = sum(cnt for day, cnt in trade_days.items() if day > end)
+    for key in post_end_snap_keys:
+        costs[key] = None
+    pending_today_trades = sum(cnt for day, cnt in trade_days.items() if day > end) + post_end_snaps
     stamps = {sid: sorted(prices) for sid, prices in quotes.items()}
     ex_dates = defaultdict(list)
     for state in states:
@@ -315,17 +395,27 @@ def calculate(states, start, sessions, securities, quotes, bench, names, period=
         flow = ZERO
         deposit = ZERO
         trades = Counter()
+        snap_deltas = Counter()
         for offset in range(1, (day - previous_day).days + 1):
             event_day = previous_day + timedelta(days=offset)
             cash += cash_changes[event_day]
             due += pending[event_day]
             flow += outside[event_day]
             deposit += deposits[event_day]
-            quantities.update(events.get(event_day, {}))
+            for key, delta in events.get(event_day, {}).items():
+                if key[0] not in timeline_accts:
+                    quantities[key] += delta
+            for _, _, _, kind, key, val in sorted(replay_events.get(event_day, ())):
+                if kind == "SNAP":
+                    snap_deltas[key] += val - quantities[key]
+                    quantities[key] = val
+                else:
+                    quantities[key] += val
             trades.update(by_asset.get(event_day, {}))
-        total_flow += flow
         values, marks = {}, {}
         stale = set()
+        snap_flow = ZERO
+        snap_flow_by_key = Counter()
         for key in keys:
             price, stamp, proxy = mark(key[1], day)
             marks[key] = price, stamp, proxy
@@ -337,10 +427,20 @@ def calculate(states, start, sessions, securities, quotes, bench, names, period=
             if qty and (stamp != day or proxy):
                 stale.add(key)
             values[key] = qty * price if qty and price is not None else ZERO if not qty else None
+            dq_snap = snap_deltas[key]
+            if dq_snap:
+                if price is None:
+                    missing.add(securities[key[1]]["code"])
+                else:
+                    sf = dq_snap * price
+                    snap_flow += sf
+                    snap_flow_by_key[key] += sf
+        day_flow = flow + snap_flow
+        total_flow += day_flow
         market = total(values.values())
         equity = cash + due + market if market is not None else None
-        profit = equity - previous - flow if previous is not None and equity is not None else None
-        base = (previous or ZERO) + deposit
+        profit = equity - previous - day_flow if previous is not None and equity is not None else None
+        base = (previous or ZERO) + (max(ZERO, day_flow) if snap_deltas else deposit)
         rate = float(profit / base) if profit is not None and base > 0 else None
         if rate is not None and rate < -1:
             rate = None
@@ -353,10 +453,10 @@ def calculate(states, start, sessions, securities, quotes, bench, names, period=
                 unit = None
         daily = {}
         for key, value in values.items():
-            if quantities[key] or key in trades:
+            if quantities[key] or key in trades or snap_deltas[key]:
                 touched.add(key)
             if day != first and value is not None and prior_values[key] is not None:
-                change = value - prior_values[key] + trades[key]
+                change = value - prior_values[key] + trades[key] - snap_flow_by_key[key]
                 contribution[key] += change
                 if key not in stale:
                     daily[key] = change
@@ -365,7 +465,7 @@ def calculate(states, start, sessions, securities, quotes, bench, names, period=
         cumulative = equity - opening - total_flow if equity is not None and opening is not None else None
         unpriced_day = stale and not daily and not profit and not any(
             value for key, value in values.items() if key not in stale)
-        path.append(dict(day=day, equity=money(equity), flow=money(flow),
+        path.append(dict(day=day, equity=money(equity), flow=money(day_flow),
                          profit=None if unpriced_day else money(profit), rate=None if unpriced_day else rate,
                          cumulative=money(cumulative), twr=unit-1 if unit is not None else None,
                          benchmark=bench[day]/anchor-1 if anchor and day in bench else None, delayed=len(stale)))
@@ -420,6 +520,9 @@ def report(account, period):
     now = datetime.now(kit.BJ)
     end = _last_market_day("SSE", now)
     signature = (kit.db_sig(ACCOUNTS_DB), selected, end, int(now.timestamp()//60))
-    inputs = kit.cached_sig(("live-returns-v2", scope), signature, lambda: _read(selected, end))
-    states, start, sessions, securities, quotes, bench, acct_starts = inputs
-    return dict(options=options, account=scope, **calculate(states, start, sessions, securities, quotes, bench, accounts, period, acct_starts=acct_starts))
+    inputs = kit.cached_sig(("live-returns-v3", scope), signature, lambda: _read(selected, end))
+    states, start, sessions, securities, quotes, bench, acct_starts, snapshot_timeline = inputs
+    return dict(options=options, account=scope, **calculate(
+        states, start, sessions, securities, quotes, bench, accounts, period,
+        acct_starts=acct_starts, snapshot_timeline=snapshot_timeline,
+    ))

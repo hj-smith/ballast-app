@@ -117,6 +117,33 @@ class LiveReturnsTests(TestCase):
         self.assertIn("同花顺", data["reason"])
         self.assertIn("京东金融", data["reason"])
 
+    def test_snapshot_timeline_preserves_history_across_rebalances_and_intraday_snapshot(self):
+        """多次持仓快照导入/调仓不应重置历史收益曲线，盘中新增快照也不应破坏昨日收盘曲线。"""
+        state = account("A", 0, PRIOR)
+        state.lots.append(Lot("snap2", "asset", "OPENING", None, LAST, 150, Decimal(1650), "CONFIRMED"))
+        days = [PRIOR, FIRST, LAST]
+        quotes = {"asset": {PRIOR: (Decimal(10), False), FIRST: (Decimal(11), False), LAST: (Decimal(12), False)}}
+        # PRIOR 建账 100 股（成本1000）→ FIRST 涨到 11 赚 +100，当天截图加仓快照到 150 股（增量50×11=+550 剥离为转入）
+        # → LAST 涨到 12，150 股赚 +150 → 合计真实收益 +250；另加 12-03 盘中快照不破坏 12-02 收盘收益
+        timeline = {
+            "A": [
+                (PRIOR, datetime(2026, 11, 30, 8, 0), 1, "asset", Decimal(100)),
+                (FIRST, datetime(2026, 12, 1, 8, 0), 2, "asset", Decimal(150)),
+                (date(2026, 12, 3), datetime(2026, 12, 3, 2, 0), 3, "asset", Decimal(200)),
+            ]
+        }
+        data = live_returns.calculate(
+            [state], PRIOR, days, SEC, quotes, dict.fromkeys(days, 100), {"A": "同花顺"}, "all",
+            acct_starts={"A": PRIOR}, snapshot_timeline=timeline,
+        )
+        self.assertEqual([item["profit"] for item in data["history"]], [None, 100.0, 150.0])
+        self.assertEqual(data["profit"], 250.0)
+        self.assertEqual(data["daily"], 150.0)
+        self.assertEqual(data["flows"], 550.0)
+        self.assertEqual(data["pending_today_trades"], 1)
+        self.assertEqual(data["rows"][0]["contribution"], 250.0)
+        self.assertEqual(data["rows"][0]["daily"], 150.0)
+
     def test_paper_page_has_filter_and_sort_controls(self):
         client = TestClient(app)
         resp = client.get("/paper")
