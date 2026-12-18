@@ -9,8 +9,9 @@ from __future__ import annotations
 
 import base64
 import threading
+import time
 from contextlib import closing
-from datetime import datetime
+from datetime import date, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from hashlib import sha256
 from typing import Literal
@@ -77,9 +78,34 @@ def _to_decimal(val, default: Decimal | None = None) -> Decimal | None:
         return default
 
 
-def _trigger_multi_asset_refresh():
+_LAST_MULTI_ASSET_REFRESH_TS = 0.0
+_MULTI_ASSET_REFRESH_LOCK = threading.Lock()
+
+
+def _trigger_multi_asset_refresh(*, force: bool = True):
+    global _LAST_MULTI_ASSET_REFRESH_TS
+    now_ts = time.monotonic()
+    with _MULTI_ASSET_REFRESH_LOCK:
+        if not force and (now_ts - _LAST_MULTI_ASSET_REFRESH_TS) < 1800:
+            return
+        _LAST_MULTI_ASSET_REFRESH_TS = now_ts
     from invest.modules.data import refresh_held_multi_assets
     threading.Thread(target=refresh_held_multi_assets, daemon=True).start()
+
+
+def _prev_asset_price(security: dict, price_date: date | None) -> tuple[Decimal | None, date | None]:
+    """返回该标的小于 price_date 的最近一条真实收盘/单位净值，用于估算单日涨跌。"""
+    if price_date is None:
+        return None, None
+    from invest.modules.data.multi_asset_nav import _price_frame
+    try:
+        frame, field = _price_frame(security, price_date - timedelta(days=30), price_date - timedelta(days=1))
+    except (ValueError, OSError, KeyError):
+        return None, None
+    found = frame[field].dropna()
+    if found.empty:
+        return None, None
+    return Decimal(str(found.iloc[-1])), found.index[-1]
 
 
 # ---------- 账户管理 ----------
@@ -265,15 +291,20 @@ def account_set_cash(account_id: str, body: SetCashBody, device: dict = Depends(
 
 @router.get("/api/m/holdings")
 def holdings(account: str = "", device: dict = Depends(device_from_request)):
-    """全部（或某个）电脑实盘账户的持仓：数量、成本来自电脑账本，价格为电脑最近收盘/净值。"""
+    """全部（或某个）电脑实盘账户的持仓：数量、成本来自电脑账本，价格与前收来自电脑收盘/净值。"""
     from invest.app import server
+    from invest.modules.data import get_security
+    from invest.modules.data.multi_asset_nav import _last_market_day
     from invest.modules.portfolio.checkup import batch_checkup
 
     accts = _real_accounts()
     names = {a["account_id"]: a["name"] for a in accts}
     ids = [account] if account and account in names else list(names)
     today = server._today()
+    last_closed = _last_market_day("SSE", datetime.now(kit.BJ))
     checked = batch_checkup(ids, today, include_dividend=False)
+    prev_cache: dict[tuple[str, date | None], tuple[Decimal | None, date | None]] = {}
+    has_stale_multi = False
     positions, cash = [], Decimal(0)
     for aid in ids:
         result = checked[aid]
@@ -281,6 +312,15 @@ def holdings(account: str = "", device: dict = Depends(device_from_request)):
         cash += acct_cash
         for h in result["holdings"]:
             cost_price = h.cost_total / h.qty if h.cost_total is not None and h.qty else None
+            if h.instrument_type in ("OTC_FUND", "GOLD_ACCUM") and (h.price_date is None or h.price_date < last_closed):
+                has_stale_multi = True
+            ckey = (h.security_id, h.price_date)
+            if ckey not in prev_cache:
+                sec = get_security(h.security_id, today)
+                prev_cache[ckey] = _prev_asset_price(sec, h.price_date) if sec else (None, None)
+            prev_price, prev_date = prev_cache[ckey]
+            day_pnl = (h.price - prev_price) * h.qty if (h.price is not None and prev_price is not None and prev_price > 0) else None
+            day_pct = (h.price / prev_price - Decimal(1)) if (h.price is not None and prev_price is not None and prev_price > 0) else None
             positions.append({
                 "id": f"{aid}::{h.security_id}",
                 "account_id": aid,
@@ -296,10 +336,16 @@ def holdings(account: str = "", device: dict = Depends(device_from_request)):
                 "cost_price": cost_price,
                 "price": h.price,
                 "price_date": h.price_date,
+                "prev_price": prev_price,
+                "prev_price_date": prev_date,
+                "day_pnl": day_pnl,
+                "day_pct": day_pct,
                 "market_value": h.market_value,
                 "pnl": h.pnl,
                 "pnl_pct": h.pnl_pct,
             })
+    if has_stale_multi:
+        _trigger_multi_asset_refresh(force=False)
     return _plain({"accounts": accts, "positions": positions, "cash": cash, "as_of": today})
 
 

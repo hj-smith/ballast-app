@@ -16,6 +16,18 @@ from invest.modules.simulation import portfolio_paper as pp
 def main() -> None:
     bj_now = datetime.now(timezone(timedelta(hours=8)))
     res = pp.fill_pending_orders_at_morning_open(bj_now.date())
+    # 早间同步补刷一次场外基金（含隔夜次早才公布 T-1/T-2 净值的 QDII）与到期定投，不因网络波动阻断开盘撮合
+    try:
+        from scripts.refresh_otc_navs import run_refresh
+        otc_res = run_refresh(include_etf_nav=False, include_catalog=True)
+        res = {"open_fill": res, "otc_nav_refresh": {
+            "updated_at_bj": otc_res.get("updated_at_bj"),
+            "held_count": len(otc_res.get("held_multi_assets", {}).get("updated") or []),
+            "otc_catalog_as_of": otc_res.get("otc_catalog", {}).get("as_of"),
+            "error_count": len(otc_res.get("errors") or []),
+        }}
+    except Exception as exc:
+        res = {"open_fill": res, "otc_nav_refresh_error": f"{type(exc).__name__}: {exc}"}
     print(json.dumps(res, ensure_ascii=False, indent=2))
 
 
