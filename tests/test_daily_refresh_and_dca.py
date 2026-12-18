@@ -288,3 +288,67 @@ class AutoHealEscalationTests(TestCase):
             self.assertEqual(auto_heal.open_incidents(latest_path=lp), [])
             self.assertEqual(auto_heal.health_alert_lines(latest_path=lp), [])
             self.assertIn("无未闭环工单", tp.read_text(encoding="utf-8"))
+
+
+class PaperLiveIntradayValuationTests(TestCase):
+    def test_list_and_detail_apply_live_intraday_quotes_without_mutating_db(self):
+        from datetime import datetime, timedelta, timezone
+        from invest.modules.simulation import portfolio_paper as pp
+
+        bj = timezone(timedelta(hours=8))
+        with TemporaryDirectory() as tmpdir:
+            db_path = Path(tmpdir) / "paper_live.sqlite"
+            with closing(sqlite3.connect(db_path)) as conn:
+                pp.init_schema(conn)
+                conn.execute(
+                    """INSERT INTO port_paper_account
+                       (account_id, name, category, strategy_kind, strategy_ref, opening_cash, cash,
+                        receivable_cash, rebalance_days, status, start_day, current_day, created_at)
+                       VALUES ('PORT:live_test','实时测试盘','测试','allocation','core_balanced',
+                               100000.0, 20000.0, 0.0, 20, 'RUNNING', '2026-12-16', '2026-12-17', '2026-12-16')"""
+                )
+                conn.execute(
+                    """INSERT INTO port_paper_position
+                       (account_id, code, name, instrument_type, qty, avg_cost, last_price, market_value, updated_day)
+                       VALUES ('PORT:live_test','600000','测试银行','STOCK', 8000, 10.0, 10.0, 80000.0, '2026-12-17')"""
+                )
+                conn.execute(
+                    """INSERT INTO port_paper_nav
+                       (account_id, trading_date, nav, cash, market_value, unit_nav, receivable_cash)
+                       VALUES ('PORT:live_test','2026-12-17', 100000.0, 20000.0, 80000.0, 1.0, 0.0)"""
+                )
+                conn.commit()
+
+            fake_bars = {
+                "600000": {
+                    "code": "600000", "name": "测试银行", "instrument_type": "STOCK",
+                    "open": 10.1, "close": 10.5, "prev_close": 10.0, "volume": 100000.0,
+                    "ts": "20261218103512",
+                }
+            }
+            intraday_now = datetime(2026, 12, 18, 10, 35, 15, tzinfo=bj)
+            with patch.object(pp, "_live_intraday_quotes", return_value=fake_bars):
+                listed = pp.list_portfolios(db_path=db_path, live_quotes=True, now_bj=intraday_now)
+                self.assertEqual(len(listed), 1)
+                row = listed[0]
+                self.assertTrue(row["is_live_quote"])
+                self.assertEqual(row["live_quote_time"], "10:35:12")
+                self.assertEqual(row["valuation_day"], "2026-12-18")
+                self.assertEqual(row["previous_day"], "2026-12-17")
+                self.assertAlmostEqual(row["daily_pnl"], 4000.0)
+                self.assertAlmostEqual(row["daily_return"], 0.04)
+                self.assertAlmostEqual(row["ending_nav"], 104000.0)
+
+                detail = pp.portfolio_detail("PORT:live_test", db_path=db_path, live_quotes=True, now_bj=intraday_now)
+                self.assertTrue(detail["is_live_quote"])
+                self.assertAlmostEqual(detail["daily_pnl"], 4000.0)
+                self.assertAlmostEqual(detail["holdings"][0]["last_price"], 10.5)
+                self.assertAlmostEqual(detail["holdings"][0]["day_pnl"], 4000.0)
+
+            # 确认绝未写入数据库，且关闭实时或已收盘日结时仍返回原始收盘净值
+            with closing(sqlite3.connect(db_path)) as conn:
+                self.assertEqual(conn.execute("SELECT COUNT(*) FROM port_paper_nav").fetchone()[0], 1)
+            offline = pp.list_portfolios(db_path=db_path, live_quotes=False, now_bj=intraday_now)[0]
+            self.assertFalse(offline["is_live_quote"])
+            self.assertEqual(offline["valuation_day"], "2026-12-17")
+            self.assertAlmostEqual(offline["ending_nav"], 100000.0)

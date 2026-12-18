@@ -200,7 +200,7 @@ svg.chart { max-width: 100%; height: auto; display: block; }
       <span class="pp-pill {{ 'running' if p.status == 'RUNNING' else 'paused' }}">{{ '已暂停' if p.status != 'RUNNING' else '待行情或溢价恢复' if p.waiting_codes else '待本月信号' if p.waiting_signal else '待建仓' if p.pending_count and not p.fill_count else '运行中' }}</span>
     </div>
     {% if p.waiting_codes %}<div class="sub">本月待补 {{ p.waiting_codes|join('、') }}，其余目标不重复申报。</div>{% endif %}
-    <div class="pp-result"><span>{{ p.valuation_day ~ ' 收盘' if p.valuation_day else '待首次收盘' }}</span>
+    <div class="pp-result"><span>{% if p.is_live_quote %}{{ p.valuation_day }} 实时{{ ' ' ~ p.live_quote_time[:5] if p.live_quote_time else '' }}{% elif p.valuation_day %}{{ p.valuation_day }} 收盘{% else %}待首次收盘{% endif %}</span>
       <strong class="{{ p.daily_return|signed }}">{% if p.previous_day %}{{ p.daily_pnl|money }} 元 · {{ p.daily_return|pct }}{% elif p.valuation_day %}仅有起始净值{% else %}待结算{% endif %}</strong></div>
     <div class="pp-result"><span>观察期 {{ p.observation_days }} 日</span>
       <strong class="{{ p.observation_return|signed }}">{{ p.observation_return|pct if p.observation_days else '待下一次收盘' }}</strong></div>
@@ -391,7 +391,7 @@ svg.chart { max-width: 100%; height: auto; display: block; }
   {% if d.valuation_day %}
   <div class="kpis" style="margin-bottom: 14px;">
     <div class="kpi">
-      <div class="k">{{ d.valuation_day }} 账面涨跌</div>
+      <div class="k">{{ d.valuation_day }} {{ ('实时涨跌 ' ~ d.live_quote_time[:5]) if d.is_live_quote else '账面涨跌' }}</div>
       <div class="v {{ d.daily_return|signed }}">{{ d.daily_return|pct }}</div>
       <div class="n">{% if d.previous_day %}较 {{ d.previous_day }} 收盘 {{ d.daily_pnl|money }} 元{% else %}待首次结算{% endif %}</div>
     </div>

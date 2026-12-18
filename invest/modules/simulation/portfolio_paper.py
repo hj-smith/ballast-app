@@ -21,6 +21,7 @@
 """
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from datetime import date, datetime, timedelta, timezone
 import math
@@ -31,6 +32,8 @@ from decimal import Decimal
 import importlib.util
 from pathlib import Path
 import sqlite3
+import threading
+import time
 from typing import Callable
 
 import duckdb
@@ -2620,8 +2623,73 @@ def _fill_summary(batches, close_day):
     return dict(fill_count=total, unsettled_count=unsettled, unsettled_fees=round(fees, 2), intraday_day=latest)
 
 
-def list_portfolios(db_path: Path | str | None = None) -> list[dict]:
+_LIVE_QUOTE_LOCK = threading.Lock()
+_LIVE_QUOTE_CACHE: dict[str, tuple[float, dict]] = {}  # code -> (monotonic_ts, bar)
+_LIVE_QUOTE_DAY: str = ""
+_LIVE_QUOTE_TTL_SECONDS = 20.0
+
+
+def _live_intraday_quotes(codes: list[str], day: date) -> dict[str, dict]:
+    """带 20 秒 TTL 缓存的盘中并发实时行情拉取，专供模拟盘实时估值使用（不写库）。"""
+    global _LIVE_QUOTE_DAY
+    day_s = day.isoformat()
+    uniq = sorted({str(c).strip() for c in codes if str(c).strip()})
+    if not uniq:
+        return {}
+    now_m = time.monotonic()
+    with _LIVE_QUOTE_LOCK:
+        if _LIVE_QUOTE_DAY != day_s:
+            _LIVE_QUOTE_CACHE.clear()
+            _LIVE_QUOTE_DAY = day_s
+        cached = {c: _LIVE_QUOTE_CACHE[c][1] for c in uniq
+                  if c in _LIVE_QUOTE_CACHE and (now_m - _LIVE_QUOTE_CACHE[c][0]) < _LIVE_QUOTE_TTL_SECONDS}
+    missing = [c for c in uniq if c not in cached]
+    if missing:
+        batches = [missing[i:i + 60] for i in range(0, len(missing), 60)]
+        fetched: dict[str, dict] = {}
+        if len(batches) == 1:
+            fetched.update(fetch_live_morning_open_bars(batches[0], day))
+        else:
+            with ThreadPoolExecutor(max_workers=min(4, len(batches))) as pool:
+                for part in pool.map(lambda b: fetch_live_morning_open_bars(b, day), batches):
+                    fetched.update(part)
+        stamp = time.monotonic()
+        with _LIVE_QUOTE_LOCK:
+            if _LIVE_QUOTE_DAY == day_s:
+                for c, bar in fetched.items():
+                    _LIVE_QUOTE_CACHE[c] = (stamp, bar)
+        cached.update(fetched)
+    return cached
+
+
+def _live_quote_clock(quotes: dict[str, dict], codes: list[str]) -> str | None:
+    best = ""
+    for c in codes:
+        ts = str((quotes.get(c) or {}).get("ts") or "")
+        if len(ts) >= 14 and ts > best:
+            best = ts
+    if len(best) >= 14:
+        return f"{best[8:10]}:{best[10:12]}:{best[12:14]}"
+    return None
+
+
+def _should_apply_live_overlay(now_bj: datetime) -> date | None:
+    """仅在交易日 09:25 起允许对尚未收盘日结的模拟盘叠加实时盘中估值。"""
+    today = now_bj.date()
+    if (now_bj.hour, now_bj.minute) < (9, 25):
+        return None
+    if not is_trading_day("SSE", today):
+        return None
+    return today
+
+
+def list_portfolios(db_path: Path | str | None = None, *, live_quotes: bool | None = None,
+                    now_bj: datetime | None = None) -> list[dict]:
     """列出全部组合模拟账户及其最新净值、累计收益、持仓数、待执行委托数与成交数。"""
+    use_live = (db_path is None) if live_quotes is None else bool(live_quotes)
+    live_day = _should_apply_live_overlay(now_bj or datetime.now(BJ)) if use_live else None
+    live_day_s = live_day.isoformat() if live_day else ""
+
     with closing(_connect(db_path)) as conn:
         init_schema(conn)
         accts = conn.execute("SELECT * FROM port_paper_account ORDER BY rowid").fetchall()
@@ -2639,6 +2707,12 @@ def list_portfolios(db_path: Path | str | None = None) -> list[dict]:
                 "SELECT account_id, COUNT(*) FROM port_paper_position WHERE qty > 0 GROUP BY account_id"
             ).fetchall()
         )
+        pos_by_acct: dict[str, list[tuple[str, int, float]]] = {}
+        if live_day:
+            for aid, code, qty, last_px in conn.execute(
+                "SELECT account_id, code, qty, last_price FROM port_paper_position WHERE qty > 0"
+            ):
+                pos_by_acct.setdefault(aid, []).append((code, int(qty), float(last_px or 0.0)))
         pending = {row[0]: (row[1], row[2]) for row in conn.execute(
             "SELECT account_id, COUNT(*), MIN(exec_day) FROM port_paper_order WHERE status='PENDING' GROUP BY account_id")}
         daily_fills = {}
@@ -2647,6 +2721,19 @@ def list_portfolios(db_path: Path | str | None = None) -> list[dict]:
         ):
             daily_fills.setdefault(account, []).append((day, count, fee))
         histories = _performance(conn)
+
+    # 若当前处于交易日 09:25 后且存在尚未完成当日收盘日结的模拟盘，批量拉取实时盘中价
+    live_bars: dict[str, dict] = {}
+    if live_day:
+        need_codes: set[str] = set()
+        for a in accts:
+            aid = a["account_id"]
+            h = histories.get(aid, [])
+            if h and h[-1]["trading_date"] < live_day_s and pos_by_acct.get(aid):
+                for code, _, _ in pos_by_acct[aid]:
+                    need_codes.add(code)
+        if need_codes:
+            live_bars = _live_intraday_quotes(list(need_codes), live_day)
 
     # 一次性读取沪深 300 收盘序列，供所有模拟盘计算同观察期超额收益
     all_dates = [row["trading_date"] for h in histories.values() for row in h if row.get("trading_date")]
@@ -2666,6 +2753,41 @@ def list_portfolios(db_path: Path | str | None = None) -> list[dict]:
         opening = float(a["opening_cash"])
         history = histories.get(aid, [])
         nav_row = history[-1] if history else None
+        close_day = nav_row["trading_date"] if nav_row else ""
+        fill_info = _fill_summary(daily_fills.get(aid, ()), close_day)
+
+        is_live_quote = False
+        live_quote_time = None
+        eval_history = history
+        if live_day and nav_row and close_day < live_day_s and live_bars:
+            held_rows = pos_by_acct.get(aid) or []
+            if any(code in live_bars for code, _, _ in held_rows):
+                live_mv = round(sum(
+                    qty * float((live_bars.get(code) or {}).get("close") or last_px)
+                    for code, qty, last_px in held_rows
+                ), 2)
+                # 若早盘 09:35 已有盘中成交，使用最新账户现金与应收；否则沿用昨收现金与应收
+                use_intraday_acct = bool(fill_info["intraday_day"])
+                live_cash = float(a["cash"]) if use_intraday_acct else float(nav_row["cash"])
+                live_recv = float(a["receivable_cash"]) if use_intraday_acct else float(nav_row["receivable_cash"])
+                live_nav = round(live_mv + live_cash + live_recv, 2)
+                live_row = {
+                    "trading_date": live_day_s,
+                    "opening_cash": opening,
+                    "nav": live_nav,
+                    "unit_nav": round(live_nav / opening, 6) if opening > 0 else 1.0,
+                    "market_value": live_mv,
+                    "cash": live_cash,
+                    "receivable_cash": live_recv,
+                    "fees": float(fill_info["unsettled_fees"]) if use_intraday_acct else 0.0,
+                    "trades": int(fill_info["unsettled_count"]) if use_intraday_acct else 0,
+                    "replay": False,
+                }
+                eval_history = [*history, live_row]
+                nav_row = live_row
+                is_live_quote = True
+                live_quote_time = _live_quote_clock(live_bars, [c for c, _, _ in held_rows])
+
         ending_nav = float(nav_row["nav"]) if nav_row else opening
         mv = float(nav_row["market_value"]) if nav_row else 0.0
         cash = float(nav_row["cash"]) if nav_row else opening
@@ -2684,7 +2806,9 @@ def list_portfolios(db_path: Path | str | None = None) -> list[dict]:
             "ending_nav": ending_nav,
             "unit_nav": float(nav_row["unit_nav"]) if nav_row else 1.0,
             "total_return": total_return,
-            **_return_summary(history, a["start_day"], index_prices=index_prices),
+            **_return_summary(eval_history, a["start_day"], index_prices=index_prices),
+            "is_live_quote": is_live_quote,
+            "live_quote_time": live_quote_time,
             "position_ratio": (mv / ending_nav) if ending_nav > 0 else 0.0,
             "rebalance_days": int(a["rebalance_days"]),
             "rebalance_rule": rebalance_label(a),
@@ -2699,7 +2823,7 @@ def list_portfolios(db_path: Path | str | None = None) -> list[dict]:
             "next_exec_day": pending.get(aid, (0, None))[1],
             "waiting_signal": waiting[aid] or aid in gaps,
             "waiting_codes": gaps.get(aid, []),
-            **_fill_summary(daily_fills.get(aid, ()), nav_row["trading_date"] if nav_row else ""),
+            **fill_info,
             "is_default": is_default,
             "sort_key": (0, DEFAULT_ORDER_INDEX[aid]) if is_default else (1, a["created_at"]),
         })
@@ -2881,8 +3005,12 @@ def _pending_estimates(orders: list[dict], positions: list[dict], cash: float, c
     return estimates
 
 
-def portfolio_detail(account_id: str, db_path: Path | str | None = None, *, include_history=False) -> dict | None:
+def portfolio_detail(account_id: str, db_path: Path | str | None = None, *, include_history=False,
+                     live_quotes: bool | None = None, now_bj: datetime | None = None) -> dict | None:
     """读取单个组合模拟盘完整详情：账户、净值序列（含沪深300对照）、持仓、明日挂单、历史成交。"""
+    use_live = (db_path is None) if live_quotes is None else bool(live_quotes)
+    live_day = _should_apply_live_overlay(now_bj or datetime.now(BJ)) if use_live else None
+    live_day_s = live_day.isoformat() if live_day else ""
     with closing(_connect(db_path)) as conn:
         init_schema(conn)
         acct = conn.execute(
@@ -2959,14 +3087,51 @@ def portfolio_detail(account_id: str, db_path: Path | str | None = None, *, incl
 
     opening = float(acct["opening_cash"])
     last_nav = nav_rows[-1] if nav_rows else None
+    is_live_quote = False
+    live_quote_time = None
+    eval_nav_rows = nav_rows
+    if live_day and last_nav and close_day < live_day_s and positions:
+        live_bars = _live_intraday_quotes([p["code"] for p in positions], live_day)
+        if any(p["code"] in live_bars for p in positions):
+            for p in positions:
+                bar = live_bars.get(p["code"])
+                if bar and bar.get("close"):
+                    live_px = float(bar["close"])
+                    prev_px = float(bar.get("prev_close") or p.get("last_price") or 0.0)
+                    p["last_price"] = live_px
+                    p["market_value"] = round(int(p["qty"]) * live_px, 2)
+                    if prev_px > 0:
+                        p["day_pnl"] = round((live_px - prev_px) * int(p["qty"]), 2)
+                        p["day_pct"] = live_px / prev_px - 1.0
+            live_mv = round(sum(float(p["market_value"]) for p in positions), 2)
+            live_cash = float(acct["cash"]) if intraday else float(last_nav["cash"])
+            live_recv = float(acct["receivable_cash"]) if intraday else float(last_nav["receivable_cash"])
+            live_nav = round(live_mv + live_cash + live_recv, 2)
+            live_row = {
+                "trading_date": live_day_s,
+                "opening_cash": opening,
+                "nav": live_nav,
+                "unit_nav": round(live_nav / opening, 6) if opening > 0 else 1.0,
+                "market_value": live_mv,
+                "cash": live_cash,
+                "receivable_cash": live_recv,
+                "fees": float(fill_summary["unsettled_fees"]) if intraday else 0.0,
+                "trades": int(fill_summary["unsettled_count"]) if intraday else 0,
+                "replay": False,
+            }
+            eval_nav_rows = [*nav_rows, live_row]
+            last_nav = live_row
+            is_live_quote = True
+            live_quote_time = _live_quote_clock(live_bars, [p["code"] for p in positions])
+
     ending_nav = float(last_nav["nav"]) if last_nav else opening
     cash = float(last_nav["cash"]) if last_nav else opening
     receivable = float(last_nav["receivable_cash"]) if last_nav else 0.
     mv = float(last_nav["market_value"]) if last_nav else 0.0
     total_return = (ending_nav / opening - 1.0) if opening > 0 else 0.0
-    summary = _return_summary(nav_rows, acct["start_day"])
+    summary = _return_summary(eval_nav_rows, acct["start_day"])
     holdings_nav = (sum(pos["market_value"] for pos in positions) + acct["cash"] + acct["receivable_cash"]
-                    if intraday else ending_nav)
+                    if (intraday and not is_live_quote) else ending_nav)
 
     nn_stale_warning = ""
     nn_auction_warning = ""
@@ -3037,6 +3202,8 @@ def portfolio_detail(account_id: str, db_path: Path | str | None = None, *, incl
     return {
         "account": {**dict(acct), **_portfolio_labels(acct)},
         **summary,
+        "is_live_quote": is_live_quote,
+        "live_quote_time": live_quote_time,
         "pnl_by_security": _pnl_by_security(positions, all_fills, booked_dividends, holdings_nav - opening),
         **fill_summary,
         "observation_series": observed_series,
