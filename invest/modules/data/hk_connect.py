@@ -36,7 +36,7 @@ def _http_json(url: str, timeout: int = 20, retries: int = 3) -> dict:
         except Exception:
             if attempt == retries - 1:
                 raise
-            time.sleep(0.5 * (attempt + 1))
+            time.sleep(1.5 * (attempt + 1))
     raise RuntimeError("unreachable")
 
 
@@ -61,31 +61,76 @@ def refresh_sgt_fx(root: Path = HK_ROOT) -> dict:
     return {"rows": int(len(fx)), "latest": fx["trading_date"].max().date().isoformat()}
 
 
-def refresh_ggt_lists(root: Path = HK_ROOT) -> dict:
+def _http_bytes(url: str, timeout: int = 25, retries: int = 3) -> bytes:
+    for attempt in range(retries):
+        try:
+            req = urllib.request.Request(url, headers=HEADERS)
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                return resp.read()
+        except Exception:
+            if attempt == retries - 1:
+                raise
+            time.sleep(1.5 * (attempt + 1))
+    raise RuntimeError("unreachable")
+
+
+def refresh_ggt_lists(root: Path = HK_ROOT, force: bool = False) -> dict:
     root.mkdir(parents=True, exist_ok=True)
+    p_elig = root / "ggt_eligible.parquet"
+    p_hist = root / "ggt_history.parquet"
+    today_iso = date.today().isoformat()
+    if not force and p_elig.exists() and p_hist.exists():
+        existing_elig = pd.read_parquet(p_elig)
+        if not existing_elig.empty and str(existing_elig["as_of"].max()) >= today_iso:
+            existing_hist = pd.read_parquet(p_hist)
+            return {
+                "eligible_count": int(len(existing_elig)),
+                "history_rows": int(len(existing_hist)),
+                "history_latest": existing_hist["effective_date"].max().date().isoformat() if len(existing_hist) else None,
+                "skipped": True,
+            }
     # 1. Eligible list
     url = "https://www.szse.cn/api/report/ShowReport?SHOWTYPE=xlsx&CATALOGID=SGT_GGTBDQD&TABKEY=tab1&random=0.123"
-    req = urllib.request.Request(url, headers=HEADERS)
-    with urllib.request.urlopen(req, timeout=25) as resp:
-        ggt = pd.read_excel(io.BytesIO(resp.read()), engine="openpyxl")
+    ggt = pd.read_excel(io.BytesIO(_http_bytes(url, timeout=25, retries=3)), engine="openpyxl")
     ggt = ggt.rename(columns={"证券代码": "code", "中文简称": "name_cn", "英文简称": "name_en"})
     ggt["code"] = ggt["code"].astype(str).str.strip().str.zfill(5)
     ggt["name_cn"] = ggt["name_cn"].astype(str).str.strip()
     ggt["name_en"] = ggt["name_en"].astype(str).str.strip()
-    ggt["as_of"] = date.today().isoformat()
+    ggt["as_of"] = today_iso
     ggt = ggt.drop_duplicates("code").sort_values("code").reset_index(drop=True)
-    p_elig = root / "ggt_eligible.parquet"
     ggt.to_parquet(p_elig.with_suffix(".parquet.tmp"), index=False)
     p_elig.with_suffix(".parquet.tmp").replace(p_elig)
 
-    # 2. Historical inclusion/exclusion adjustments
+    # 2. Historical inclusion/exclusion adjustments (incremental when local history exists)
+    existing_hist = pd.read_parquet(p_hist) if p_hist.exists() else pd.DataFrame()
+    local_max_dt = (
+        pd.to_datetime(existing_hist["effective_date"], errors="coerce").max()
+        if not existing_hist.empty
+        else pd.NaT
+    )
+
     first_url = "https://www.szse.cn/api/report/ShowReport/data?SHOWTYPE=JSON&CATALOGID=SGT_GGTBDTZ&TABKEY=tab1&PAGENO=1&PAGESIZE=100&random=0.123"
     doc = _http_json(first_url)
     pages = int(doc[0]["metadata"]["pagecount"])
     rows = list(doc[0]["data"])
-    for pg in range(2, pages + 1):
-        u = f"https://www.szse.cn/api/report/ShowReport/data?SHOWTYPE=JSON&CATALOGID=SGT_GGTBDTZ&TABKEY=tab1&PAGENO={pg}&PAGESIZE=100&random=0.123"
-        rows.extend(_http_json(u)[0]["data"])
+
+    need_more_pages = pd.isna(local_max_dt)
+    if not need_more_pages and rows:
+        p1_dates = pd.to_datetime([r.get("sxrq") for r in rows], errors="coerce")
+        if p1_dates.notna().any() and p1_dates.min() > local_max_dt:
+            need_more_pages = True
+
+    if need_more_pages:
+        for pg in range(2, pages + 1):
+            time.sleep(0.5)
+            u = f"https://www.szse.cn/api/report/ShowReport/data?SHOWTYPE=JSON&CATALOGID=SGT_GGTBDTZ&TABKEY=tab1&PAGENO={pg}&PAGESIZE=100&random=0.123"
+            page_rows = _http_json(u)[0]["data"]
+            rows.extend(page_rows)
+            if pd.notna(local_max_dt) and page_rows:
+                pg_dates = pd.to_datetime([r.get("sxrq") for r in page_rows], errors="coerce")
+                if pg_dates.notna().any() and pg_dates.min() <= local_max_dt:
+                    break
+
     hist = pd.DataFrame(rows).rename(columns={
         "zqdm": "code", "zqjc": "name_cn", "zqywjc": "name_en",
         "tznr": "action", "sxrq": "effective_date",
@@ -93,8 +138,9 @@ def refresh_ggt_lists(root: Path = HK_ROOT) -> dict:
     hist["code"] = hist["code"].astype(str).str.strip().str.zfill(5)
     hist["effective_date"] = pd.to_datetime(hist["effective_date"], errors="coerce").dt.normalize()
     hist["action"] = hist["action"].astype(str).str.strip()
+    if not existing_hist.empty:
+        hist = pd.concat([existing_hist, hist], ignore_index=True)
     hist = hist.dropna(subset=["effective_date"]).drop_duplicates(["code", "effective_date", "action"]).sort_values(["effective_date", "code"]).reset_index(drop=True)
-    p_hist = root / "ggt_history.parquet"
     hist.to_parquet(p_hist.with_suffix(".parquet.tmp"), index=False)
     p_hist.with_suffix(".parquet.tmp").replace(p_hist)
     return {

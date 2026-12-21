@@ -823,8 +823,11 @@ def step_hk_connect(day: date, _options):
     accts = ensure_all_hk_paper_accounts(start_day=day)
     stepped = step_hk_portfolios(day)
     errs = refreshed.get("errors") or {}
-    status = STATUS_OK if not errs else STATUS_FAILED
-    return status, {"刷新": refreshed, "建户": accts, "推进": stepped}
+    detail = {"刷新": refreshed, "建户": accts, "推进": stepped}
+    if errs:
+        msg = "；".join(f"{k}: {v}" for k, v in errs.items())
+        raise StepFailed(f"港股通部分子源刷新失败：{msg}", detail)
+    return STATUS_OK, detail
 
 
 def step_semantic_gate(day: date, _options):
