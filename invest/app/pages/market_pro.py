@@ -507,18 +507,21 @@ def _freshness():
         for path in files:
             part = pq.ParquetFile(path)
             rows += part.metadata.num_rows
-            field = next((key for key in fields if key in part.schema.names), None)
-            if field:
-                i = part.schema.names.index(field)
+            col = next((key for key in fields if key in part.schema.names), None)
+            if col:
+                if field is None:
+                    field = col
+                i = part.schema.names.index(col)
                 for group in range(part.metadata.num_row_groups):
                     stat = part.metadata.row_group(group).column(i).statistics
                     if stat and stat.has_min_max:
-                        dates.append(pd.Timestamp(stat.max))
-        last = max(dates) if dates else None
-        if last is not None and last.tzinfo:
-            last = last.tz_convert(kit.BJ)
+                        ts = pd.Timestamp(stat.max)
+                        if ts.tzinfo is not None:
+                            ts = ts.tz_convert(kit.BJ)
+                        dates.append((ts.date(), col))
+        last, last_field = max(dates, key=lambda item: item[0]) if dates else (None, field)
         stamp = max((path.stat().st_mtime for path in files), default=None)
-        result.append(dict(table=root.name, date=last.date().isoformat() if last is not None else None, field=field,
+        result.append(dict(table=root.name, date=last.isoformat() if last is not None else None, field=last_field,
                            rows=rows, parts=len(files), last_part=str(files[-1].relative_to(root)) if files else None,
                            written=datetime.fromtimestamp(stamp, kit.BJ).strftime("%Y-%m-%d %H:%M") if stamp else None))
     logs = []
