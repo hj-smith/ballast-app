@@ -13,7 +13,9 @@ from datetime import date, datetime, timedelta, timezone
 
 import akshare as ak
 import pandas as pd
+import requests
 from akshare.exceptions import DataParsingError
+from akshare.fund.fund_etf_pcf import _parse_pcf as _ak_parse_pcf
 from akshare.utils import http
 
 from invest.platform.persistence.files import write_parquet
@@ -358,21 +360,41 @@ def _szse_cash_pcf(content, symbol, trade_date):
     return frame
 
 
-def _pcf(symbol, trade_date):
-    try:
-        frame = ak.fund_etf_pcf(symbol=symbol)
-    except DataParsingError as error:
-        if symbol.startswith("15") and str(error) == "证券数量应为非负数":
-            response = http.get("https://reportdocs.static.szse.cn/files/text/ETFDown/"
-                                f"pcf_{symbol}_{trade_date:%Y%m%d}.xml")
-            response.raise_for_status()
-            return _szse_cash_pcf(response.content, symbol, trade_date)
-        if not symbol.startswith("5") or str(error) != "申购赎回清单应为 XML 文件":
-            raise
-        frame = ak.fund_etf_pcf(symbol=symbol)
+def _pcf_once(symbol, trade_date):
+    if symbol.startswith("15"):
+        response = http.get(
+            "https://reportdocs.static.szse.cn/files/text/ETFDown/"
+            f"pcf_{symbol}_{trade_date:%Y%m%d}.xml"
+        )
+        response.raise_for_status()
+        try:
+            frame = _ak_parse_pcf(response.content, symbol, True)
+        except DataParsingError as error:
+            if str(error) != "证券数量应为非负数":
+                raise
+            frame = _szse_cash_pcf(response.content, symbol, trade_date)
+    else:
+        try:
+            frame = ak.fund_etf_pcf(symbol=symbol)
+        except DataParsingError as error:
+            if not symbol.startswith("5") or str(error) != "申购赎回清单应为 XML 文件":
+                raise
+            frame = ak.fund_etf_pcf(symbol=symbol)
     if frame.empty or not frame["交易日期"].eq(trade_date).all():
         raise DataParsingError(f"{symbol} 申购赎回清单交易日期与 {trade_date} 不符")
     return frame
+
+
+def _pcf(symbol, trade_date):
+    last_err = None
+    for attempt in range(3):
+        try:
+            return _pcf_once(symbol, trade_date)
+        except requests.exceptions.RequestException as err:
+            last_err = err
+            if attempt < 2:
+                time.sleep(2 * (attempt + 1))
+    raise last_err
 
 
 def pcf_job(ctx):

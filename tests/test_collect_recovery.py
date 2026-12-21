@@ -49,3 +49,27 @@ class CollectRecoveryTest(unittest.TestCase):
                         content.replace(b"20261211", b"20261210")):
             with self.assertRaises(DataParsingError):
                 jobs._szse_cash_pcf(invalid, "159382", self.day)
+
+    def test_szse_pcf_uses_static_xml_and_retries_connection_error(self):
+        import requests
+
+        content = b"""<PCFFile xmlns="http://ts.szse.cn/Fund">
+        <SecurityID>159382</SecurityID><TradingDay>20261211</TradingDay>
+        <TotalRecordNum>1</TotalRecordNum><Components><Component>
+        <UnderlyingSecurityID>300053</UnderlyingSecurityID><SubstituteFlag>2</SubstituteFlag>
+        <CreationCashSubstitute>0.0000</CreationCashSubstitute>
+        <RedemptionCashSubstitute>0.0000</RedemptionCashSubstitute>
+        </Component></Components></PCFFile>"""
+        resp = Mock(content=content)
+        resp.raise_for_status.return_value = None
+        with patch.object(
+            jobs.http, "get", side_effect=[requests.exceptions.ConnectionError("reset"), resp]
+        ) as mock_get, patch.object(jobs.time, "sleep") as mock_sleep, patch.object(
+            jobs.ak, "fund_etf_pcf", side_effect=AssertionError("should not hit dynamic ShowReport API")
+        ):
+            frame = jobs._pcf("159382", self.day)
+        self.assertEqual(mock_get.call_count, 2)
+        self.assertIn("pcf_159382_20261211.xml", mock_get.call_args.args[0])
+        mock_sleep.assert_called_once_with(2)
+        self.assertEqual(len(frame), 1)
+        self.assertEqual(frame.loc[0, "交易日期"], self.day)
