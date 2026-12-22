@@ -502,12 +502,13 @@ def step_multi_assets(day, options):
         if p.get("enabled") and p.get("instrument_type") == "OTC_FUND"
     })
     dca_otc_refreshed = 0
+    dca_otc_errors = []
     for code in dca_otc_codes:
         try:
             multi_asset_nav.ensure_otc_fund(code)
             dca_otc_refreshed += 1
-        except Exception:
-            pass
+        except Exception as exc:
+            dca_otc_errors.append({"code": code, "error": f"{type(exc).__name__}: {exc}"})
 
     etf_codes = sorted(set(MONITOR_ETF_CODES) | set(CROSS_BORDER_ETFS) | set(etf.ETF_UNIVERSE) | {c for c, *_ in alloc_engine.GLOBAL_ETFS})
     nav_rows = etf.fetch_nav(etf_codes, pages=1)
@@ -518,11 +519,12 @@ def step_multi_assets(day, options):
         "缺口": result["errors"],
         "目录场外刷新": {"count": otc_univ_res.get("count"), "as_of": otc_univ_res.get("as_of"), "error": otc_univ_res.get("error")},
         "定投场外净值补充": dca_otc_refreshed,
+        "定投场外缺口": dca_otc_errors,
         "ETF_官方净值刷新": {"标的数": len(etf_codes), "写入条数": nav_saved},
         "ETF_IOPV刷新": {"条数": iopv_res["saved"], "日期": iopv_res["latest_date"], "错误": iopv_res["errors"]},
     }
-    if result["errors"]:
-        raise StepFailed(f"{len(result['errors'])} 只场外资产没取到价格", detail)
+    if result["errors"] or dca_otc_errors:
+        raise StepFailed(f"{len(result['errors']) + len(dca_otc_errors)} 只场外资产没取到价格", detail)
     return STATUS_OK, detail
 
 

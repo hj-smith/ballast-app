@@ -123,10 +123,9 @@ class AntigravityCliError(RuntimeError):
 
 
 def resolve_binary() -> str | None:
-    for env_key in ("BALLAST_ANTIGRAVITY_BIN", "PRAXIS_ANTIGRAVITY_BIN"):
-        override = (os.environ.get(env_key) or "").strip()
-        if override and Path(override).is_file():
-            return override
+    override = (os.environ.get("BALLAST_ANTIGRAVITY_BIN") or "").strip()
+    if override and Path(override).is_file():
+        return override
     local_app = (os.environ.get("LOCALAPPDATA") or "").strip()
     if local_app:
         cand = Path(local_app) / "agy" / "bin" / "agy.exe"
@@ -634,7 +633,7 @@ def _run_agy_once(
 
             if proc.returncode != 0 or not final_result or not final_result.get("ok"):
                 msg = combined_err or f"Antigravity CLI 执行失败（退出码 {proc.returncode}）"
-                raise AntigravityCliError(msg[:360], code="exec_failed", retryable=True)
+                raise AntigravityCliError(msg, code="exec_failed", retryable=True)
 
             content = str(final_result.get("response") or "".join(streamed_chunks) or "")
             tool_trace = list(bridge.tool_trace) if bridge is not None else []

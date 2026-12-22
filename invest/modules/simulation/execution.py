@@ -41,7 +41,10 @@ TABLES = {
 def database():
     with closing(sqlite3.connect(ACCOUNTS_DB)) as conn, conn:
         for table in TABLES.values():
-            conn.execute(f"CREATE TABLE IF NOT EXISTS {table} (id TEXT PRIMARY KEY, payload TEXT NOT NULL)")
+            conn.execute(f"CREATE TABLE IF NOT EXISTS {table} (id TEXT PRIMARY KEY, payload TEXT NOT NULL, deleted_at TEXT)")
+            cols = {r[1] for r in conn.execute(f"PRAGMA table_info({table})").fetchall()}
+            if "deleted_at" not in cols:
+                conn.execute(f"ALTER TABLE {table} ADD COLUMN deleted_at TEXT")
         conn.execute("""CREATE TABLE IF NOT EXISTS exec_alert_log (
             alert_id TEXT NOT NULL, security_id TEXT NOT NULL, trading_day TEXT NOT NULL,
             payload TEXT NOT NULL, PRIMARY KEY (alert_id, security_id, trading_day))""")
@@ -51,21 +54,41 @@ def database():
 def save(kind, payload, identity=None):
     identity = identity or uuid4().hex
     with database() as conn:
-        conn.execute(f"INSERT INTO {TABLES[kind]} VALUES (?,?) ON CONFLICT(id) "
-                     "DO UPDATE SET payload=excluded.payload", (identity, store.to_json(payload)))
+        conn.execute(
+            f"INSERT INTO {TABLES[kind]} (id, payload, deleted_at) VALUES (?,?,NULL) ON CONFLICT(id) "
+            "DO UPDATE SET payload=excluded.payload, deleted_at=NULL",
+            (identity, store.to_json(payload)),
+        )
     return {**payload, "id": identity}
 
 
-def records(kind, identity=None):
+def records(kind, identity=None, *, include_deleted=False):
     with database() as conn:
-        sql = f"SELECT id,payload FROM {TABLES[kind]}"
-        rows = conn.execute(sql + " WHERE id=?", (identity,)) if identity else conn.execute(sql + " ORDER BY rowid DESC")
-        return [{**json.loads(payload), "id": key} for key, payload in rows]
+        table = TABLES[kind]
+        if identity:
+            where = "WHERE id=?" if include_deleted else "WHERE id=? AND deleted_at IS NULL"
+            rows = conn.execute(f"SELECT id,payload,deleted_at FROM {table} {where}", (identity,))
+        else:
+            where = "" if include_deleted else "WHERE deleted_at IS NULL"
+            rows = conn.execute(f"SELECT id,payload,deleted_at FROM {table} {where} ORDER BY rowid DESC")
+        out = []
+        for key, payload, deleted_at in rows:
+            item = {**json.loads(payload), "id": key}
+            if deleted_at is not None:
+                item["deleted_at"] = deleted_at
+            out.append(item)
+        return out
 
 
 def remove(kind, identity):
+    now_iso = datetime.now(kit.BJ).isoformat(timespec="seconds")
     with database() as conn:
-        conn.execute(f"DELETE FROM {TABLES[kind]} WHERE id=?", (identity,))
+        conn.execute(f"UPDATE {TABLES[kind]} SET deleted_at=? WHERE id=?", (now_iso, identity))
+
+
+def restore(kind, identity):
+    with database() as conn:
+        conn.execute(f"UPDATE {TABLES[kind]} SET deleted_at=NULL WHERE id=?", (identity,))
 
 
 def create_account(name, cash, day):

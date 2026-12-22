@@ -1992,13 +1992,7 @@ def _advance_one_day(
             instrument = pos["instrument_type"] if pos else _instrument_type_of(code)
             if instrument == "ETF" and abs(split_mult - 1.0) > 1e-9:
                 from invest.modules.data import etf_actions
-                if hasattr(etf_actions, "apply_etf_split_shares"):
-                    new_qty = etf_actions.apply_etf_split_shares(qty0, split_mult, rounding_mode)
-                elif rounding_mode == "ceil":
-                    import math
-                    new_qty = int(math.ceil(qty0 * split_mult - 1e-9))
-                else:
-                    new_qty = int(qty0 * split_mult + 1e-9)
+                new_qty = etf_actions.apply_etf_split_shares(qty0, split_mult, rounding_mode)
                 added = new_qty - qty0
             else:
                 exact = round(qty0 * ratio)
@@ -2761,10 +2755,10 @@ def list_portfolios(db_path: Path | str | None = None, *, live_quotes: bool | No
         eval_history = history
         if live_day and nav_row and close_day < live_day_s and live_bars:
             held_rows = pos_by_acct.get(aid) or []
-            if any(code in live_bars for code, _, _ in held_rows):
+            if held_rows and all(code in live_bars for code, _, _ in held_rows):
                 live_mv = round(sum(
-                    qty * float((live_bars.get(code) or {}).get("close") or last_px)
-                    for code, qty, last_px in held_rows
+                    qty * float(live_bars[code]["close"])
+                    for code, qty, _ in held_rows
                 ), 2)
                 # 若早盘 09:35 已有盘中成交，使用最新账户现金与应收；否则沿用昨收现金与应收
                 use_intraday_acct = bool(fill_info["intraday_day"])

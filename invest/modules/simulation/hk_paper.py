@@ -203,10 +203,6 @@ def _cn_lot_rules(code: str, market: str) -> tuple[int, int]:
     return 100, 100
 
 
-def _cn_lot_size(code: str, market: str) -> int:
-    return _cn_lot_rules(code, market)[0]
-
-
 def _default_cn_bars(codes: list[str] | set[str], day: date) -> dict[str, dict]:
     from invest.modules.simulation import portfolio_paper as pp
 

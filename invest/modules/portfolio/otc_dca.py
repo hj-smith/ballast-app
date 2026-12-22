@@ -63,9 +63,13 @@ def ensure_dca_schema(conn: sqlite3.Connection) -> None:
             enabled INTEGER NOT NULL DEFAULT 1,
             note TEXT NOT NULL DEFAULT '',
             created_at TEXT NOT NULL,
-            updated_at TEXT NOT NULL
+            updated_at TEXT NOT NULL,
+            deleted_at TEXT
         )"""
     )
+    cols = {r[1] for r in conn.execute("PRAGMA table_info(otc_dca_plan)").fetchall()}
+    if "deleted_at" not in cols:
+        conn.execute("ALTER TABLE otc_dca_plan ADD COLUMN deleted_at TEXT")
     conn.execute(
         """CREATE TABLE IF NOT EXISTS otc_dca_run (
             run_id TEXT PRIMARY KEY,
@@ -110,22 +114,13 @@ def format_schedule_label(plan: dict[str, Any]) -> str:
 
 
 def _is_sse_trading_day(d: date) -> bool:
-    try:
-        return calendar.is_trading_day("SSE", d)
-    except calendar.CalendarCoverageError:
-        return d.isoweekday() <= 5
+    return calendar.is_trading_day("SSE", d)
 
 
 def _next_sse_trading_day(d: date) -> date:
-    try:
-        if calendar.is_trading_day("SSE", d):
-            return d
-        return calendar.next_trading_day("SSE", d)
-    except calendar.CalendarCoverageError:
-        probe = d
-        while probe.isoweekday() > 5:
-            probe += timedelta(days=1)
-        return probe
+    if calendar.is_trading_day("SSE", d):
+        return d
+    return calendar.next_trading_day("SSE", d)
 
 
 def _last_sse_trading_day_of_month(year: int, month: int) -> date:
@@ -231,8 +226,11 @@ def generate_scheduled_dates(
 
 
 def next_scheduled_date(plan: dict[str, Any], after_day: date) -> date | None:
-    """预测 `after_day` 之后的下一次定投执行日（用于页面展示）。"""
-    horizon = after_day + timedelta(days=65)
+    """预测 `after_day` 之后的下一次定投执行日（用于页面展示；仅在已落盘交易日历范围内计算，绝不猜测未公布节假日）。"""
+    max_covered = calendar.trading_calendar._cn_days("SSE")[-1]
+    if after_day >= max_covered:
+        return None
+    horizon = min(after_day + timedelta(days=65), max_covered)
     start_orig = date.fromisoformat(str(plan["start_date"])[:10])
     probe_plan = {**plan, "start_date": min(start_orig, after_day).isoformat()}
     for sched, ex in generate_scheduled_dates(probe_plan, horizon):
@@ -264,23 +262,34 @@ def _row_to_plan(row: sqlite3.Row) -> dict[str, Any]:
         "note": row["note"],
         "created_at": row["created_at"],
         "updated_at": row["updated_at"],
+        "deleted_at": row["deleted_at"] if "deleted_at" in row.keys() else None,
     }
     plan["schedule_label"] = format_schedule_label(plan)
     return plan
 
 
-def list_plans(account_id: str = "", *, db_path: Path | None = None, as_of: date | None = None) -> list[dict[str, Any]]:
+def list_plans(
+    account_id: str = "",
+    *,
+    include_deleted: bool = False,
+    only_deleted: bool = False,
+    db_path: Path | None = None,
+    as_of: date | None = None,
+) -> list[dict[str, Any]]:
     today = as_of or datetime.now(BJ).date()
     with closing(_conn(db_path)) as conn:
+        clauses: list[str] = []
+        params: list[Any] = []
         if account_id:
-            rows = conn.execute(
-                "SELECT * FROM otc_dca_plan WHERE account_id=? ORDER BY enabled DESC, updated_at DESC",
-                (account_id,),
-            ).fetchall()
-        else:
-            rows = conn.execute(
-                "SELECT * FROM otc_dca_plan ORDER BY account_id, enabled DESC, updated_at DESC"
-            ).fetchall()
+            clauses.append("account_id=?")
+            params.append(account_id)
+        if only_deleted:
+            clauses.append("deleted_at IS NOT NULL")
+        elif not include_deleted:
+            clauses.append("deleted_at IS NULL")
+        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+        order = "deleted_at DESC, updated_at DESC" if only_deleted else ("enabled DESC, updated_at DESC" if account_id else "account_id, enabled DESC, updated_at DESC")
+        rows = conn.execute(f"SELECT * FROM otc_dca_plan {where} ORDER BY {order}", params).fetchall()
         plans = []
         for r in rows:
             p = _row_to_plan(r)
@@ -303,7 +312,7 @@ def list_plans(account_id: str = "", *, db_path: Path | None = None, as_of: date
             p["last_exec_date"] = stats["last_exec"]
             p["next_exec_date"] = (
                 next_scheduled_date(p, today).isoformat()
-                if p["enabled"] and next_scheduled_date(p, today) is not None
+                if (p["enabled"] and not p.get("deleted_at") and next_scheduled_date(p, today) is not None)
                 else None
             )
             p["recent_runs"] = [dict(x) for x in recent]
@@ -337,8 +346,8 @@ def upsert_plan(
     fee_d = Decimal(str(fee_rate))
     if amt_d <= 0:
         raise ValueError("每期定投金额必须大于 0。")
-    if fee_d < 0 or fee_d >= Decimal("0.1"):
-        raise ValueError("申购费率须在 0% 至 10% 之间（如 0.0015 代表 0.15%）。")
+    if fee_d < 0:
+        raise ValueError("申购费率不能为负数。")
     if mode not in ("snapshot", "trade"):
         raise ValueError("记账方式仅支持 snapshot 或 trade。")
     if schedule_type not in ("daily", "weekly", "weekdays", "biweekly", "monthly", "interval_days"):
@@ -349,13 +358,13 @@ def upsert_plan(
         raise ValueError("按周/多天/双周定投时，请至少选择周一至周五中的一天。")
     if schedule_type == "monthly":
         md = 1 if month_day is None else int(month_day)
-        if not (0 <= md <= 28):
-            raise ValueError("每月定投日期请填写 1~28 号（或 0 表示月末最后交易日）。")
+        if not (0 <= md <= 31):
+            raise ValueError("每月定投日期请填写 1~31 号（或 0 表示月末最后交易日）。")
         month_day = md
     if schedule_type == "interval_days":
         iv = 5 if interval_days is None else int(interval_days)
-        if iv < 1 or iv > 250:
-            raise ValueError("间隔交易日数须在 1~250 之间。")
+        if iv < 1:
+            raise ValueError("间隔交易日数须为大于等于 1 的整数。")
         interval_days = iv
 
     start_iso = start_date.isoformat() if isinstance(start_date, date) else str(start_date)[:10]
@@ -379,11 +388,11 @@ def upsert_plan(
         resolved_sid = sid
     if not resolved_name:
         from invest.modules.data import get_security
-        try:
-            sec = get_security(resolved_sid, date.fromisoformat(start_iso))
+        sec = get_security(resolved_sid, date.fromisoformat(start_iso))
+        if sec:
             resolved_name = sec.get("name") or clean_code
             resolved_type = sec.get("instrument_type") or resolved_type
-        except Exception:
+        else:
             resolved_name = clean_code
 
     now_iso = datetime.now(BJ).isoformat()
@@ -445,14 +454,34 @@ def toggle_plan(plan_id: str, enabled: bool | None = None, *, db_path: Path | No
 
 
 def delete_plan(plan_id: str, *, db_path: Path | None = None) -> dict[str, Any]:
+    """软删除定投计划（移入回收站并永久保留全部运行历史，可一键恢复）。"""
+    now_iso = datetime.now(BJ).isoformat()
     with closing(_conn(db_path)) as conn:
         row = conn.execute("SELECT plan_id FROM otc_dca_plan WHERE plan_id=?", (plan_id,)).fetchone()
         if not row:
             raise LookupError(f"未找到定投计划 {plan_id}")
-        conn.execute("DELETE FROM otc_dca_run WHERE plan_id=?", (plan_id,))
-        conn.execute("DELETE FROM otc_dca_plan WHERE plan_id=?", (plan_id,))
+        conn.execute(
+            "UPDATE otc_dca_plan SET deleted_at=?, enabled=0, updated_at=? WHERE plan_id=?",
+            (now_iso, now_iso, plan_id),
+        )
         conn.commit()
-    return {"deleted": True, "plan_id": plan_id}
+    return {"deleted": True, "recoverable": True, "plan_id": plan_id, "deleted_at": now_iso}
+
+
+def restore_plan(plan_id: str, *, db_path: Path | None = None) -> dict[str, Any]:
+    """从回收站恢复定投计划及其完整历史运行记录。"""
+    now_iso = datetime.now(BJ).isoformat()
+    with closing(_conn(db_path)) as conn:
+        row = conn.execute("SELECT plan_id FROM otc_dca_plan WHERE plan_id=?", (plan_id,)).fetchone()
+        if not row:
+            raise LookupError(f"未找到定投计划 {plan_id}")
+        conn.execute(
+            "UPDATE otc_dca_plan SET deleted_at=NULL, updated_at=? WHERE plan_id=?",
+            (now_iso, plan_id),
+        )
+        conn.commit()
+        restored = conn.execute("SELECT * FROM otc_dca_plan WHERE plan_id=?", (plan_id,)).fetchone()
+    return _row_to_plan(restored)
 
 
 def _lookup_official_nav(
@@ -526,22 +555,44 @@ def _create_initial_otc_lot(
     mode: str,
     total_spend: Decimal,
     *,
+    lot_id: str | None = None,
     db_path: Path | None = None,
 ) -> None:
     """当账户尚无该场外基金底仓时，按首笔定投确认份额建首条 Lot（trade 模式同步扣现金）。"""
     with closing(sqlite3.connect(db_path or BUSINESS_DB)) as conn:
         init_schema(conn)
         state: AccountState = load_state(conn, account_id, load_seed(SEED_ROOT / "A股交易规则种子.csv"))
-        lot_id = f"DCA:{uuid4().hex[:12]}"
+        final_lot_id = lot_id or f"DCA:{uuid4().hex[:12]}"
         sellable_from = calendar.next_trading_day("SSE", exec_day)
         state.lots.append(
-            Lot(lot_id, security_id, "OPENING", None, sellable_from, shares, cost_basis, "CONFIRMED")
+            Lot(final_lot_id, security_id, "OPENING", None, sellable_from, shares, cost_basis, "CONFIRMED")
         )
         if mode == "trade":
             state.cash_movements.append(
-                CashMovement("BUY_SETTLE", -total_spend, exec_day, lot_id)
+                CashMovement("BUY_SETTLE", -total_spend, exec_day, final_lot_id)
             )
         save_state(conn, state)
+
+
+def _ledger_already_posted(account_id: str, dca_ref: str, *, db_path: Path | None = None) -> bool:
+    """幂等核对账本中是否已落盘对应定投期次，防止账本写入成功但运行记录失败后重跑重复加仓。"""
+    with closing(sqlite3.connect(db_path or BUSINESS_DB)) as conn:
+        tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()}
+        if "ledger_position_lot" in tables:
+            hit = conn.execute(
+                "SELECT 1 FROM ledger_position_lot WHERE account_id=? AND lot_id=? LIMIT 1",
+                (account_id, dca_ref),
+            ).fetchone()
+            if hit:
+                return True
+        if "imports_batch" in tables:
+            hit = conn.execute(
+                "SELECT 1 FROM imports_batch WHERE account_id=? AND raw_name LIKE ? LIMIT 1",
+                (account_id, f"%[{dca_ref}]%"),
+            ).fetchone()
+            if hit:
+                return True
+    return False
 
 
 def run_due_dca_plans(
@@ -567,7 +618,7 @@ def run_due_dca_plans(
         "items": [],
     }
     with closing(_conn(db_path)) as conn:
-        clauses = ["enabled = 1"]
+        clauses = ["enabled = 1", "deleted_at IS NULL"]
         params: list[Any] = []
         if account_id:
             clauses.append("account_id = ?")
@@ -643,7 +694,8 @@ def run_due_dca_plans(
 
             qty_before = _current_holding_qty(plan["account_id"], plan["security_id"], db_path=db_path)
             qty_after = qty_before + shares
-            note_txt = f"自动定投（{plan['schedule_label']} · {sched_iso}）金额 {amt:.2f} 元 / 净值 {nav}"
+            dca_ref = f"DCA:{plan['plan_id']}:{sched_iso}"
+            note_txt = f"自动定投（{plan['schedule_label']} · {sched_iso}）金额 {amt:.2f} 元 / 净值 {nav} [{dca_ref}]"
 
             if dry_run:
                 summary["applied"] += 1
@@ -665,6 +717,14 @@ def run_due_dca_plans(
                 })
                 continue
 
+            if _ledger_already_posted(plan["account_id"], dca_ref, db_path=db_path):
+                _record_run(
+                    plan["plan_id"], sched_iso, exec_iso, "APPLIED", amt, fee, nav, nav_day,
+                    shares, qty_before, qty_before, f"账本已存在本期记录，幂等补齐状态 [{dca_ref}]", db_path=db_path,
+                )
+                summary["skipped"] += 1
+                continue
+
             try:
                 if qty_before > 0:
                     edit = PositionEdit(
@@ -681,13 +741,7 @@ def run_due_dca_plans(
                         note=note_txt,
                         preview=False,
                     )
-                    if db_path is not None and db_path != BUSINESS_DB:
-                        from unittest.mock import patch
-                        from invest.modules.imports import staging
-                        with patch.object(staging, "ACCOUNTS_DB", db_path):
-                            adjust_position(edit, today)
-                    else:
-                        adjust_position(edit, today)
+                    adjust_position(edit, today, db_path=db_path)
                 else:
                     _create_initial_otc_lot(
                         plan["account_id"],
@@ -697,6 +751,7 @@ def run_due_dca_plans(
                         exec_d,
                         plan["mode"],
                         amt,
+                        lot_id=dca_ref,
                         db_path=db_path,
                     )
                 actual_after = _current_holding_qty(plan["account_id"], plan["security_id"], db_path=db_path)

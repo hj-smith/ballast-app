@@ -75,7 +75,10 @@ def run_refresh(*, include_etf_nav: bool = True, include_catalog: bool = True) -
                     multi_asset_nav.ensure_otc_fund(code, str(plan.get("name") or ""))
                     summary["dca_extra_funds"].append({"code": code, "ok": True})
                 except Exception as exc:
-                    summary["dca_extra_funds"].append({"code": code, "ok": False, "error": f"{type(exc).__name__}: {exc}"})
+                    err_msg = f"{type(exc).__name__}: {exc}"
+                    summary["dca_extra_funds"].append({"code": code, "ok": False, "error": err_msg})
+                    summary["errors"].append(f"dca:{code}: {err_msg}")
+                    failures.append({"step": f"dca:{code}", "name": f"定投场外净值:{code}", "error": err_msg, "retries": 0})
         summary["otc_dca"] = otc_dca.run_due_dca_plans(today)
     except Exception as exc:
         msg = f"{type(exc).__name__}: {exc}"

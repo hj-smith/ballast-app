@@ -172,96 +172,106 @@ def refresh_market_lhb(day: date, *, db_path: Path | None = None) -> dict[str, A
 
 
 def refresh_crowd_sentiment(day: date, *, db_path: Path | None = None) -> dict[str, Any]:
-    """采集东方财富全市场实时人气榜 Top-100 写入 `BUSINESS_DB.ext_crowd_sentiment`。"""
+    """采集东方财富全市场实时人气榜 Top-100 写入 `BUSINESS_DB.ext_crowd_sentiment`（先校验再替换）。"""
     df = ak.stock_hot_rank_em()
     if df is None or df.empty:
         return {"rows_saved": 0}
     sid_map = _code_to_sid_map()
     obs_day = day.isoformat()
     obs_ts = datetime.now(BJ).strftime("%Y-%m-%d %H:%M:%S")
-    saved = 0
+    staged: list[tuple[str, str, str, str, int, float | None]] = []
+    for r in df.itertuples(index=False):
+        raw_code = str(getattr(r, "代码", "")).strip()
+        code = raw_code[-6:] if len(raw_code) >= 6 else raw_code.zfill(6)
+        if not code.isdigit():
+            continue
+        rank = int(getattr(r, "当前排名", 0) or 0)
+        chg = getattr(r, "涨跌幅", None)
+        heat = float(chg) if (chg is not None and pd.notna(chg)) else None
+        staged.append((sid_map.get(code, ""), code, "东财人气榜", obs_ts, rank, heat))
+    if not staged:
+        raise ValueError("东方财富人气榜未解析出有效证券行，保留当日已有记录")
     with closing(sqlite3.connect(db_path or BUSINESS_DB)) as conn:
         conn.execute(
             "DELETE FROM ext_crowd_sentiment WHERE platform='东财人气榜' AND substr(observed_at,1,10)=?",
             (obs_day,),
         )
-        for r in df.itertuples(index=False):
-            raw_code = str(getattr(r, "代码", "")).strip()
-            code = raw_code[-6:] if len(raw_code) >= 6 else raw_code.zfill(6)
-            rank = int(getattr(r, "当前排名", 0) or 0)
-            chg = getattr(r, "涨跌幅", None)
-            heat = float(chg) if (chg is not None and pd.notna(chg)) else None
-            conn.execute(
-                "INSERT INTO ext_crowd_sentiment (security_id, code, platform, observed_at, rank, heat) VALUES (?,?,?,?,?,?)",
-                (sid_map.get(code, ""), code, "东财人气榜", obs_ts, rank, heat),
-            )
-            saved += 1
+        conn.executemany(
+            "INSERT INTO ext_crowd_sentiment (security_id, code, platform, observed_at, rank, heat) VALUES (?,?,?,?,?,?)",
+            staged,
+        )
         conn.commit()
-    return {"rows_saved": saved, "observed_at": obs_ts}
+    return {"rows_saved": len(staged), "observed_at": obs_ts}
 
 
 def refresh_consensus_estimates(day: date, *, db_path: Path | None = None) -> dict[str, Any]:
-    """采集东方财富全市场券商盈利一致预期（2,700+ 股）写入 `BUSINESS_DB.ext_consensus_estimate`。"""
+    """采集东方财富全市场券商盈利一致预期（2,700+ 股）写入 `BUSINESS_DB.ext_consensus_estimate`（先校验再替换）。"""
     df = ak.stock_profit_forecast_em()
     if df is None or df.empty:
         return {"rows_saved": 0}
     sid_map = _code_to_sid_map()
     rep_day = day.isoformat()
-    # 自动识别未来年份预测 EPS 列（如 '2026预测每股收益' / '2027预测每股收益'）
     eps_cols = [
         (int(c[:4]), c) for c in df.columns
         if len(c) >= 6 and c[:4].isdigit() and "每股收益" in c
     ]
-    saved = 0
+    staged: list[tuple[Any, ...]] = []
+    for _, row in df.iterrows():
+        code = str(row.get("代码", "")).strip().zfill(6)
+        if not code or not code.isdigit():
+            continue
+        sid = sid_map.get(code, "")
+        if not sid:
+            continue
+        cnt = int(row.get("研报数") or 0) if pd.notna(row.get("研报数")) else 0
+        buy_n = int(row.get("机构投资评级(近六个月)-买入") or 0) if pd.notna(row.get("机构投资评级(近六个月)-买入")) else 0
+        add_n = int(row.get("机构投资评级(近六个月)-增持") or 0) if pd.notna(row.get("机构投资评级(近六个月)-增持")) else 0
+        rating = f"研报{cnt}篇(买{buy_n}/增{add_n})"
+        for yr, col in eps_cols:
+            val = pd.to_numeric(row.get(col), errors="coerce")
+            if pd.isna(val):
+                continue
+            staged.append((sid, code, "东方财富一致预期", rep_day, yr, float(val), None, None, rating))
+    if not staged:
+        raise ValueError("东方财富一致预期未解析出有效盈利预测行，保留当日已有记录")
     with closing(sqlite3.connect(db_path or BUSINESS_DB)) as conn:
         conn.execute(
             "DELETE FROM ext_consensus_estimate WHERE institution='东方财富一致预期' AND report_date=?",
             (rep_day,),
         )
-        for _, row in df.iterrows():
-            code = str(row.get("代码", "")).strip().zfill(6)
-            if not code or not code.isdigit():
-                continue
-            sid = sid_map.get(code, "")
-            if not sid:
-                continue
-            cnt = int(row.get("研报数") or 0) if pd.notna(row.get("研报数")) else 0
-            buy_n = int(row.get("机构投资评级(近六个月)-买入") or 0) if pd.notna(row.get("机构投资评级(近六个月)-买入")) else 0
-            add_n = int(row.get("机构投资评级(近六个月)-增持") or 0) if pd.notna(row.get("机构投资评级(近六个月)-增持")) else 0
-            rating = f"研报{cnt}篇(买{buy_n}/增{add_n})"
-            for yr, col in eps_cols:
-                val = pd.to_numeric(row.get(col), errors="coerce")
-                if pd.isna(val):
-                    continue
-                conn.execute(
-                    """INSERT OR REPLACE INTO ext_consensus_estimate
-                       (security_id, code, institution, report_date, year, eps, revenue, target_price, rating)
-                       VALUES (?,?,?,?,?,?,?,?,?)""",
-                    (sid, code, "东方财富一致预期", rep_day, yr, float(val), None, None, rating),
-                )
-                saved += 1
+        conn.executemany(
+            """INSERT OR REPLACE INTO ext_consensus_estimate
+               (security_id, code, institution, report_date, year, eps, revenue, target_price, rating)
+               VALUES (?,?,?,?,?,?,?,?,?)""",
+            staged,
+        )
         conn.commit()
-    return {"rows_saved": saved, "stocks": int(len(df)), "report_date": rep_day}
+    return {"rows_saved": len(staged), "stocks": int(len(df)), "report_date": rep_day}
 
 
 def refresh_ir_surveys(day: date, *, db_path: Path | None = None) -> dict[str, Any]:
-    """采集近期上市公司公开机构调研统计写入 `BUSINESS_DB.ext_ir_survey`。"""
+    """采集近期上市公司公开机构调研统计写入 `BUSINESS_DB.ext_ir_survey`（不伪造无法解析的调研日期）。"""
     start_s = (day - timedelta(days=30)).strftime("%Y%m%d")
     df = ak.stock_jgdy_tj_em(date=start_s)
     if df is None or df.empty:
-        return {"rows_saved": 0}
+        return {"rows_saved": 0, "skipped_invalid_date": 0}
     sid_map = _code_to_sid_map()
     saved = 0
+    skipped_invalid_date = 0
     with closing(sqlite3.connect(db_path or BUSINESS_DB)) as conn:
         for _, row in df.iterrows():
             code = str(row.get("代码", "")).strip().zfill(6)
             if not code or not code.isdigit():
                 continue
-            s_dt_raw = row.get("接待日期") or row.get("公告日期") or day.isoformat()
+            s_dt_raw = row.get("接待日期") or row.get("公告日期")
+            if s_dt_raw is None or (isinstance(s_dt_raw, float) and pd.isna(s_dt_raw)) or not str(s_dt_raw).strip():
+                skipped_invalid_date += 1
+                continue
             try:
                 s_dt = str(pd.Timestamp(s_dt_raw).date())
             except Exception:
-                s_dt = day.isoformat()
+                skipped_invalid_date += 1
+                continue
             cnt = int(row.get("接待机构数量") or 0) if pd.notna(row.get("接待机构数量")) else 0
             place = str(row.get("接待地点") or "")
             way = str(row.get("接待方式") or "")
@@ -278,7 +288,7 @@ def refresh_ir_surveys(day: date, *, db_path: Path | None = None) -> dict[str, A
             )
             saved += 1
         conn.commit()
-    return {"rows_saved": saved}
+    return {"rows_saved": saved, "skipped_invalid_date": skipped_invalid_date}
 
 
 def refresh_all_public_feeds(day: date, *, include_consensus: bool = True, db_path: Path | None = None) -> dict[str, Any]:

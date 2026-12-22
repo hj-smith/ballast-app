@@ -22,10 +22,7 @@ from typing import Any
 _STRIP_ENV_PREFIXES = ("ANTIGRAVITY_", "AGY_", "T3_", "T3CODE_", "SSH_", "CLAUDE_CODE_")
 _STRIP_ENV_EXACT = {
     "GEMINI_HOME",
-    "LH_DESKTOP_API_SECRET",
-    "LH_DESKTOP_SERVER",
     "ELECTRON_RUN_AS_NODE",
-    "DSH_PERMISSION_MODE",
     "CLAUDE_AGENT_SDK_VERSION",
     "CLAUDECODE",
 }
@@ -58,17 +55,17 @@ def stop_process_tree(proc: subprocess.Popen[Any] | None) -> None:
                 timeout=5,
                 creationflags=creation_flags(),
             )
-        except Exception:
+        except (OSError, subprocess.SubprocessError):
             pass
     else:
         try:
             os.killpg(os.getpgid(proc.pid), signal.SIGKILL)
-        except Exception:
+        except OSError:
             pass
     if proc.poll() is None:
         try:
             proc.kill()
-        except Exception:
+        except OSError:
             pass
 
 

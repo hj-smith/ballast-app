@@ -516,10 +516,10 @@ def _error_summary(exc):
     text = f"{type(exc).__name__}: {exc}"
     resp = getattr(exc, "response", None)
     if resp is not None:
-        snippet = (resp.text or "").strip().replace("\n", " ")[:220]
+        snippet = (resp.text or "").strip().replace("\n", " ")
         if snippet:
             text += f" | {snippet}"
-    return text[:360]
+    return text
 
 
 def _fallback_reason(exc):
@@ -700,6 +700,29 @@ def chat_json(messages, task, json_schema=None, max_tokens=4000):
     return {**reply, "data": parsed}
 
 
+def _append_openai_tool_results(convo, trace, content, calls, executor, on_event=None):
+    convo.append({"role": "assistant", "content": content or None, "tool_calls": calls})
+    for call in calls:
+        fn = call.get("function") or {}
+        name = fn.get("name") or ""
+        raw_args = fn.get("arguments") or "{}"
+        try:
+            args = json.loads(raw_args) if isinstance(raw_args, str) else dict(raw_args)
+        except json.JSONDecodeError:
+            args = {}
+        if on_event is not None:
+            on_event({"type": "tool_start", "name": name, "arguments": args})
+        outcome = executor(name, args)
+        entry = {"name": name, "label": outcome.get("label", name),
+                 "arguments": args, "summary": outcome.get("summary", ""),
+                 "ok": bool(outcome.get("ok", True))}
+        trace.append(entry)
+        if on_event is not None:
+            on_event({"type": "tool_end", **entry})
+        convo.append({"role": "tool", "tool_call_id": call.get("id") or name, "name": name,
+                      "content": json.dumps(outcome.get("data"), ensure_ascii=False, default=str)})
+
+
 def chat_with_tools(messages, task, tools, executor, max_rounds=8, max_tokens=4000, provider_model=None,
                     *, session_key=None, on_event=None):
     """支持工具调用的多轮研究对话：
@@ -770,32 +793,7 @@ def chat_with_tools(messages, task, tools, executor, max_rounds=8, max_tokens=40
         finish_reason = reply["finish_reason"]
         content = reply["content"] or ""
         calls = reply.get("tool_calls") or []
-        convo.append({"role": "assistant", "content": content or None, "tool_calls": calls})
-        for call in calls:
-            fn = call.get("function") or {}
-            name = fn.get("name") or ""
-            raw_args = fn.get("arguments") or "{}"
-            try:
-                args = json.loads(raw_args) if isinstance(raw_args, str) else dict(raw_args)
-            except json.JSONDecodeError:
-                args = {}
-            if on_event is not None:
-                try:
-                    on_event({"type": "tool_start", "name": name, "arguments": args})
-                except Exception:
-                    pass
-            outcome = executor(name, args)
-            entry = {"name": name, "label": outcome.get("label", name),
-                     "arguments": args, "summary": outcome.get("summary", ""),
-                     "ok": bool(outcome.get("ok", True))}
-            trace.append(entry)
-            if on_event is not None:
-                try:
-                    on_event({"type": "tool_end", **entry})
-                except Exception:
-                    pass
-            convo.append({"role": "tool", "tool_call_id": call.get("id") or name, "name": name,
-                          "content": json.dumps(outcome.get("data"), ensure_ascii=False, default=str)})
+        _append_openai_tool_results(convo, trace, content, calls, executor, on_event)
 
     for round_idx in range(max_rounds):
         try:
@@ -833,32 +831,7 @@ def chat_with_tools(messages, task, tools, executor, max_rounds=8, max_tokens=40
                     "tool_trace": trace, "rounds": round_idx + 1,
                     "fallback_used": fallback_used, "fallback_reason": fallback_reason}
 
-        convo.append({"role": "assistant", "content": content or None, "tool_calls": calls})
-        for call in calls:
-            fn = call.get("function") or {}
-            name = fn.get("name") or ""
-            raw_args = fn.get("arguments") or "{}"
-            try:
-                args = json.loads(raw_args) if isinstance(raw_args, str) else dict(raw_args)
-            except json.JSONDecodeError:
-                args = {}
-            if on_event is not None:
-                try:
-                    on_event({"type": "tool_start", "name": name, "arguments": args})
-                except Exception:
-                    pass
-            outcome = executor(name, args)
-            entry = {"name": name, "label": outcome.get("label", name),
-                     "arguments": args, "summary": outcome.get("summary", ""),
-                     "ok": bool(outcome.get("ok", True))}
-            trace.append(entry)
-            if on_event is not None:
-                try:
-                    on_event({"type": "tool_end", **entry})
-                except Exception:
-                    pass
-            convo.append({"role": "tool", "tool_call_id": call.get("id") or name, "name": name,
-                          "content": json.dumps(outcome.get("data"), ensure_ascii=False, default=str)})
+        _append_openai_tool_results(convo, trace, content, calls, executor, on_event)
 
     # 达到最大工具轮次后，用已获取的数据直接收口输出最终回答。
     convo.append({"role": "user", "content": "请基于以上已经查询和计算好的结果，直接给出清晰、完整的最终回答。"})

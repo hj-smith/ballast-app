@@ -2,13 +2,15 @@ from contextlib import closing
 from datetime import date, datetime, timezone
 from decimal import Decimal, ROUND_DOWN
 from hashlib import sha256
+from pathlib import Path
+import sqlite3
 from typing import Literal
 from uuid import uuid4
 
 from pydantic import BaseModel, Field
 
 from invest.modules.imports import staging
-from invest.modules.ledger import FeeItem, Fill, Lot, apply_fill, load_seed, load_state, save_state, sellable_qty, total_qty
+from invest.modules.ledger import FeeItem, Fill, Lot, apply_fill, init_schema, load_seed, load_state, save_state, sellable_qty, total_qty
 from invest.platform import calendar
 from invest.platform.runtime.paths import SEED_ROOT
 
@@ -157,8 +159,15 @@ def _record_trade(edit, state, security, delta, reference, today):
                 executed_at=stamp.isoformat(), order_id=reference, source_fill_id=reference)
 
 
-def adjust_position(edit: PositionEdit, today: date):
-    with closing(staging._connect()) as conn:
+def adjust_position(edit: PositionEdit, today: date, *, db_path: Path | None = None):
+    if db_path is not None:
+        conn_raw = sqlite3.connect(db_path)
+        conn_raw.row_factory = sqlite3.Row
+        init_schema(conn_raw)
+        ctx = closing(conn_raw)
+    else:
+        ctx = closing(staging._connect())
+    with ctx as conn:
         conn.execute("BEGIN" if edit.preview else "BEGIN IMMEDIATE")
         found = conn.execute("SELECT account_type FROM ledger_account WHERE account_id=?", (edit.account,)).fetchone()
         if not found or found[0] not in ("REAL", "PAPER"):

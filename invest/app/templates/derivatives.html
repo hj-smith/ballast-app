@@ -426,7 +426,7 @@ details.deriv-fold summary {
       <div class="deriv-fut-top">
         <div class="deriv-fut-title">
           {{ c.variety }} · {{ c.name }}
-          <small>标的指数 {{ c.index_code }}（现价 {{ "%.2f"|format(c.spot_close) }}） · 对应 ETF {{ c.etf_code|stock }}</small>
+          <small>标的指数 {{ c.index_code }}（现价 {% if c.spot_close is not none %}{{ "%.2f"|format(c.spot_close) }}{% else %}待补{% endif %}） · 对应 ETF {{ c.etf_code|stock }}</small>
         </div>
         <span class="deriv-badge {{ c.badge_tone }}">{{ c.badge_label }}</span>
       </div>
@@ -455,7 +455,7 @@ details.deriv-fold summary {
           <div class="v num {{ 'deriv-pos' if (far.div_adj_net_carry_est or 0) > 0 and c.variety != 'IH' else 'deriv-neg' if c.variety == 'IH' else '' }}">
             {% if far.div_adj_net_carry_est is not none %}{{ "%+.2f%%"|format(far.div_adj_net_carry_est * 100) }}{% else %}—{% endif %}
           </div>
-          <div class="n">扣滚动分红 {{ "%.2f%%"|format(c.rolling_252d_div_yield * 100) }} + 80% 闲置短债 +1.60%</div>
+          <div class="n">扣滚动分红 {% if c.rolling_252d_div_yield is not none %}{{ "%.2f%%"|format(c.rolling_252d_div_yield * 100) }}{% else %}—{% endif %} + 80% 闲置短债 +1.60%</div>
         </div>
         <div class="deriv-mini">
           <div class="k">11 年实证净超额（vs 全收益）</div>
@@ -466,8 +466,8 @@ details.deriv-fold summary {
         </div>
         <div class="deriv-mini">
           <div class="k">远季单手名义市值与保证金</div>
-          <div class="v num">{{ "{:,.0f}".format(far.notional_1lot_rmb) }} 元</div>
-          <div class="n">20% 保证金约 {{ "{:,.0f}".format(far.margin_20pct_1lot_rmb) }} 元（须留足 80% 缓冲）</div>
+          <div class="v num">{% if far.notional_1lot_rmb is not none %}{{ "{:,.0f}".format(far.notional_1lot_rmb) }} 元{% else %}—{% endif %}</div>
+          <div class="n">20% 保证金约 {% if far.margin_20pct_1lot_rmb is not none %}{{ "{:,.0f}".format(far.margin_20pct_1lot_rmb) }} 元{% else %}—{% endif %}（须留足 80% 缓冲）</div>
         </div>
       </div>
 
@@ -509,17 +509,17 @@ details.deriv-fold summary {
             </td>
             <td class="num">{{ ct.expiry_date }}</td>
             <td class="num">{{ ct.days_to_expiry }} 天</td>
-            <td class="num">{{ "%.2f"|format(ct.close) }}</td>
-            <td class="num">{{ "%+.2f"|format(ct.basis_points) }}</td>
-            <td class="num">{{ "%+.2f%%"|format(ct.basis_pct * 100) }}</td>
+            <td class="num">{% if ct.close is not none %}{{ "%.2f"|format(ct.close) }}{% else %}—{% endif %}</td>
+            <td class="num">{% if ct.basis_points is not none %}{{ "%+.2f"|format(ct.basis_points) }}{% else %}—{% endif %}</td>
+            <td class="num">{% if ct.basis_pct is not none %}{{ "%+.2f%%"|format(ct.basis_pct * 100) }}{% else %}—{% endif %}</td>
             <td class="num {{ 'deriv-pos' if (ct.ann_basis_pct or 0) < 0 else 'deriv-neg' }}">
               {% if ct.ann_basis_pct is not none %}{{ "%+.2f%%"|format(ct.ann_basis_pct * 100) }}{% else %}—{% endif %}
             </td>
             <td class="num {{ 'deriv-pos' if (ct.div_adj_net_carry_est or 0) > 0 and c.variety != 'IH' else '' }}">
               {% if ct.div_adj_net_carry_est is not none %}{{ "%+.2f%%"|format(ct.div_adj_net_carry_est * 100) }}{% else %}—{% endif %}
             </td>
-            <td class="num">{{ "{:,.0f}".format(ct.notional_1lot_rmb) }}</td>
-            <td class="num">{{ "{:,}".format(ct.volume) }} / {{ "{:,}".format(ct.open_interest) }}</td>
+            <td class="num">{% if ct.notional_1lot_rmb is not none %}{{ "{:,.0f}".format(ct.notional_1lot_rmb) }}{% else %}—{% endif %}</td>
+            <td class="num">{% if ct.volume is not none %}{{ "{:,}".format(ct.volume) }}{% else %}—{% endif %} / {% if ct.open_interest is not none %}{{ "{:,}".format(ct.open_interest) }}{% else %}—{% endif %}</td>
           </tr>
           {% endfor %}
           {% endfor %}

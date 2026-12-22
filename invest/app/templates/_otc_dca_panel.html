@@ -30,6 +30,10 @@
       </tbody>
     </table>
   </div>
+  <details id="dca-trash-box" style="margin-top:10px;" hidden>
+    <summary class="sub" style="cursor:pointer;">回收站（已删除定投计划，保留全部历史记录，可一键恢复）</summary>
+    <div id="dca-trash-list" class="sub" style="margin-top:6px;"></div>
+  </details>
 </section>
 
 <dialog id="dca-plan-dialog" aria-labelledby="dca-dialog-title">
@@ -49,10 +53,10 @@
         <input name="name" placeholder="选填，自动识别">
       </label>
       <label>每期金额（元）
-        <input type="number" name="amount" min="1" step="any" required placeholder="如 1000">
+        <input type="number" name="amount" min="0.01" step="any" required placeholder="如 1000">
       </label>
       <label>申购费率（%）
-        <input type="number" name="fee_pct" min="0" max="5" step="0.01" value="0.15">
+        <input type="number" name="fee_pct" min="0" step="0.01" value="0.15">
       </label>
     </div>
     <div class="actions" style="margin:4px 0 10px;">
@@ -92,15 +96,15 @@
     </div>
 
     <div id="dca-monthday-box" class="dca-grid" hidden>
-      <label>每月几号（1~28；填 0 为月末最后交易日）
-        <input type="number" name="month_day" min="0" max="28" value="1">
+      <label>每月几号（1~31；填 0 为月末最后交易日）
+        <input type="number" name="month_day" min="0" max="31" value="1">
       </label>
       <div></div>
     </div>
 
     <div id="dca-interval-box" class="dca-grid" hidden>
       <label>间隔交易日数（N）
-        <input type="number" name="interval_days" min="1" max="250" value="5">
+        <input type="number" name="interval_days" min="1" value="5">
       </label>
       <div></div>
     </div>
@@ -190,9 +194,35 @@
 
   async function loadPlans() {
     try {
-      const resp = await fetch('/api/dca-plans?account=' + encodeURIComponent(ACCOUNT));
+      const resp = await fetch('/api/dca-plans?account=' + encodeURIComponent(ACCOUNT) + '&include_deleted=1');
+      if (!resp.ok) throw new Error((await resp.text()) || ('HTTP ' + resp.status));
       const data = await resp.json();
-      cachedPlans = data.plans || [];
+      const allPlans = data.plans || [];
+      cachedPlans = allPlans.filter(p => !p.deleted_at);
+      const trashed = allPlans.filter(p => Boolean(p.deleted_at));
+      const trashBox = document.getElementById('dca-trash-box');
+      const trashList = document.getElementById('dca-trash-list');
+      if (trashed.length) {
+        trashBox.hidden = false;
+        trashList.innerHTML = trashed.map(p => (
+          `<div style="display:flex;align-items:center;gap:8px;margin:4px 0;">` +
+          `<span><b>${p.code}</b> ${p.name || ''} · ${p.schedule_label} · 已记 ${p.applied_count} 期</span>` +
+          `<button type="button" class="small" data-dca-restore="${p.plan_id}">恢复</button>` +
+          `</div>`
+        )).join('');
+        trashList.querySelectorAll('[data-dca-restore]').forEach(btn => btn.onclick = async () => {
+          const r = await fetch('/api/dca-plans/' + encodeURIComponent(btn.dataset.dcaRestore) + '/restore', {method:'POST'});
+          if (!r.ok) {
+            msgEl.textContent = '恢复定投计划失败：' + (await r.text());
+            return;
+          }
+          msgEl.textContent = '已恢复定投计划。';
+          loadPlans();
+        });
+      } else {
+        trashBox.hidden = true;
+        trashList.innerHTML = '';
+      }
       if (!cachedPlans.length) {
         tbody.innerHTML = '<tr><td colspan="8" class="muted">当前账户暂无场外定投计划。可点击右上角「+ 新增定投计划」或在上方持仓行点击「定时定投」。</td></tr>';
         return;
@@ -224,12 +254,28 @@
         if (hit) openDialog(hit);
       });
       tbody.querySelectorAll('[data-dca-toggle]').forEach(btn => btn.onclick = async () => {
-        await fetch('/api/dca-plans/' + encodeURIComponent(btn.dataset.dcaToggle) + '/toggle', {method:'POST'});
+        const r = await fetch('/api/dca-plans/' + encodeURIComponent(btn.dataset.dcaToggle) + '/toggle', {method:'POST'});
+        if (!r.ok) {
+          msgEl.textContent = '切换定投状态失败：' + (await r.text());
+          return;
+        }
         loadPlans();
       });
       tbody.querySelectorAll('[data-dca-del]').forEach(btn => btn.onclick = async () => {
-        if (!confirm('确认删除该定投计划？（已入账的历史持仓不受影响）')) return;
-        await fetch('/api/dca-plans/' + encodeURIComponent(btn.dataset.dcaDel), {method:'DELETE'});
+        const pid = btn.dataset.dcaDel;
+        const r = await fetch('/api/dca-plans/' + encodeURIComponent(pid), {method:'DELETE'});
+        if (!r.ok) {
+          msgEl.textContent = '删除定投计划失败：' + (await r.text());
+          return;
+        }
+        msgEl.innerHTML = '已移入回收站（历史期数与持仓完整保留）<button type="button" class="small" id="dca-undo-btn" style="margin-left:8px;">撤销删除</button>';
+        const undo = document.getElementById('dca-undo-btn');
+        if (undo) undo.onclick = async () => {
+          const ur = await fetch('/api/dca-plans/' + encodeURIComponent(pid) + '/restore', {method:'POST'});
+          if (!ur.ok) { msgEl.textContent = '撤销失败：' + (await ur.text()); return; }
+          msgEl.textContent = '已恢复定投计划。';
+          loadPlans();
+        };
         loadPlans();
       });
     } catch (e) {

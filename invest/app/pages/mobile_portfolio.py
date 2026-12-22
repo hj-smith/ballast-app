@@ -717,7 +717,7 @@ class OtcDcaPlanBody(BaseModel):
     name: str = ""
     instrument_type: str = "OTC_FUND"
     amount: float = Field(gt=0)
-    fee_rate: float = Field(default=0.0015, ge=0, lt=0.1)
+    fee_rate: float = Field(default=0.0015, ge=0)
     mode: Literal["snapshot", "trade"] = "snapshot"
     schedule_type: Literal["daily", "weekly", "weekdays", "biweekly", "monthly", "interval_days"] = "weekly"
     weekdays: list[int] = Field(default_factory=list)
@@ -736,11 +736,11 @@ class OtcDcaRunBody(BaseModel):
     dry_run: bool = False
 
 
-def _dca_list_impl(account: str = "") -> dict:
+def _dca_list_impl(account: str = "", include_deleted: bool = False) -> dict:
     from invest.app import server
     from invest.modules.portfolio import otc_dca
 
-    return _plain({"plans": otc_dca.list_plans(account, as_of=server._today())})
+    return _plain({"plans": otc_dca.list_plans(account, include_deleted=include_deleted, as_of=server._today())})
 
 
 def _dca_upsert_impl(body: OtcDcaPlanBody) -> dict:
@@ -792,6 +792,16 @@ def _dca_delete_impl(plan_id: str) -> dict:
     return _plain(res)
 
 
+def _dca_restore_impl(plan_id: str) -> dict:
+    from invest.modules.portfolio import otc_dca
+
+    try:
+        plan = otc_dca.restore_plan(plan_id)
+    except LookupError as exc:
+        raise HTTPException(404, str(exc)) from exc
+    return _plain({"ok": True, "plan": plan})
+
+
 def _dca_run_impl(body: OtcDcaRunBody) -> dict:
     from invest.app import server
     from invest.modules.portfolio import otc_dca
@@ -805,8 +815,8 @@ def _dca_run_impl(body: OtcDcaRunBody) -> dict:
 
 
 @router.get("/api/dca-plans")
-def dca_plans_list(account: str = ""):
-    return _dca_list_impl(account)
+def dca_plans_list(account: str = "", include_deleted: bool = False):
+    return _dca_list_impl(account, include_deleted=include_deleted)
 
 
 @router.post("/api/dca-plans")
@@ -824,14 +834,19 @@ def dca_plans_delete(plan_id: str):
     return _dca_delete_impl(plan_id)
 
 
+@router.post("/api/dca-plans/{plan_id}/restore")
+def dca_plans_restore(plan_id: str):
+    return _dca_restore_impl(plan_id)
+
+
 @router.post("/api/dca-plans/run")
 def dca_plans_run(body: OtcDcaRunBody):
     return _dca_run_impl(body)
 
 
 @router.get("/api/m/dca-plans")
-def mobile_dca_plans_list(account: str = "", device: dict = Depends(device_from_request)):
-    return _dca_list_impl(account)
+def mobile_dca_plans_list(account: str = "", include_deleted: bool = False, device: dict = Depends(device_from_request)):
+    return _dca_list_impl(account, include_deleted=include_deleted)
 
 
 @router.post("/api/m/dca-plans")
@@ -847,6 +862,11 @@ def mobile_dca_plans_toggle(plan_id: str, device: dict = Depends(device_from_req
 @router.delete("/api/m/dca-plans/{plan_id}")
 def mobile_dca_plans_delete(plan_id: str, device: dict = Depends(device_from_request)):
     return _dca_delete_impl(plan_id)
+
+
+@router.post("/api/m/dca-plans/{plan_id}/restore")
+def mobile_dca_plans_restore(plan_id: str, device: dict = Depends(device_from_request)):
+    return _dca_restore_impl(plan_id)
 
 
 @router.post("/api/m/dca-plans/run")

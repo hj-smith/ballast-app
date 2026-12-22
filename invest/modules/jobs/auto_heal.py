@@ -13,7 +13,6 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-import subprocess
 import urllib.request
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
@@ -40,9 +39,35 @@ def _load_state(latest_path: Path | None = None) -> dict[str, Any]:
         data = json.loads(path.read_text(encoding="utf-8"))
         if isinstance(data, dict) and isinstance(data.get("sources"), dict):
             return data
-    except Exception:
-        pass
-    return {"schema": "ballast.auto_heal.v1", "updated_at_bj": None, "sources": {}}
+        raise ValueError("auto_heal_latest.json 结构缺失 sources 字典")
+    except Exception as exc:
+        # 绝不静默清空覆写损坏状态文件：先原样另存 .corrupt 并写入一条显式 OPEN 告警工单
+        corrupt_path = path.with_name(f"{path.stem}.corrupt.{datetime.now(BJ).strftime('%Y%m%d_%H%M%S')}{path.suffix}")
+        try:
+            corrupt_path.write_bytes(path.read_bytes())
+        except OSError:
+            pass
+        now_s = _now_bj()
+        return {
+            "schema": "ballast.auto_heal.v1",
+            "updated_at_bj": now_s,
+            "sources": {
+                "auto_heal_state": {
+                    "source": "auto_heal_state",
+                    "day": now_s[:10],
+                    "status": "OPEN",
+                    "escalated_at_bj": now_s,
+                    "resolved_at_bj": None,
+                    "runlog": str(corrupt_path),
+                    "failures": [{
+                        "step": "load_state",
+                        "name": "自愈状态文件损坏",
+                        "error": f"{type(exc).__name__}: {exc}（已备份原件至 {corrupt_path.name}）",
+                        "retries": 0,
+                    }],
+                }
+            },
+        }
 
 
 def _write_atomic(path: Path, text: str) -> None:
@@ -72,6 +97,8 @@ def _render_ticket_md(state: dict[str, Any]) -> str:
         lines.append(f"## [{src}] 交易日 {rec.get('day')}（上报于 {rec.get('escalated_at_bj')}）")
         if rec.get("runlog"):
             lines.append(f"- 日志文件：`{rec['runlog']}`")
+        if rec.get("webhook_error"):
+            lines.append(f"- Webhook 唤醒失败：`{rec['webhook_error']}`")
         lines.append(f"- 失败项数：{len(rec.get('failures') or [])}")
         for f in rec.get("failures") or []:
             step = f.get("step") or "unknown"
@@ -101,7 +128,7 @@ def record_failure(
         {
             "step": str(f.get("step") or f.get("name") or "unknown"),
             "name": str(f.get("name") or f.get("step") or "unknown"),
-            "error": str(f.get("error") or "未知错误")[:1000],
+            "error": str(f.get("error") or "未知错误"),
             "retries": int(f.get("retries") or 0),
         }
         for f in failures
@@ -114,35 +141,14 @@ def record_failure(
         "resolved_at_bj": None,
         "runlog": str(runlog_path) if runlog_path else None,
         "failures": clean_failures,
+        "webhook_error": None,
     }
 
     lp = latest_path or LATEST_PATH
     qp = queue_path or QUEUE_PATH
     tp = ticket_path or TICKET_MD_PATH
 
-    state = _load_state(lp)
-    state["updated_at_bj"] = now_str
-    state.setdefault("sources", {})[source] = incident
-    _write_atomic(lp, json.dumps(state, ensure_ascii=False, indent=2))
-    _write_atomic(tp, _render_ticket_md(state))
-
-    qp.parent.mkdir(parents=True, exist_ok=True)
-    with qp.open("a", encoding="utf-8") as fh:
-        fh.write(json.dumps({"event": "OPEN", **incident}, ensure_ascii=False) + "\n")
-
-    # 若环境变量配置了外部唤醒命令（如通知掌门/桌面弹窗），非阻塞触发且不因通知失败掩盖主错误
-    hook_cmd = os.environ.get("BALLAST_ESCALATE_CMD", "").strip()
-    if hook_cmd:
-        try:
-            subprocess.Popen(
-                hook_cmd,
-                shell=True,
-                env={**os.environ, "BALLAST_HEAL_SOURCE": source, "BALLAST_HEAL_DAY": day_str, "BALLAST_HEAL_TICKET": str(tp)},
-            )
-        except Exception:
-            pass
-
-    # 生产工单（未传测试用 latest_path 时）同步通过本地 webhook.txt 唤醒 Ballast 掌门自动修复
+    # 生产工单（未传测试用 latest_path 时）同步通过本地 webhook.txt 唤醒 Ballast 掌门自动修复；失败记入 webhook_error 不吞错
     if latest_path is None:
         webhook_file = DATA_ROOT / "反馈" / "webhook.txt"
         if webhook_file.is_file():
@@ -151,7 +157,7 @@ def record_failure(
                 sig = hashlib.sha256(
                     json.dumps([(f["step"], f["error"][:120]) for f in clean_failures], ensure_ascii=False).encode("utf-8")
                 ).hexdigest()[:8]
-                names = "、".join(f["name"] for f in clean_failures[:5])
+                names = "、".join(f["name"] for f in clean_failures)
                 payload = json.dumps({
                     "id": f"autoheal-{source}-{day_str}-{sig}",
                     "source": "auto_heal",
@@ -169,8 +175,18 @@ def record_failure(
                 try:
                     with urllib.request.urlopen(req, timeout=15):
                         pass
-                except Exception:
-                    pass
+                except Exception as exc:
+                    incident["webhook_error"] = f"{type(exc).__name__}: {exc}"
+
+    state = _load_state(lp)
+    state["updated_at_bj"] = now_str
+    state.setdefault("sources", {})[source] = incident
+    _write_atomic(lp, json.dumps(state, ensure_ascii=False, indent=2))
+    _write_atomic(tp, _render_ticket_md(state))
+
+    qp.parent.mkdir(parents=True, exist_ok=True)
+    with qp.open("a", encoding="utf-8") as fh:
+        fh.write(json.dumps({"event": "OPEN", **incident}, ensure_ascii=False) + "\n")
     return incident
 
 
@@ -218,6 +234,6 @@ def health_alert_lines(*, latest_path: Path | None = None) -> list[str]:
     for rec in open_incidents(latest_path=latest_path):
         src = rec.get("source")
         day_s = rec.get("day")
-        names = "、".join(f.get("name") or f.get("step") or "?" for f in (rec.get("failures") or [])[:4])
+        names = "、".join(f.get("name") or f.get("step") or "?" for f in (rec.get("failures") or []))
         alerts.append(f"【自动更新失败·已上报掌门】{src}（{day_s}）存在未恢复失败项：{names}（见 掌门待修工单.md）")
     return alerts

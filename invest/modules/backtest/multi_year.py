@@ -2099,21 +2099,18 @@ def _compute_clean_cross_asset_navs(
     r_spx_honest = spx_etf_s.pct_change().fillna(0.0)
     otc_nav_path = STD_ROOT / "otc_funds" / "nav_history.parquet"
     if otc_nav_path.exists():
-        try:
-            otc_df = pd.read_parquet(otc_nav_path)
-            dcol_o = next(c for c in ("trading_date", "nav_date", "date") if c in otc_df.columns)
-            vcol_o = next(c for c in ("adj_nav", "accum_nav", "unit_nav", "nav") if c in otc_df.columns)
-            otc_df[dcol_o] = pd.to_datetime(otc_df[dcol_o]).dt.normalize()
-            for ocode, target_r in (("270042", "ndx"), ("050025", "spx")):
-                sub_o = otc_df[otc_df["code"].astype(str) == ocode].drop_duplicates(dcol_o).set_index(dcol_o)[vcol_o].astype(float).sort_index()
-                if len(sub_o) > 20:
-                    or_s = sub_o.reindex(eval_days).ffill().pct_change()
-                    if target_r == "ndx":
-                        r_ndx_honest = or_s.where(or_s.notna(), r_ndx_honest).fillna(0.0)
-                    else:
-                        r_spx_honest = or_s.where(or_s.notna(), r_spx_honest).fillna(0.0)
-        except Exception:
-            pass
+        otc_df = pd.read_parquet(otc_nav_path)
+        dcol_o = next(c for c in ("trading_date", "nav_date", "date") if c in otc_df.columns)
+        vcol_o = next(c for c in ("adj_nav", "accum_nav", "unit_nav", "nav") if c in otc_df.columns)
+        otc_df[dcol_o] = pd.to_datetime(otc_df[dcol_o]).dt.normalize()
+        for ocode, target_r in (("270042", "ndx"), ("050025", "spx")):
+            sub_o = otc_df[otc_df["code"].astype(str) == ocode].drop_duplicates(dcol_o).set_index(dcol_o)[vcol_o].astype(float).sort_index()
+            if len(sub_o) > 20:
+                or_s = sub_o.reindex(eval_days).ffill().pct_change()
+                if target_r == "ndx":
+                    r_ndx_honest = or_s.where(or_s.notna(), r_ndx_honest).fillna(0.0)
+                else:
+                    r_spx_honest = or_s.where(or_s.notna(), r_spx_honest).fillna(0.0)
     ndx_honest_nav = (1.0 + r_ndx_honest).cumprod()
     spx_honest_nav = (1.0 + r_spx_honest).cumprod()
 
@@ -3041,11 +3038,6 @@ def recompute_clean_11y(save: bool = True) -> dict:
         _METRICS_CACHE["mtime"] = CLEAN_METRICS_PATH.stat().st_mtime
         _METRICS_CACHE["payload"] = clean_metrics
     return payload
-
-
-def build_multi_year_dataset(save: bool = True) -> dict:
-    """统一调用干净 11 年回测引擎并落盘。"""
-    return recompute_clean_11y(save=save)
 
 
 def _augment_with_long_horizon_20y(data: dict) -> dict:

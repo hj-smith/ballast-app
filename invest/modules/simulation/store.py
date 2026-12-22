@@ -307,10 +307,6 @@ def load_account_by_run(conn, run_id):
     return _decode(rows[0], dates=ACCOUNT_DATE_COLUMNS, jsons=ACCOUNT_JSON_COLUMNS)
 
 
-def load_run_of(conn, account_id):
-    return load_account(conn, account_id)["run_id"]
-
-
 def update_account(conn, account_id, current_day, end_day, status):
     with conn:
         conn.execute("UPDATE strategy_account SET current_day=?, status=? WHERE account_id=?",

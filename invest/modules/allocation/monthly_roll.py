@@ -643,30 +643,27 @@ def _load_public_fund_counts(last_day: date) -> dict[str, int]:
     counts: dict[str, int] = {}
     if not BUSINESS_DB.is_file():
         return counts
-    try:
-        with closing(sqlite3.connect(f"file:{BUSINESS_DB}?mode=ro", uri=True, timeout=2.0)) as conn:
-            has_tbl = conn.execute(
-                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='ext_inst_holding'"
-            ).fetchone()
-            if not has_tbl:
-                return counts
-            cols = {r[1] for r in conn.execute("PRAGMA table_info(ext_inst_holding)").fetchall()}
-            date_col = "report_date" if "report_date" in cols else ("as_of" if "as_of" in cols else None)
-            code_col = "code" if "code" in cols else ("security_id" if "security_id" in cols else None)
-            cnt_col = "fund_count" if "fund_count" in cols else ("inst_count" if "inst_count" in cols else None)
-            if not (date_col and code_col and cnt_col):
-                return counts
-            cutoff_low = (last_day - timedelta(days=126)).isoformat()
-            rows = conn.execute(
-                f"SELECT {code_col}, MAX({cnt_col}) FROM ext_inst_holding "
-                f"WHERE {date_col} >= ? AND {date_col} < ? GROUP BY {code_col}",
-                (cutoff_low, last_day.isoformat()),
-            ).fetchall()
-            for c, cnt in rows:
-                if c and cnt:
-                    counts[str(c).split(".")[0].zfill(6)] = int(cnt)
-    except sqlite3.Error:
-        return {}
+    with closing(sqlite3.connect(f"file:{BUSINESS_DB}?mode=ro", uri=True, timeout=5.0)) as conn:
+        has_tbl = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='ext_inst_holding'"
+        ).fetchone()
+        if not has_tbl:
+            return counts
+        cols = {r[1] for r in conn.execute("PRAGMA table_info(ext_inst_holding)").fetchall()}
+        date_col = "report_date" if "report_date" in cols else ("as_of" if "as_of" in cols else None)
+        code_col = "code" if "code" in cols else ("security_id" if "security_id" in cols else None)
+        cnt_col = "fund_count" if "fund_count" in cols else ("inst_count" if "inst_count" in cols else None)
+        if not (date_col and code_col and cnt_col):
+            return counts
+        cutoff_low = (last_day - timedelta(days=126)).isoformat()
+        rows = conn.execute(
+            f"SELECT {code_col}, MAX({cnt_col}) FROM ext_inst_holding "
+            f"WHERE {date_col} >= ? AND {date_col} < ? GROUP BY {code_col}",
+            (cutoff_low, last_day.isoformat()),
+        ).fetchall()
+        for c, cnt in rows:
+            if c and cnt:
+                counts[str(c).split(".")[0].zfill(6)] = int(cnt)
     return counts
 
 
@@ -711,63 +708,83 @@ def _load_pit_stock_features(last_day: date) -> pd.DataFrame:
     bars = bars.dropna(subset=["code"])
     bars["trading_date"] = pd.to_datetime(bars["trading_date"]).dt.normalize()
 
-    # 优先使用每日更新的全市场分红送转（std/corporate_actions）计算精确后复权，避免 std/adj_factor 停在旧日期
+    # 优先使用每日更新的全市场分红送转（std/corporate_actions）计算精确后复权，严格多源去重、不得吞错退回未复权价
     ca_path = STD_ROOT / "corporate_actions" / "corporate_actions.parquet"
     bars["adj_close"] = bars["close"]
     if ca_path.is_file():
-        try:
-            ca = pd.read_parquet(ca_path)
-            if not ca.empty and {"security_id", "ex_date", "action_type"}.issubset(ca.columns):
-                ca = ca[ca["security_id"].isin(set(bars["security_id"]))].copy()
-                ca["ex_dt"] = pd.to_datetime(ca["ex_date"], errors="coerce").dt.normalize()
-                ca = ca[(ca["ex_dt"] >= pd.Timestamp(start_q)) & (ca["ex_dt"] <= pd.Timestamp(end_q))]
-                if not ca.empty:
-                    ca["div_ps"] = np.where(
-                        ca["action_type"].eq("CASH_DIVIDEND"),
-                        pd.to_numeric(ca["cash_per_share"], errors="coerce").fillna(0.0),
-                        0.0,
+        ca = pd.read_parquet(ca_path)
+        if not ca.empty:
+            if not {"security_id", "ex_date", "action_type"}.issubset(ca.columns):
+                raise RuntimeError("std/corporate_actions/corporate_actions.parquet 缺少必要字段")
+            ca = ca[ca["security_id"].isin(set(bars["security_id"]))].copy()
+            ca["ex_dt"] = pd.to_datetime(ca["ex_date"], errors="coerce").dt.normalize()
+            ca = ca[(ca["ex_dt"] >= pd.Timestamp(start_q)) & (ca["ex_dt"] <= pd.Timestamp(end_q))]
+            if "plan_status" in ca.columns:
+                status_s = ca["plan_status"].fillna("").astype(str)
+                ca = ca[~status_s.str.contains("不分配|取消|未通过|否决|终止", na=False)]
+            if not ca.empty:
+                if "source" in ca.columns:
+                    prio = {"sina": 0, "cninfo": 1, "eastmoney": 2}
+                    ca["_prio"] = ca["source"].astype(str).str.lower().map(prio).fillna(9)
+                    ca = ca.sort_values(["security_id", "ex_dt", "action_type", "_prio"]).drop_duplicates(
+                        subset=["security_id", "ex_dt", "action_type"], keep="first"
                     )
-                    ca["shr_ps"] = np.where(
-                        ca["action_type"].isin(["BONUS_SHARE", "TRANSFER_SHARE"]),
-                        pd.to_numeric(ca["ratio_per_share"], errors="coerce").fillna(0.0),
-                        0.0,
-                    )
-                    ca_agg = ca.groupby(["security_id", "ex_dt"], as_index=False)[["div_ps", "shr_ps"]].sum()
-                    bars = bars.merge(
-                        ca_agg.rename(columns={"ex_dt": "trading_date"}),
-                        on=["security_id", "trading_date"],
-                        how="left",
-                    )
-                    bars["div_ps"] = bars["div_ps"].fillna(0.0)
-                    bars["shr_ps"] = bars["shr_ps"].fillna(0.0)
-                    bars = bars.sort_values(["security_id", "trading_date"])
-                    prev_c = bars.groupby("security_id")["close"].shift(1)
-                    ex_ref = (prev_c - bars["div_ps"]) / (1.0 + bars["shr_ps"])
-                    step_fac = np.where(
-                        (bars["div_ps"] > 0) | (bars["shr_ps"] > 0),
-                        np.where(ex_ref > 0, prev_c / ex_ref, 1.0),
-                        1.0,
-                    )
-                    bars["_fac"] = pd.Series(step_fac, index=bars.index).groupby(bars["security_id"]).cumprod()
-                    bars["adj_close"] = bars["close"] * bars["_fac"]
-        except Exception:
-            pass
+                ca["div_ps"] = np.where(
+                    ca["action_type"].eq("CASH_DIVIDEND"),
+                    pd.to_numeric(ca.get("cash_per_share"), errors="coerce").fillna(0.0),
+                    0.0,
+                )
+                ca["shr_ps"] = np.where(
+                    ca["action_type"].isin(["BONUS_SHARE", "TRANSFER_SHARE"]),
+                    pd.to_numeric(ca.get("ratio_per_share"), errors="coerce").fillna(0.0),
+                    0.0,
+                )
+                ca["rgt_ps"] = np.where(
+                    ca["action_type"].eq("RIGHTS"),
+                    pd.to_numeric(ca.get("ratio_per_share"), errors="coerce").fillna(0.0),
+                    0.0,
+                )
+                ca["rgt_px"] = np.where(
+                    ca["action_type"].eq("RIGHTS"),
+                    pd.to_numeric(ca.get("rights_price"), errors="coerce").fillna(0.0),
+                    0.0,
+                )
+                ca_agg = ca.groupby(["security_id", "ex_dt"], as_index=False).agg(
+                    div_ps=("div_ps", "sum"),
+                    shr_ps=("shr_ps", "sum"),
+                    rgt_ps=("rgt_ps", "sum"),
+                    rgt_px=("rgt_px", "max"),
+                )
+                bars = bars.merge(
+                    ca_agg.rename(columns={"ex_dt": "trading_date"}),
+                    on=["security_id", "trading_date"],
+                    how="left",
+                )
+                for col in ("div_ps", "shr_ps", "rgt_ps", "rgt_px"):
+                    bars[col] = bars[col].fillna(0.0)
+                bars = bars.sort_values(["security_id", "trading_date"])
+                prev_c = bars.groupby("security_id")["close"].shift(1)
+                ex_ref = (prev_c - bars["div_ps"] + bars["rgt_ps"] * bars["rgt_px"]) / (1.0 + bars["shr_ps"] + bars["rgt_ps"])
+                has_act = (bars["div_ps"] > 0) | (bars["shr_ps"] > 0) | (bars["rgt_ps"] > 0)
+                step_fac = np.where(has_act, np.where(ex_ref > 0, prev_c / ex_ref, 1.0), 1.0)
+                bars["_fac"] = pd.Series(step_fac, index=bars.index).groupby(bars["security_id"]).cumprod()
+                bars["adj_close"] = bars["close"] * bars["_fac"]
 
     piv_c = bars.pivot_table(index="trading_date", columns="code", values="adj_close", aggfunc="last").sort_index()
     piv_raw_c = bars.pivot_table(index="trading_date", columns="code", values="close", aggfunc="last").sort_index()
     piv_amt = bars.pivot_table(index="trading_date", columns="code", values="amount", aggfunc="last").sort_index()
     last_ts = piv_c.index[-1]
 
-    # 必须在观察日有真实成交、近 252 日至少 120 日有效成交、20 日均成交额 >= 3000 万元
+    # 必须在观察日有真实成交、近 252 日至少 120 日有效成交、20 日均成交额 >= 3000 万元（绝不静默放宽口径）
     traded_today = piv_amt.iloc[-1].fillna(0.0) > 0
     valid_252 = piv_c.tail(252).notna().sum(axis=0)
     amt20 = piv_amt.tail(20).mean(axis=0).fillna(0.0)
     eligible = traded_today & (valid_252 >= 120) & (amt20 >= 3e7)
     codes = eligible[eligible].index.tolist()
     if len(codes) < 60:
-        # 放宽成交额下限兜底，保证候选池充足
-        eligible = traded_today & (valid_252 >= 60)
-        codes = eligible[eligible].index.tolist()
+        raise RuntimeError(
+            f"截至 {last_day.isoformat()} 严格候选池仅 {len(codes)} 只（要求 >= 60 只），行情覆盖不足，中止月度滚算并保留上版目标"
+        )
 
     px = piv_c[codes].ffill()
     amt = piv_amt[codes].fillna(0.0)
@@ -1173,34 +1190,30 @@ def _budget_key_for_scheme(scheme: str) -> str:
 
 
 def _load_held_codes_by_scheme(prev_targets: pd.DataFrame) -> dict[str, set[str]]:
-    """读取各方案当前持仓股集合（优先真实模拟盘 `port_paper_position`，无则沿用上月目标股）。"""
+    """读取各方案当前持仓股集合（优先真实模拟盘 `port_paper_position`，无则沿用上月目标股；读取异常直接抛错）。"""
     held: dict[str, set[str]] = {}
     if not prev_targets.empty:
         for scheme in fund_portfolios.CATALOG:
             if (scheme, 1000000) in prev_targets.index:
-                try:
-                    stks = json.loads(prev_targets.loc[(scheme, 1000000)].iloc[-1]["stocks"])
+                raw_stks = prev_targets.loc[(scheme, 1000000)].iloc[-1]["stocks"]
+                if raw_stks:
+                    stks = json.loads(raw_stks)
                     held[scheme] = set(stks.keys())
-                except Exception:
-                    pass
     if BUSINESS_DB.is_file():
-        try:
-            with closing(sqlite3.connect(f"file:{BUSINESS_DB}?mode=ro", uri=True, timeout=2.0)) as conn:
-                if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='port_paper_position'").fetchone():
-                    rows = conn.execute(
-                        "SELECT account_id, code FROM port_paper_position WHERE qty > 0"
-                    ).fetchall()
-                    by_acct: dict[str, set[str]] = defaultdict(set)
-                    for aid, code in rows:
-                        if str(aid).startswith("PORT:fund_"):
-                            c6 = str(code).split(".")[0].zfill(6)
-                            if c6.startswith(("00", "30", "60", "68")):
-                                by_acct[str(aid).removeprefix("PORT:")].add(c6)
-                    for sch, codes in by_acct.items():
-                        if codes:
-                            held[sch] = codes
-        except sqlite3.Error:
-            pass
+        with closing(sqlite3.connect(f"file:{BUSINESS_DB}?mode=ro", uri=True, timeout=5.0)) as conn:
+            if conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='port_paper_position'").fetchone():
+                rows = conn.execute(
+                    "SELECT account_id, code FROM port_paper_position WHERE qty > 0"
+                ).fetchall()
+                by_acct: dict[str, set[str]] = defaultdict(set)
+                for aid, code in rows:
+                    if str(aid).startswith("PORT:fund_"):
+                        c6 = str(code).split(".")[0].zfill(6)
+                        if c6.startswith(("00", "30", "60", "68")):
+                            by_acct[str(aid).removeprefix("PORT:")].add(c6)
+                for sch, codes in by_acct.items():
+                    if codes:
+                        held[sch] = codes
     return held
 
 

@@ -57,10 +57,9 @@ class ClaudeCodeCliError(RuntimeError):
 
 
 def resolve_binary() -> str | None:
-    for env_key in ("BALLAST_CLAUDE_BIN", "PRAXIS_CLAUDE_BIN"):
-        override = (os.environ.get(env_key) or "").strip()
-        if override and Path(override).is_file():
-            return override
+    override = (os.environ.get("BALLAST_CLAUDE_BIN") or "").strip()
+    if override and Path(override).is_file():
+        return override
     home = Path.home()
     for cand in (home / ".local" / "bin" / "claude.exe", home / ".local" / "bin" / "claude"):
         if cand.is_file():
@@ -330,7 +329,7 @@ def post_chat(
                 if _AUTH_ERR_RE.search(combined_err):
                     raise ClaudeCodeCliError("官方 Claude Code CLI 尚未登录或鉴权失败", code="not_signed_in", retryable=True)
                 if proc.returncode != 0 or is_err:
-                    raise ClaudeCodeCliError(combined_err[:360] or f"Claude Code CLI 退出码 {proc.returncode}", code="exec_failed", retryable=True)
+                    raise ClaudeCodeCliError(combined_err or f"Claude Code CLI 退出码 {proc.returncode}", code="exec_failed", retryable=True)
 
                 content = result_text or "".join(text_chunks)
                 tool_trace = list(bridge.tool_trace) if bridge is not None else []
