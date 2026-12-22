@@ -28,7 +28,7 @@ import duckdb
 import numpy as np
 import pandas as pd
 
-from invest.modules.allocation import adaptive_20y, fund_portfolios
+from invest.modules.allocation import adaptive_20y, ai_stock_roll, fund_portfolios
 from invest.platform.calendar import is_trading_day
 from invest.platform.runtime.paths import BUSINESS_DB, DATA_ROOT, STD_ROOT
 
@@ -897,6 +897,84 @@ def _load_pit_stock_features(last_day: date) -> pd.DataFrame:
     return feat
 
 
+def _build_ai_60_pool(
+    ordered_off: list[dict[str, Any]],
+    ordered_def: list[dict[str, Any]],
+    feat: pd.DataFrame,
+    prev_targets: pd.DataFrame,
+    prev_scheme: str = "fund_core",
+    off_size: int = 20,
+    def_size: int = 30,
+    sector_cap: int = 4,
+) -> tuple[dict[str, float], set[str], dict[str, int]]:
+    """按 19 年 OOS 三组错峰 + 2.5 倍排名留任缓冲 + 单行业 ≤4，用真实 AI 选股排序构造 60 名额底池与双侧共识。"""
+    off_items = [it for it in ordered_off if str(it.get("code", "")).zfill(6) in feat.index]
+    def_items = [it for it in ordered_def if str(it.get("code", "")).zfill(6) in feat.index]
+    if len(off_items) < off_size or len(def_items) < 12:
+        return {}, set(), {}
+
+    off_ranks = {str(it["code"]).zfill(6): rk for rk, it in enumerate(off_items, 1)}
+    off_ind = {str(it["code"]).zfill(6): str(it.get("industry") or "其他") for it in off_items}
+
+    # 读取上期组合权重，按 2.5 倍排名留任缓冲保留 2 组老名额（40 名额）
+    retained: list[str] = []
+    if not prev_targets.empty and (prev_scheme, 1000000) in prev_targets.index:
+        last_row = prev_targets.loc[(prev_scheme, 1000000)].iloc[-1]
+        prev_stks = json.loads(last_row["stocks"])
+        retained = [c for c, _w in sorted(prev_stks.items(), key=lambda kv: (-kv[1], kv[0])) if c in feat.index][:40]
+
+    # 当月 AI 新选 1 组（20 只，单行业 ≤4，优先保送排名 <= 2.5*size 的上期留任股）
+    prior_keep = sorted([c for c in retained[:off_size] if off_ranks.get(c, 9999) <= off_size * 2.5], key=lambda c: off_ranks[c])
+    new_sleeve: list[str] = []
+    sec_cnt: dict[str, int] = defaultdict(int)
+    for c in prior_keep + [str(it["code"]).zfill(6) for it in off_items]:
+        if c in new_sleeve:
+            continue
+        ind_c = off_ind.get(c, "其他")
+        if sec_cnt[ind_c] >= sector_cap:
+            continue
+        new_sleeve.append(c)
+        sec_cnt[ind_c] += 1
+        if len(new_sleeve) >= off_size:
+            break
+
+    # 防御侧 AI Top-30（单行业 ≤4）
+    def_picks: list[str] = []
+    def_sec: dict[str, int] = defaultdict(int)
+    for it in def_items:
+        c = str(it["code"]).zfill(6)
+        if c in def_picks:
+            continue
+        ind_c = str(it.get("industry") or "其他")
+        if def_sec[ind_c] >= sector_cap:
+            continue
+        def_picks.append(c)
+        def_sec[ind_c] += 1
+        if len(def_picks) >= def_size:
+            break
+
+    slots: list[str] = []
+    slots.extend(retained[:20] if len(retained) >= 20 else new_sleeve)
+    slots.extend(retained[20:40] if len(retained) >= 40 else new_sleeve)
+    slots.extend(new_sleeve)
+
+    counts = defaultdict(int)
+    for c in slots:
+        counts[c] += 1
+    total_slots = float(sum(counts.values()))
+    base_weights = {c: cnt / total_slots for c, cnt in counts.items()}
+
+    def_set = set(def_picks)
+    shared = set(counts.keys()) & def_set
+    if len(shared) < 4:
+        def_ranks = {str(it["code"]).zfill(6): rk for rk, it in enumerate(def_items, 1)}
+        joint_ranked = sorted(counts.keys(), key=lambda c: off_ranks.get(c, 999) + def_ranks.get(c, 999))
+        shared = set(joint_ranked[:6])
+
+    defense_hits = {c: min(3, max(1, cnt)) if c in def_set else 0 for c, cnt in counts.items()}
+    return base_weights, shared, defense_hits
+
+
 def _build_base_60_pool(feat: pd.DataFrame, prev_targets: pd.DataFrame) -> tuple[dict[str, float], set[str], dict[str, int]]:
     """构造 60 名额（3 组 × 20 股）轮换底池：保留上月 2 组老名额 + 本月新选 1 组（低换手三组错峰）并标记双侧共同入选。"""
     def_top20 = feat.sort_values(["def_score", "amt20"], ascending=[False, False]).head(20).index.tolist()
@@ -1222,8 +1300,13 @@ def compute_month_targets(
     last_day: date,
     *,
     refresh_cboe: bool = False,
+    ai_pool_row: dict[str, Any] | None = None,
 ) -> pd.DataFrame:
-    """为 `fund_portfolios.CATALOG` 中全部 97 套方案 × 双本金档计算指定月份的严格 T−2 月度目标行。"""
+    """为 `fund_portfolios.CATALOG` 中全部 97 套方案 × 双本金档计算指定月份的严格 T−2 月度目标行。
+
+    默认优先消费由 `ai_stock_roll` 产出的 RTX 3090 六架构 AI 集成 + Kronos + 多模态 63F 真实选股底池；
+    仅当无可用 AI 底池时显式降级为纯财务+量价规则，并在 `DataFrame.attrs["stock_source"]` 中标注。
+    """
     if not (last_day < decision_day):
         raise ValueError(f"严格因果约束：last_day({last_day}) 必须早于 decision_day({decision_day})")
     if refresh_cboe:
@@ -1246,12 +1329,35 @@ def compute_month_targets(
     iv_info = _compute_cboe_iv_shifts(last_day)
     budgets, diag = _compute_all_macro_budgets(last_day, sse_days, iv_info, prev_equity_map)
     feat = _load_pit_stock_features(last_day)
-    base_pool, shared, defense_hits = _build_base_60_pool(feat, prev_targets)
+
+    ai_row = ai_pool_row if ai_pool_row is not None else ai_stock_roll.load_ai_pool_row(decision_day)
+    stock_source = "rule_fallback"
+    base_pool: dict[str, float] = {}
+    shared: set[str] = set()
+    defense_hits: dict[str, int] = {}
+    r108a_pool: dict[str, float] = {}
+    r108a_shared: set[str] = set()
+    r108a_def_hits: dict[str, int] = {}
+
+    if ai_row and ai_row.get("alpha_max_order") and ai_row.get("dual_v2_order"):
+        base_pool, shared, defense_hits = _build_ai_60_pool(
+            ai_row["alpha_max_order"], ai_row["dual_v2_order"], feat, prev_targets, prev_scheme="fund_core"
+        )
+        if base_pool:
+            stock_source = "ai_gpu_ensemble"
+        if ai_row.get("r108a_alpha_order") and ai_row.get("r108a_dual_order"):
+            r108a_pool, r108a_shared, r108a_def_hits = _build_ai_60_pool(
+                ai_row["r108a_alpha_order"], ai_row["r108a_dual_order"], feat, prev_targets, prev_scheme="fund_bg_r108a12_iv20"
+            )
+    if not base_pool:
+        base_pool, shared, defense_hits = _build_base_60_pool(feat, prev_targets)
+        stock_source = "rule_fallback"
     held_map = _load_held_codes_by_scheme(prev_targets)
 
     dec_ts = pd.Timestamp(decision_day)
     last_ts = pd.Timestamp(last_day)
     iv_schemes = set(fund_portfolios.ROTATIONS) | set(fund_portfolios.IV_OBSERVATIONS)
+    r108a_schemes = {"fund_bg_r108a12_iv20", "fund_bg_r108a12_spd", "fund_v2_mm63"}
 
     rows: list[dict[str, Any]] = []
     for scheme in sorted(fund_portfolios.CATALOG):
@@ -1268,13 +1374,19 @@ def compute_month_targets(
             if etf and float(vec[idx_c]) > 1e-12:
                 funds[etf] = float(vec[idx_c])
 
+        use_pool, use_shared, use_def_hits = (
+            (r108a_pool, r108a_shared, r108a_def_hits)
+            if (scheme in r108a_schemes and r108a_pool)
+            else (base_pool, shared, defense_hits)
+        )
+
         # 精确补齐至 1.0（若有注水封顶截断导致股票实际权重低于 equity，余量自动留现金）
         stocks = _select_stocks_for_scheme(
             scheme,
             equity,
-            base_pool,
-            shared,
-            defense_hits,
+            use_pool,
+            use_shared,
+            use_def_hits,
             feat,
             held_map.get(scheme, set()),
             decision_day,
@@ -1322,11 +1434,19 @@ def compute_month_targets(
     out["last"] = pd.to_datetime(out["last"])
     out["us_day"] = pd.to_datetime(out["us_day"])
     out["sr_obs_day"] = pd.to_datetime(out["sr_obs_day"])
+    out.attrs["stock_source"] = stock_source
+    out.attrs["r108a_active"] = bool(r108a_pool)
     return out
 
 
-def ensure_monthly_targets(day: date, *, refresh_cboe: bool = True, live_path: Path | None = None) -> dict[str, Any]:
-    """幂等检查并自动滚算当月全部 97 套方案月度目标（已存在则直接跳过；新月份自动原子追加至动态表）。"""
+def ensure_monthly_targets(
+    day: date,
+    *,
+    refresh_cboe: bool = True,
+    live_path: Path | None = None,
+    run_ai_pool: bool = True,
+) -> dict[str, Any]:
+    """幂等检查并自动滚算当月全部 97 套方案月度目标（含月初自动 RTX 3090 AI 选股推理与快照刷新）。"""
     out_path = live_path or LIVE_TARGETS_PATH
     cboe_res = refresh_cboe_rotation(target_day=day - timedelta(days=1)) if refresh_cboe else {"updated": False}
 
@@ -1356,7 +1476,23 @@ def ensure_monthly_targets(day: date, *, refresh_cboe: bool = True, live_path: P
         if max_bar is None or pd.Timestamp(max_bar).date() < last_day:
             raise RuntimeError(f"全市场日线仅至 {max_bar}，未覆盖月度决策所需 T−2 截断日 {last_day}")
 
-    new_df = compute_month_targets(decision_day, last_day, refresh_cboe=False)
+    ai_summary: dict[str, Any] | None = None
+    ai_row: dict[str, Any] | None = None
+    if run_ai_pool:
+        ai_res = ai_stock_roll.ensure_monthly_ai_pool(decision_day, last_day)
+        ai_row = ai_res.get("row")
+        ai_summary = {
+            "status": ai_res.get("status"),
+            "model_half": ai_res.get("model_half"),
+            "model_quarter": ai_res.get("model_quarter"),
+            "retrained": ai_res.get("retrained"),
+            "device": ai_res.get("device"),
+            "n_candidates": ai_res.get("n_candidates"),
+            "snapshots_refreshed": ai_res.get("snapshots_refreshed", []),
+            "timings_sec": ai_res.get("timings_sec"),
+        }
+
+    new_df = compute_month_targets(decision_day, last_day, refresh_cboe=False, ai_pool_row=ai_row)
     # 仅保留尚缺失的 (scheme, capital, date)
     keep_mask = [
         (r.scheme, int(r.capital), pd.Timestamp(r.date)) in missing
@@ -1382,6 +1518,9 @@ def ensure_monthly_targets(day: date, *, refresh_cboe: bool = True, live_path: P
         "last_day": last_day.isoformat(),
         "schemes_total": len(fund_portfolios.CATALOG),
         "rows_added": int(len(to_append)),
+        "stock_source": new_df.attrs.get("stock_source", "rule_fallback"),
+        "r108a_active": bool(new_df.attrs.get("r108a_active", False)),
+        "ai_pool": ai_summary,
         "live_file": str(out_path),
         "cboe_refresh": cboe_res,
     }

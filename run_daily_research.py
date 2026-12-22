@@ -759,12 +759,12 @@ def step_phase12_live_refresh(day, options):
 
 
 def step_monthly_targets(day, options):
-    """每月初首交易日自动按 T−2 滚算全 97 套跨资产方案月度目标并刷新 Cboe 隐波，月内已齐则直接跳过。"""
+    """每月初首交易日自动按 T−2 跑 RTX 3090 AI 选股推理（半年重训/季度探针/月度上下文）并滚算全 97 套方案月度目标与 3 份实盘快照，月内已齐则直接跳过。"""
     if not is_trading_day("SSE", day):
         return STATUS_SKIPPED, {"说明": "非交易日，跳过月度目标滚算"}
     from invest.modules.allocation import monthly_roll
 
-    res = monthly_roll.ensure_monthly_targets(day, refresh_cboe=True)
+    res = monthly_roll.ensure_monthly_targets(day, refresh_cboe=True, run_ai_pool=True)
     return STATUS_OK, res
 
 
