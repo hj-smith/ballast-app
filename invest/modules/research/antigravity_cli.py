@@ -431,6 +431,34 @@ def _build_prompt(
     return "\n\n".join(blocks)
 
 
+def _normalize_json_schema_response(content: str) -> str:
+    """`agy --json-schema --output-format stream-json` 有时会把同一合法 JSON 对象按行重复拼入 result.response。
+    仅在传入 json_schema 时，若整串因 Extra data 无法直接 loads，则提取首个合法 JSON 对象并返回干净单对象 JSON。
+    """
+    text = (content or "").strip()
+    if not text:
+        return content
+    if text.startswith("```"):
+        text = re.sub(r"^```(?:json)?\s*|\s*```$", "", text).strip()
+    try:
+        json.loads(text)
+        return text
+    except json.JSONDecodeError:
+        pass
+    decoder = json.JSONDecoder()
+    start = text.find("{")
+    arr_start = text.find("[")
+    if arr_start != -1 and (start == -1 or arr_start < start):
+        start = arr_start
+    if start == -1:
+        return content
+    try:
+        obj, _ = decoder.raw_decode(text, start)
+        return json.dumps(obj, ensure_ascii=False)
+    except json.JSONDecodeError:
+        return content
+
+
 def _run_agy_once(
     *,
     binary: str,
@@ -648,6 +676,8 @@ def _run_agy_once(
                 raise AntigravityCliError(msg, code="exec_failed", retryable=True)
 
             content = str(final_result.get("response") or "".join(streamed_chunks) or "")
+            if json_schema is not None and content:
+                content = _normalize_json_schema_response(content)
             tool_trace = list(bridge.tool_trace) if bridge is not None else []
             return {
                 "content": content,

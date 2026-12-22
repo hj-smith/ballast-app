@@ -145,6 +145,14 @@ class PraxisCliExecutorTest(unittest.TestCase):
         self.assertEqual(len(out["tool_trace"]), 1)
         self.assertEqual(mock_raw.call_args.kwargs["session_key"], "unit-test")
 
+    def test_normalize_json_schema_response_dedup_repeated_lines(self):
+        one = '{"rating":"值得买","confidence":"中","reasons":["盈利强"],"risk":"估值波动","holding_days":15,"stop":"跌破均线","refs":[]}'
+        repeated = "\n".join([one, one, one, one])
+        norm = antigravity_cli._normalize_json_schema_response(repeated)
+        self.assertEqual(json.loads(norm)["rating"], "值得买")
+        fenced = f"```json\n{one}\n```\n{one}"
+        self.assertEqual(json.loads(antigravity_cli._normalize_json_schema_response(fenced))["holding_days"], 15)
+
 
 if __name__ == "__main__":
     unittest.main()
