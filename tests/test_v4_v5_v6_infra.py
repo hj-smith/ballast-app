@@ -18,12 +18,21 @@ class TestV4V5V6Infra(unittest.TestCase):
     def test_v4_global_bars_manifest_and_parquet(self):
         root = STD_ROOT / "global_bars"
         self.assertTrue((root / "manifest.json").is_file())
-        self.assertTrue((root / "us_etfs_daily.parquet").is_file())
-        self.assertTrue((root / "sp500_daily.parquet").is_file())
+        for fn in (
+            "us_etfs_daily.parquet",
+            "sp500_daily.parquet",
+            "us_midcap400_daily.parquet",
+            "us_smallcap600_daily.parquet",
+            "global_ex_us_leaders_daily.parquet",
+            "global_macro_futures_fx_daily.parquet",
+            "global_crypto_daily.parquet",
+        ):
+            self.assertTrue((root / fn).is_file(), f"缺少全球日线库文件: {fn}")
         manifest = json.loads((root / "manifest.json").read_text(encoding="utf-8"))
         self.assertGreaterEqual(manifest["us_etfs"]["symbols"], 60)
         self.assertGreaterEqual(manifest["sp500"]["symbols"], 450)
-        self.assertGreaterEqual(manifest["sp500"]["rows"], 2_000_000)
+        self.assertGreaterEqual(manifest["total_symbols"], 1500)
+        self.assertGreaterEqual(manifest["total_rows"], 8_000_000)
 
     def test_v5_intraday_fingerprint_compression_and_universe(self):
         # 构造 48 根 5 分钟合成 K 线，验证 8 维指纹有界且无 NaN
