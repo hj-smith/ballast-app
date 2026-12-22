@@ -123,6 +123,13 @@ class TestAiStockRoll(unittest.TestCase):
             self.assertEqual(row["alpha_max_order"][0]["code"], "600519")
             self.assertIsNone(ai_stock_roll.load_ai_pool_row(date(2027, 2, 1), pool_path=p))
 
+    def test_target_columns_include_anti_drift_and_risk_audit_fields(self):
+        for col in (
+            "stock_source", "model_version", "fallback_flag",
+            "qdii_weight", "max_stock_weight", "max_sector_weight", "effective_n", "top5_weight",
+        ):
+            self.assertIn(col, monthly_roll.TARGET_COLUMNS)
+
 
 if __name__ == "__main__":
     unittest.main()

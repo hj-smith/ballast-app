@@ -72,7 +72,10 @@ STOCK_HYSTERESIS_BAND = 0.08
 TARGET_COLUMNS = [
     "scheme", "capital", "date", "last", "equity", "cash",
     "funds", "stocks", "us_day", "shift", "sr_obs_day", "sr_degraded", "ah_swaps",
+    "stock_source", "model_version", "fallback_flag",
+    "qdii_weight", "max_stock_weight", "max_sector_weight", "effective_n", "top5_weight",
 ]
+QDII_ETFS = {"513100", "513500", "513650", "513030", "159941", "513130"}
 
 
 def _sse_sessions() -> pd.DatetimeIndex:
@@ -1332,6 +1335,7 @@ def compute_month_targets(
 
     ai_row = ai_pool_row if ai_pool_row is not None else ai_stock_roll.load_ai_pool_row(decision_day)
     stock_source = "rule_fallback"
+    model_version = "rule_only"
     base_pool: dict[str, float] = {}
     shared: set[str] = set()
     defense_hits: dict[str, int] = {}
@@ -1345,6 +1349,7 @@ def compute_month_targets(
         )
         if base_pool:
             stock_source = "ai_gpu_ensemble"
+            model_version = str(ai_row.get("model_quarter") or ai_row.get("model_half") or "ai_live")
         if ai_row.get("r108a_alpha_order") and ai_row.get("r108a_dual_order"):
             r108a_pool, r108a_shared, r108a_def_hits = _build_ai_60_pool(
                 ai_row["r108a_alpha_order"], ai_row["r108a_dual_order"], feat, prev_targets, prev_scheme="fund_bg_r108a12_iv20"
@@ -1352,6 +1357,22 @@ def compute_month_targets(
     if not base_pool:
         base_pool, shared, defense_hits = _build_base_60_pool(feat, prev_targets)
         stock_source = "rule_fallback"
+        model_version = "rule_only"
+
+    # 加载申万一级行业映射，用于计算总资产级单行业真实暴露（回填 6.3-Astra 组合级硬约束审计）
+    ind_map: dict[str, str] = {}
+    sw_path = STD_ROOT.parent / "行业" / "sw_industry_map.csv"
+    if not sw_path.is_file():
+        from invest.modules.backtest import multi_year as _my
+        sw_path = _my.INDUSTRY_MAP_PATH
+    if sw_path.is_file():
+        try:
+            sw_df = pd.read_csv(sw_path, dtype=str)
+            c_col = "证券代码" if "证券代码" in sw_df.columns else ("code" if "code" in sw_df.columns else sw_df.columns[0])
+            i_col = "industry" if "industry" in sw_df.columns else sw_df.columns[1]
+            ind_map = dict(zip(sw_df[c_col].str.zfill(6), sw_df[i_col]))
+        except Exception:
+            ind_map = {}
     held_map = _load_held_codes_by_scheme(prev_targets)
 
     dec_ts = pd.Timestamp(decision_day)
@@ -1408,6 +1429,24 @@ def compute_month_targets(
         stocks_json = json.dumps(stocks, ensure_ascii=False, sort_keys=True)
         funds_json = json.dumps(funds, ensure_ascii=False, sort_keys=True)
 
+        # 组合级防漂移与集中度审计指标（总资产口径）
+        qdii_w = float(sum(v for k, v in funds.items() if k in QDII_ETFS))
+        stk_vals = sorted((float(v) for v in stocks.values() if float(v) > 0), reverse=True)
+        max_stk_w = stk_vals[0] if stk_vals else 0.0
+        top5_w = float(sum(stk_vals[:5]))
+        eq_norm = [v / actual_eq for v in stk_vals] if actual_eq > 1e-12 else []
+        eff_n = (1.0 / float(sum(x * x for x in eq_norm))) if eq_norm else 0.0
+        sec_totals: dict[str, float] = defaultdict(float)
+        for c_k, w_k in stocks.items():
+            sec_totals[ind_map.get(c_k, "其他")] += float(w_k)
+        max_sec_w = max(sec_totals.values()) if sec_totals else 0.0
+        scheme_src = (
+            "ai_mm63_r108a"
+            if (scheme in r108a_schemes and r108a_pool)
+            else stock_source
+        )
+        is_fallback = scheme_src == "rule_fallback"
+
         for cap in CAPITALS:
             ah_swaps_json = None
             if scheme == fund_portfolios.R132_AH30:
@@ -1427,6 +1466,14 @@ def compute_month_targets(
                 "sr_obs_day": sr_obs_val,
                 "sr_degraded": sr_deg_val,
                 "ah_swaps": ah_swaps_json,
+                "stock_source": scheme_src,
+                "model_version": model_version,
+                "fallback_flag": bool(is_fallback),
+                "qdii_weight": round(qdii_w, 6),
+                "max_stock_weight": round(max_stk_w, 6),
+                "max_sector_weight": round(max_sec_w, 6),
+                "effective_n": round(eff_n, 3),
+                "top5_weight": round(top5_w, 6),
             })
 
     out = pd.DataFrame(rows, columns=TARGET_COLUMNS)
