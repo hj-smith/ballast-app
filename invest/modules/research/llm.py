@@ -103,7 +103,7 @@ def _default():
         api_key="",
         enabled=True,
         default_timeout=240,
-        models=["gemini-4-neon", "gemini-4-hydrogen", "gemini-4-carbon", "claude-opus-5-5", "claude-sonnet-5-5"],
+        models=["gemini-4-neon", "gemini-helium", "gemini-4-hydrogen", "gemini-4-carbon", "claude-opus-5-5", "claude-sonnet-5-5"],
         model_opts={
             "gemini-4-neon": {
                 "reasoning": "high",
@@ -112,6 +112,14 @@ def _default():
                 "levels": ["low", "medium", "high", "xhigh"],
                 "timeout": 300,
                 "tools_enabled": True,
+            },
+            "gemini-helium": {
+                "reasoning": "low",
+                "context": 1000000,
+                "limit_output": 65536,
+                "levels": ["low", "medium", "high", "xhigh"],
+                "timeout": 180,
+                "tools_enabled": False,
             },
             "gemini-4-hydrogen": {
                 "reasoning": "low",
@@ -196,7 +204,7 @@ def _default():
     )
     tasks = {
         task: (
-            {"provider": "magpie", "model": "codex/gpt-6.2-sol"} if task == "vision_import"
+            {"provider": "antigravity", "model": "gemini-helium"} if task == "vision_import"
             else {"provider": "antigravity", "model": "gemini-4-hydrogen"} if task == "semantic_gate"
             else {"provider": "antigravity", "model": "gemini-4-neon"}
         )

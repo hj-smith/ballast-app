@@ -85,6 +85,16 @@ enable_mcp_tools: false
 Return only the requested answer or JSON. Do not use tools or read files.
 """
 
+_ISOLATED_VISION_AGENT_MD = """---
+name: ballast-vision
+description: Ballast multimodal screenshot parser (isolated image-read mode).
+excludeDefaultComponents: true
+tools: [read_file]
+enable_mcp_tools: false
+---
+Call read_file ONLY for the explicit image file paths listed in the user prompt, then return only the requested answer or JSON.
+"""
+
 _RESEARCH_AGENT_MD = """---
 name: ballast-research
 description: Ballast personal investment research assistant with local MCP tools.
@@ -409,6 +419,8 @@ def _build_prompt(
             + ("仅允许对对话中明确列出的附图路径调用 read_file；" if has_images else "")
             + f"需要查库或补充数据时请直接调用 {BRIDGE_SERVER_NAME} MCP 工具。"
         )
+    elif has_images:
+        rule = "禁止读取全局协作手册、工作区说明或无关本地文件。请先对对话中明确列出的附图路径调用 read_file 查看图片内容，再按要求直接输出准确结果。"
     else:
         rule = "禁止调用任何工具或读取本地文件，直接给出准确结果。"
 
@@ -478,8 +490,8 @@ def _run_agy_once(
                     encoding="utf-8",
                 )
             elif has_images:
-                agent_name = "ballast-research-vision"
-                (agents_dir / f"{agent_name}.md").write_text(_RESEARCH_VISION_AGENT_MD, encoding="utf-8")
+                agent_name = "ballast-vision"
+                (agents_dir / f"{agent_name}.md").write_text(_ISOLATED_VISION_AGENT_MD, encoding="utf-8")
                 settings_path.write_text(
                     json.dumps({
                         "allowNonWorkspaceAccess": False,

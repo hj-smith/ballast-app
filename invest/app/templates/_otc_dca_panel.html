@@ -1,8 +1,20 @@
+{% set _dca_real_accts = [] %}
+{% if accounts is defined and accounts %}
+  {% for a in accounts %}
+    {% if a.account_type == 'REAL' and a.account_id != 'ALL_REAL' %}
+      {% set _ = _dca_real_accts.append(a.account_id) %}
+    {% endif %}
+  {% endfor %}
+{% endif %}
+{% set _dca_filter_code = dca_filter_code if dca_filter_code is defined else '' %}
+{% set _dca_prefill_name = dca_prefill_name if dca_prefill_name is defined else '' %}
+{% set _dca_prefill_sid = dca_prefill_sid if dca_prefill_sid is defined else '' %}
+{% set _dca_prefill_type = dca_prefill_type if dca_prefill_type is defined else 'OTC_FUND' %}
 <section class="panel" id="otc-dca-panel" style="margin-top:20px; border-left:4px solid var(--clay);">
   <div style="display:flex; flex-wrap:wrap; justify-content:space-between; align-items:center; gap:10px; margin-bottom:10px;">
     <div>
-      <h3 style="margin:0;">场外基金 / 积存金定时定投自动调仓</h3>
-      <div class="sub" style="margin-top:4px;">支持每个交易日、每周固定天、每周指定哪几天、每两周、每月几号及每 N 交易日；盘后按官方单位净值/克价自动确认份额（QDII 净值 T+2 自动顺延补记，绝不猜测净值）。</div>
+      <h3 style="margin:0;">场外基金 / 积存金定时定投自动调仓{% if _dca_filter_code %} · {{ _dca_prefill_name or _dca_filter_code }}{% endif %}</h3>
+      <div class="sub" style="margin-top:4px;">支持每日、每周固定天、每周多天、每两周、每月几号及每 N 交易日；盘后与晚间按官方单位净值/克价自动确认份额（QDII 净值 T+2 自动顺延补记，绝不猜测净值），设置历史起投日可一键按真实历史净值补录。</div>
     </div>
     <div class="actions">
       <button type="button" class="small" id="dca-dry-run">试算到期定投</button>
@@ -15,18 +27,17 @@
     <table id="dca-plans-table">
       <thead>
         <tr>
-          <th class="l">标的</th>
+          <th class="l">标的 / 账户</th>
           <th class="l">定投频率</th>
-          <th>每期金额</th>
-          <th>申购费率</th>
+          <th>每期金额 / 费率</th>
           <th class="l">记账方式</th>
           <th>起止日期</th>
-          <th>已记期数 / 下次</th>
+          <th>累计投入 / 份额 / 浮盈</th>
           <th class="l">状态与操作</th>
         </tr>
       </thead>
       <tbody id="dca-plans-body">
-        <tr><td colspan="8" class="muted">加载定投计划中…</td></tr>
+        <tr><td colspan="7" class="muted">加载定投计划中…</td></tr>
       </tbody>
     </table>
   </div>
@@ -45,6 +56,18 @@
     <input type="hidden" name="plan_id">
     <input type="hidden" name="security_id">
     <input type="hidden" name="instrument_type" value="OTC_FUND">
+    <div class="dca-grid">
+      <label>所属实盘账户
+        <input name="account_id" list="dca-account-list" required placeholder="如 支付宝、京东金融">
+        <datalist id="dca-account-list">
+          {% for aid in _dca_real_accts %}<option value="{{ aid }}"></option>{% endfor %}
+        </datalist>
+      </label>
+      <label>搜索场外基金 / 积存金（名称或代码）
+        <input id="dca-search-input" autocomplete="off" placeholder="输入关键词自动联想填入">
+      </label>
+    </div>
+    <div id="dca-search-hits" class="dca-hits" hidden></div>
     <div class="dca-grid">
       <label>基金/积存金代码
         <input name="code" required placeholder="如 016532 / 006479">
@@ -122,7 +145,7 @@
           <option value="0">暂停（仅保留计划不自动入账）</option>
         </select>
       </label>
-      <label>开始日期（北京时间）
+      <label>开始日期（北京时间，填历史日期可补录）
         <input type="date" name="start_date" required>
       </label>
       <label>结束日期（选填，留空长期有效）
@@ -138,25 +161,48 @@
 </dialog>
 
 <style>
-  #dca-plan-dialog { color:var(--ink); background:var(--page); width:min(560px,95vw); border:1px solid var(--line); border-radius:16px; padding:20px; max-height:92vh; overflow:auto; box-sizing:border-box }
+  #dca-plan-dialog { color:var(--ink); background:var(--page); width:min(580px,95vw); border:1px solid var(--line); border-radius:16px; padding:20px; max-height:92vh; overflow:auto; box-sizing:border-box }
   #dca-plan-dialog::backdrop { background:rgba(22,28,38,.42) }
   #dca-plan-dialog .dca-grid { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:12px; margin:10px 0 }
   #dca-plan-dialog label { font-size:13px }
   #dca-plan-dialog :is(input:not([type=checkbox]),select) { display:block; width:100%; box-sizing:border-box; margin-top:6px; min-height:36px }
   #dca-plan-dialog .dca-chk { display:inline-flex; align-items:center; gap:5px; font-size:13px; cursor:pointer }
   #dca-plan-dialog [hidden] { display:none }
+  #dca-search-hits { border:1px solid var(--line); border-radius:8px; background:var(--paper); margin:-4px 0 8px; max-height:180px; overflow:auto }
+  #dca-search-hits button { display:flex; justify-content:space-between; width:100%; text-align:left; border:0; border-bottom:1px solid var(--line-soft); background:transparent; padding:7px 10px; font-size:12px; cursor:pointer; color:var(--ink) }
+  #dca-search-hits button:hover { background:var(--head) }
+  .dca-runs-row td { background:var(--page); padding:8px 12px !important; font-size:12px; }
+  .dca-runs-list { display:grid; grid-template-columns:repeat(auto-fill, minmax(230px, 1fr)); gap:6px; }
+  .dca-run-chip { border:1px solid var(--line); border-radius:8px; padding:6px 8px; background:var(--paper); }
 </style>
 
 <script>
 (() => {
-  const ACCOUNT = {{ account|tojson }};
+  const ACCOUNT = {{ (account if account is defined and account else 'ALL_REAL')|tojson }};
+  const REAL_ACCOUNTS = {{ _dca_real_accts|tojson }};
+  const FILTER_CODE = {{ _dca_filter_code|tojson }};
+  const PREFILL_DEFAULT = {
+    code: {{ _dca_filter_code|tojson }},
+    name: {{ _dca_prefill_name|tojson }},
+    security_id: {{ _dca_prefill_sid|tojson }},
+    instrument_type: {{ _dca_prefill_type|tojson }},
+  };
   const dlg = document.getElementById('dca-plan-dialog');
   const form = document.getElementById('dca-plan-form');
   const f = form.elements;
   const tbody = document.getElementById('dca-plans-body');
   const msgEl = document.getElementById('dca-run-msg');
   const errEl = document.getElementById('dca-form-err');
+  const searchInput = document.getElementById('dca-search-input');
+  const searchHits = document.getElementById('dca-search-hits');
   let cachedPlans = [];
+  let searchTimer = null;
+
+  function defaultAccount() {
+    if (ACCOUNT && ACCOUNT !== 'ALL_REAL') return ACCOUNT;
+    const preferred = REAL_ACCOUNTS.find(a => /支付宝|京东/.test(a));
+    return preferred || REAL_ACCOUNTS[0] || '支付宝';
+  }
 
   function syncScheduleFields() {
     const st = f.schedule_type.value;
@@ -168,12 +214,16 @@
   function openDialog(prefill = {}) {
     form.reset();
     errEl.textContent = '';
+    searchInput.value = '';
+    searchHits.hidden = true;
+    searchHits.innerHTML = '';
     const todayBJ = new Date(Date.now() + 28800000).toISOString().slice(0, 10);
     f.plan_id.value = prefill.plan_id || '';
-    f.security_id.value = prefill.security_id || '';
-    f.instrument_type.value = prefill.instrument_type || 'OTC_FUND';
-    f.code.value = prefill.code || '';
-    f.name.value = prefill.name || '';
+    f.account_id.value = prefill.account_id || defaultAccount();
+    f.security_id.value = prefill.security_id || PREFILL_DEFAULT.security_id || '';
+    f.instrument_type.value = prefill.instrument_type || PREFILL_DEFAULT.instrument_type || 'OTC_FUND';
+    f.code.value = prefill.code || PREFILL_DEFAULT.code || '';
+    f.name.value = prefill.name || PREFILL_DEFAULT.name || '';
     f.amount.value = prefill.amount != null ? prefill.amount : 1000;
     f.fee_pct.value = prefill.fee_rate != null ? Number((prefill.fee_rate * 100).toFixed(4)) : 0.15;
     f.schedule_type.value = prefill.schedule_type || 'weekly';
@@ -192,12 +242,68 @@
     dlg.showModal();
   }
 
+  searchInput.addEventListener('input', () => {
+    clearTimeout(searchTimer);
+    const q = searchInput.value.trim();
+    if (q.length < 2) {
+      searchHits.hidden = true;
+      searchHits.innerHTML = '';
+      return;
+    }
+    searchTimer = setTimeout(async () => {
+      try {
+        const r = await fetch('/api/search?q=' + encodeURIComponent(q));
+        if (!r.ok) return;
+        const rows = (await r.json()).filter(x => x.instrument_type === 'OTC_FUND' || x.instrument_type === 'GOLD_ACCUM');
+        if (!rows.length) {
+          searchHits.hidden = true;
+          searchHits.innerHTML = '';
+          return;
+        }
+        searchHits.hidden = false;
+        searchHits.innerHTML = rows.slice(0, 8).map((h, i) => (
+          `<button type="button" data-hit-idx="${i}"><span><b>${h.code}</b> ${h.name}</span><span class="muted">${h.instrument_type === 'GOLD_ACCUM' ? '积存金' : '场外基金'}</span></button>`
+        )).join('');
+        searchHits.querySelectorAll('[data-hit-idx]').forEach(btn => {
+          btn.onclick = () => {
+            const h = rows[Number(btn.dataset.hitIdx)];
+            f.code.value = h.code;
+            f.name.value = h.name;
+            f.security_id.value = '';
+            f.instrument_type.value = h.instrument_type || 'OTC_FUND';
+            if (h.instrument_type === 'GOLD_ACCUM' || /C$/i.test(h.name)) f.fee_pct.value = '0';
+            searchHits.hidden = true;
+          };
+        });
+      } catch {}
+    }, 220);
+  });
+
+  function renderRunsHtml(p) {
+    const runs = p.recent_runs || [];
+    if (!runs.length) return '<span class="muted">暂无执行明细；到扣款日盘后或点击上方「立即补记到期定投」将按官方真实净值入账。</span>';
+    return '<div class="dca-runs-list">' + runs.map(r => {
+      const badge = r.status === 'APPLIED'
+        ? '<span style="color:#15803d;font-weight:600;">已入账</span>'
+        : r.status === 'WAITING_NAV'
+        ? '<span style="color:#b45309;font-weight:600;">待官方净值</span>'
+        : '<span style="color:#b91c1c;font-weight:600;">失败</span>';
+      const detail = r.status === 'APPLIED'
+        ? `金额 ${Number(r.amount).toFixed(2)} · 净值 ${Number(r.nav).toFixed(4)} · +${Number(r.shares_added).toFixed(2)}份`
+        : (r.note || r.status);
+      return `<div class="dca-run-chip"><div><b>${r.scheduled_date}</b>${r.exec_date && r.exec_date !== r.scheduled_date ? ` → ${r.exec_date}` : ''} ${badge}</div><div class="muted" style="margin-top:2px;">${detail}</div></div>`;
+    }).join('') + '</div>';
+  }
+
   async function loadPlans() {
     try {
       const resp = await fetch('/api/dca-plans?account=' + encodeURIComponent(ACCOUNT) + '&include_deleted=1');
       if (!resp.ok) throw new Error((await resp.text()) || ('HTTP ' + resp.status));
       const data = await resp.json();
-      const allPlans = data.plans || [];
+      let allPlans = data.plans || [];
+      if (FILTER_CODE) {
+        allPlans = allPlans.filter(p => String(p.code) === String(FILTER_CODE));
+      }
       cachedPlans = allPlans.filter(p => !p.deleted_at);
       const trashed = allPlans.filter(p => Boolean(p.deleted_at));
       const trashBox = document.getElementById('dca-trash-box');
@@ -206,7 +312,7 @@
         trashBox.hidden = false;
         trashList.innerHTML = trashed.map(p => (
           `<div style="display:flex;align-items:center;gap:8px;margin:4px 0;">` +
-          `<span><b>${p.code}</b> ${p.name || ''} · ${p.schedule_label} · 已记 ${p.applied_count} 期</span>` +
+          `<span><b>${p.code}</b> ${p.name || ''}（${p.account_id}）· ${p.schedule_label} · 已记 ${p.applied_count} 期</span>` +
           `<button type="button" class="small" data-dca-restore="${p.plan_id}">恢复</button>` +
           `</div>`
         )).join('');
@@ -224,7 +330,7 @@
         trashList.innerHTML = '';
       }
       if (!cachedPlans.length) {
-        tbody.innerHTML = '<tr><td colspan="8" class="muted">当前账户暂无场外定投计划。可点击右上角「+ 新增定投计划」或在上方持仓行点击「定时定投」。</td></tr>';
+        tbody.innerHTML = '<tr><td colspan="7" class="muted">暂无场外定投计划。可点击右上角「+ 新增定投计划」或在持仓行点击「定时定投」。</td></tr>';
         return;
       }
       tbody.innerHTML = cachedPlans.map(p => {
@@ -233,22 +339,34 @@
         const waitTxt = p.waiting_count ? ` · <span style="color:#b45309;">待净值 ${p.waiting_count} 期</span>` : '';
         const spanTxt = p.start_date + (p.end_date ? ' ~ ' + p.end_date : ' 起');
         const nextTxt = p.next_exec_date ? ('下次 ' + p.next_exec_date) : '—';
+        const unit = p.instrument_type === 'GOLD_ACCUM' ? '克' : '份';
+        const sharesTxt = p.applied_shares > 0
+          ? `${Number(p.applied_shares).toFixed(2)}${unit} · 均价 ${Number(p.avg_nav).toFixed(4)}`
+          : nextTxt;
+        const pnlHtml = p.est_pnl != null
+          ? ` · <span class="${p.est_pnl >= 0 ? 'up' : 'down'}">${p.est_pnl >= 0 ? '+' : ''}${Number(p.est_pnl).toFixed(2)} (${(p.est_pnl_pct * 100).toFixed(2)}%)</span>`
+          : '';
         return `<tr>
-          <td class="l"><b>${p.code}</b> ${p.name || ''}</td>
-          <td class="l">${p.schedule_label}</td>
-          <td class="num">${Number(p.amount).toLocaleString('zh-CN', {minimumFractionDigits:2, maximumFractionDigits:2})}</td>
-          <td class="num">${(Number(p.fee_rate) * 100).toFixed(2)}%</td>
+          <td class="l"><b>${p.code}</b> ${p.name || ''}<span class="s">账户：${p.account_id}</span></td>
+          <td class="l">${p.schedule_label}<span class="s">${nextTxt}${waitTxt}</span></td>
+          <td class="num">${Number(p.amount).toLocaleString('zh-CN', {minimumFractionDigits:2, maximumFractionDigits:2})} 元<span class="s">费率 ${(Number(p.fee_rate) * 100).toFixed(2)}%</span></td>
           <td class="l">${modeTxt}</td>
           <td class="num">${spanTxt}</td>
-          <td class="num">${p.applied_count} 期 (${Number(p.applied_amount).toLocaleString('zh-CN')}元)<span class="s">${nextTxt}${waitTxt}</span></td>
+          <td class="num">${p.applied_count} 期 · ${Number(p.applied_amount).toLocaleString('zh-CN')} 元<span class="s">${sharesTxt}${pnlHtml}</span></td>
           <td class="l">
             ${statusBadge}
+            <button type="button" class="small" data-dca-runs="${p.plan_id}">明细(${(p.recent_runs || []).length})</button>
             <button type="button" class="small" data-dca-edit="${p.plan_id}">编辑</button>
             <button type="button" class="small" data-dca-toggle="${p.plan_id}">${p.enabled ? '暂停' : '启用'}</button>
             <button type="button" class="small" data-dca-del="${p.plan_id}">删除</button>
           </td>
-        </tr>`;
+        </tr>
+        <tr class="dca-runs-row" id="dca-runs-${p.plan_id}" hidden><td colspan="7">${renderRunsHtml(p)}</td></tr>`;
       }).join('');
+      tbody.querySelectorAll('[data-dca-runs]').forEach(btn => btn.onclick = () => {
+        const row = document.getElementById('dca-runs-' + btn.dataset.dcaRuns);
+        if (row) row.hidden = !row.hidden;
+      });
       tbody.querySelectorAll('[data-dca-edit]').forEach(btn => btn.onclick = () => {
         const hit = cachedPlans.find(x => x.plan_id === btn.dataset.dcaEdit);
         if (hit) openDialog(hit);
@@ -279,7 +397,7 @@
         loadPlans();
       });
     } catch (e) {
-      tbody.innerHTML = '<tr><td colspan="8" class="muted">读取定投计划失败：' + e.message + '</td></tr>';
+      tbody.innerHTML = '<tr><td colspan="7" class="muted">读取定投计划失败：' + e.message + '</td></tr>';
     }
   }
 
@@ -289,6 +407,7 @@
   document.getElementById('dca-new-btn').onclick = () => openDialog({});
   document.querySelectorAll('[data-dca-code]').forEach(btn => btn.onclick = () => {
     openDialog({
+      account_id: btn.dataset.dcaAccount || defaultAccount(),
       security_id: btn.dataset.dcaSid || '',
       code: btn.dataset.dcaCode || '',
       name: btn.dataset.dcaName || '',
@@ -302,7 +421,7 @@
     const wds = [...form.querySelectorAll('input[name="wd"]:checked')].map(cb => Number(cb.value));
     const payload = {
       plan_id: f.plan_id.value || null,
-      account_id: ACCOUNT,
+      account_id: f.account_id.value.trim() || defaultAccount(),
       security_id: f.security_id.value || '',
       code: f.code.value.trim(),
       name: f.name.value.trim(),
@@ -339,7 +458,7 @@
     const resp = await fetch('/api/dca-plans/run', {
       method: 'POST',
       headers: {'Content-Type': 'application/json'},
-      body: JSON.stringify({account_id: ACCOUNT, dry_run: dryRun}),
+      body: JSON.stringify({account_id: ACCOUNT === 'ALL_REAL' ? '' : ACCOUNT, dry_run: dryRun}),
     });
     const data = await resp.json();
     if (!resp.ok) {

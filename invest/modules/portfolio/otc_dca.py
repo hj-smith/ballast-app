@@ -268,6 +268,67 @@ def _row_to_plan(row: sqlite3.Row) -> dict[str, Any]:
     return plan
 
 
+def _is_all_account_scope(account_id: str | None) -> bool:
+    val = (account_id or "").strip()
+    return val in ("", "ALL_REAL", "ALL", "全部")
+
+
+def _lookup_latest_nav(
+    code: str,
+    instrument_type: str,
+    *,
+    otc_nav_path: Path | None = None,
+    gold_path: Path | None = None,
+) -> tuple[float | None, str | None]:
+    """查询本地已落盘的最近一日官方单位净值或金价（仅用于展示定投浮盈，不触发联网）。"""
+    try:
+        if instrument_type == "GOLD_ACCUM":
+            gp = gold_path or GOLD_AU9999_PATH
+            if not gp.is_file():
+                return None, None
+            df = pd.read_parquet(gp)
+            if df.empty:
+                return None, None
+            d_col = "trading_date" if "trading_date" in df.columns else "date"
+            p_col = "close" if "close" in df.columns else "price"
+            df = df.dropna(subset=[p_col]).sort_values(d_col)
+            if df.empty:
+                return None, None
+            row = df.iloc[-1]
+            val = float(row[p_col])
+            return (val, pd.Timestamp(row[d_col]).date().isoformat()) if val > 0 else (None, None)
+
+        clean_code = str(code).zfill(6)
+        if otc_nav_path is None:
+            user_p = STD_ROOT / "otc_funds" / "user_nav" / f"{clean_code}.parquet"
+            if user_p.is_file():
+                udf = pd.read_parquet(user_p)
+                if not udf.empty and "unit_nav" in udf.columns:
+                    d_col = "trading_date" if "trading_date" in udf.columns else "nav_date"
+                    udf = udf.dropna(subset=["unit_nav"]).sort_values(d_col)
+                    if not udf.empty:
+                        row = udf.iloc[-1]
+                        val = float(row["unit_nav"])
+                        if val > 0:
+                            return val, pd.Timestamp(row[d_col]).date().isoformat()
+
+        np_path = otc_nav_path or OTC_NAV_PATH
+        if not np_path.is_file():
+            return None, None
+        df = pd.read_parquet(np_path, filters=[("code", "==", clean_code)])
+        if df.empty or "unit_nav" not in df.columns:
+            return None, None
+        d_col = "nav_date" if "nav_date" in df.columns else "trading_date"
+        df = df.dropna(subset=["unit_nav"]).sort_values(d_col)
+        if df.empty:
+            return None, None
+        row = df.iloc[-1]
+        val = float(row["unit_nav"])
+        return (val, pd.Timestamp(row[d_col]).date().isoformat()) if val > 0 else (None, None)
+    except Exception:
+        return None, None
+
+
 def list_plans(
     account_id: str = "",
     *,
@@ -277,18 +338,19 @@ def list_plans(
     as_of: date | None = None,
 ) -> list[dict[str, Any]]:
     today = as_of or datetime.now(BJ).date()
+    all_scope = _is_all_account_scope(account_id)
     with closing(_conn(db_path)) as conn:
         clauses: list[str] = []
         params: list[Any] = []
-        if account_id:
+        if not all_scope:
             clauses.append("account_id=?")
-            params.append(account_id)
+            params.append(account_id.strip())
         if only_deleted:
             clauses.append("deleted_at IS NOT NULL")
         elif not include_deleted:
             clauses.append("deleted_at IS NULL")
         where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
-        order = "deleted_at DESC, updated_at DESC" if only_deleted else ("enabled DESC, updated_at DESC" if account_id else "account_id, enabled DESC, updated_at DESC")
+        order = "deleted_at DESC, updated_at DESC" if only_deleted else ("enabled DESC, updated_at DESC" if not all_scope else "account_id, enabled DESC, updated_at DESC")
         rows = conn.execute(f"SELECT * FROM otc_dca_plan {where} ORDER BY {order}", params).fetchall()
         plans = []
         for r in rows:
@@ -297,24 +359,36 @@ def list_plans(
                 """SELECT
                        SUM(CASE WHEN status='APPLIED' THEN 1 ELSE 0 END) AS applied_cnt,
                        SUM(CASE WHEN status='APPLIED' THEN CAST(amount AS REAL) ELSE 0 END) AS applied_amt,
+                       SUM(CASE WHEN status='APPLIED' THEN CAST(shares_added AS REAL) ELSE 0 END) AS applied_shares,
                        SUM(CASE WHEN status='WAITING_NAV' THEN 1 ELSE 0 END) AS waiting_cnt,
                        MAX(CASE WHEN status='APPLIED' THEN exec_date END) AS last_exec
                    FROM otc_dca_run WHERE plan_id=?""",
                 (p["plan_id"],),
             ).fetchone()
             recent = conn.execute(
-                "SELECT * FROM otc_dca_run WHERE plan_id=? ORDER BY scheduled_date DESC LIMIT 12",
+                "SELECT * FROM otc_dca_run WHERE plan_id=? ORDER BY scheduled_date DESC LIMIT 20",
                 (p["plan_id"],),
             ).fetchall()
+            applied_amt = round(float(stats["applied_amt"] or 0.0), 2)
+            applied_shares = round(float(stats["applied_shares"] or 0.0), 4)
+            avg_nav = round(applied_amt / applied_shares, 4) if applied_shares > 0 else None
+            latest_nav, latest_nav_date = _lookup_latest_nav(p["code"], p["instrument_type"]) if db_path is None else (None, None)
+            est_value = round(applied_shares * latest_nav, 2) if (applied_shares > 0 and latest_nav) else None
+            est_pnl = round(est_value - applied_amt, 2) if est_value is not None else None
+            est_pnl_pct = round(est_pnl / applied_amt, 4) if (est_pnl is not None and applied_amt > 0) else None
+            nxt = next_scheduled_date(p, today) if (p["enabled"] and not p.get("deleted_at")) else None
             p["applied_count"] = int(stats["applied_cnt"] or 0)
-            p["applied_amount"] = round(float(stats["applied_amt"] or 0.0), 2)
+            p["applied_amount"] = applied_amt
+            p["applied_shares"] = applied_shares
+            p["avg_nav"] = avg_nav
+            p["latest_nav"] = latest_nav
+            p["latest_nav_date"] = latest_nav_date
+            p["est_value"] = est_value
+            p["est_pnl"] = est_pnl
+            p["est_pnl_pct"] = est_pnl_pct
             p["waiting_count"] = int(stats["waiting_cnt"] or 0)
             p["last_exec_date"] = stats["last_exec"]
-            p["next_exec_date"] = (
-                next_scheduled_date(p, today).isoformat()
-                if (p["enabled"] and not p.get("deleted_at") and next_scheduled_date(p, today) is not None)
-                else None
-            )
+            p["next_exec_date"] = nxt.isoformat() if nxt is not None else None
             p["recent_runs"] = [dict(x) for x in recent]
             plans.append(p)
         return plans
@@ -394,6 +468,18 @@ def upsert_plan(
             resolved_type = sec.get("instrument_type") or resolved_type
         else:
             resolved_name = clean_code
+
+    # 线上新建/保存场外基金定投时，若本地尚未落盘该基金逐日净值，顺手预拉一次官方历史净值
+    if db_path is None and resolved_type == "OTC_FUND" and clean_code.isdigit() and len(clean_code) == 6:
+        user_nav_file = STD_ROOT / "otc_funds" / "user_nav" / f"{clean_code}.parquet"
+        if not user_nav_file.is_file():
+            try:
+                from invest.modules.data import ensure_otc_fund
+                fetched = ensure_otc_fund(clean_code, resolved_name, fetch_nav=True)
+                if fetched and fetched.get("name"):
+                    resolved_name = fetched["name"]
+            except Exception:
+                pass
 
     now_iso = datetime.now(BJ).isoformat()
     pid = (plan_id or "").strip() or f"DCA:{uuid4().hex[:12]}"
@@ -620,9 +706,9 @@ def run_due_dca_plans(
     with closing(_conn(db_path)) as conn:
         clauses = ["enabled = 1", "deleted_at IS NULL"]
         params: list[Any] = []
-        if account_id:
+        if not _is_all_account_scope(account_id):
             clauses.append("account_id = ?")
-            params.append(account_id)
+            params.append(account_id.strip())
         if plan_id:
             clauses.append("plan_id = ?")
             params.append(plan_id)
@@ -633,6 +719,7 @@ def run_due_dca_plans(
 
     plans = [_row_to_plan(r) for r in rows]
     summary["plans_checked"] = len(plans)
+    refreshed_codes: set[str] = set()
 
     for plan in plans:
         due = generate_scheduled_dates(plan, today)
@@ -666,6 +753,28 @@ def run_due_dca_plans(
                 otc_nav_path=otc_nav_path,
                 gold_path=gold_path,
             )
+            if (
+                (nav is None or nav <= 0)
+                and db_path is None
+                and otc_nav_path is None
+                and plan["instrument_type"] == "OTC_FUND"
+                and str(plan["code"]).isdigit()
+                and len(str(plan["code"])) == 6
+                and plan["code"] not in refreshed_codes
+            ):
+                refreshed_codes.add(plan["code"])
+                try:
+                    from invest.modules.data import ensure_otc_fund
+                    ensure_otc_fund(plan["code"], plan["name"], fetch_nav=True)
+                    nav, nav_day = _lookup_official_nav(
+                        plan["code"],
+                        plan["instrument_type"],
+                        exec_d,
+                        otc_nav_path=otc_nav_path,
+                        gold_path=gold_path,
+                    )
+                except Exception:
+                    pass
             if nav is None or nav <= 0:
                 summary["waiting_nav"] += 1
                 item = {

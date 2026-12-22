@@ -74,6 +74,7 @@
     <label>组合范围 <select name="account">{% for value, label in options %}<option value="{{ value }}" {% if value == selected %}selected{% endif %}>{{ label }}</option>{% endfor %}</select></label>
     <button type="submit">切换</button>
     <a href="{{ url('/my-returns', account=selected or 'ALL_REAL') }}">我的收益</a>
+    <a href="{{ url('/checkup', account=selected or 'ALL_REAL') }}#otc-dca-panel">场外定投</a>
     {% if focus_backtest %}
       <a href="{{ url('/portfolio', account=selected if selected else ('ALL_REAL' if real else '')) }}">组合风险与明细</a>
     {% else %}

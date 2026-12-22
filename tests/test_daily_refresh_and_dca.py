@@ -244,16 +244,32 @@ class OtcDcaEngineTests(TestCase):
                     qty3 = total_qty(load_state(conn, "测试支付宝", seed), "SEC_OTC_TEST")
                 self.assertEqual(qty3, Decimal("1900.00"))
 
-            # 校验列表统计与启停/删除
+            # 校验列表统计（含 ALL_REAL 全实盘口径、累计份额与均价）与启停/删除/恢复
             listed = otc_dca.list_plans("测试支付宝", db_path=db_path, as_of=date(2026, 12, 9))
             self.assertEqual(len(listed), 1)
             self.assertEqual(listed[0]["applied_count"], 2)
             self.assertAlmostEqual(listed[0]["applied_amount"], 2000.0)
+            self.assertAlmostEqual(listed[0]["applied_shares"], 900.0, places=4)
+            self.assertAlmostEqual(listed[0]["avg_nav"], 2000.0 / 900.0, places=4)
             self.assertEqual(listed[0]["schedule_label"], "每周 周一、周三")
+            listed_all = otc_dca.list_plans("ALL_REAL", db_path=db_path, as_of=date(2026, 12, 9))
+            self.assertEqual(len(listed_all), 1)
             toggled = otc_dca.toggle_plan(plan["plan_id"], db_path=db_path)
             self.assertFalse(toggled["enabled"])
             otc_dca.delete_plan(plan["plan_id"], db_path=db_path)
             self.assertEqual(otc_dca.list_plans("测试支付宝", db_path=db_path), [])
+            restored = otc_dca.restore_plan(plan["plan_id"], db_path=db_path)
+            self.assertIsNone(restored["deleted_at"])
+            self.assertEqual(len(otc_dca.list_plans("测试支付宝", db_path=db_path)), 1)
+
+    def test_vision_import_defaults_to_gemini_helium(self):
+        from invest.modules.research import llm
+
+        cfg = llm._default()
+        self.assertEqual(cfg["tasks"]["vision_import"], {"provider": "antigravity", "model": "gemini-helium"})
+        agy = next(p for p in cfg["providers"] if p["id"] == "antigravity")
+        self.assertIn("gemini-helium", agy["models"])
+        self.assertIn("gemini-helium", agy["model_opts"])
 
 
 class AutoHealEscalationTests(TestCase):

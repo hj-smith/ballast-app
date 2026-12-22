@@ -80,6 +80,14 @@
   </div>
 </section>
 
+{% if off_exchange %}
+{% set dca_filter_code = sec.code %}
+{% set dca_prefill_name = sec.name %}
+{% set dca_prefill_sid = sec.security_id %}
+{% set dca_prefill_type = sec.instrument_type %}
+{% include "_otc_dca_panel.html" %}
+{% endif %}
+
 <script>
 (function() {
   const CODE = {{ sec.code|tojson }};

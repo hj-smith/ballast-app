@@ -1,7 +1,7 @@
 """多模态视觉模型持仓截图识别（替代脆弱的规则 OCR）。
 
 直接把券商 / 场外基金 / 支付宝 / 银行积存金的持仓截图发给桌面端配置的支持图片的模型
-（默认走本机 Magpie 网关的 codex/gpt-6.2-sol，低思考档 ~6-9 秒出结果），
+（默认走官方 Antigravity CLI 的 gemini-helium 低思考档，失败时可自动降级至全局备用通道），
 返回结构化 JSON 后再对照电脑证券主数据匹配代码、品种与最新价格。
 """
 from __future__ import annotations
@@ -117,9 +117,25 @@ def _extract_json(text: str) -> dict:
     m = re.search(r"```(?:json)?\s*([\s\S]*?)```", s)
     if m:
         s = m.group(1).strip()
-    start = s.find("{")
-    if start >= 0:
-        s = s[start:]
+    decoder = json.JSONDecoder()
+    pos = 0
+    last_obj: dict | None = None
+    while True:
+        start = s.find("{", pos)
+        if start < 0:
+            break
+        try:
+            obj, end = decoder.raw_decode(s, start)
+        except json.JSONDecodeError:
+            pos = start + 1
+            continue
+        if isinstance(obj, dict):
+            if "holdings" in obj:
+                return obj
+            last_obj = obj
+        pos = end
+    if last_obj is not None:
+        return last_obj
     return json.loads(s)
 
 
@@ -242,10 +258,10 @@ def _match_row(item: dict, today) -> dict:
     if asset_type == "GOLD":
         sec = ensure_gold_accum(fetch_nav=False)
     else:
+        is_fund = asset_type == "FUND"
         if code and len(code) == 6 and code.isdigit():
-            sec = kit.find_security(code)
+            sec = kit.find_security(code, "OTC_FUND" if is_fund else None)
         if sec is None and (code or name):
-            is_fund = asset_type == "FUND"
             sid, reason = match_security(code, name, today, fund=is_fund, off_exchange=is_fund)
             if sid:
                 sec = _lookup_security_by_id(sid, today) or {"security_id": sid, "code": code, "name": name,
@@ -321,7 +337,7 @@ def parse_holdings_images(images: list[tuple[str, bytes]]) -> dict:
     reply = llm.raw_chat(
         p, model, [{"role": "user", "content": parts}],
         json_schema=VISION_SCHEMA, max_tokens=4000, opts=opts,
-        task="vision_import", allow_fallback=False,
+        task="vision_import", allow_fallback=True,
     )
     parsed = _extract_json(reply["content"])
     today = datetime.now(BJ).date()
