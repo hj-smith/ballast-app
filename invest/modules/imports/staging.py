@@ -10,8 +10,8 @@ import pandas as pd
 from requests import RequestException
 
 from invest.modules.data import (
-    ensure_gold_accum, ensure_otc_fund, get_security, latest_asset_price, load_asset_price_series,
-    lookup_by_name, remember_alias, resolve, search_otc_fund,
+    ensure_convertible_bond, ensure_gold_accum, ensure_otc_fund, get_security, latest_asset_price,
+    load_asset_price_series, lookup_by_name, lookup_convertible_bond, remember_alias, resolve, search_otc_fund,
 )
 from invest.modules.data.aliases import normalize_name
 from invest.modules.data.securities import SZSE_LISTED_FUND_TYPES, universe
@@ -79,6 +79,10 @@ def match_security(code, name, day, *, fund=False, off_exchange=False):
     code = (code or "").strip().upper()
     if GOLD_WORDS.search(code) or GOLD_WORDS.search(name or ""):
         return ensure_gold_accum(fetch_nav=False)["security_id"], None
+    if not fund and not off_exchange:
+        cb_hit = lookup_convertible_bond(code=code, name=name or "")
+        if cb_hit is not None:
+            return ensure_convertible_bond(cb_hit["code"], cb_hit["name"])["security_id"], None
     if not off_exchange and ((fund and code.isdigit()) or (name and not code)):
         listed_funds = universe(day, tuple(SZSE_LISTED_FUND_TYPES.values()))
         if code.isdigit():

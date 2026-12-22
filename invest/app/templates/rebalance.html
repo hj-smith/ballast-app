@@ -356,6 +356,9 @@
         {% if plan.get('cb_sleeve_mode', 'off') != 'off' %}
         <br><strong>本次调仓单状态：</strong>{{ cb_sleeve.note or ('已生效 ' ~ cb_sleeve.applied_pct ~ '%') }}
         {% endif %}
+        {% if cb_sleeve.warning %}
+        <br><span style="color:#8c2318;font-weight:600;">{{ cb_sleeve.warning }}</span>
+        {% endif %}
       </p>
       <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-top:6px;">
         <button type="button" class="rb-pill" onclick="rbApplyCbMode('temp_adaptive')">按温度自适应试算</button>
@@ -377,6 +380,12 @@
         <strong>卖单</strong>：{{ intraday_clock.sell_tip }}
       </p>
     </div>
+    {% if plan.us_parking_guide %}
+    <div style="padding:10px 14px;border-radius:8px;background:#fbf4ea;border:1px solid #e4c69c;border-left:4px solid #b86e18;">
+      <strong style="font-size:13px;color:#7a440d;">{{ plan.us_parking_guide.title }}</strong>
+      <p style="margin:5px 0 0;font-size:12.5px;line-height:1.55;color:#5c3a14;">{{ plan.us_parking_guide.summary }}</p>
+    </div>
+    {% endif %}
   </div>
 </section>
 

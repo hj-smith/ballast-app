@@ -283,9 +283,26 @@ def _limit_ratio(code: str, instrument_type: str, meta: dict | None) -> float:
     return 0.10
 
 
+NON_BROKERAGE_HINTS = ("京东金融", "支付宝", "蚂蚁", "天天基金", "雪球", "蛋卷", "微信", "理财通", "银行")
+CB_BASIC_PATH = paths.STD_ROOT / "convertible_bonds" / "cb_basic.parquet"
+CB_REDEEM_PATH = paths.STD_ROOT / "convertible_bonds" / "jsl_redeem_snapshot.parquet"
+
+
+def _is_brokerage_account(account_id: str, holdings: list[dict] | None = None) -> bool:
+    """判断账户是否具备场内证券（股票/ETF/可转债）交易能力，排除纯场外代销平台。"""
+    label = str(account_id or "")
+    if any(hint in label for hint in NON_BROKERAGE_HINTS):
+        return False
+    if holdings:
+        if any(h.get("instrument_type") in ("STOCK", "ETF", "CB") for h in holdings):
+            return True
+    return True
+
+
 def _load_security_maps() -> tuple[dict[str, dict], dict[str, dict], dict[str, dict]]:
-    """导入新登记的场外产品后，随证券主表更新只读索引。"""
-    return cached_sig("rb-securities", file_sig(SECURITIES_PATH), _read_security_maps)
+    """导入新登记的场外产品或可转债后，随证券主表与可转债主表更新只读索引。"""
+    sig = (file_sig(SECURITIES_PATH), file_sig(CB_BASIC_PATH) if CB_BASIC_PATH.is_file() else None)
+    return cached_sig("rb-securities-v2", sig, _read_security_maps)
 
 
 def _read_security_maps() -> tuple[dict[str, dict], dict[str, dict], dict[str, dict]]:
@@ -293,8 +310,8 @@ def _read_security_maps() -> tuple[dict[str, dict], dict[str, dict], dict[str, d
     cur = sec[sec["valid_to"].isna()].sort_values("valid_from").drop_duplicates("security_id", keep="last")
     commodity = cur["instrument_type"].eq("LOF") & cur["code"].eq("160216")
     cur.loc[commodity, "instrument_type"] = "ETF"
-    cur = cur[cur["instrument_type"].isin(("STOCK", "ETF", *FRACTIONAL_TYPES))]
-    listed_codes = set(cur.loc[cur["instrument_type"].isin(("STOCK", "ETF")), "code"])
+    cur = cur[cur["instrument_type"].isin(("STOCK", "ETF", "CB", *FRACTIONAL_TYPES))]
+    listed_codes = set(cur.loc[cur["instrument_type"].isin(("STOCK", "ETF", "CB")), "code"])
 
     by_code: dict[str, dict] = {}
     by_sid: dict[str, dict] = {}
@@ -303,7 +320,7 @@ def _read_security_maps() -> tuple[dict[str, dict], dict[str, dict], dict[str, d
         code = str(row.code).strip()
         name = str(row.name).strip()
         inst = str(row.instrument_type).strip()
-        if inst in FRACTIONAL_TYPES:
+        if inst in FRACTIONAL_TYPES or inst == "CB":
             board = inst
         else:
             board = "ETF" if inst == "ETF" else str(row.board or "MAIN").strip()
@@ -323,6 +340,34 @@ def _read_security_maps() -> tuple[dict[str, dict], dict[str, dict], dict[str, d
         by_code[info["position_key"]] = info
         by_sid[info["security_id"]] = info
         by_name[name] = info
+
+    # 补充全量存续单券可转债索引，确保未入过库的转债也能识别、估值和强赎排雷
+    if CB_BASIC_PATH.is_file():
+        cb_df = pd.read_parquet(CB_BASIC_PATH, columns=["bond_code", "bond_name", "exchange", "is_delisted"])
+        cb_df = cb_df[cb_df["is_delisted"].eq(False)]
+        for row in cb_df.itertuples(index=False):
+            code = str(row.bond_code).strip()
+            name = str(row.bond_name).strip()
+            if not code or (code in by_code and by_code[code]["instrument_type"] in ("STOCK", "ETF", "CB")):
+                continue
+            ex_raw = str(row.exchange or "").strip().upper()
+            exch = "SSE" if ex_raw in ("SH", "SSE") or code.startswith(("11", "13")) else "SZSE"
+            info = {
+                "security_id": f"CB:{code}",
+                "code": code,
+                "position_key": code,
+                "exchange": exch,
+                "name": name,
+                "instrument_type": "CB",
+                "rule_class": "CB",
+                "board": "CB",
+                "board_label": "可转债",
+                "sleeve": "CB",
+                "limit_20pct": True,
+                "risk_status": "NORMAL",
+            }
+            by_code[code] = info
+            by_name.setdefault(name, info)
 
     return by_code, by_sid, by_name
 
@@ -394,7 +439,7 @@ def fetch_market_snapshots(
     def _query() -> tuple[dict[str, dict], str]:
         by_code, _, _ = _load_security_maps()
         special = {c: by_code[c] for c in code_list
-                   if c in by_code and by_code[c]["instrument_type"] in FRACTIONAL_TYPES}
+                   if c in by_code and by_code[c]["instrument_type"] in (*FRACTIONAL_TYPES, "CB")}
         sid_to_code = {by_code[c]["security_id"]: c for c in code_list if c in by_code and c not in special}
         files = sorted(str(p) for p in (paths.STD_ROOT / "daily_bars").glob("year=*/*.parquet"))[-2:]
         if not files:
@@ -1145,8 +1190,13 @@ def _consolidate_stock_sleeve(
     return effective, dropped
 
 
-def allocate_sleeve_budgets(portfolios: list[list[dict]], capitals: list[float], target_weights: dict) -> list[dict]:
-    """先用全组合现仓抵扣大类目标，再按各账户剩余资金分配净缺口。"""
+def allocate_sleeve_budgets(
+    portfolios: list[list[dict]],
+    capitals: list[float],
+    target_weights: dict,
+    account_ids: list[str] | None = None,
+) -> list[dict]:
+    """先用全组合现仓抵扣大类目标，再按各账户剩余资金分配净缺口；单券可转债仅分配给券商账户。"""
     capital = sum(capitals)
     weights = dict(target_weights)
     total = sum(weights.values())
@@ -1171,6 +1221,24 @@ def allocate_sleeve_budgets(portfolios: list[list[dict]], capitals: list[float],
                 gap -= keep
         gaps[sleeve] = gap
     spare = [max(0.0, amount - sum(budget.values())) for amount, budget in zip(capitals, budgets)]
+
+    # 平台品种隔离：单券可转债净缺口优先只分派给具备场内权限的券商账户，绝不派给京东金融/支付宝等纯场外平台
+    broker_flags = [
+        _is_brokerage_account(account_ids[idx] if account_ids and idx < len(account_ids) else "", portfolios[idx])
+        for idx in range(len(portfolios))
+    ]
+    if gaps.get("CB", 0.0) > 0 and any(broker_flags):
+        cb_gap = gaps["CB"]
+        broker_spare = sum(room for room, ok in zip(spare, broker_flags) if ok)
+        if broker_spare > 0:
+            assigned_cb = min(cb_gap, broker_spare)
+            for idx, (budget, room, ok) in enumerate(zip(budgets, spare, broker_flags)):
+                if ok and room > 0:
+                    take = assigned_cb * room / broker_spare
+                    budget["CB"] += take
+                    spare[idx] = max(0.0, room - take)
+        gaps["CB"] = 0.0
+
     total_gap = sum(gaps.values())
     if total_gap:
         for budget, room in zip(budgets, spare):
@@ -1338,6 +1406,13 @@ def _targets_by_sleeve(targets, tradable, held_values, sellable, prices, classes
                 warn_list.append(
                     f"[口径说明] 当前未开启「穿透换股」，A 股大类将继续由您现有基金（如 {sample_a}）承接，其收益与页面规则篮子回测曲线并非同一篮子；若需按方案规则换股执行，请勾选「穿透换股」。"
                 )
+        if sleeve == "CB":
+            force_exits = [c for c in held if targets.get(c, {}).get("force_sell")]
+            if force_exits:
+                for fc in force_exits:
+                    effective[fc] = {**get_meta(fc), "weight": 0.0, "sleeve_target": False}
+                held = [c for c in held if c not in force_exits]
+                value = sum(held_values[c] for c in held)
         if sleeve == "CASH":
             # 货币基金先抵扣现金目标；超过现金目标的部分才赎回。
             explicit = sum(targets[c]["weight"] * capital for c in targets if classes[c] == sleeve)
@@ -3112,14 +3187,22 @@ def compute_multi_account_rebalance_plan(
         for c, t in target_items.items():
             sleeve = classes[c]
             target_weights[sleeve] = target_weights.get(sleeve, 0.0) + t["weight"]
-        local_budgets = allocate_sleeve_budgets(portfolio_rows, capitals, target_weights)
+        local_budgets = allocate_sleeve_budgets(
+            portfolio_rows, capitals, target_weights, account_ids=[a["account_id"] for a in accounts]
+        )
 
     sub_plans = []
     for idx, a in enumerate(accounts):
+        acct_targets = target_items
+        if not _is_brokerage_account(a["account_id"]):
+            acct_targets = {
+                c: t for c, t in target_items.items()
+                if t.get("instrument_type") != "CB" or t.get("force_sell") or c in a["holdings"]
+            }
         sp = compute_rebalance_plan(
             holdings=a["holdings"],
             current_cash=a["cash"],
-            target_items=target_items,
+            target_items=acct_targets,
             extra_cash=per_acct_extra[idx],
             incremental_only=incremental_only,
             min_trade_pct=min_trade_pct,
@@ -3242,7 +3325,7 @@ def compute_multi_account_rebalance_plan(
         "warnings": merged_warnings,
         "current_holdings": [{**row, "account_index": index}
                              for index, sp in enumerate(sub_plans) for row in sp["current_holdings"]],
-        "target_assets": sub_plans[0]["target_assets"],
+        "target_assets": max(sub_plans, key=lambda sp: len(sp["target_assets"]))["target_assets"],
         "sell_orders": merged_sells,
         "buy_orders": merged_buys,
         "quote_previews": [item for sub in sub_plans for item in sub.get("quote_previews", [])],
@@ -3601,8 +3684,41 @@ def apply_tranche_pacing(plan: dict, tranches: int, *, accounts: list[dict] | No
     return out
 
 
+def _load_cb_redeem_alerts(cb_doc: dict | None = None) -> dict[str, str]:
+    """合并每日可转债扫描与集思录强赎快照，返回 {bond_code: 强赎/临期红灯原因}。"""
+    alerts: dict[str, str] = {}
+    if cb_doc:
+        live = cb_doc.get("live_scan") or cb_doc
+        for row in live.get("redeem_red_alerts") or []:
+            code = str(row.get("bond_code") or "").strip()
+            status = str(row.get("jsl_redeem_status") or "")
+            level = str(row.get("alert_level") or "").upper()
+            if code and (level == "RED_IMMEDIATE" or "已公告强赎" in status):
+                alerts[code] = str(row.get("alert_reason") or status or "已公告强赎/临近最后交易日")
+    if CB_REDEEM_PATH.is_file():
+        try:
+            df = pd.read_parquet(CB_REDEEM_PATH, columns=["代码", "强赎状态", "最后交易日"])
+            today_d = datetime.now(BJ).date()
+            for row in df.itertuples(index=False):
+                code = str(row[0] or "").strip()
+                status = str(row[1] or "")
+                last_td = row[2]
+                near_end = False
+                if last_td is not None and pd.notna(last_td):
+                    try:
+                        ltd = pd.Timestamp(last_td).date()
+                        near_end = (ltd - today_d).days <= 5
+                    except Exception:
+                        near_end = False
+                if code and ("已公告强赎" in status or near_end):
+                    alerts.setdefault(code, f"{status or '临近最后交易日'}（最后交易日 {last_td}）" if last_td else (status or "已公告强赎"))
+        except Exception:
+            pass
+    return alerts
+
+
 def load_cb_sleeve_signal(cb_json_path: Path | str | None = None) -> dict | None:
-    """读取每日自动更新的单券可转债市场温度与排雷后的双低候选列表。"""
+    """读取每日自动更新的单券可转债市场温度与严选排雷后的双低候选列表。"""
     path = Path(cb_json_path) if cb_json_path is not None else (paths.DATA_ROOT / "模型" / "phase2_b1_cb_strategy.json")
     if not path.is_file():
         return None
@@ -3620,30 +3736,46 @@ def load_cb_sleeve_signal(cb_json_path: Path | str | None = None) -> dict | None
         adaptive_weight, tone, action = 0.25, "ok", "极度低估黄金坑，建议划拨 25% 资金建可转债独立仓"
     elif dl < 126.0:
         adaptive_weight, tone, action = 0.18, "ok", "明显便宜区，建议划拨 18% 资金建可转债独立仓"
-    elif dl < 138.0:
-        adaptive_weight, tone, action = 0.10, "warn", "温和低估区，建议划拨 10% 资金建可转债独立仓"
+    elif dl < 135.0:
+        adaptive_weight, tone, action = 0.10, "warn", "温和低估区（<135 建仓带），建议划拨 10% 资金建可转债独立仓"
+    elif dl < 142.0:
+        adaptive_weight, tone, action = 0.0, "muted", "中性防抖缓冲带（135～142）：空仓暂不新建（0%），已持仓可继续持有不急卖"
     else:
-        adaptive_weight, tone, action = 0.0, "muted", "当前高估拥挤（≥138），暂配 0%，资金全部留给核心组合"
+        adaptive_weight, tone, action = 0.0, "muted", "当前高估拥挤（≥142），暂配 0%，资金全部留给核心组合"
 
     as_of_day = str(temp.get("as_of_day") or live.get("as_of_day") or "")
-    blocked_codes: set[str] = set()
-    for row in live.get("redeem_red_alerts") or []:
-        if str(row.get("alert_level") or "").upper() == "RED_IMMEDIATE" or "已公告强赎" in str(row.get("jsl_redeem_status") or ""):
-            if row.get("bond_code"):
-                blocked_codes.add(str(row["bond_code"]).strip())
+    redeem_alerts = _load_cb_redeem_alerts(doc)
+    blocked_codes: set[str] = set(redeem_alerts.keys())
     for row in live.get("credit_veto_excluded") or []:
         if row.get("bond_code"):
             blocked_codes.add(str(row["bond_code"]).strip())
 
     candidates: list[dict] = []
     seen_codes: set[str] = set()
+    filtered_counts = {"redeem_or_credit": 0, "short_maturity": 0, "deep_discount_credit": 0, "pure_equity_like": 0, "illiquid": 0}
     for idx, row in enumerate(live.get("double_low_top30") or [], 1):
         code = str(row.get("bond_code") or "").strip()
         px = float(row.get("close") or 0.0)
         amt5 = float(row.get("avg_amount_5d_wan") or 0.0)
-        if not code or code in seen_codes or code in blocked_codes or px <= 0:
+        if not code or code in seen_codes or px <= 0:
+            continue
+        if code in blocked_codes:
+            filtered_counts["redeem_or_credit"] += 1
             continue
         if amt5 > 0 and amt5 < 500.0:
+            filtered_counts["illiquid"] += 1
+            continue
+        rem_y = row.get("remain_years")
+        if rem_y is not None and float(rem_y) < 1.0:
+            filtered_counts["short_maturity"] += 1
+            continue
+        pb_prem = row.get("pure_bond_premium_pct")
+        if px < 92.0 or (pb_prem is not None and float(pb_prem) < -10.0):
+            filtered_counts["deep_discount_credit"] += 1
+            continue
+        conv_prem = row.get("convert_premium_pct")
+        if conv_prem is not None and float(conv_prem) < 3.0 and px > 118.0:
+            filtered_counts["pure_equity_like"] += 1
             continue
         seen_codes.add(code)
         candidates.append({
@@ -3652,9 +3784,10 @@ def load_cb_sleeve_signal(cb_json_path: Path | str | None = None) -> dict | None
             "close": px,
             "price_date": as_of_day,
             "double_low": float(row.get("double_low") or 0.0),
-            "convert_premium_pct": float(row.get("convert_premium_pct") or 0.0),
+            "convert_premium_pct": float(conv_prem or 0.0),
+            "pure_bond_premium_pct": float(pb_prem) if pb_prem is not None else None,
             "rating": str(row.get("rating") or ""),
-            "remain_years": float(row.get("remain_years") or 0.0),
+            "remain_years": float(rem_y) if rem_y is not None else 0.0,
             "avg_amount_5d_wan": amt5,
             "rank": int(row.get("rank") or idx),
         })
@@ -3663,6 +3796,7 @@ def load_cb_sleeve_signal(cb_json_path: Path | str | None = None) -> dict | None
         "as_of_day": as_of_day,
         "median_double_low": round(dl, 1),
         "median_price": temp.get("median_price"),
+        "double_low_hist_pctile": temp.get("double_low_hist_pctile"),
         "regime_label": str(temp.get("regime_label") or ""),
         "adaptive_weight": adaptive_weight,
         "weight_pct": int(round(adaptive_weight * 100)),
@@ -3670,6 +3804,8 @@ def load_cb_sleeve_signal(cb_json_path: Path | str | None = None) -> dict | None
         "action": action,
         "candidate_count": len(candidates),
         "candidates": candidates,
+        "redeem_alerts": redeem_alerts,
+        "filtered_counts": filtered_counts,
     }
 
 
@@ -3679,21 +3815,61 @@ def apply_cb_sleeve_to_targets(
     *,
     capital: float,
     cb_signal: dict | None = None,
+    has_existing_cb: bool = False,
 ) -> tuple[dict, dict | None]:
-    """将可转债非对称独立仓接入目标权重：按独立比例缩放核心组合并注入排雷后的双低单券可转债。"""
+    """将可转债非对称独立仓接入目标权重：温度防抖、逐只 10 张实际成本浓缩（≥5 只）、高估提醒与显式报错。"""
     mode = str(cb_sleeve_mode or DEFAULT_CB_SLEEVE_MODE).strip().lower()
     if mode not in CB_SLEEVE_MODES:
         mode = DEFAULT_CB_SLEEVE_MODE
     sig = cb_signal if cb_signal is not None else load_cb_sleeve_signal()
     if sig is None:
-        return target_pack, None
+        if mode == "off":
+            return target_pack, None
+        err_info = {
+            "mode": mode,
+            "mode_label": CB_SLEEVE_MODES[mode],
+            "as_of_day": "",
+            "median_double_low": None,
+            "median_price": None,
+            "regime_label": "信号缺失",
+            "adaptive_weight": 0.0,
+            "weight_pct": 0,
+            "applied_weight": 0.0,
+            "applied_pct": 0,
+            "tone": "warn",
+            "action": "可转债每日温度与排雷信号文件缺失或损坏，暂无法生成转债独立仓指令",
+            "candidate_count": 0,
+            "selected_count": 0,
+            "note": "⚠️ 未读到今日可转债温度与排雷信号（phase2_b1_cb_strategy.json 缺失或异常），本次未能启用可转债独立仓，请先检查盘后数据更新。",
+            "warning": "可转债信号缺失，本次未能生成转债独立仓配置。",
+        }
+        return target_pack, err_info
 
+    dl = float(sig["median_double_low"])
     if mode == "temp_adaptive":
-        applied_weight = float(sig["adaptive_weight"])
+        # 迟滞防抖带：空仓需 <135 才新建 10%；已持仓可容忍至 <142 继续持有 10%，≥142 才清仓
+        if dl < 118.0:
+            applied_weight = 0.25
+        elif dl < 126.0:
+            applied_weight = 0.18
+        elif dl < 135.0 or (has_existing_cb and dl < 142.0):
+            applied_weight = 0.10
+        else:
+            applied_weight = 0.0
     elif mode == "fixed_15":
         applied_weight = 0.15
     else:
         applied_weight = 0.0
+
+    warning_msg = ""
+    if mode == "fixed_15" and dl >= 138.0:
+        pctile = sig.get("double_low_hist_pctile")
+        pct_txt = f"（历史分位 {pctile * 100:.1f}%）" if pctile is not None else ""
+        est_sell = round(float(capital) * 0.15 / 10000.0, 1)
+        warning_msg = (
+            f"高估区提醒：当前可转债双低中位 {dl:.1f}{pct_txt}处于高估拥挤区，强选「固定 15%」约需腾出 {est_sell:.1f} 万元核心持仓建仓；"
+            f"9 年历史实测固定 15% 比温度自适应长期年化约低 1.3 个百分点（回撤仅浅约 1.3 个百分点），高估期更建议使用「温度自适应（当前 0%）」。"
+        )
 
     info = {
         "mode": mode,
@@ -3711,32 +3887,46 @@ def apply_cb_sleeve_to_targets(
         "candidate_count": sig["candidate_count"],
         "selected_count": 0,
         "note": "",
+        "warning": warning_msg,
     }
 
     if applied_weight <= 0:
         if mode == "temp_adaptive":
-            info["note"] = f"已开启温度自适应，当前双低中位 {sig['median_double_low']} 处于高估区（≥138），本次自动配 0%，资金全部留给核心组合。"
+            if dl < 142.0:
+                info["note"] = f"已开启温度自适应，当前双低中位 {dl:.1f} 处于 135～142 防抖缓冲带，空仓不追买（配 0%），资金全部留给核心组合。"
+            else:
+                info["note"] = f"已开启温度自适应，当前双低中位 {dl:.1f} 处于高估区（≥142），本次自动配 0%，资金全部留给核心组合。"
         return target_pack, info
 
     candidates = sig.get("candidates") or []
     cb_budget = max(0.0, float(capital) * applied_weight)
-    if not candidates:
+    min_diversify = 5
+    if len(candidates) < min_diversify:
         info["applied_weight"] = 0.0
         info["applied_pct"] = 0
-        info["note"] = "今日暂无通过信用与强赎排雷的可转债候选，本次暂配 0%。"
+        info["note"] = f"今日通过信用、强赎与临期严选的可转债仅剩 {len(candidates)} 只（不足最低分散要求 {min_diversify} 只），为防集中踩雷本次暂配 0%。"
         return target_pack, info
 
-    # 常规分散 15 只（单券≤独立仓 10%）；小资金时自动浓缩以保证每只至少能买 1 手（10 张）
-    min_one_lot = min(c["close"] * 10.0 for c in candidates[:15])
-    if cb_budget < min_one_lot:
+    # 逐只按「10 张 + 手续费」实际成本浓缩：优先分散 15 只，最低分散 5 只，绝不单押 1 只
+    chosen: list[dict] = []
+    max_n = min(15, len(candidates))
+    for n in range(max_n, min_diversify - 1, -1):
+        pool = candidates[:n]
+        per_budget = cb_budget / n
+        if all(per_budget >= c["close"] * 10.0 * (1.0 + CB_FEE_RATE) for c in pool):
+            chosen = pool
+            break
+
+    if not chosen:
+        need_min = max(c["close"] * 10.0 * (1.0 + CB_FEE_RATE) for c in candidates[:min_diversify]) * min_diversify
         info["applied_weight"] = 0.0
         info["applied_pct"] = 0
-        info["note"] = f"当前独立仓预算约 {cb_budget:,.0f} 元，不足买入 1 手（10 张约 {min_one_lot:,.0f} 元），本次暂不拆出可转债独立仓。"
+        info["note"] = (
+            f"当前可转债独立仓预算约 {cb_budget:,.0f} 元，不足分散买满 {min_diversify} 只各 1 手（约需 {need_min:,.0f} 元），"
+            f"为避免单券信用集中风险，本次暂不拆出可转债独立仓。"
+        )
         return target_pack, info
 
-    max_affordable_n = max(1, int(cb_budget // max(min_one_lot * 1.15, 1100.0)))
-    n_bonds = min(len(candidates), 15, max_affordable_n)
-    chosen = candidates[:n_bonds]
     per_weight = applied_weight / len(chosen)
 
     core_scale = 1.0 - applied_weight
@@ -3757,13 +3947,13 @@ def apply_cb_sleeve_to_targets(
             "close": bond["close"],
             "price_date": bond["price_date"],
             "pending_quote": False,
-            "source": f"双低转债#{bond['rank']}（双低{bond['double_low']:.1f}·{bond['rating'] or 'AA-以上'}）",
+            "source": f"双低转债#{bond['rank']}（双低{bond['double_low']:.1f}·{bond['rating'] or 'AA-以上'}·剩{bond['remain_years']:.1f}年）",
         }
 
     info["selected_count"] = len(chosen)
     info["note"] = (
         f"已按「{CB_SLEEVE_MODES[mode]}」划拨 {info['applied_pct']}% 独立仓，原核心组合等比缩至 {100 - info['applied_pct']}%，"
-        f"分散配置 {len(chosen)} 只信用/强赎排雷后的双低可转债（10 张/手，免印花税）。"
+        f"分散配置 {len(chosen)} 只通过信用、强赎、临期与纯股性严选的双低可转债（10 张/手，免印花税）。"
     )
     as_of = max(str(target_pack.get("as_of") or ""), sig["as_of_day"])
     updated_pack = {
@@ -3871,15 +4061,52 @@ def generate_rebalance_plan(
         held_codes=set(all_held_codes),
         concise=concise,
     )
+    sec_by_code = _load_security_maps()[0]
+    has_existing_cb = any(sec_by_code.get(c, {}).get("instrument_type") == "CB" for c in all_held_codes)
     resolved_cb_mode = str(cb_sleeve_mode or DEFAULT_CB_SLEEVE_MODE).strip().lower()
     if resolved_cb_mode not in CB_SLEEVE_MODES:
         resolved_cb_mode = DEFAULT_CB_SLEEVE_MODE
+    eff_cb_signal = cb_signal if cb_signal is not None else load_cb_sleeve_signal()
     target_pack, cb_sleeve_info = apply_cb_sleeve_to_targets(
         target_pack,
         resolved_cb_mode,
         capital=est_capital,
-        cb_signal=cb_signal,
+        cb_signal=eff_cb_signal,
+        has_existing_cb=has_existing_cb,
     )
+    # 若用户已有单券可转债触发强赎红灯，无论当前转债开关是否开启，强制标为清仓卖出防强制低价赎回
+    redeem_alerts = (eff_cb_signal.get("redeem_alerts") if eff_cb_signal else None) or _load_cb_redeem_alerts()
+    for code in all_held_codes:
+        meta_c = sec_by_code.get(code, {})
+        if meta_c.get("instrument_type") == "CB" and code in redeem_alerts:
+            why_r = redeem_alerts[code]
+            target_pack["targets"][code] = {
+                **meta_c,
+                "code": code,
+                "name": meta_c.get("name", code),
+                "instrument_type": "CB",
+                "board": "CB",
+                "board_label": "可转债",
+                "sleeve": "CB",
+                "weight": 0.0,
+                "force_sell": True,
+                "source": f"强赎强制清仓（{why_r}）",
+            }
+            warnings.append(f"⚠️ 持仓可转债 {code}（{meta_c.get('name', code)}）已触发强赎预警：{why_r}，已强制列入卖出清单，请及时卖出或转股！")
+
+    # 若用户持有含转债场外基金且开启了非零转债独立仓，提示核对已有转债风险敞口
+    if cb_sleeve_info and cb_sleeve_info.get("applied_weight", 0.0) > 0:
+        otc_cb_held = [
+            f"{c}({sec_by_code[c].get('name', c)})"
+            for c in all_held_codes
+            if c in sec_by_code and sec_by_code[c].get("instrument_type") == "OTC_FUND"
+            and any(k in str(sec_by_code[c].get("name") or "") for k in ("转债", "可转债"))
+        ]
+        if otc_cb_held:
+            warnings.append(f"转债敞口提示：您已持有场外转债基金 {'、'.join(otc_cb_held)}，请先核对其实际转债仓位后再决定是否叠加单券可转债。")
+        if accounts_list and not any(_is_brokerage_account(a["account_id"]) for a in accounts_list):
+            warnings.append("平台权限提示：当前所选平台不支持场内单券可转债交易，请切换至同花顺等证券账户执行转债买单。")
+
     if reserve_ratio:
         targets = {code: dict(asset, weight=asset["weight"] * (1. - reserve_ratio))
                    for code, asset in target_pack["targets"].items()}
@@ -3889,6 +4116,8 @@ def generate_rebalance_plan(
         warnings.append(target_pack["strategy_note"])
     elif cb_sleeve_info and cb_sleeve_info.get("note"):
         warnings.append(cb_sleeve_info["note"])
+    if cb_sleeve_info and cb_sleeve_info.get("warning"):
+        warnings.append(cb_sleeve_info["warning"])
     all_codes = sorted(set(all_held_codes) | set(target_pack["targets"].keys()))
     all_snaps, mkt_day_all = fetch_market_snapshots(all_codes, db_path=db_path)
     for code, asset in target_pack["targets"].items():
@@ -3931,9 +4160,23 @@ def generate_rebalance_plan(
     else:
         plan["tranche_info"] = None
     plan["resolved_source_mode"] = resolved_mode
+    blocked_us_gap = round(sum(float(item.get("target_gap") or 0.0) for item in (plan.get("quote_previews") or [])), 2)
+    us_parking_guide = None
+    if blocked_us_gap >= 10_000.0:
+        us_parking_guide = {
+            "blocked_amount": blocked_us_gap,
+            "title": "高溢价美股预算泊车指引",
+            "summary": (
+                f"当前有约 {blocked_us_gap:,.0f} 元美股预算因场内溢价超过 5% 被门禁暂缓买入："
+                "建议先放入场内货币基金（511880 银华日利 / 511990 华宝添益）或国债逆回购赚取现金收益，等溢价回落至 5% 以内再买入；"
+                "若希望提前配置海外，最多可将其中一半资金分日申购零溢价、开放申购的美股为主主动型全球基金（如工银全球精选、富国全球科技互联网、广发全球精选等）。"
+            ),
+        }
+        plan["warnings"].append(us_parking_guide["summary"])
     plan.update(rotate_stocks=rotate_stocks, tranches=tranches, concise=concise,
                 keep_cap=keep_cap if rotate_stocks else 0.0, max_stocks=max_stocks if rotate_stocks else 0,
-                cb_sleeve_mode=resolved_cb_mode, cb_sleeve=cb_sleeve_info, intraday_clock=dict(INTRADAY_CLOCK_GUIDE))
+                cb_sleeve_mode=resolved_cb_mode, cb_sleeve=cb_sleeve_info,
+                intraday_clock=dict(INTRADAY_CLOCK_GUIDE), us_parking_guide=us_parking_guide)
     mark_buy_funding(plan, accounts_list)
     if reserve_ratio:
         summary = plan["summary"]

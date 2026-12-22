@@ -228,19 +228,25 @@ def _staged_results(
         capitals = [max(0.0, a["current_total_assets"] + (monthly_cash * stages if idx == funded else 0.0))
                     for idx, a in enumerate(accounts)]
         valued = [[row for row in rows if row["market_value"] is not None] for rows in portfolios]
-        budgets = rd.allocate_sleeve_budgets(valued, capitals, targets)
+        budgets = rd.allocate_sleeve_budgets(valued, capitals, targets, account_ids=[a["account_id"] for a in accounts])
     if not 0 <= max_turnover_per_stage <= 1:
         raise HTTPException(422, "单期换手上限应在 0% 到 100% 之间。")
     eff_opt = "linear" if str(optimizer or "convex").lower() == "linear" else "convex"
     results = []
     for index, account in enumerate(accounts):
+        acct_targets = plan["target_assets"]
+        acct_budget = budgets[index]
+        if not rd._is_brokerage_account(account["account_id"]):
+            acct_targets = [asset for asset in acct_targets if asset.get("instrument_type") != "CB"]
+            if acct_budget is not None and acct_budget.get("CB"):
+                acct_budget = {**acct_budget, "CB": 0.0}
         result = build_staged_rebalance_plan(
             portfolios[index], account["current_cash"], target_scheme=plan["strategy_key"], stages=stages,
             monthly_cash=monthly_cash if index == funded else 0.0,
             max_turnover_per_stage=max_turnover_per_stage,
             incremental_only=incremental,
             # 只买不卖：账户里原有的闲置现金和每期新增资金都可以分期投进去，只是不卖出现有持仓
-            target_assets=plan["target_assets"], sleeve_budgets=budgets[index], new_cash_only=False,
+            target_assets=acct_targets, sleeve_budgets=acct_budget, new_cash_only=False,
             optimizer=eff_opt,
             reserve_ratio=plan.get("reserve_ratio", 0.0),
         )

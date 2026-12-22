@@ -17,7 +17,9 @@ from time import perf_counter
 from PIL import Image
 
 from invest.app import kit
-from invest.modules.data import ensure_gold_accum, get_security, search_otc_fund
+from invest.modules.data import (
+    ensure_convertible_bond, ensure_gold_accum, get_security, lookup_convertible_bond, search_otc_fund,
+)
 from invest.modules.research import llm
 from .staging import BJ, GOLD_WORDS, _snapshot_security, match_security
 
@@ -259,7 +261,11 @@ def _match_row(item: dict, today) -> dict:
         sec = ensure_gold_accum(fetch_nav=False)
     else:
         is_fund = asset_type == "FUND"
-        if code and len(code) == 6 and code.isdigit():
+        if not is_fund:
+            cb_hit = lookup_convertible_bond(code=code, name=name or "")
+            if cb_hit is not None:
+                sec = ensure_convertible_bond(cb_hit["code"], cb_hit["name"])
+        if sec is None and code and len(code) == 6 and code.isdigit():
             sec = kit.find_security(code, "OTC_FUND" if is_fund else None)
         if sec is None and (code or name):
             sid, reason = match_security(code, name, today, fund=is_fund, off_exchange=is_fund)
@@ -296,7 +302,7 @@ def _match_row(item: dict, today) -> dict:
     exchange = (sec.get("exchange") if sec else None) or ""
     matched = bool(sec)
     kind = "gold" if inst_type == "GOLD_ACCUM" else "fund" if inst_type == "OTC_FUND" else (
-        "stock" if inst_type in ("STOCK", "ETF", "LOF", "REIT") else "other"
+        "cb" if inst_type == "CB" else ("stock" if inst_type in ("STOCK", "ETF", "LOF", "REIT") else "other")
     )
     return {
         "name": final_name,

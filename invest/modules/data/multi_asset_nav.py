@@ -27,6 +27,9 @@ OTC_ROOT = STD_ROOT / "otc_funds"
 FUND_CATALOG = OTC_ROOT / "all_fund_list.parquet"
 USER_FUNDS = OTC_ROOT / "user_funds.json"
 GOLD_HISTORY = STD_ROOT / "other_assets" / "gold_au9999.parquet"
+CB_ROOT = STD_ROOT / "convertible_bonds"
+CB_BASIC_PATH = CB_ROOT / "cb_basic.parquet"
+CB_VALUE_DIR = CB_ROOT / "cb_value_daily"
 SLEEVES = ("STOCK", "GOLD", "US_EQ", "BOND", "CB", "CASH", "OTHER")
 _OVERRIDE_DDL = """CREATE TABLE IF NOT EXISTS asset_sleeve_override (
     security_id TEXT PRIMARY KEY, sleeve TEXT NOT NULL, updated_at TEXT)"""
@@ -275,6 +278,69 @@ def ensure_gold_accum(
     return security
 
 
+def lookup_convertible_bond(code: str = "", name: str = "") -> dict | None:
+    """只读查询本地标准可转债主表 `cb_basic.parquet`，按 6 位代码或简称精确匹配存续/历史可转债。"""
+    if not CB_BASIC_PATH.is_file():
+        return None
+    df = pd.read_parquet(CB_BASIC_PATH, columns=["bond_code", "bond_name", "exchange", "is_delisted"])
+    clean_code = str(code or "").strip()
+    clean_name = re.sub(r"\s+", "", str(name or "").strip())
+    hit = pd.DataFrame()
+    if re.fullmatch(r"[0-9]{6}", clean_code):
+        hit = df[df["bond_code"].astype(str).str.strip() == clean_code]
+    if hit.empty and clean_name:
+        hit = df[df["bond_name"].astype(str).str.replace(r"\s+", "", regex=True) == clean_name]
+    if hit.empty:
+        return None
+    active = hit[hit["is_delisted"].eq(False)]
+    row = (active if not active.empty else hit).iloc[-1]
+    ex_raw = str(row["exchange"] or "").strip().upper()
+    exch = "SSE" if ex_raw in ("SH", "SSE") or str(row["bond_code"]).startswith(("11", "13")) else "SZSE"
+    return {
+        "code": str(row["bond_code"]).strip(),
+        "name": str(row["bond_name"]).strip(),
+        "exchange": exch,
+        "is_delisted": bool(row["is_delisted"]),
+    }
+
+
+def ensure_convertible_bond(code: str, name_hint: str | None = None) -> dict:
+    """按本地可转债主表登记单券可转债至证券主表，返回带 security_id 的标准证券记录。"""
+    found = lookup_convertible_bond(code=code, name=name_hint or "")
+    if found is None:
+        raise LookupError(f"未在可转债主表中找到 {code or name_hint}")
+    security = register_custom_security(found["exchange"], found["code"], found["name"], "CB", "CB")
+    security.update(fund_type="", asset_sleeve="CB")
+    return security
+
+
+def _load_cb_price_frame(code: str, start: date, end: date) -> pd.DataFrame:
+    if not CB_VALUE_DIR.is_dir():
+        return pd.DataFrame(columns=["close"])
+    parts = sorted(CB_VALUE_DIR.rglob("*.parquet"))
+    if not parts:
+        return pd.DataFrame(columns=["close"])
+    frames = []
+    for p in parts:
+        yr_match = re.search(r"year=(\d{4})", str(p))
+        if yr_match:
+            yr = int(yr_match.group(1))
+            if yr < start.year - 1 or yr > end.year:
+                continue
+        sub = pd.read_parquet(p, columns=["trading_date", "bond_code", "em_close"])
+        sub = sub[sub["bond_code"].astype(str).str.strip() == str(code).strip()]
+        if not sub.empty:
+            frames.append(sub)
+    if not frames:
+        return pd.DataFrame(columns=["close"])
+    df = pd.concat(frames, ignore_index=True)
+    df["trading_date"] = pd.to_datetime(df["trading_date"]).dt.date
+    df["close"] = pd.to_numeric(df["em_close"], errors="coerce")
+    df = df.dropna(subset=["close"])
+    df = df[df["close"] > 0].drop_duplicates("trading_date", keep="last").sort_values("trading_date")
+    return df.set_index("trading_date")[["close"]].loc[start:end]
+
+
 def _calendar_exchange(security: dict) -> str:
     exchange = security["exchange"]
     return "SSE" if exchange in ("OTC", "SGE") else exchange
@@ -286,6 +352,8 @@ def _price_frame(security: dict, start: date, end: date) -> tuple[pd.DataFrame, 
         path, field, columns = _fund_path(security["code"]), "unit_nav", ["unit_nav", "adj_nav"]
     elif kind == "GOLD_ACCUM":
         path, field, columns = GOLD_HISTORY, "close", ["close", "source"]
+    elif kind == "CB":
+        return _load_cb_price_frame(security["code"], start, end), "close"
     elif kind in LISTED_FUND_DAILY:
         return load_listed_fund_daily(security, start, end).set_index("trading_date"), "close"
     elif kind == "STOCK" or kind.startswith("ETF"):
@@ -389,6 +457,8 @@ def classify_asset_sleeve(security: dict) -> str:
         fund_type = _user_funds().get(security["code"], {}).get("fund_type")
     description = f"{name} {fund_type or ''}"
     rule = security.get("rule_class") or kind
+    if kind == "CB":
+        return "CB"
     if kind == "STOCK":
         return "STOCK"
     if rule in ("GOLD_ACCUM", "ETF_GOLD") or any(word in name for word in ("黄金", "上海金", "金ETF")):

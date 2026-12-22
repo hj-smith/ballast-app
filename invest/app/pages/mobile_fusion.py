@@ -1049,6 +1049,7 @@ def mobile_rebalance(
         "cb_sleeve_mode": plan.get("cb_sleeve_mode", rd.DEFAULT_CB_SLEEVE_MODE),
         "cb_sleeve": plan.get("cb_sleeve"),
         "intraday_clock": plan.get("intraday_clock") or rd.INTRADAY_CLOCK_GUIDE,
+        "us_parking_guide": plan.get("us_parking_guide"),
     })
 
 
@@ -1140,6 +1141,7 @@ def mobile_staged_rebalance(
         "cb_sleeve_mode": plan.get("cb_sleeve_mode", rd.DEFAULT_CB_SLEEVE_MODE),
         "cb_sleeve": plan.get("cb_sleeve"),
         "intraday_clock": plan.get("intraday_clock") or rd.INTRADAY_CLOCK_GUIDE,
+        "us_parking_guide": plan.get("us_parking_guide"),
     })
 
 

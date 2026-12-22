@@ -105,10 +105,12 @@ __all__ += [
 
 from .multi_asset_nav import (
     classify_asset_sleeve,
+    ensure_convertible_bond,
     ensure_gold_accum,
     ensure_otc_fund,
     latest_asset_price,
     load_asset_price_series,
+    lookup_convertible_bond,
     refresh_all_fund_catalog,
     refresh_held_multi_assets,
     search_otc_fund,
@@ -116,8 +118,8 @@ from .multi_asset_nav import (
 )
 
 __all__ += [
-    "classify_asset_sleeve", "ensure_gold_accum", "ensure_otc_fund",
-    "latest_asset_price", "load_asset_price_series", "refresh_all_fund_catalog",
+    "classify_asset_sleeve", "ensure_convertible_bond", "ensure_gold_accum", "ensure_otc_fund",
+    "latest_asset_price", "load_asset_price_series", "lookup_convertible_bond", "refresh_all_fund_catalog",
     "refresh_held_multi_assets", "register_custom_security", "search_otc_fund",
     "set_asset_sleeve_override",
 ]
