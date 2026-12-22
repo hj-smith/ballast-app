@@ -357,7 +357,8 @@ def journal_page(request: Request, account: str = "", card_day: str = "", memo_c
                 "mae": None if row["mae"] is None else float(row["mae"]) * 100,
                 "mfe": None if row["mfe"] is None else float(row["mfe"]) * 100,
                 "drawdown": None if row["drawdown"] is None else float(row["drawdown"]) * 100,
-                "qty": row["qty"]} for row in excursions if row["mfe"] is not None][:MFE_LIMIT]
+                "qty": float(row["qty"]) if row["qty"] is not None else 0}
+               for row in excursions if row["mfe"] is not None][:MFE_LIMIT]
 
     raw_pairs = store.rebalance_pairs(account) if account else []
     cached_pairs = kit.cached_sig("journal-pairs", (account, day, raw_pairs),
