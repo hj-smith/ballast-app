@@ -11,6 +11,8 @@ def reference_qty(price: float | None, amount: float, minimum: int, step: int) -
 
 
 def domestic_qty(code: str, kind: str, price: float | None, amount: float) -> int:
+    if kind == "CB":
+        return reference_qty(price, amount, 10, 10)
     star = kind == "STOCK" and code.startswith(("688", "689"))
     return reference_qty(price, amount, 200 if star else 100, 1 if star else 100)
 
@@ -21,6 +23,8 @@ def sell_qty(code: str, kind: str, held: int, target: int) -> int:
     if target <= 0:
         return held
     difference = held - target
+    if kind == "CB":
+        return (difference // 10) * 10
     if kind == "STOCK" and code.startswith(("688", "689")):
         if difference < 200:
             return 0

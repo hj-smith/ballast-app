@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import csv
 import io
-import json
 from datetime import date
 from urllib.parse import urlencode
 
@@ -15,42 +14,6 @@ from invest.modules.allocation.stock_concise import CONCISE_MODES
 from invest.modules.portfolio import rebalance_diff as rd
 from invest.modules.portfolio.staged_rebalance import build_staged_rebalance_plan, export_staged_csv
 from invest.platform.calendar import next_trading_day
-from invest.platform.runtime.paths import DATA_ROOT
-
-
-def _cb_sleeve_signal() -> dict | None:
-    """读取每日自动更新的单券可转债市场温度，给出温度自适应独立袖套建议比例。"""
-    path = DATA_ROOT / "模型" / "phase2_b1_cb_strategy.json"
-    if not path.is_file():
-        return None
-    try:
-        doc = json.loads(path.read_text(encoding="utf-8"))
-    except Exception:
-        return None
-    live = doc.get("live_scan") or doc
-    temp = live.get("market_temperature") or {}
-    dl = temp.get("median_double_low")
-    if dl is None:
-        return None
-    dl = float(dl)
-    if dl < 118.0:
-        weight_pct, tone, action = 25, "ok", "极度低估黄金坑，建议划拨 25% 资金建可转债独立仓"
-    elif dl < 126.0:
-        weight_pct, tone, action = 18, "ok", "明显便宜区，建议划拨 18% 资金建可转债独立仓"
-    elif dl < 138.0:
-        weight_pct, tone, action = 10, "warn", "温和低估区，建议划拨 10% 资金建可转债独立仓"
-    else:
-        weight_pct, tone, action = 0, "muted", "当前高估拥挤（≥138），暂配 0%，资金全部留给核心组合"
-    return {
-        "as_of_day": temp.get("as_of_day") or live.get("as_of_day") or "",
-        "median_double_low": round(dl, 1),
-        "median_price": temp.get("median_price"),
-        "regime_label": temp.get("regime_label") or "",
-        "weight_pct": weight_pct,
-        "tone": tone,
-        "action": action,
-        "candidate_count": len(live.get("double_low_top30") or []),
-    }
 
 router = APIRouter()
 
@@ -150,6 +113,10 @@ def _generate_plan(*, extra_cash, **options):
     concise = options.get("concise", "")
     if concise and (concise not in CONCISE_MODES or not options["strategy_key"].startswith("alloc:")):
         raise HTTPException(422, "当前策略不支持所选个股清单。")
+    cb_mode = str(options.get("cb_sleeve_mode") or rd.DEFAULT_CB_SLEEVE_MODE).strip().lower()
+    if cb_mode not in rd.CB_SLEEVE_MODES:
+        raise HTTPException(422, "所选可转债独立仓模式无效，请重新选择。")
+    options["cb_sleeve_mode"] = cb_mode
     rot = _resolve_rotate_stocks(options.get("rotate_stocks"))
     options["rotate_stocks"] = rot
     if extra_cash >= 0:
@@ -196,7 +163,16 @@ def _generate_plan(*, extra_cash, **options):
     equity = sum(row["cash"] + sum(rd.position_value(qty, held_quotes.get(code, {}).get("close") or 0)
                                     for code, qty in row["holdings"].items()) for row in accounts)
     target = rd.build_target_weights(options["strategy_key"], capital=equity, held_codes=codes, concise=concise)
+    target, cb_sleeve_info = rd.apply_cb_sleeve_to_targets(target, cb_mode, capital=equity)
+    if cb_sleeve_info and cb_sleeve_info.get("note"):
+        warnings.append(cb_sleeve_info["note"])
     quotes, market_day = rd.fetch_market_snapshots(sorted(codes | target["targets"].keys()))
+    for code, asset in target["targets"].items():
+        if asset.get("instrument_type") == "CB" and code not in quotes and asset.get("close"):
+            quotes[code] = {
+                "code": code, "close": float(asset["close"]), "price_date": str(asset.get("price_date") or ""),
+                "is_suspended": False, "is_missing_price": False,
+            }
     plan = rd.compute_multi_account_rebalance_plan(
         accounts=accounts, target_items=target["targets"], market_snapshots=quotes,
         separate_accounts=options.get("separate_accounts", False),
@@ -219,6 +195,7 @@ def _generate_plan(*, extra_cash, **options):
     plan.update(resolved_source_mode=mode, resolved_source_id=source_id, manual_holdings_text=holdings_text,
                 manual_cash=manual_cash, used_demo_fallback=demo, account_sources=sources,
                 strategy_catalog=rd.list_strategy_catalog(), rotate_stocks=rot, concise=concise,
+                cb_sleeve_mode=cb_mode, cb_sleeve=cb_sleeve_info, intraday_clock=dict(rd.INTRADAY_CLOCK_GUIDE),
                 tranches=rd.DEFAULT_TRANCHES, keep_cap=rd.DEFAULT_KEEP_CAP, max_stocks=rd.DEFAULT_MAX_STOCKS)
     rd.mark_buy_funding(plan, accounts)
     return plan
@@ -377,6 +354,7 @@ def _export_query_url(plan: dict, **stage_options) -> str:
         "rotate_stocks": "1" if plan.get("rotate_stocks") else "0",
         "min_trade_pct": str(plan["min_trade_pct"]),
         "cash_policy": plan["cash_policy"],
+        "cb_sleeve_mode": plan.get("cb_sleeve_mode", rd.DEFAULT_CB_SLEEVE_MODE),
     }
     if plan["resolved_source_mode"] == "manual":
         params["manual_holdings"] = plan["manual_holdings_text"]
@@ -415,7 +393,9 @@ def _render_plan_page(request: Request, account: str, plan: dict, *,
         class_labels=rd.CLASS_LABELS,
         staged=staged,
         stage_options=stage_options,
-        cb_sleeve=_cb_sleeve_signal(),
+        cb_sleeve=plan.get("cb_sleeve") or rd.load_cb_sleeve_signal(),
+        cb_sleeve_options=list(rd.CB_SLEEVE_MODES.items()),
+        intraday_clock=plan.get("intraday_clock") or rd.INTRADAY_CLOCK_GUIDE,
         staged_results=_staged_results(
             plan, stages, monthly_cash, staged_incremental,
             max_turnover_per_stage=max_turnover_per_stage, optimizer=optimizer,
@@ -437,6 +417,7 @@ def rebalance_page(
     rotate_stocks: str = "auto",
     min_trade_pct: float = rd.DEFAULT_MIN_TRADE_PCT,
     cash_policy: str = "auto",
+    cb_sleeve_mode: str = rd.DEFAULT_CB_SLEEVE_MODE,
     manual_holdings: str = "",
     manual_cash: float = rd.DEFAULT_MANUAL_CASH,
 ):
@@ -453,6 +434,7 @@ def rebalance_page(
         rotate_stocks=rotate_stocks,
         min_trade_pct=min_trade_pct,
         cash_policy=cash_policy,
+        cb_sleeve_mode=cb_sleeve_mode,
     )
     return _render_plan_page(request, account, plan)
 
@@ -471,6 +453,7 @@ def rebalance_plan_post(
     rotate_stocks: str = Form("auto"),
     min_trade_pct: str = Form(str(rd.DEFAULT_MIN_TRADE_PCT)),
     cash_policy: str = Form("auto"),
+    cb_sleeve_mode: str = Form(rd.DEFAULT_CB_SLEEVE_MODE),
     manual_holdings: str = Form(""),
     manual_cash: str = Form(str(rd.DEFAULT_MANUAL_CASH)),
     plan_mode: str = Form("single"),
@@ -495,6 +478,7 @@ def rebalance_plan_post(
         rotate_stocks=rotate_stocks,
         min_trade_pct=_as_float(min_trade_pct, rd.DEFAULT_MIN_TRADE_PCT),
         cash_policy=cash_policy,
+        cb_sleeve_mode=cb_sleeve_mode,
     )
     return _render_plan_page(request, account, plan, staged=staged, stages=stages,
                              monthly_cash=monthly_cash, staged_incremental=_as_bool(staged_incremental),
@@ -513,6 +497,7 @@ def rebalance_export_csv_get(
     rotate_stocks: str = "auto",
     min_trade_pct: float = rd.DEFAULT_MIN_TRADE_PCT,
     cash_policy: str = "auto",
+    cb_sleeve_mode: str = rd.DEFAULT_CB_SLEEVE_MODE,
     manual_holdings: str = "",
     manual_cash: float = rd.DEFAULT_MANUAL_CASH,
     stages: int = 0,
@@ -535,6 +520,7 @@ def rebalance_export_csv_get(
         rotate_stocks=rotate_stocks,
         min_trade_pct=min_trade_pct,
         cash_policy=cash_policy,
+        cb_sleeve_mode=cb_sleeve_mode,
     )
     if stages:
         results = _staged_results(
@@ -563,6 +549,7 @@ def rebalance_export_csv_post(
     rotate_stocks: str = Form("auto"),
     min_trade_pct: str = Form(str(rd.DEFAULT_MIN_TRADE_PCT)),
     cash_policy: str = Form("auto"),
+    cb_sleeve_mode: str = Form(rd.DEFAULT_CB_SLEEVE_MODE),
     manual_holdings: str = Form(""),
     manual_cash: str = Form(str(rd.DEFAULT_MANUAL_CASH)),
 ):
@@ -579,6 +566,7 @@ def rebalance_export_csv_post(
         rotate_stocks=rotate_stocks,
         min_trade_pct=_as_float(min_trade_pct, rd.DEFAULT_MIN_TRADE_PCT),
         cash_policy=cash_policy,
+        cb_sleeve_mode=cb_sleeve_mode,
     )
     return _build_csv_response(plan)
 
@@ -595,6 +583,7 @@ def rebalance_plan_api(
     rotate_stocks: str = "auto",
     min_trade_pct: float = rd.DEFAULT_MIN_TRADE_PCT,
     cash_policy: str = "auto",
+    cb_sleeve_mode: str = rd.DEFAULT_CB_SLEEVE_MODE,
     manual_holdings: str = "",
     manual_cash: float = rd.DEFAULT_MANUAL_CASH,
 ):
@@ -611,6 +600,7 @@ def rebalance_plan_api(
         rotate_stocks=rotate_stocks,
         min_trade_pct=min_trade_pct,
         cash_policy=cash_policy,
+        cb_sleeve_mode=cb_sleeve_mode,
     )
     return {
         k: v for k, v in plan.items()
@@ -630,6 +620,7 @@ def rebalance_staged_api(
     incremental_only: str = "0",
     max_turnover_per_stage: float = 0.125,
     optimizer: str = "convex",
+    cb_sleeve_mode: str = rd.DEFAULT_CB_SLEEVE_MODE,
     manual_holdings: str = "",
     manual_cash: float = rd.DEFAULT_MANUAL_CASH,
 ):
@@ -646,6 +637,7 @@ def rebalance_staged_api(
         incremental_only=_as_bool(incremental_only),
         min_trade_pct=rd.DEFAULT_MIN_TRADE_PCT,
         cash_policy="auto",
+        cb_sleeve_mode=cb_sleeve_mode,
     )
     results = _staged_results(
         plan,

@@ -88,7 +88,7 @@
 {% set sm = plan.strategy_meta %}
 {% set show_acct_col = plan.pooled_accounts or (plan.account_plans and plan.account_plans|length > 1) %}
 {% macro qty(value, kind) %}{{ "{:,}".format(value) }}{% if kind in holding_units %} {{ holding_units[kind] }}{% endif %}{% endmacro %}
-{% macro price(value, kind) %}{% if value is none %}—{% elif kind == 'STOCK' %}{{ '%.2f'|format(value) }}{% elif kind == 'ETF' %}{{ '%.3f'|format(value) }}{% else %}{{ value }}{% endif %}{% endmacro %}
+{% macro price(value, kind) %}{% if value is none %}—{% elif kind == 'STOCK' %}{{ '%.2f'|format(value) }}{% elif kind in ('ETF', 'CB') %}{{ '%.3f'|format(value) }}{% else %}{{ value }}{% endif %}{% endmacro %}
 {% macro code_link(code, kind) %}{% if code %}{{ code|stock(none, kind) }}{% else %}—{% endif %}{% endmacro %}
 
 <div class="head" style="margin-bottom:14px;">
@@ -201,6 +201,16 @@
             {% endfor %}
           </optgroup>
         </select>
+      </label>
+
+      <label class="f">
+        可转债独立仓（可选增厚）
+        <select name="cb_sleeve_mode" id="rb-cb-sleeve-mode">
+          {% for val, lbl in cb_sleeve_options %}
+          <option value="{{ val }}" {% if plan.get('cb_sleeve_mode', 'off') == val %}selected{% endif %}>{{ lbl }}</option>
+          {% endfor %}
+        </select>
+        <span class="hint">启用后按比例缩减核心组合，单独生成双低可转债 10 张/手整手买单。</span>
       </label>
 
       {% if concise_label %}
@@ -342,19 +352,29 @@
         <span class="muted" style="font-size:11.5px;">双低中位 <strong>{{ cb_sleeve.median_double_low }}</strong>（{{ cb_sleeve.as_of_day }}）</span>
       </div>
       <p style="margin:5px 0 4px;font-size:12.5px;line-height:1.55;color:var(--ink-2);">
-        建议独立仓位 <strong>{{ cb_sleeve.weight_pct }}%</strong>：{{ cb_sleeve.action }}。
+        今日温度建议 <strong>{{ cb_sleeve.weight_pct }}%</strong>：{{ cb_sleeve.action }}。
+        {% if plan.get('cb_sleeve_mode', 'off') != 'off' %}
+        <br><strong>本次调仓单状态：</strong>{{ cb_sleeve.note or ('已生效 ' ~ cb_sleeve.applied_pct ~ '%') }}
+        {% endif %}
       </p>
-      <a href="{{ url('/etf', account=account, tab='cb') }}" style="font-size:12px;">查看今日信用/强赎排雷后的双低可转债清单 →</a>
+      <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-top:6px;">
+        <button type="button" class="rb-pill" onclick="rbApplyCbMode('temp_adaptive')">按温度自适应试算</button>
+        <button type="button" class="rb-pill" onclick="rbApplyCbMode('fixed_15')">按固定 15% 试算（立即生成转债清单）</button>
+        {% if plan.get('cb_sleeve_mode', 'off') != 'off' %}
+        <button type="button" class="rb-pill" onclick="rbApplyCbMode('off')">关闭独立仓</button>
+        {% endif %}
+        <a href="{{ url('/etf', account=account, tab='cb') }}" style="font-size:12px;margin-left:auto;">看完整排雷清单 →</a>
+      </div>
     </div>
     {% endif %}
     <div style="padding:10px 14px;border-radius:8px;background:var(--page);border:1px solid var(--line-soft);border-left:4px solid #2c5e85;">
       <div style="display:flex;justify-content:space-between;align-items:baseline;gap:8px;flex-wrap:wrap;">
-        <strong style="font-size:13px;">实盘日内挂单省滑点时钟</strong>
-        <span class="muted" style="font-size:11.5px;">A 股 T+1 实证</span>
+        <strong style="font-size:13px;">{{ intraday_clock.title }}</strong>
+        <span class="muted" style="font-size:11.5px;">{{ intraday_clock.basis }}</span>
       </div>
       <p style="margin:5px 0 0;font-size:12.5px;line-height:1.55;color:var(--ink-2);">
-        <strong>买单</strong>：常规 09:35 附近低吸；若早盘高开超 2% 或前 30 分钟冲高长上影回吐，改等午后均价附近缓买。<br>
-        <strong>卖单</strong>：避开 09:35 开盘砸盘，改在 <strong>09:50 / 11:15 / 14:30</strong> 分三段挂出。
+        <strong>买单</strong>：{{ intraday_clock.buy_tip }}<br>
+        <strong>卖单</strong>：{{ intraday_clock.sell_tip }}
       </p>
     </div>
   </div>
@@ -945,6 +965,13 @@ document.getElementById('rb-form').addEventListener('change', function (event) {
   }
   rbMarkChanged();
 });
+
+function rbApplyCbMode(mode) {
+  const form = document.getElementById('rb-form');
+  const sel = document.getElementById('rb-cb-sleeve-mode');
+  if (sel) sel.value = mode;
+  form.requestSubmit ? form.requestSubmit() : form.submit();
+}
 
 function rbPlanMode(staged) {
   document.getElementById('rb-staged-controls').hidden = !staged;

@@ -36,6 +36,7 @@ STOCK_BUY_COMMISSION_RATE = 0.0003   # 股票买入：0.03%（佣金 + 过户费
 STOCK_STAMP_DUTY_RATE = 0.0005       # 股票卖出：0.05%（印花税，仅卖出收取）
 STOCK_SELL_TOTAL_RATE = 0.0008       # 股票卖出合计：0.08%
 ETF_FEE_RATE = 0.0002                # 场内 ETF 买卖双向：0.02%（免印花税）
+CB_FEE_RATE = 0.0001                 # 场内可转债买卖双向：0.01%（免印花税，10 张/手）
 MIN_COMMISSION = 5.0                 # 传统券商单笔最低佣金 5 元
 LOW_LIQUIDITY_AMT20 = 50_000_000.0   # 20 日均成交额低于 5,000 万元提示低流动性
 CROSS_BORDER_PREMIUM_ALERT = 0.02    # 跨境 ETF 实时溢价率 > 2% 标红提醒
@@ -77,6 +78,18 @@ DEFAULT_MAX_STOCKS = 0
 DEFAULT_MANUAL_HOLDINGS = "518880 10000\n600036 2000"
 DEFAULT_MANUAL_CASH = 100_000.0
 DEFAULT_MIN_TRADE_PCT = 0.0
+DEFAULT_CB_SLEEVE_MODE = "off"
+CB_SLEEVE_MODES = {
+    "off": "不启用（保持原方案）",
+    "temp_adaptive": "温度自适应（低估配 10%～25%，高估自动 0%）",
+    "fixed_15": "稳健固定 15%（压回撤，始终配置双低可转债）",
+}
+INTRADAY_CLOCK_GUIDE = {
+    "title": "实盘日内挂单省滑点时钟",
+    "basis": "A股 T+1 实证",
+    "buy_tip": "常规买单可在 09:35 附近低吸；若早盘高开超 2% 或前 30 分钟冲高回落留长上影，改等午后均价附近再买。",
+    "sell_tip": "卖单尽量避开 09:35 开盘砸盘，改在 09:50 / 11:15 / 14:30 分三段挂出。",
+}
 
 BOARD_LABELS = {
     "MAIN": "主板",
@@ -84,6 +97,7 @@ BOARD_LABELS = {
     "STAR": "科创板",
     "BSE": "北交所",
     "ETF": "场内ETF",
+    "CB": "可转债",
     "OTC_FUND": "场外基金",
     "GOLD_ACCUM": "积存金",
 }
@@ -99,7 +113,7 @@ CLASS_LABELS = {
 }
 
 FRACTIONAL_TYPES = ("OTC_FUND", "GOLD_ACCUM")
-HOLDING_UNITS = {"STOCK": "股", "ETF": "份", "OTC_FUND": "份", "GOLD_ACCUM": "克"}
+HOLDING_UNITS = {"STOCK": "股", "ETF": "份", "CB": "张", "OTC_FUND": "份", "GOLD_ACCUM": "克"}
 Qty = int | Decimal
 
 SECURITIES_PATH = paths.STD_ROOT / "securities" / "securities.parquet"
@@ -140,12 +154,22 @@ def _fractional_qty(kind: str, qty: Decimal) -> Decimal:
     return qty.quantize(step, rounding=ROUND_DOWN)
 
 
+def _lot_params(code: str, instrument_type: str) -> tuple[int, int]:
+    """返回场内交易最小起点与步长：(min_lot, step_unit)。"""
+    if instrument_type == "CB":
+        return 10, 10
+    if is_star_stock(code, instrument_type):
+        return 200, 1
+    return 100, 100
+
+
 def _min_lot_amount(code: str, kind: str, price: float) -> float:
     if kind == "OTC_FUND":
         return 0.01
     if kind == "GOLD_ACCUM":
         return max(0.01, price * 0.0001)
-    return price * (200 if is_star_stock(code, kind) else 100)
+    min_lot, _ = _lot_params(code, kind)
+    return price * min_lot
 
 
 def calc_fee_detail(instrument_type: str, side: str, amount: float, *, short_fee: float = 0.0) -> FeeDetail:
@@ -154,7 +178,11 @@ def calc_fee_detail(instrument_type: str, side: str, amount: float, *, short_fee
         return FeeDetail(0.0, 0.0, 0.0, 0.0, 0.0)
     if instrument_type in FRACTIONAL_TYPES:
         return FeeDetail(short_fee, 0.0, short_fee, short_fee, 0.0)
-    if instrument_type == "ETF":
+    if instrument_type == "CB":
+        comm = round(amount * CB_FEE_RATE, 2)
+        stamp = 0.0
+        total = comm
+    elif instrument_type == "ETF":
         comm = round(amount * ETF_FEE_RATE, 2)
         stamp = 0.0
         total = comm
@@ -217,13 +245,11 @@ def calc_buy_qty_for_cash(
             amount = min(estimated_amount, budget).quantize(Decimal("0.01"), rounding=ROUND_DOWN)
             return amount / px
         return _fractional_qty(instrument_type, min(Decimal(desired_qty), budget / px))
-    star = is_star_stock(code, instrument_type)
-    unit = 1 if star else 100
-    min_lot = 200 if star else 100
+    min_lot, unit = _lot_params(code, instrument_type)
     if desired_qty < min_lot:
         return 0
 
-    rate = ETF_FEE_RATE if instrument_type == "ETF" else STOCK_BUY_COMMISSION_RATE
+    rate = CB_FEE_RATE if instrument_type == "CB" else (ETF_FEE_RATE if instrument_type == "ETF" else STOCK_BUY_COMMISSION_RATE)
     max_by_cash = int(available_cash // (price * (1.0 + rate)))
     qty = min(desired_qty, (max_by_cash // unit) * unit)
 
@@ -1645,7 +1671,7 @@ def _sale_for_net(code, kind, price, maximum, required, holders, exec_day, *, mi
     if kind in FRACTIONAL_TYPES:
         step = Decimal("0.0001" if kind == "GOLD_ACCUM" else "0.01")
     else:
-        step = 1 if is_star_stock(code, kind) else 100
+        _, step = _lot_params(code, kind)
     low, high = 1, math.ceil(maximum / step)
     while low < high:
         middle = (low + high) // 2
@@ -2226,16 +2252,15 @@ def compute_rebalance_plan(
                     if add_q:
                         bought_by_code[code] = already + add_q
                     continue
-                unit = 1 if is_star_stock(code, inst) else 100
-                min_lot = 200 if is_star_stock(code, inst) else 100
+                min_lot, unit = _lot_params(code, inst)
                 extra_cap = int(rem_deficit // px)
                 if already == 0:
                     if extra_cap < min_lot:
                         continue
-                    extra_desired = extra_cap if is_star_stock(code, inst) else (extra_cap // 100) * 100
+                    extra_desired = (extra_cap // unit) * unit
                     add_q = calc_buy_qty_for_cash(code, inst, px, extra_desired, deploy_budget)
                 else:
-                    extra_desired = extra_cap if is_star_stock(code, inst) else (extra_cap // 100) * 100
+                    extra_desired = (extra_cap // unit) * unit
                     if extra_desired < unit:
                         continue
                     add_q = 0
@@ -2531,7 +2556,8 @@ def compute_rebalance_plan(
                 raw_buy = row["tgt_qty"] - row["held"]
                 if raw_buy <= 0:
                     continue
-                desired_buy = raw_buy if is_star_stock(code, inst) else (raw_buy // 100) * 100
+                _, step_u = _lot_params(code, inst)
+                desired_buy = (raw_buy // step_u) * step_u
             buy_candidates.append((gap_amt, desired_buy, row))
 
         buy_qty_map: dict[str, int] = {}
@@ -2584,10 +2610,8 @@ def compute_rebalance_plan(
                 inst = row["meta"]["instrument_type"]
                 px = row["price"]
                 already_buy = buy_qty_map.get(c, 0)
-                if already_buy > 0:
-                    step_qty = 1 if is_star_stock(c, inst) else 100
-                else:
-                    step_qty = 200 if is_star_stock(c, inst) else 100
+                min_l, step_u = _lot_params(c, inst)
+                step_qty = step_u if already_buy > 0 else min_l
 
                 new_amt = round((already_buy + step_qty) * px, 2)
                 old_amt = round(already_buy * px, 2)
@@ -3247,9 +3271,11 @@ def _scale_order_qty(code: str, instrument_type: str, full_qty: Qty, scale: floa
         raw = Decimal(str(full_qty)) * Decimal(str(scale))
         return _fractional_qty(instrument_type, raw)
     raw_int = int(math.floor(float(full_qty) * scale))
-    if side == "BUY" and is_star_stock(code, instrument_type):
-        return raw_int if raw_int >= 200 else 0
-    return (raw_int // 100) * 100
+    min_lot, unit = _lot_params(code, instrument_type)
+    if side == "BUY":
+        scaled = (raw_int // unit) * unit
+        return scaled if scaled >= min_lot else 0
+    return (raw_int // unit) * unit
 
 
 def settlement_summary(plan: dict) -> dict:
@@ -3575,6 +3601,181 @@ def apply_tranche_pacing(plan: dict, tranches: int, *, accounts: list[dict] | No
     return out
 
 
+def load_cb_sleeve_signal(cb_json_path: Path | str | None = None) -> dict | None:
+    """读取每日自动更新的单券可转债市场温度与排雷后的双低候选列表。"""
+    path = Path(cb_json_path) if cb_json_path is not None else (paths.DATA_ROOT / "模型" / "phase2_b1_cb_strategy.json")
+    if not path.is_file():
+        return None
+    try:
+        doc = json.loads(path.read_text(encoding="utf-8"))
+    except Exception:
+        return None
+    live = doc.get("live_scan") or doc
+    temp = live.get("market_temperature") or {}
+    dl = temp.get("median_double_low")
+    if dl is None:
+        return None
+    dl = float(dl)
+    if dl < 118.0:
+        adaptive_weight, tone, action = 0.25, "ok", "极度低估黄金坑，建议划拨 25% 资金建可转债独立仓"
+    elif dl < 126.0:
+        adaptive_weight, tone, action = 0.18, "ok", "明显便宜区，建议划拨 18% 资金建可转债独立仓"
+    elif dl < 138.0:
+        adaptive_weight, tone, action = 0.10, "warn", "温和低估区，建议划拨 10% 资金建可转债独立仓"
+    else:
+        adaptive_weight, tone, action = 0.0, "muted", "当前高估拥挤（≥138），暂配 0%，资金全部留给核心组合"
+
+    as_of_day = str(temp.get("as_of_day") or live.get("as_of_day") or "")
+    blocked_codes: set[str] = set()
+    for row in live.get("redeem_red_alerts") or []:
+        if str(row.get("alert_level") or "").upper() == "RED_IMMEDIATE" or "已公告强赎" in str(row.get("jsl_redeem_status") or ""):
+            if row.get("bond_code"):
+                blocked_codes.add(str(row["bond_code"]).strip())
+    for row in live.get("credit_veto_excluded") or []:
+        if row.get("bond_code"):
+            blocked_codes.add(str(row["bond_code"]).strip())
+
+    candidates: list[dict] = []
+    seen_codes: set[str] = set()
+    for idx, row in enumerate(live.get("double_low_top30") or [], 1):
+        code = str(row.get("bond_code") or "").strip()
+        px = float(row.get("close") or 0.0)
+        amt5 = float(row.get("avg_amount_5d_wan") or 0.0)
+        if not code or code in seen_codes or code in blocked_codes or px <= 0:
+            continue
+        if amt5 > 0 and amt5 < 500.0:
+            continue
+        seen_codes.add(code)
+        candidates.append({
+            "code": code,
+            "name": str(row.get("bond_name") or code).strip(),
+            "close": px,
+            "price_date": as_of_day,
+            "double_low": float(row.get("double_low") or 0.0),
+            "convert_premium_pct": float(row.get("convert_premium_pct") or 0.0),
+            "rating": str(row.get("rating") or ""),
+            "remain_years": float(row.get("remain_years") or 0.0),
+            "avg_amount_5d_wan": amt5,
+            "rank": int(row.get("rank") or idx),
+        })
+
+    return {
+        "as_of_day": as_of_day,
+        "median_double_low": round(dl, 1),
+        "median_price": temp.get("median_price"),
+        "regime_label": str(temp.get("regime_label") or ""),
+        "adaptive_weight": adaptive_weight,
+        "weight_pct": int(round(adaptive_weight * 100)),
+        "tone": tone,
+        "action": action,
+        "candidate_count": len(candidates),
+        "candidates": candidates,
+    }
+
+
+def apply_cb_sleeve_to_targets(
+    target_pack: dict,
+    cb_sleeve_mode: str = DEFAULT_CB_SLEEVE_MODE,
+    *,
+    capital: float,
+    cb_signal: dict | None = None,
+) -> tuple[dict, dict | None]:
+    """将可转债非对称独立仓接入目标权重：按独立比例缩放核心组合并注入排雷后的双低单券可转债。"""
+    mode = str(cb_sleeve_mode or DEFAULT_CB_SLEEVE_MODE).strip().lower()
+    if mode not in CB_SLEEVE_MODES:
+        mode = DEFAULT_CB_SLEEVE_MODE
+    sig = cb_signal if cb_signal is not None else load_cb_sleeve_signal()
+    if sig is None:
+        return target_pack, None
+
+    if mode == "temp_adaptive":
+        applied_weight = float(sig["adaptive_weight"])
+    elif mode == "fixed_15":
+        applied_weight = 0.15
+    else:
+        applied_weight = 0.0
+
+    info = {
+        "mode": mode,
+        "mode_label": CB_SLEEVE_MODES[mode],
+        "as_of_day": sig["as_of_day"],
+        "median_double_low": sig["median_double_low"],
+        "median_price": sig["median_price"],
+        "regime_label": sig["regime_label"],
+        "adaptive_weight": sig["adaptive_weight"],
+        "weight_pct": sig["weight_pct"],
+        "applied_weight": applied_weight,
+        "applied_pct": int(round(applied_weight * 100)),
+        "tone": sig["tone"],
+        "action": sig["action"],
+        "candidate_count": sig["candidate_count"],
+        "selected_count": 0,
+        "note": "",
+    }
+
+    if applied_weight <= 0:
+        if mode == "temp_adaptive":
+            info["note"] = f"已开启温度自适应，当前双低中位 {sig['median_double_low']} 处于高估区（≥138），本次自动配 0%，资金全部留给核心组合。"
+        return target_pack, info
+
+    candidates = sig.get("candidates") or []
+    cb_budget = max(0.0, float(capital) * applied_weight)
+    if not candidates:
+        info["applied_weight"] = 0.0
+        info["applied_pct"] = 0
+        info["note"] = "今日暂无通过信用与强赎排雷的可转债候选，本次暂配 0%。"
+        return target_pack, info
+
+    # 常规分散 15 只（单券≤独立仓 10%）；小资金时自动浓缩以保证每只至少能买 1 手（10 张）
+    min_one_lot = min(c["close"] * 10.0 for c in candidates[:15])
+    if cb_budget < min_one_lot:
+        info["applied_weight"] = 0.0
+        info["applied_pct"] = 0
+        info["note"] = f"当前独立仓预算约 {cb_budget:,.0f} 元，不足买入 1 手（10 张约 {min_one_lot:,.0f} 元），本次暂不拆出可转债独立仓。"
+        return target_pack, info
+
+    max_affordable_n = max(1, int(cb_budget // max(min_one_lot * 1.15, 1100.0)))
+    n_bonds = min(len(candidates), 15, max_affordable_n)
+    chosen = candidates[:n_bonds]
+    per_weight = applied_weight / len(chosen)
+
+    core_scale = 1.0 - applied_weight
+    new_targets: dict[str, dict] = {
+        code: {**asset, "weight": float(asset["weight"]) * core_scale}
+        for code, asset in target_pack["targets"].items()
+    }
+    for bond in chosen:
+        code = bond["code"]
+        new_targets[code] = {
+            "code": code,
+            "name": bond["name"],
+            "instrument_type": "CB",
+            "board": "CB",
+            "board_label": "可转债",
+            "sleeve": "CB",
+            "weight": per_weight,
+            "close": bond["close"],
+            "price_date": bond["price_date"],
+            "pending_quote": False,
+            "source": f"双低转债#{bond['rank']}（双低{bond['double_low']:.1f}·{bond['rating'] or 'AA-以上'}）",
+        }
+
+    info["selected_count"] = len(chosen)
+    info["note"] = (
+        f"已按「{CB_SLEEVE_MODES[mode]}」划拨 {info['applied_pct']}% 独立仓，原核心组合等比缩至 {100 - info['applied_pct']}%，"
+        f"分散配置 {len(chosen)} 只信用/强赎排雷后的双低可转债（10 张/手，免印花税）。"
+    )
+    as_of = max(str(target_pack.get("as_of") or ""), sig["as_of_day"])
+    updated_pack = {
+        **target_pack,
+        "as_of": as_of,
+        "targets": new_targets,
+        "target_invested_weight": sum(float(t["weight"]) for t in new_targets.values()),
+        "strategy_note": f"{target_pack.get('strategy_note') or ''} {info['note']}".strip(),
+    }
+    return updated_pack, info
+
+
 def generate_rebalance_plan(
     *,
     source_mode: str = "auto",
@@ -3594,6 +3795,8 @@ def generate_rebalance_plan(
     max_stocks: int = DEFAULT_MAX_STOCKS,
     concise: str = "",
     reserve_ratio: float = 0.0,
+    cb_sleeve_mode: str = DEFAULT_CB_SLEEVE_MODE,
+    cb_signal: dict | None = None,
 ) -> dict:
     """端到端入口：解析分户持仓来源 → 拉取目标策略权重与逐券行情 → 生成完整《明日开盘调仓指令单》。"""
     if not 0 <= reserve_ratio <= 1:
@@ -3668,6 +3871,15 @@ def generate_rebalance_plan(
         held_codes=set(all_held_codes),
         concise=concise,
     )
+    resolved_cb_mode = str(cb_sleeve_mode or DEFAULT_CB_SLEEVE_MODE).strip().lower()
+    if resolved_cb_mode not in CB_SLEEVE_MODES:
+        resolved_cb_mode = DEFAULT_CB_SLEEVE_MODE
+    target_pack, cb_sleeve_info = apply_cb_sleeve_to_targets(
+        target_pack,
+        resolved_cb_mode,
+        capital=est_capital,
+        cb_signal=cb_signal,
+    )
     if reserve_ratio:
         targets = {code: dict(asset, weight=asset["weight"] * (1. - reserve_ratio))
                    for code, asset in target_pack["targets"].items()}
@@ -3675,8 +3887,19 @@ def generate_rebalance_plan(
 
     if strategy_key == "alloc:nn4_all" or strategy_key.removeprefix("alloc:") in alloc_engine.fund_portfolios.CATALOG:
         warnings.append(target_pack["strategy_note"])
+    elif cb_sleeve_info and cb_sleeve_info.get("note"):
+        warnings.append(cb_sleeve_info["note"])
     all_codes = sorted(set(all_held_codes) | set(target_pack["targets"].keys()))
     all_snaps, mkt_day_all = fetch_market_snapshots(all_codes, db_path=db_path)
+    for code, asset in target_pack["targets"].items():
+        if asset.get("instrument_type") == "CB" and code not in all_snaps and asset.get("close"):
+            all_snaps[code] = {
+                "code": code,
+                "close": float(asset["close"]),
+                "price_date": str(asset.get("price_date") or ""),
+                "is_suspended": False,
+                "is_missing_price": False,
+            }
     as_of = max(mkt_day_all, target_pack["as_of"]) if (mkt_day_all or target_pack["as_of"]) else ""
 
     plan = compute_multi_account_rebalance_plan(
@@ -3709,7 +3932,8 @@ def generate_rebalance_plan(
         plan["tranche_info"] = None
     plan["resolved_source_mode"] = resolved_mode
     plan.update(rotate_stocks=rotate_stocks, tranches=tranches, concise=concise,
-                keep_cap=keep_cap if rotate_stocks else 0.0, max_stocks=max_stocks if rotate_stocks else 0)
+                keep_cap=keep_cap if rotate_stocks else 0.0, max_stocks=max_stocks if rotate_stocks else 0,
+                cb_sleeve_mode=resolved_cb_mode, cb_sleeve=cb_sleeve_info, intraday_clock=dict(INTRADAY_CLOCK_GUIDE))
     mark_buy_funding(plan, accounts_list)
     if reserve_ratio:
         summary = plan["summary"]

@@ -179,6 +179,8 @@ def _quantity_step(asset: dict) -> Decimal:
         return _dec(asset.get("qty_step", "0.01"))
     if kind == "GOLD_ACCUM":
         return _dec(asset.get("qty_step", "0.0001"))
+    if kind == "CB":
+        return Decimal(10)
     if is_star_stock(asset["code"], kind):
         return Decimal(1)
     return Decimal(100)
@@ -262,6 +264,8 @@ def _fee_rate(asset: dict, side: str, stage_date) -> tuple[Decimal, bool]:
         rate = STOCK_SELL_TOTAL_RATE if side == "SELL" else STOCK_BUY_COMMISSION_RATE
     elif kind == "ETF":
         rate = ETF_FEE_RATE
+    elif kind == "CB":
+        rate = Decimal("0.0001")
     else:
         rate = 0
     rate = _dec(asset.get(f"{side.lower()}_fee_rate", rate))
@@ -302,7 +306,7 @@ def _order(asset: dict, side: str, limit: Decimal, stage_date, cash: Decimal | N
         if side == "SELL" and kind in FRACTIONAL_TYPES and qty_cap == asset["qty"]:
             qty = qty_cap
         amount = _money(qty * price)
-        order_unit = {"STOCK": "股", "GOLD_ACCUM": "克"}.get(kind, "份")
+        order_unit = {"STOCK": "股", "GOLD_ACCUM": "克", "CB": "张"}.get(kind, "份")
 
     fee = _money(amount * rate)
     if cash is not None and amount + fee > cash:
@@ -524,7 +528,7 @@ def build_staged_rebalance_plan(
         assets = _merge_stock_targets(preliminary)
     else:
         assets = []
-    quotes = {_instrument(asset): asset for asset in assets if asset["instrument_type"] in ("STOCK", "ETF")}
+    quotes = {_instrument(asset): asset for asset in assets if asset["instrument_type"] in ("STOCK", "ETF", "CB")}
     first_date, _ = _stage_date(today, 0)
     for holding in (position for item in holdings for position in _holding_lots(_dated_instrument(item), first_date)):
         if holding["market_value"] is None and holding.get("qty"):

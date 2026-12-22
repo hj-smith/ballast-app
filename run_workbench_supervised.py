@@ -16,7 +16,7 @@ while True:
     with open(LOG, "a", encoding="utf-8") as log:
         log.write(f"{datetime.now(BJ):%Y-%m-%d %H:%M:%S} 北京时间 启动工作台\n")
         log.flush()
-        code = subprocess.run([sys.executable, "-X", "utf8", "-B", "run_workbench.py"],
+        code = subprocess.run([sys.executable, "-X", "utf8", "-u", "-B", "run_workbench.py"],
                               cwd=SYSTEM_ROOT, stdout=log, stderr=log).returncode
         log.write(f"{datetime.now(BJ):%Y-%m-%d %H:%M:%S} 北京时间 工作台退出（代码 {code}），5 秒后重启\n")
     time.sleep(5)

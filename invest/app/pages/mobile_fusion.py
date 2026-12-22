@@ -913,9 +913,13 @@ def mobile_rebalance(
     request: Request = None,
     concise: str = "",
     reserve_ratio: float = 0.0,
+    cb_sleeve_mode: str = rd.DEFAULT_CB_SLEEVE_MODE,
 ):
     if not 0 <= reserve_ratio <= 1:
         raise HTTPException(422, "预留比例应在 0% 到 100% 之间")
+    cb_mode = str(cb_sleeve_mode or rd.DEFAULT_CB_SLEEVE_MODE).strip().lower()
+    if cb_mode not in rd.CB_SLEEVE_MODES:
+        raise HTTPException(422, "可转债独立仓模式无效")
     legacy_bundle = request is not None and {"rotate_stocks", "tranches", "keep_cap", "max_stocks",
                                               "account", "scheme", "extra_cash", "incremental_only"} <= request.query_params.keys()
     if (explicit_choices is None and legacy_bundle and rotate_stocks
@@ -943,6 +947,7 @@ def mobile_rebalance(
             max_stocks=eff_max_stocks,
             concise=concise,
             reserve_ratio=reserve_ratio,
+            cb_sleeve_mode=cb_mode,
         )
     except SignalUnavailable as exc:
         raise HTTPException(422, str(exc)) from exc
@@ -951,7 +956,7 @@ def mobile_rebalance(
 
     def _norm_order(side: str, o: dict) -> dict:
         itype = str(o.get("instrument_type") or "")
-        unit = "克" if itype == "GOLD_ACCUM" else ("份" if itype in ("ETF", "OTC_FUND") else "股")
+        unit = "克" if itype == "GOLD_ACCUM" else ("张" if itype == "CB" else ("份" if itype in ("ETF", "OTC_FUND") else "股"))
         raw_qty = o.get("trade_qty")
         if itype == "OTC_FUND" and side == "BUY":
             unit = "元"
@@ -1041,6 +1046,9 @@ def mobile_rebalance(
         "quote_previews": plan.get("quote_previews", []),
         "orders": orders,
         "notes": plan.get("warnings") or [],
+        "cb_sleeve_mode": plan.get("cb_sleeve_mode", rd.DEFAULT_CB_SLEEVE_MODE),
+        "cb_sleeve": plan.get("cb_sleeve"),
+        "intraday_clock": plan.get("intraday_clock") or rd.INTRADAY_CLOCK_GUIDE,
     })
 
 
@@ -1074,11 +1082,15 @@ def mobile_staged_rebalance(
     device: dict = Depends(device_from_request),
     concise: str = "",
     reserve_ratio: float = 0.0,
+    cb_sleeve_mode: str = rd.DEFAULT_CB_SLEEVE_MODE,
 ):
     from invest.app.pages.rebalance import _staged_results
 
     if not 0 <= reserve_ratio <= 1:
         raise HTTPException(422, "预留比例应在 0% 到 100% 之间")
+    cb_mode = str(cb_sleeve_mode or rd.DEFAULT_CB_SLEEVE_MODE).strip().lower()
+    if cb_mode not in rd.CB_SLEEVE_MODES:
+        raise HTTPException(422, "可转债独立仓模式无效")
     accts = _real_accounts()
     if not accts:
         return _plain({"has_real_account": False, "message": "电脑账本里还没有实盘持仓，先在「持仓」页导入后再生成分期调仓计划。"})
@@ -1093,6 +1105,7 @@ def mobile_staged_rebalance(
             incremental_only=bool(incremental_only),
             concise=concise,
             reserve_ratio=reserve_ratio,
+            cb_sleeve_mode=cb_mode,
         )
         results = _staged_results(
             plan, max(1, min(12, int(stages))), max(0.0, monthly_cash), incremental_only,
@@ -1124,6 +1137,9 @@ def mobile_staged_rebalance(
         "reserve_ratio": plan["reserve_ratio"],
         "reserve_amount": plan["reserve_amount"],
         "max_turnover_per_stage": max_turnover_per_stage,
+        "cb_sleeve_mode": plan.get("cb_sleeve_mode", rd.DEFAULT_CB_SLEEVE_MODE),
+        "cb_sleeve": plan.get("cb_sleeve"),
+        "intraday_clock": plan.get("intraday_clock") or rd.INTRADAY_CLOCK_GUIDE,
     })
 
 
