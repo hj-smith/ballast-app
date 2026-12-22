@@ -345,6 +345,8 @@ def paper_detail(account_id: str, device: dict = Depends(device_from_request), s
             "ai_deep_v2_stock": ("三小神经 v2 去微盘中大盘纯股（30股前向）", "去除微盘壳股后的 3 组神经网络等权 Top 30 纯股前向对照，每 20 个交易日轮换。"),
             "ai_v4_km_stock": ("四代Kronos双核+牛市Beta纯股（30股前向）", "52 特征 Kronos 嵌入 + 完整 MASTER + TabICLv2 + 四支柱融合等权 Top 30 纯股前向对照，每 20 个交易日轮换。"),
             "alpha_max_valboom_stock": ("ValBoom_Eq3 景气估值共振纯股（20股前向）", "AI6 + TabICL + 四支柱 + 行业景气估值共振等权 Top 20 纯股前向对照（单行业≤4），每 20 个交易日轮换。"),
+            "jepa_pa_v2_nn_stock": ("纯自研三架构 JEPA 世界模型纯股（12股前向）", "100% 纯自研三架构 JEPA 神经世界模型（ResGate/WaveNet/TabM + 20 日价格行为 K 线张量 + 防坍塌几何约束，零树/零老模/零外部大模型）等权 Top 12 纯股前向对照，每 20 个交易日轮换。"),
+            "jepa_pa_v2_tree_stock": ("纯自研 70F 价格行为+现金回收树纯股（12股前向）", "100% 纯自研 70 维价格行为+企业现金回收非线性树双头（零老模/零外部大模型）等权 Top 12 纯股前向对照，每 20 个交易日轮换。"),
         }
         nm, ds = _AI_SHADOW_DESC.get(ref, (acct.get("name") or ref, "纯 A 股选股前向模拟盘对照。"))
         strategy_info = {

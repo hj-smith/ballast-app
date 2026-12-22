@@ -24,6 +24,7 @@ NN_SHADOW_LIVE_PATH = paths.DATA_ROOT / "回测" / "nn_shadow_live_snapshot.json
 NN_V2_LIVE_SNAPSHOT_PATH = paths.DATA_ROOT / "回测" / "nn_v2_live_snapshot.json"
 ROUND11B_RESULTS_PATH = paths.DATA_ROOT / "回测" / "round11b_nn_v2_20y_results.json"
 NN_V4_KM_LIVE_SNAPSHOT_PATH = paths.DATA_ROOT / "回测" / "nn_v4_km_live_snapshot.json"
+JEPA_V2_LIVE_SNAPSHOT_PATH = paths.DATA_ROOT / "回测" / "jepa_pa_v2_live_snapshot.json"
 ROUND16_V4_KM_RESULTS_PATH = paths.DATA_ROOT / "回测" / "round16_v4_km_3seed_results.json"
 ROUND21_V4_BULL05_RESULTS_PATH = paths.DATA_ROOT / "回测" / "round21_v4_bullonly05_results.json"
 ALPHA_MAX_LIVE_SNAPSHOT_PATH = paths.DATA_ROOT / "回测" / "alpha_max_valboom_live_snapshot.json"

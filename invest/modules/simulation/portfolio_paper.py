@@ -440,6 +440,26 @@ _ESTABLISHED_PORTFOLIOS: tuple[dict, ...] = (
         "rebalance_days": 20,
         "band_threshold": None,
     },
+    {
+        "account_id": "PORT:jepa_pa_v2_nn_stock",
+        "name": "纯自研三架构 JEPA 世界模型纯股（12股前向）",
+        "category": "自研世界模型前向",
+        "strategy_kind": "ai_stock_shadow",
+        "strategy_ref": "jepa_pa_v2_nn_stock",
+        "opening_cash": DEFAULT_OPENING_CASH,
+        "rebalance_days": 20,
+        "band_threshold": None,
+    },
+    {
+        "account_id": "PORT:jepa_pa_v2_tree_stock",
+        "name": "纯自研 70F 价格行为+现金回收树纯股（12股前向）",
+        "category": "自研世界模型前向",
+        "strategy_kind": "ai_stock_shadow",
+        "strategy_ref": "jepa_pa_v2_tree_stock",
+        "opening_cash": DEFAULT_OPENING_CASH,
+        "rebalance_days": 20,
+        "band_threshold": None,
+    },
 )
 
 DUAL_MONTHLY = frozenset(("dual_track_5050_v2", "dual_track_5050_vb4", "dual_track_7030_vb4"))
@@ -1455,6 +1475,12 @@ def compute_target_basket(
         elif strategy_ref == "alpha_max_valboom_stock":
             snap_path = alloc_engine.ALPHA_MAX_LIVE_SNAPSHOT_PATH
             label = "ValBoom_Eq3纯股20"
+        elif strategy_ref == "jepa_pa_v2_nn_stock":
+            snap_path = alloc_engine.JEPA_V2_LIVE_SNAPSHOT_PATH
+            label = "纯自研JEPA神经世界模型12股"
+        elif strategy_ref == "jepa_pa_v2_tree_stock":
+            snap_path = alloc_engine.JEPA_V2_LIVE_SNAPSHOT_PATH
+            label = "纯自研70F价格行为现金回收树12股"
         else:
             raise ValueError(f"未知 AI 纯股影子策略: {strategy_ref}")
         if not snap_path.is_file():
@@ -1468,6 +1494,14 @@ def compute_target_basket(
             models = doc.get("models") or {}
             block = models.get("Dual_v4_KM_BullOnly05") or models.get("Dual_v4_KM_3SeedDet") or {}
             picks = block.get("top30") or block.get("picks") or []
+        elif strategy_ref == "jepa_pa_v2_nn_stock":
+            models = doc.get("models") or {}
+            block = models.get("JEPA_NN3_Pure") or {}
+            picks = block.get("top12") or block.get("top30") or []
+        elif strategy_ref == "jepa_pa_v2_tree_stock":
+            models = doc.get("models") or {}
+            block = models.get("PA70_Tree_Pure") or {}
+            picks = block.get("top12") or block.get("top30") or []
         else:
             picks = doc.get("picks") or []
         if not picks:

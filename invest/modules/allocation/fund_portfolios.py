@@ -53,10 +53,17 @@ R132_TABLES = {
     TARGETS: ("r132_verified_targets.parquet", "41aa34adff2f735b78cd6807ba7ef55db567c73e7b70a77dcbcd904983cbe5a3"),
     SELECTION: ("r132_portfolio_selection.parquet", "8efa2356e99dc51111e3e91c7e3266527c6ce67030c9a8e70e764b15319d05c9"),
 }
+JEPA_PA_V2_TABLES = {
+    CURVES: ("jepa_pa_v2_portfolio_curves.parquet", "4800e218ede046a4b1fc4c6bfb89da1f1618c459036fa9eec8bef15356d522fd"),
+    PROXY: ("jepa_pa_v2_portfolio_proxy.parquet", "b569c085785c169174fce6fbe97614f719a3fa9e18366edfddfc6a2b24cebb47"),
+    TARGETS: ("jepa_pa_v2_verified_targets.parquet", "1cb40b238e9a068af5e53ba6397684007c6fdb70bd62690723da5d74fac713c2"),
+    SELECTION: ("jepa_pa_v2_portfolio_selection.parquet", "2e377f6c7725facaecd9014c74487868b69bd01d49ff9bebc658202b098987aa"),
+}
 OPTIONAL_TABLE_GROUPS = (
     ("高点观察", HIGH52_TABLES),
     ("半年逆向观察", R130_TABLES),
     ("AH折价换H观察", R132_TABLES),
+    ("自研世界模型v2观察", JEPA_PA_V2_TABLES),
 )
 CATALOG = {
     "fund_core": ("只调 A 股", "按股票波动调节 A 股仓位，美股和黄金保持基础比例，余量配国债。", "#007d72"),
@@ -156,7 +163,8 @@ PROMOTED_ROTATION = "fund_bg_pub12_iv20"
 PROMOTED_FALLBACK = "fund_bg_pub12_base"
 R130_CONTRARIAN = "fund_bg_pub12_iv20_c126"
 R132_AH30 = "fund_bg_pub12_iv20_ah30"
-R124_SCHEMES = frozenset(("fund_bg_pub12_iv20", "fund_bg_pub12_base", "fund_bg_r108a12_iv20", "fund_bg_r108a12_spd", R130_CONTRARIAN, R132_AH30))
+JEPA_PA_V2 = "fund_bg_jepa_pa_v2"
+R124_SCHEMES = frozenset(("fund_bg_pub12_iv20", "fund_bg_pub12_base", "fund_bg_r108a12_iv20", "fund_bg_r108a12_spd", R130_CONTRARIAN, R132_AH30, JEPA_PA_V2))
 ROTATION_EXECUTION = (
     "跨境 ETF 已知同日溢价超过 5% 时暂停新增买入、先留现金（成交当日事后溢价仍可能变动）。"
     "当日净值未公布时，溢价未知，仍按市价估算，有历史数据时列出最近一次已知溢价和日期供参考。"
@@ -255,8 +263,14 @@ R124_OBS = {
         "研究观察（不升预填 · 需港股通权限）。完全沿用当前默认「进攻门控 · 隐波20精选12」的大类预算、隐波 20 点、纳指增配 15% 与公募重仓 12 股名单；仅当入选 A 股属于已入通 A+H 双重上市标的且 T−2 汇率折算 A/H 溢价 ≥30%（满足港股每手门槛）时，将该股切换为对应 H 股持有（溢价回落至 <20% 再换回 A 股）。实扣港股双边 0.10% 印花税+征费+滑点及除净日 20%/28% 红利税，100 万/300 万 11.5 年 +19.83%/−14.62%、+19.42%/−13.07%（300 万回撤压浅 1.13 点）。诚实提示：2023–2026 A 股强牛期略落后纯 A 默认，全期未达独立统计显著；前向模拟走独立 A+H 混合原生账本（HK_PORT:fund_bg_pub12_iv20_ah30）。",
         "#0e7490",
     ),
+    JEPA_PA_V2: (
+        "进攻门控 · 自研JEPA-PA世界模型v2 · 观察",
+        "自研JEPA-PA v2",
+        "自研可进化世界模型 v2 正式观察方案。100% 淘汰老一代 11 模，采用自研三架构 JEPA 世界模型（ResGate/WaveNet/TabM + 20 日全分辨率日频 K 线价格行为张量 + 防坍塌几何约束）与 70 维价格行为+企业现金回收非线性树双头协同开源表格基础模型，精选 12 只 A 股（单股封顶 12%），并叠加平滑宏观护盾。100 万/300 万真实整手扣费 + 5% QDII 溢价门禁账本年化 +18.19%/+18.32%、最大回撤 −12.84%/−12.63%（全场最浅）、19 年全周期夏普 1.14（全场第一）；反号安慰剂大亏 −9.39%。支持每月自动推理、每半年 RTX 3090 自动重训体检熔断与季度前沿升级迭代。",
+        "#d97706",
+    ),
 }
-IV_OBSERVATIONS = ("fund_bg_r108a12_iv20", "fund_bg_r108a12_spd", R130_CONTRARIAN, R132_AH30)
+IV_OBSERVATIONS = ("fund_bg_r108a12_iv20", "fund_bg_r108a12_spd", R130_CONTRARIAN, R132_AH30, JEPA_PA_V2)
 
 for scheme, (title, _short_label, description, color) in R124_OBS.items():
     CATALOG[scheme] = (title, description, color)

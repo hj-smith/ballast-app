@@ -620,6 +620,7 @@ def _compute_all_macro_budgets(
         "fund_bg_r108a12_spd": bg_iv20_shift,
         "fund_bg_pub12_iv20_c126": bg_iv20_shift,
         "fund_bg_pub12_iv20_ah30": bg_iv20_shift,
+        "fund_bg_jepa_pa_v2": bg_iv20_shift,
     }
     for scheme, (kind, pts, _color) in fund_portfolios.ROTATIONS.items():
         if scheme == "fund_bg_pub12_iv20":
@@ -1248,6 +1249,7 @@ def _budget_key_for_scheme(scheme: str) -> str:
         "fund_bg_r108a12_spd": "bg_ndx15_spd",
         "fund_bg_pub12_iv20_c126": "bg_ndx15_c126",
         "fund_bg_pub12_iv20_ah30": "bg_ndx15",
+        "fund_bg_jepa_pa_v2": "bg_ndx15_spd",
         "fund_main_boost_gate": "boost_smooth_bt",
         "fund_main_towdro": "core",
         "fund_main_breadth": "core",
@@ -1342,6 +1344,9 @@ def compute_month_targets(
     r108a_pool: dict[str, float] = {}
     r108a_shared: set[str] = set()
     r108a_def_hits: dict[str, int] = {}
+    jepa_pool: dict[str, float] = {}
+    jepa_shared: set[str] = set()
+    jepa_def_hits: dict[str, int] = {}
 
     if ai_row and ai_row.get("alpha_max_order") and ai_row.get("dual_v2_order"):
         base_pool, shared, defense_hits = _build_ai_60_pool(
@@ -1354,6 +1359,15 @@ def compute_month_targets(
             r108a_pool, r108a_shared, r108a_def_hits = _build_ai_60_pool(
                 ai_row["r108a_alpha_order"], ai_row["r108a_dual_order"], feat, prev_targets, prev_scheme="fund_bg_r108a12_iv20"
             )
+    try:
+        from invest.modules.allocation import jepa_pa_roll
+        j_atk, j_def = jepa_pa_roll.load_jepa_v2_orders()
+        if j_atk and j_def:
+            jepa_pool, jepa_shared, jepa_def_hits = _build_ai_60_pool(
+                j_atk, j_def, feat, prev_targets, prev_scheme=fund_portfolios.JEPA_PA_V2
+            )
+    except Exception:
+        jepa_pool = {}
     if not base_pool:
         base_pool, shared, defense_hits = _build_base_60_pool(feat, prev_targets)
         stock_source = "rule_fallback"
@@ -1395,11 +1409,12 @@ def compute_month_targets(
             if etf and float(vec[idx_c]) > 1e-12:
                 funds[etf] = float(vec[idx_c])
 
-        use_pool, use_shared, use_def_hits = (
-            (r108a_pool, r108a_shared, r108a_def_hits)
-            if (scheme in r108a_schemes and r108a_pool)
-            else (base_pool, shared, defense_hits)
-        )
+        if scheme == fund_portfolios.JEPA_PA_V2 and jepa_pool:
+            use_pool, use_shared, use_def_hits = jepa_pool, jepa_shared, jepa_def_hits
+        elif scheme in r108a_schemes and r108a_pool:
+            use_pool, use_shared, use_def_hits = r108a_pool, r108a_shared, r108a_def_hits
+        else:
+            use_pool, use_shared, use_def_hits = base_pool, shared, defense_hits
 
         # 精确补齐至 1.0（若有注水封顶截断导致股票实际权重低于 equity，余量自动留现金）
         stocks = _select_stocks_for_scheme(
@@ -1441,9 +1456,13 @@ def compute_month_targets(
             sec_totals[ind_map.get(c_k, "其他")] += float(w_k)
         max_sec_w = max(sec_totals.values()) if sec_totals else 0.0
         scheme_src = (
-            "ai_mm63_r108a"
-            if (scheme in r108a_schemes and r108a_pool)
-            else stock_source
+            "jepa_pa_v2_world"
+            if (scheme == fund_portfolios.JEPA_PA_V2 and jepa_pool)
+            else (
+                "ai_mm63_r108a"
+                if (scheme in r108a_schemes and r108a_pool)
+                else stock_source
+            )
         )
         is_fallback = scheme_src == "rule_fallback"
 
@@ -1538,6 +1557,16 @@ def ensure_monthly_targets(
             "snapshots_refreshed": ai_res.get("snapshots_refreshed", []),
             "timings_sec": ai_res.get("timings_sec"),
         }
+        try:
+            from invest.modules.allocation import jepa_pa_roll
+            j_snap = jepa_pa_roll.refresh_jepa_pa_v2_snapshot(decision_day, last_day)
+            ai_summary["jepa_pa_v2"] = {
+                "half_tag": j_snap.get("half_tag"),
+                "all_healthy": (j_snap.get("health") or {}).get("all_healthy"),
+                "elapsed_s": j_snap.get("elapsed_s"),
+            }
+        except Exception as exc:
+            ai_summary["jepa_pa_v2_error"] = str(exc)
 
     new_df = compute_month_targets(decision_day, last_day, refresh_cboe=False, ai_pool_row=ai_row)
     # 仅保留尚缺失的 (scheme, capital, date)
