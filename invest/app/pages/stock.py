@@ -96,7 +96,7 @@ def stock_page(request: Request, code: str, account: str = "", kind: str = ""):
     latest_bars = sorted(kit.DAILY_ROOT.glob("*.parquet"))[-2:] if kit.DAILY_ROOT.is_dir() else []
     bars = kit.cached_sig(
         ("bars", sec["security_id"], "none"),
-        (kit.files_sig(latest_bars), kit.db_sig()),
+        (kit.files_sig(latest_bars), kit.db_sig(BUSINESS_DB)),
         lambda: kit.daily_bars(sec["security_id"], adjust="none"),
     )
     head = _header(bars)
