@@ -24,6 +24,7 @@ from __future__ import annotations
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from datetime import date, datetime, timedelta, timezone
+import json
 import math
 from itertools import groupby
 from math import isfinite
@@ -407,6 +408,36 @@ _ESTABLISHED_PORTFOLIOS: tuple[dict, ...] = (
         "strategy_ref": "nn4_all",
         "opening_cash": DEFAULT_OPENING_CASH,
         "rebalance_days": 0,
+        "band_threshold": None,
+    },
+    {
+        "account_id": "PORT:ai_deep_v2_stock",
+        "name": "三小神经 v2 去微盘中大盘纯股（30股前向）",
+        "category": "合成与影子盘",
+        "strategy_kind": "ai_stock_shadow",
+        "strategy_ref": "ai_deep_v2_stock",
+        "opening_cash": DEFAULT_OPENING_CASH,
+        "rebalance_days": 20,
+        "band_threshold": None,
+    },
+    {
+        "account_id": "PORT:ai_v4_km_stock",
+        "name": "四代Kronos双核+牛市Beta纯股（30股前向）",
+        "category": "合成与影子盘",
+        "strategy_kind": "ai_stock_shadow",
+        "strategy_ref": "ai_v4_km_stock",
+        "opening_cash": DEFAULT_OPENING_CASH,
+        "rebalance_days": 20,
+        "band_threshold": None,
+    },
+    {
+        "account_id": "PORT:alpha_max_valboom_stock",
+        "name": "ValBoom_Eq3 景气估值共振纯股（20股前向）",
+        "category": "合成与影子盘",
+        "strategy_kind": "ai_stock_shadow",
+        "strategy_ref": "alpha_max_valboom_stock",
+        "opening_cash": DEFAULT_OPENING_CASH,
+        "rebalance_days": 20,
         "band_threshold": None,
     },
 )
@@ -1414,6 +1445,57 @@ def compute_target_basket(
                 "qty": qty,
                 "note": f"三小神经 Top#{int(p['rank'])} · 等权 {per_w * 100:.1f}%",
             })
+    elif strategy_kind == "ai_stock_shadow":
+        if strategy_ref == "ai_deep_v2_stock":
+            snap_path = alloc_engine.NN_V2_LIVE_SNAPSHOT_PATH
+            label = "三小神经v2纯股"
+        elif strategy_ref == "ai_v4_km_stock":
+            snap_path = alloc_engine.NN_V4_KM_LIVE_SNAPSHOT_PATH
+            label = "四代Kronos双核+Beta纯股"
+        elif strategy_ref == "alpha_max_valboom_stock":
+            snap_path = alloc_engine.ALPHA_MAX_LIVE_SNAPSHOT_PATH
+            label = "ValBoom_Eq3纯股20"
+        else:
+            raise ValueError(f"未知 AI 纯股影子策略: {strategy_ref}")
+        if not snap_path.is_file():
+            raise alloc_engine.SignalUnavailable(f"{label}实时选股快照缺失，等待生成。")
+        doc = json.loads(snap_path.read_text(encoding="utf-8"))
+        if strategy_ref == "ai_deep_v2_stock":
+            models = doc.get("models") or {}
+            block = models.get("NNv2_Neut_Q") or models.get("Dual_v2_Neut_Q") or {}
+            picks = block.get("top30") or []
+        elif strategy_ref == "ai_v4_km_stock":
+            models = doc.get("models") or {}
+            block = models.get("Dual_v4_KM_BullOnly05") or models.get("Dual_v4_KM_3SeedDet") or {}
+            picks = block.get("top30") or block.get("picks") or []
+        else:
+            picks = doc.get("picks") or []
+        if not picks:
+            raise alloc_engine.SignalUnavailable(f"{label}实时选股名单为空，等待更新。")
+        codes = [str(p["code"]).strip() for p in picks if p.get("code")]
+        bars = load_bars_for_day(codes, day)
+        per_w = 1.0 / len(codes)
+        class_weights["STOCK"] = 1.0
+        raw_stocks = []
+        for idx, p in enumerate(picks, 1):
+            code = str(p.get("code") or "").strip()
+            if not code:
+                continue
+            bar = bars.get(code)
+            if not bar or not bar.get("close") or not bar.get("volume"):
+                pending_codes.add(code)
+                continue
+            raw_stocks.append({
+                "code": code,
+                "name": str(p.get("name") or code).strip(),
+                "instrument_type": "STOCK",
+                "weight": per_w,
+                "close": float(bar["close"]),
+                "qty": 0,
+                "note": f"{label} Top#{int(p.get('rank') or idx)} · 等权 {per_w * 100:.2f}%",
+            })
+        if raw_stocks:
+            items.extend(_optimize_stock_sleeve(raw_stocks, capital * 0.9995, 1.0, held_codes))
     else:
         raise ValueError(f"未知策略类型: {strategy_kind}")
 

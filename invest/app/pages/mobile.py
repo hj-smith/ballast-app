@@ -340,6 +340,21 @@ def paper_detail(account_id: str, device: dict = Depends(device_from_request), s
             "forward_expect": None,
             "raw_note": None,
         }
+    elif kind == "ai_stock_shadow":
+        _AI_SHADOW_DESC = {
+            "ai_deep_v2_stock": ("三小神经 v2 去微盘中大盘纯股（30股前向）", "去除微盘壳股后的 3 组神经网络等权 Top 30 纯股前向对照，每 20 个交易日轮换。"),
+            "ai_v4_km_stock": ("四代Kronos双核+牛市Beta纯股（30股前向）", "52 特征 Kronos 嵌入 + 完整 MASTER + TabICLv2 + 四支柱融合等权 Top 30 纯股前向对照，每 20 个交易日轮换。"),
+            "alpha_max_valboom_stock": ("ValBoom_Eq3 景气估值共振纯股（20股前向）", "AI6 + TabICL + 四支柱 + 行业景气估值共振等权 Top 20 纯股前向对照（单行业≤4），每 20 个交易日轮换。"),
+        }
+        nm, ds = _AI_SHADOW_DESC.get(ref, (acct.get("name") or ref, "纯 A 股选股前向模拟盘对照。"))
+        strategy_info = {
+            "name": nm,
+            "category": "纯股前向对照",
+            "style": "纯 A 股 100% 满仓轮动",
+            "desc": ds,
+            "forward_expect": None,
+            "raw_note": None,
+        }
     payload = {k: detail.get(k) for k in ("account", "ending_nav", "cash", "market_value", "total_return",
                                           "position_ratio", "holdings", "pending_orders", "pending_estimates", "recent_fills",
                                           "nav_series", "receivable_cash", "dividends", "dividend_income", "pnl_by_security",

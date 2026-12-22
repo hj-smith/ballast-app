@@ -219,7 +219,7 @@ def paper_portfolio_create(
     else:
         spec = next((item for item in pp.DEFAULT_PORTFOLIOS
                      if item["strategy_kind"] == strategy_kind and item["strategy_ref"] == strategy_ref
-                     and strategy_kind in ("five_core", "nn_shadow")), None)
+                     and strategy_kind in ("five_core", "nn_shadow", "ai_stock_shadow")), None)
         if spec is None:
             raise HTTPException(422, f"未知模拟盘策略：{strategy}")
         auto_name, category = spec["name"], spec["category"]

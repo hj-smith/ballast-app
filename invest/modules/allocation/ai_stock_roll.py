@@ -1286,6 +1286,7 @@ def _refresh_live_snapshots(
     dual_v2_order: list[dict[str, Any]],
     v4_km_order: list[dict[str, Any]],
     model_quarter: str,
+    nn_v2_order: list[dict[str, Any]] | None = None,
 ) -> list[str]:
     """用最新 AI 选股篮子通过 `signal_history.save_snapshot` 刷新 3 份实盘快照（完整保留历史回测 metrics）。"""
     rebal_str = decision_day.isoformat()
@@ -1343,6 +1344,28 @@ def _refresh_live_snapshots(
             for it in dv2_top30
         ],
     }
+    if nn_v2_order:
+        nn2_top30 = _pick_top_k_capped(nn_v2_order, top_k=30, sector_cap=4)
+        nn2_mc = float(np.median([x["mcap_yi"] for x in nn2_top30])) if nn2_top30 else 0.0
+        v2_doc.setdefault("models", {})["NNv2_Neut_Q"] = {
+            **(v2_doc.get("models", {}).get("NNv2_Neut_Q") or {}),
+            "top30_count": len(nn2_top30),
+            "top30_median_mcap_yi": round(nn2_mc, 1),
+            "top30": [
+                {
+                    "rank": it["rank"],
+                    "sec_id": it["sec_id"],
+                    "code": it["code"],
+                    "name": it["name"],
+                    "industry": it["industry"],
+                    "weight": round(1.0 / max(len(nn2_top30), 1), 6),
+                    "score": it["score"],
+                    "mcap_yi": it["mcap_yi"],
+                    "close": it["close"],
+                }
+                for it in nn2_top30
+            ],
+        }
     signal_history.save_snapshot(NN_V2_SNAP_PATH, v2_doc)
     refreshed.append(NN_V2_SNAP_PATH.name)
 
@@ -1542,8 +1565,9 @@ def ensure_monthly_ai_pool(
     strict_ai = _comb([(ai6, 0.60), (tab44, 0.40)])
     score_alpha_max = _comb([(strict_ai, 0.50), (a4, 0.25), (ind_vb, 0.25)])
 
-    # 5b. Dual_v2_Neut_Q（防御 30 股 / 错峰底池防御侧）
+    # 5b. Dual_v2_Neut_Q（防御 30 股 / 错峰底池防御侧）与 NNv2_Neut_Q（纯三小神经 30 股）
     score_dual_v2 = _comb([(ai6, 0.50), (a4, 0.50)])
+    score_nn_v2 = rank_z_tiefix(np.nanmean(np.vstack([rank_z_tiefix(v) for v in v2_vecs[:3]]), axis=0))
 
     # 5c. 四代 Kronos 双核 + 单参数牛市上行 Beta（Dual_v4_KM_BullOnly05）
     v4_vecs = [gpu_res["v4_fullmaster"], gpu_res["v4_resgate"], gpu_res["v4_gru"], gpu_res["v4_tabm"]]
@@ -1570,6 +1594,7 @@ def ensure_monthly_ai_pool(
 
     alpha_max_order = _pack_ordered_list(score_alpha_max, feats, limit=150)
     dual_v2_order = _pack_ordered_list(score_dual_v2, feats, limit=150)
+    nn_v2_order = _pack_ordered_list(score_nn_v2, feats, limit=150)
     v4_km_order = _pack_ordered_list(score_v4_km, feats, limit=150)
     r108a_alpha_order = _pack_ordered_list(score_r108a_alpha, feats, limit=150)
     r108a_dual_order = _pack_ordered_list(score_r108a_dual, feats, limit=150)
@@ -1638,7 +1663,8 @@ def ensure_monthly_ai_pool(
 
         if refresh_snapshots:
             snapshots_refreshed = _refresh_live_snapshots(
-                decision_day, last_day, feats, alpha_max_order, dual_v2_order, v4_km_order, model_version
+                decision_day, last_day, feats, alpha_max_order, dual_v2_order, v4_km_order, model_version,
+                nn_v2_order=nn_v2_order,
             )
 
     return {
