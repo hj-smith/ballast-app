@@ -26,7 +26,10 @@ MAX_TIMEOUT = 600
 PRESETS = [
     {"id": "antigravity", "name": "Antigravity 官方外部执行器 (agy CLI)", "base_url": "cli://antigravity",
      "json_mode": "schema",
-     "models": ["gemini-4-neon", "gemini-4-carbon", "gemini-4-hydrogen", "claude-opus-5-5", "claude-sonnet-5-5"]},
+     "models": ["gemini-4-neon", "gemini-4-carbon", "gemini-4-hydrogen", "gemini-helium", "claude-opus-5-5", "claude-sonnet-5-5"]},
+    {"id": "claude_code", "name": "Claude Code 官方外部执行器 (claude CLI)", "base_url": "cli://claude-code",
+     "json_mode": "schema",
+     "models": ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-4-5"]},
     {"id": "magpie", "name": "本机 Magpie 网关", "base_url": "http://127.0.0.1:3425/v1", "json_mode": "schema",
      "models": ["opencode-go/deepseek-v4.1-flash"]},
     {"id": "deepseek", "name": "DeepSeek 官方", "base_url": "https://api.deepseek.com/v1", "json_mode": "object",
@@ -86,6 +89,14 @@ def _is_antigravity_provider(p) -> bool:
     return bool(p and (p.get("id") == "antigravity" or str(p.get("base_url") or "").startswith("cli://antigravity")))
 
 
+def _is_claude_code_provider(p) -> bool:
+    return bool(p and (p.get("id") == "claude_code" or str(p.get("base_url") or "").startswith("cli://claude-code")))
+
+
+def _is_mcp_cli_provider(p) -> bool:
+    return _is_antigravity_provider(p) or _is_claude_code_provider(p)
+
+
 def _default():
     agy = dict(
         PRESETS[0],
@@ -137,7 +148,7 @@ def _default():
         },
     )
     magpie = dict(
-        PRESETS[1],
+        PRESETS[2],
         api_key="",
         enabled=True,
         default_timeout=DEFAULT_TIMEOUT,
@@ -378,6 +389,9 @@ def list_models(p):
     if _is_antigravity_provider(p):
         from invest.modules.research import antigravity_cli
         return antigravity_cli.list_models()
+    if _is_claude_code_provider(p):
+        from invest.modules.research import claude_code_cli
+        return claude_code_cli.list_models()
     timeout = min(clamp_timeout(p.get("default_timeout"), 20), 60)
     response = requests.get(p["base_url"].rstrip("/") + "/models", headers=_headers(p), timeout=timeout)
     response.raise_for_status()
@@ -396,6 +410,9 @@ def test_provider(p):
     if _is_antigravity_provider(p):
         from invest.modules.research import antigravity_cli
         return antigravity_cli.inspect_installation()
+    if _is_claude_code_provider(p):
+        from invest.modules.research import claude_code_cli
+        return claude_code_cli.inspect_installation()
     url = p["base_url"].rstrip("/") + "/models"
     timeout = min(clamp_timeout(p.get("default_timeout"), 15), 25)
     start = perf_counter()
@@ -508,8 +525,9 @@ def _error_summary(exc):
 def _fallback_reason(exc):
     """判断异常是否满足触发全局备用降级的条件：429 限流、5xx 服务端错、超时、连接错误或外部执行器未登录/异常。"""
     from invest.modules.research.antigravity_cli import AntigravityCliError
+    from invest.modules.research.claude_code_cli import ClaudeCodeCliError
 
-    if isinstance(exc, AntigravityCliError) and exc.retryable:
+    if isinstance(exc, (AntigravityCliError, ClaudeCodeCliError)) and exc.retryable:
         return f"外部执行器降级（{exc}）"
     if isinstance(exc, requests.Timeout):
         return f"主通道超时（{type(exc).__name__}）"
@@ -524,12 +542,20 @@ def _fallback_reason(exc):
     return None
 
 
-def _post_chat(p, model, messages, json_schema=None, max_tokens=4000, opts=None, tools=None, tool_choice=None):
+def _post_chat(p, model, messages, json_schema=None, max_tokens=4000, opts=None, tools=None, tool_choice=None,
+               *, executor=None, session_key=None, on_event=None):
     opts = opts if opts is not None else model_opts(p, model)
     if _is_antigravity_provider(p):
         from invest.modules.research import antigravity_cli
         return antigravity_cli.post_chat(
-            p, model, messages, json_schema=json_schema, max_tokens=max_tokens, opts=opts, tools=tools,
+            p, model, messages, json_schema=json_schema, max_tokens=max_tokens, opts=opts,
+            tools=tools, executor=executor, session_key=session_key, on_event=on_event,
+        )
+    if _is_claude_code_provider(p):
+        from invest.modules.research import claude_code_cli
+        return claude_code_cli.post_chat(
+            p, model, messages, json_schema=json_schema, max_tokens=max_tokens, opts=opts,
+            tools=tools, executor=executor, session_key=session_key, on_event=on_event,
         )
     max_tokens = effective_max_tokens(opts, max_tokens)
     timeout = effective_timeout(p, opts)
@@ -581,7 +607,7 @@ def _post_chat(p, model, messages, json_schema=None, max_tokens=4000, opts=None,
 
 
 def raw_chat(p, model, messages, json_schema=None, max_tokens=4000, opts=None, tools=None, tool_choice=None,
-             *, task=None, allow_fallback=True, record=True):
+             *, task=None, allow_fallback=True, record=True, executor=None, session_key=None, on_event=None):
     """底层单次对话请求；支持自动备用降级与最近 30 条调用记录。"""
     task_key = task or "raw_chat"
     task_name = TASKS.get(task_key) or TASK_LABELS_EXTRA.get(task_key) or task_key
@@ -589,7 +615,8 @@ def raw_chat(p, model, messages, json_schema=None, max_tokens=4000, opts=None, t
     now_str = lambda: datetime.now(BJ).strftime("%Y-%m-%d %H:%M:%S")
     try:
         reply = _post_chat(p, model, messages, json_schema=json_schema, max_tokens=max_tokens,
-                           opts=opts, tools=tools, tool_choice=tool_choice)
+                           opts=opts, tools=tools, tool_choice=tool_choice,
+                           executor=executor, session_key=session_key, on_event=on_event)
     except Exception as exc:
         reason = _fallback_reason(exc) if allow_fallback else None
         fb = fallback_target() if reason else None
@@ -598,7 +625,8 @@ def raw_chat(p, model, messages, json_schema=None, max_tokens=4000, opts=None, t
             fb_opts = model_opts(fb_p, fb_model)
             try:
                 reply = _post_chat(fb_p, fb_model, messages, json_schema=json_schema, max_tokens=max_tokens,
-                                   opts=fb_opts, tools=tools, tool_choice=tool_choice)
+                                   opts=fb_opts, tools=tools, tool_choice=tool_choice,
+                                   executor=executor, session_key=session_key, on_event=on_event)
             except Exception as fb_exc:
                 if record:
                     _record_call({
@@ -672,8 +700,12 @@ def chat_json(messages, task, json_schema=None, max_tokens=4000):
     return {**reply, "data": parsed}
 
 
-def chat_with_tools(messages, task, tools, executor, max_rounds=8, max_tokens=4000, provider_model=None):
-    """支持 OpenAI 工具调用的多轮研究对话；模型关闭本地工具或接口不支持工具参数时自动回退单轮问答。"""
+def chat_with_tools(messages, task, tools, executor, max_rounds=8, max_tokens=4000, provider_model=None,
+                    *, session_key=None, on_event=None):
+    """支持工具调用的多轮研究对话：
+    - 官方 CLI 执行器（Antigravity / Claude Code）通过本地 MCP Tool Bridge 在单个进程内原生完成全部工具调用与流式输出；
+    - OpenAI 兼容网关沿用标准 function-calling 多轮循环；
+    - 模型关闭本地工具或接口不支持工具参数时自动回退单轮问答。"""
     p, model = provider_model if provider_model is not None else task_target(task)
     opts = model_opts(p, model)
     convo = list(messages)
@@ -687,7 +719,8 @@ def chat_with_tools(messages, task, tools, executor, max_rounds=8, max_tokens=40
     fallback_reason = None
 
     if not opts.get("tools_enabled", True):
-        reply = raw_chat(p, model, convo, max_tokens=max_tokens, task=task)
+        reply = raw_chat(p, model, convo, max_tokens=max_tokens, task=task,
+                         session_key=session_key, on_event=on_event)
         trace.append({"name": "tools_disabled", "label": "本地工具已关闭", "arguments": {},
                       "summary": f"模型 {model} 在设置中关闭了本地工具调用，已基于事实包直接作答", "ok": True})
         if reply.get("fallback_used"):
@@ -695,13 +728,83 @@ def chat_with_tools(messages, task, tools, executor, max_rounds=8, max_tokens=40
                           "summary": f"{reply['fallback_reason']}，已自动切换至 {reply['actual_model']}", "ok": True})
         return {**reply, "tool_trace": trace, "rounds": 1}
 
+    # 官方外部执行器（Antigravity / Claude Code）：单进程原生 MCP 工具桥，一次完成全部工具调用与最终回答
+    if _is_mcp_cli_provider(p):
+        reply = raw_chat(
+            p, model, convo, max_tokens=max_tokens, tools=tools, tool_choice="auto",
+            task=task, executor=executor, session_key=session_key, on_event=on_event,
+        )
+        if not reply.get("tool_calls"):
+            cli_trace = list(reply.get("tool_trace") or [])
+            if reply.get("fallback_used"):
+                cli_trace.insert(0, {
+                    "name": "fallback_channel", "label": "备用通道降级", "arguments": {},
+                    "summary": f"{reply['fallback_reason']}，已自动切换至 {reply['actual_model']}", "ok": True,
+                })
+            return {
+                "content": reply.get("content") or "",
+                "input_tokens": reply.get("input_tokens") or 0,
+                "output_tokens": reply.get("output_tokens") or 0,
+                "reasoning_tokens": reply.get("reasoning_tokens"),
+                "actual_model": reply.get("actual_model") or model,
+                "finish_reason": reply.get("finish_reason") or "stop",
+                "elapsed_seconds": reply.get("elapsed_seconds") or 0.0,
+                "tool_trace": cli_trace,
+                "rounds": reply.get("rounds") or (1 + len(cli_trace)),
+                "fallback_used": bool(reply.get("fallback_used")),
+                "fallback_reason": reply.get("fallback_reason"),
+            }
+        # 若主 CLI 降级到了 OpenAI 兼容备用网关且首轮返回了 tool_calls，无缝续跑 OpenAI 多轮工具循环
+        fallback_used = bool(reply.get("fallback_used"))
+        fallback_reason = reply.get("fallback_reason")
+        if fallback_used:
+            trace.append({"name": "fallback_channel", "label": "备用通道降级", "arguments": {},
+                          "summary": f"{fallback_reason}，已自动切换至 {reply['actual_model']}", "ok": True})
+            fb = fallback_target()
+            if fb:
+                p, model = fb
+        total_in += reply["input_tokens"] or 0
+        total_out += reply["output_tokens"] or 0
+        total_elapsed += reply["elapsed_seconds"]
+        actual_model = reply["actual_model"]
+        finish_reason = reply["finish_reason"]
+        content = reply["content"] or ""
+        calls = reply.get("tool_calls") or []
+        convo.append({"role": "assistant", "content": content or None, "tool_calls": calls})
+        for call in calls:
+            fn = call.get("function") or {}
+            name = fn.get("name") or ""
+            raw_args = fn.get("arguments") or "{}"
+            try:
+                args = json.loads(raw_args) if isinstance(raw_args, str) else dict(raw_args)
+            except json.JSONDecodeError:
+                args = {}
+            if on_event is not None:
+                try:
+                    on_event({"type": "tool_start", "name": name, "arguments": args})
+                except Exception:
+                    pass
+            outcome = executor(name, args)
+            entry = {"name": name, "label": outcome.get("label", name),
+                     "arguments": args, "summary": outcome.get("summary", ""),
+                     "ok": bool(outcome.get("ok", True))}
+            trace.append(entry)
+            if on_event is not None:
+                try:
+                    on_event({"type": "tool_end", **entry})
+                except Exception:
+                    pass
+            convo.append({"role": "tool", "tool_call_id": call.get("id") or name, "name": name,
+                          "content": json.dumps(outcome.get("data"), ensure_ascii=False, default=str)})
+
     for round_idx in range(max_rounds):
         try:
-            reply = raw_chat(p, model, convo, max_tokens=max_tokens, tools=tools, tool_choice="auto", task=task)
+            reply = raw_chat(p, model, convo, max_tokens=max_tokens, tools=tools, tool_choice="auto",
+                             task=task, on_event=on_event)
         except requests.HTTPError as exc:
             status = exc.response.status_code if exc.response is not None else None
             if round_idx == 0 and status in (400, 404, 422):
-                reply = raw_chat(p, model, convo, max_tokens=max_tokens, task=task)
+                reply = raw_chat(p, model, convo, max_tokens=max_tokens, task=task, on_event=on_event)
                 trace.append({"name": "fallback", "label": "普通模式", "arguments": {},
                               "summary": f"当前模型接口不支持工具参数（HTTP {status}），已基于事实包直接作答", "ok": True})
                 return {**reply, "tool_trace": trace, "rounds": 1}
@@ -739,10 +842,21 @@ def chat_with_tools(messages, task, tools, executor, max_rounds=8, max_tokens=40
                 args = json.loads(raw_args) if isinstance(raw_args, str) else dict(raw_args)
             except json.JSONDecodeError:
                 args = {}
+            if on_event is not None:
+                try:
+                    on_event({"type": "tool_start", "name": name, "arguments": args})
+                except Exception:
+                    pass
             outcome = executor(name, args)
-            trace.append({"name": name, "label": outcome.get("label", name),
-                          "arguments": args, "summary": outcome.get("summary", ""),
-                          "ok": bool(outcome.get("ok", True))})
+            entry = {"name": name, "label": outcome.get("label", name),
+                     "arguments": args, "summary": outcome.get("summary", ""),
+                     "ok": bool(outcome.get("ok", True))}
+            trace.append(entry)
+            if on_event is not None:
+                try:
+                    on_event({"type": "tool_end", **entry})
+                except Exception:
+                    pass
             convo.append({"role": "tool", "tool_call_id": call.get("id") or name, "name": name,
                           "content": json.dumps(outcome.get("data"), ensure_ascii=False, default=str)})
 

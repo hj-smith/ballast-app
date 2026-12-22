@@ -6,13 +6,16 @@ from __future__ import annotations
 
 import base64
 import json
+import queue
 import sqlite3
+import threading
 from contextlib import closing
 from datetime import datetime, timedelta
 from decimal import Decimal
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 
 from invest.app import kit
@@ -168,8 +171,12 @@ def ai_history(limit: int = 40, device: dict = Depends(device_from_request)):
 
 @router.delete("/api/m/ai/history")
 def ai_history_clear(device: dict = Depends(device_from_request)):
+    from invest.modules.research.cli_sessions import DEFAULT_SESSION_STORE
+
     with closing(_ai_db()) as conn, conn:
         conn.execute("DELETE FROM mobile_ai_chat")
+    DEFAULT_SESSION_STORE.delete("antigravity", "mobile_ai_chat")
+    DEFAULT_SESSION_STORE.delete("claude-code", "mobile_ai_chat")
     return {"ok": True}
 
 
@@ -181,11 +188,9 @@ class MobileAiChatBody(BaseModel):
     use_tools: bool = True
 
 
-@router.post("/api/m/ai/chat")
-def ai_chat(body: MobileAiChatBody, device: dict = Depends(device_from_request)):
-    """手机端直接调用电脑的 AI 投研大脑（无需手机配 API Key），支持本地 9 项查库工具与附带截图提问。"""
+def _build_mobile_ai_messages(body: MobileAiChatBody) -> tuple[list[dict], str, bool]:
     from invest.modules.imports.vision import _prepare_jpeg_data_url
-    from invest.modules.research import llm, tools
+    from invest.modules.research import tools
 
     q = (body.message or "").strip()
     if not q and not body.image_base64:
@@ -196,6 +201,7 @@ def ai_chat(body: MobileAiChatBody, device: dict = Depends(device_from_request))
         f"你是用户个人投资研究系统 Ballast 的电脑端 AI 投研助手。当前北京时间：{now_bj}。",
         "直接用简体中文给出清晰结论、具体数字、理由与风险，不要套话，不要推诿。",
         "你可以直接调用本地投研工具查询任意股票/ETF 的最新行情、历史财报、估值、公告、全市场筛选、实证选股规则、跨资产配置方案与组合模拟盘状态。",
+        "如果上下文中已经附带了目标股票的事实包与体检摘要，请优先直接使用这些事实，仅在需要补充同行对比、选股规则状态或深层财务明细时再按需调用工具，避免重复查询已有基础信息。",
         _portfolio_prompt_context(),
     ]
     if body.stock_code.strip():
@@ -207,7 +213,6 @@ def ai_chat(body: MobileAiChatBody, device: dict = Depends(device_from_request))
     if body.context.strip():
         sys_parts.append("页面附带的补充上下文：\n" + body.context.strip()[:3000])
 
-    # 拼装最近 10 条历史作为多轮上下文
     history = _load_ai_history(10)
     messages: list[dict] = [{"role": "system", "content": "\n\n".join(sys_parts)}]
     for item in history:
@@ -227,13 +232,22 @@ def ai_chat(body: MobileAiChatBody, device: dict = Depends(device_from_request))
         user_content = q
 
     messages.append({"role": "user", "content": user_content})
+    return messages, q, has_img
+
+
+@router.post("/api/m/ai/chat")
+def ai_chat(body: MobileAiChatBody, device: dict = Depends(device_from_request)):
+    """手机端直接调用电脑的 AI 投研大脑（无需手机配 API Key），支持本地 9 项查库工具与附带截图提问。"""
+    from invest.modules.research import llm, tools
+
+    messages, q, has_img = _build_mobile_ai_messages(body)
     _append_ai_message("user", q or "（发送了一张图片）", has_image=has_img)
 
     try:
         if body.use_tools:
             reply = llm.chat_with_tools(
                 messages, "ai_debate", tools.TOOL_SCHEMAS, tools.execute_tool,
-                max_rounds=6, max_tokens=4000,
+                max_rounds=6, max_tokens=4000, session_key="mobile_ai_chat",
             )
         else:
             r = llm.chat(messages, "ai_debate", max_tokens=4000)
@@ -259,6 +273,82 @@ def ai_chat(body: MobileAiChatBody, device: dict = Depends(device_from_request))
         "tool_trace": trace,
         "messages": _load_ai_history(40),
     })
+
+
+@router.post("/api/m/ai/chat/stream")
+def ai_chat_stream(body: MobileAiChatBody, device: dict = Depends(device_from_request)):
+    """SSE 流式 AI 投研对话（对齐 Praxis 流式事件 + 心跳保活，避免长推理被反代或移动网络空闲断连）。"""
+    from invest.modules.research import llm, tools
+
+    messages, q, has_img = _build_mobile_ai_messages(body)
+    _append_ai_message("user", q or "（发送了一张图片）", has_image=has_img)
+
+    ev_queue: queue.Queue[dict | None] = queue.Queue()
+
+    def _on_event(ev: dict) -> None:
+        ev_queue.put(ev)
+
+    def _worker() -> None:
+        try:
+            ev_queue.put({"type": "status", "message": "正在启动电脑 AI 投研引擎…"})
+            if body.use_tools:
+                reply = llm.chat_with_tools(
+                    messages, "ai_debate", tools.TOOL_SCHEMAS, tools.execute_tool,
+                    max_rounds=6, max_tokens=4000, session_key="mobile_ai_chat", on_event=_on_event,
+                )
+            else:
+                r = llm.chat(messages, "ai_debate", max_tokens=4000)
+                reply = {**r, "tool_trace": [], "rounds": 1}
+
+            answer = (reply.get("content") or "").strip() or "（模型未返回正文）"
+            trace = [
+                {"name": t.get("name"), "label": t.get("label"), "summary": t.get("summary"), "ok": t.get("ok", True)}
+                for t in (reply.get("tool_trace") or [])
+            ]
+            _append_ai_message(
+                "assistant", answer,
+                model=reply.get("actual_model"),
+                elapsed=reply.get("elapsed_seconds"),
+                tool_trace=trace,
+            )
+            ev_queue.put({
+                "type": "done",
+                "payload": _plain({
+                    "reply": answer,
+                    "model": reply.get("actual_model"),
+                    "elapsed_seconds": round(float(reply.get("elapsed_seconds") or 0), 2),
+                    "tool_trace": trace,
+                    "messages": _load_ai_history(40),
+                }),
+            })
+        except Exception as exc:
+            ev_queue.put({"type": "error", "message": f"电脑 AI 调用失败：{exc}"})
+        finally:
+            ev_queue.put(None)
+
+    threading.Thread(target=_worker, name="ballast-ai-stream", daemon=True).start()
+
+    def _sse():
+        while True:
+            try:
+                item = ev_queue.get(timeout=8.0)
+            except queue.Empty:
+                yield ": keepalive\n\n"
+                continue
+            if item is None:
+                break
+            etype = item.get("type") or "message"
+            yield f"event: {etype}\ndata: {json.dumps(item, ensure_ascii=False, default=str)}\n\n"
+
+    return StreamingResponse(
+        _sse(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache, no-transform",
+            "X-Accel-Buffering": "no",
+            "Connection": "keep-alive",
+        },
+    )
 
 
 # ---------- 个股深度：即时 AI 多空辩论、即时估值、财报摘要 ----------

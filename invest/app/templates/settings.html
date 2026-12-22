@@ -104,7 +104,7 @@
   </div>
 </form>
 
-<h2>已接入的服务商 <span class="hint">支持官方 Antigravity 外部执行器（agy CLI）与 OpenAI 兼容接口</span></h2>
+<h2>已接入的服务商 <span class="hint">支持官方 Antigravity (agy CLI)、Claude Code (claude CLI) 外部执行器与 OpenAI 兼容接口</span></h2>
 {% for p in settings.providers %}{% set pi = loop.index %}
 <div class="prov{% if not p.enabled %} off{% endif %}" data-id="{{ p.id }}">
   <div class="prov-head">
@@ -112,7 +112,7 @@
       {{ p.name }}
       <span class="chip">{{ p.id }}</span>
       {% if p.enabled %}<span class="chip CONFIRMED">已启用</span>{% else %}<span class="chip off">已停用</span>{% endif %}
-      {% if p.transport == 'antigravity_cli' or p.id == 'antigravity' %}<span class="chip CONFIRMED">官方外部执行器（免密钥）</span>{% elif p.api_key %}<span class="chip CONFIRMED">密钥 {{ mask(p.api_key) }}</span>{% else %}<span class="chip">未填密钥</span>{% endif %}
+      {% if p.transport == 'antigravity_cli' or p.id in ('antigravity', 'claude_code') or (p.base_url or '').startswith('cli://') %}<span class="chip CONFIRMED">官方外部执行器（免密钥）</span>{% elif p.api_key %}<span class="chip CONFIRMED">密钥 {{ mask(p.api_key) }}</span>{% else %}<span class="chip">未填密钥</span>{% endif %}
       <span class="chip">默认超时 {{ p.default_timeout or 120 }}s</span>
     </h3>
     <div class="actions">

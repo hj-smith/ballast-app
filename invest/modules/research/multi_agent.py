@@ -460,7 +460,8 @@ def ask(facts, question):
     messages.append({'role': 'user', 'content': _json({'facts': facts, 'latest_debate': latest, 'question': question})})
     try:
         response = llm.chat_with_tools(messages, 'ai_debate', tools.TOOL_SCHEMAS, tools.execute_tool,
-                                       max_rounds=8, max_tokens=4000, provider_model=(provider, model))
+                                       max_rounds=8, max_tokens=4000, provider_model=(provider, model),
+                                       session_key=f'stock_ask:{sid}')
     except requests.RequestException as exc:
         raise ResearchError(f'AI 模型网关调用失败：{exc}') from exc
     except ValueError as exc:
