@@ -517,6 +517,11 @@ def refresh_jepa_pa_v2_snapshot(
     ml_hyb = _rank_z(0.60 * s_self_a + 0.40 * tabicl_cur) if np.any(tabicl_cur != 0) else s_self_a
     sc_hyb_atk = _rank_z(0.50 * ml_hyb + 0.25 * s_val + 0.25 * s_ind)
     sc_hyb_def = _rank_z(0.50 * s_self_d + 0.50 * s_val)
+    # 跨资产 v4.5 宏观门控路（与 v2 并行前向对照：T−2 VIX/SPX 动态调节防守/进攻神经权重）
+    macro_gate = _compute_live_global_macro_stress(last_day)
+    sc_v45_atk, sc_v45_def = _pack_jepa_v45_hybrid(
+        nn3_def, nn3_atk, tr_atk, tr_def, tabicl_cur, s_val, s_ind, macro_gate
+    )
 
     def _pack_picks(sc: np.ndarray, top_k: int, sector_cap: int = 4) -> list[dict[str, Any]]:
         order = np.argsort(-sc, kind="mergesort")
@@ -579,6 +584,14 @@ def refresh_jepa_pa_v2_snapshot(
                 "alpha_order": _pack_order(sc_hyb_atk, 150),
                 "dual_order": _pack_order(sc_hyb_def, 150),
             },
+            "JEPA_PA_v45_Hybrid": {
+                "label": "自研 JEPA-PA v4.5 宏观门控跨资产选股核",
+                "macro_gate": macro_gate,
+                "top12": _pack_picks(sc_v45_atk, 12, sector_cap=4),
+                "top30": _pack_picks(sc_v45_atk, 30, sector_cap=4),
+                "alpha_order": _pack_order(sc_v45_atk, 150),
+                "dual_order": _pack_order(sc_v45_def, 150),
+            },
         },
         "elapsed_s": round(time.time() - t0, 2),
     }
@@ -604,6 +617,65 @@ def refresh_jepa_pa_v2_snapshot(
     return snap
 
 
+def _compute_live_global_macro_stress(last_day: date) -> dict[str, Any]:
+    """严格 T−2 因果计算全球宏观压力门控（VIX + 标普500 20D，仅用于调配自研攻防神经权重，绝不直接作为 alpha）。"""
+    macro_p = ai_stock_roll.STD_ROOT / "global_bars" / "global_macro_futures_fx_daily.parquet"
+    if not macro_p.is_file():
+        return {"source": "neutral_fallback", "vix_z": 0.0, "spx_r20": 0.0, "stress": 0.5, "w_v2_def": 0.55, "w_v3_atk": 0.45}
+    try:
+        df = pd.read_parquet(macro_p)
+        df["trading_date"] = pd.to_datetime(df["trading_date"]).dt.normalize()
+        cutoff = pd.Timestamp(last_day - timedelta(days=2))
+        df = df[(df["symbol"].isin(["^VIX", "^GSPC"])) & (df["trading_date"] <= cutoff)]
+        piv = df.pivot_table(index="trading_date", columns="symbol", values="close", aggfunc="last").sort_index().ffill()
+        if piv.empty or len(piv) < 25:
+            return {"source": "insufficient_history", "vix_z": 0.0, "spx_r20": 0.0, "stress": 0.5, "w_v2_def": 0.55, "w_v3_atk": 0.45}
+        vix_now = float(piv["^VIX"].iloc[-1]) if "^VIX" in piv else 20.0
+        spx_now = float(piv["^GSPC"].iloc[-1]) if "^GSPC" in piv else 1.0
+        spx_20 = float(piv["^GSPC"].iloc[-21]) if "^GSPC" in piv else spx_now
+        vix_z = float(np.clip((vix_now - 20.0) / 10.0, -3.0, 4.0))
+        spx_r20 = float(np.clip((spx_now / max(spx_20, 1e-6) - 1.0) / 0.05, -4.0, 4.0))
+        stress = float(1.0 / (1.0 + np.exp(-1.2 * (vix_z - 0.5 - 0.3 * spx_r20))))
+        w_v2 = float(np.clip(0.35 + 0.40 * stress, 0.35, 0.75))
+        return {
+            "source": "global_macro_futures_fx_daily",
+            "obs_date": str(piv.index[-1].date()),
+            "vix_level": round(vix_now, 2),
+            "vix_z": round(vix_z, 3),
+            "spx_r20": round(spx_r20, 3),
+            "stress": round(stress, 4),
+            "w_v2_def": round(w_v2, 4),
+            "w_v3_atk": round(1.0 - w_v2, 4),
+        }
+    except Exception as exc:
+        return {"source": f"error:{type(exc).__name__}", "vix_z": 0.0, "spx_r20": 0.0, "stress": 0.5, "w_v2_def": 0.55, "w_v3_atk": 0.45}
+
+
+def _pack_jepa_v45_hybrid(
+    nn3_def: np.ndarray,
+    nn3_atk: np.ndarray,
+    tr_atk: np.ndarray,
+    tr_def: np.ndarray,
+    tabicl_cur: np.ndarray,
+    s_val: np.ndarray,
+    s_ind: np.ndarray,
+    macro_gate: dict[str, Any],
+) -> tuple[np.ndarray, np.ndarray]:
+    """组装 v4.5 宏观门控攻防融合排序（严格使用 T−2 VIX/SPX 压力调节防守/进攻神经权重）。"""
+    w_def = float(macro_gate.get("w_v2_def", 0.55))
+    w_atk = float(macro_gate.get("w_v3_atk", 0.45))
+    z_def = _rank_z(nn3_def)
+    z_atk = _rank_z(nn3_atk)
+    nn_a = _rank_z(w_def * z_def + w_atk * z_atk)
+    nn_d = _rank_z(0.60 * z_def + 0.40 * z_atk)
+    s_self_a = _rank_z(0.42 * nn_a + 0.58 * _rank_z(tr_atk))
+    s_self_d = _rank_z(0.45 * nn_d + 0.55 * _rank_z(tr_def))
+    ml_a = _rank_z(0.60 * s_self_a + 0.40 * tabicl_cur) if np.any(tabicl_cur != 0) else s_self_a
+    sc_v45_atk = _rank_z(0.50 * ml_a + 0.25 * s_val + 0.25 * s_ind)
+    sc_v45_def = _rank_z(0.50 * s_self_d + 0.50 * s_val)
+    return sc_v45_atk, sc_v45_def
+
+
 def load_jepa_v2_orders() -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """供 `monthly_roll.py` 读取最新自研 `JEPA-PA v2` 攻防排序。"""
     if not JEPA_V2_SNAP_PATH.is_file():
@@ -611,6 +683,18 @@ def load_jepa_v2_orders() -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     try:
         doc = json.loads(JEPA_V2_SNAP_PATH.read_text(encoding="utf-8"))
         hyb = (doc.get("models") or {}).get("JEPA_PA_v2_Hybrid") or {}
+        return list(hyb.get("alpha_order") or []), list(hyb.get("dual_order") or [])
+    except Exception:
+        return [], []
+
+
+def load_jepa_v45_orders() -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """供 `monthly_roll.py` 读取最新自研 `JEPA-PA v4.5` 宏观门控攻防排序。"""
+    if not JEPA_V2_SNAP_PATH.is_file():
+        return [], []
+    try:
+        doc = json.loads(JEPA_V2_SNAP_PATH.read_text(encoding="utf-8"))
+        hyb = (doc.get("models") or {}).get("JEPA_PA_v45_Hybrid") or (doc.get("models") or {}).get("JEPA_PA_v2_Hybrid") or {}
         return list(hyb.get("alpha_order") or []), list(hyb.get("dual_order") or [])
     except Exception:
         return [], []

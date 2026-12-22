@@ -621,6 +621,7 @@ def _compute_all_macro_budgets(
         "fund_bg_pub12_iv20_c126": bg_iv20_shift,
         "fund_bg_pub12_iv20_ah30": bg_iv20_shift,
         "fund_bg_jepa_pa_v2": bg_iv20_shift,
+        "fund_bg_jepa_pa_v45": bg_iv20_shift,
     }
     for scheme, (kind, pts, _color) in fund_portfolios.ROTATIONS.items():
         if scheme == "fund_bg_pub12_iv20":
@@ -1250,6 +1251,7 @@ def _budget_key_for_scheme(scheme: str) -> str:
         "fund_bg_pub12_iv20_c126": "bg_ndx15_c126",
         "fund_bg_pub12_iv20_ah30": "bg_ndx15",
         "fund_bg_jepa_pa_v2": "bg_ndx15_spd",
+        "fund_bg_jepa_pa_v45": "bg_ndx15_spd",
         "fund_main_boost_gate": "boost_smooth_bt",
         "fund_main_towdro": "core",
         "fund_main_breadth": "core",
@@ -1359,6 +1361,7 @@ def compute_month_targets(
             r108a_pool, r108a_shared, r108a_def_hits = _build_ai_60_pool(
                 ai_row["r108a_alpha_order"], ai_row["r108a_dual_order"], feat, prev_targets, prev_scheme="fund_bg_r108a12_iv20"
             )
+    jepa_v45_pool, jepa_v45_shared, jepa_v45_def_hits = {}, set(), {}
     try:
         from invest.modules.allocation import jepa_pa_roll
         j_atk, j_def = jepa_pa_roll.load_jepa_v2_orders()
@@ -1366,8 +1369,14 @@ def compute_month_targets(
             jepa_pool, jepa_shared, jepa_def_hits = _build_ai_60_pool(
                 j_atk, j_def, feat, prev_targets, prev_scheme=fund_portfolios.JEPA_PA_V2
             )
+        j45_atk, j45_def = jepa_pa_roll.load_jepa_v45_orders()
+        if j45_atk and j45_def:
+            jepa_v45_pool, jepa_v45_shared, jepa_v45_def_hits = _build_ai_60_pool(
+                j45_atk, j45_def, feat, prev_targets, prev_scheme=fund_portfolios.JEPA_PA_V45
+            )
     except Exception:
         jepa_pool = {}
+        jepa_v45_pool = {}
     if not base_pool:
         base_pool, shared, defense_hits = _build_base_60_pool(feat, prev_targets)
         stock_source = "rule_fallback"
@@ -1409,7 +1418,9 @@ def compute_month_targets(
             if etf and float(vec[idx_c]) > 1e-12:
                 funds[etf] = float(vec[idx_c])
 
-        if scheme == fund_portfolios.JEPA_PA_V2 and jepa_pool:
+        if scheme == fund_portfolios.JEPA_PA_V45 and jepa_v45_pool:
+            use_pool, use_shared, use_def_hits = jepa_v45_pool, jepa_v45_shared, jepa_v45_def_hits
+        elif scheme == fund_portfolios.JEPA_PA_V2 and jepa_pool:
             use_pool, use_shared, use_def_hits = jepa_pool, jepa_shared, jepa_def_hits
         elif scheme in r108a_schemes and r108a_pool:
             use_pool, use_shared, use_def_hits = r108a_pool, r108a_shared, r108a_def_hits
@@ -1456,12 +1467,16 @@ def compute_month_targets(
             sec_totals[ind_map.get(c_k, "其他")] += float(w_k)
         max_sec_w = max(sec_totals.values()) if sec_totals else 0.0
         scheme_src = (
-            "jepa_pa_v2_world"
-            if (scheme == fund_portfolios.JEPA_PA_V2 and jepa_pool)
+            "jepa_pa_v45_world"
+            if (scheme == fund_portfolios.JEPA_PA_V45 and jepa_v45_pool)
             else (
-                "ai_mm63_r108a"
-                if (scheme in r108a_schemes and r108a_pool)
-                else stock_source
+                "jepa_pa_v2_world"
+                if (scheme == fund_portfolios.JEPA_PA_V2 and jepa_pool)
+                else (
+                    "ai_mm63_r108a"
+                    if (scheme in r108a_schemes and r108a_pool)
+                    else stock_source
+                )
             )
         )
         is_fallback = scheme_src == "rule_fallback"

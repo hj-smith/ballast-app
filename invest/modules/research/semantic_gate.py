@@ -341,7 +341,7 @@ def run_live_gate_for_dual_v2(*, days_back: int = 30, save: bool = True) -> dict
         models = snap.get("models") or {}
         for mk in (
             "Dual_v2_Neut_Q", "Dual_v2_Neut", "Dual_v4_KM_3SeedDet", "Dual_v4_KM_BullOnly05",
-            "JEPA_NN3_Pure", "PA70_Tree_Pure", "JEPA_PA_v2_Hybrid",
+            "JEPA_NN3_Pure", "PA70_Tree_Pure", "JEPA_PA_v2_Hybrid", "JEPA_PA_v45_Hybrid",
         ):
             cands = (models.get(mk) or {}).get("top30") or (models.get(mk) or {}).get("candidates") or []
             for c in cands:
