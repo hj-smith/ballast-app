@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import csv
 import io
+import json
 from datetime import date
 from urllib.parse import urlencode
 
@@ -14,6 +15,42 @@ from invest.modules.allocation.stock_concise import CONCISE_MODES
 from invest.modules.portfolio import rebalance_diff as rd
 from invest.modules.portfolio.staged_rebalance import build_staged_rebalance_plan, export_staged_csv
 from invest.platform.calendar import next_trading_day
+from invest.platform.runtime.paths import DATA_ROOT
+
+
+def _cb_sleeve_signal() -> dict | None:
+    """读取每日自动更新的单券可转债市场温度，给出温度自适应独立袖套建议比例。"""
+    path = DATA_ROOT / "模型" / "phase2_b1_cb_strategy.json"
+    if not path.is_file():
+        return None
+    try:
+        doc = json.loads(path.read_text(encoding="utf-8"))
+    except Exception:
+        return None
+    live = doc.get("live_scan") or doc
+    temp = live.get("market_temperature") or {}
+    dl = temp.get("median_double_low")
+    if dl is None:
+        return None
+    dl = float(dl)
+    if dl < 118.0:
+        weight_pct, tone, action = 25, "ok", "极度低估黄金坑，建议划拨 25% 资金建可转债独立仓"
+    elif dl < 126.0:
+        weight_pct, tone, action = 18, "ok", "明显便宜区，建议划拨 18% 资金建可转债独立仓"
+    elif dl < 138.0:
+        weight_pct, tone, action = 10, "warn", "温和低估区，建议划拨 10% 资金建可转债独立仓"
+    else:
+        weight_pct, tone, action = 0, "muted", "当前高估拥挤（≥138），暂配 0%，资金全部留给核心组合"
+    return {
+        "as_of_day": temp.get("as_of_day") or live.get("as_of_day") or "",
+        "median_double_low": round(dl, 1),
+        "median_price": temp.get("median_price"),
+        "regime_label": temp.get("regime_label") or "",
+        "weight_pct": weight_pct,
+        "tone": tone,
+        "action": action,
+        "candidate_count": len(live.get("double_low_top30") or []),
+    }
 
 router = APIRouter()
 
@@ -378,6 +415,7 @@ def _render_plan_page(request: Request, account: str, plan: dict, *,
         class_labels=rd.CLASS_LABELS,
         staged=staged,
         stage_options=stage_options,
+        cb_sleeve=_cb_sleeve_signal(),
         staged_results=_staged_results(
             plan, stages, monthly_cash, staged_incremental,
             max_turnover_per_stage=max_turnover_per_stage, optimizer=optimizer,

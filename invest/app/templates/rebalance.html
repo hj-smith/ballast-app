@@ -334,6 +334,30 @@
     {% endif %}
   </div>
   {% endif %}
+  <div style="margin-top:12px;display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:10px;">
+    {% if cb_sleeve %}
+    <div style="padding:10px 14px;border-radius:8px;background:var(--page);border:1px solid var(--line-soft);border-left:4px solid {{ '#3b6e22' if cb_sleeve.tone == 'ok' else ('#b86e18' if cb_sleeve.tone == 'warn' else '#8c8578') }};">
+      <div style="display:flex;justify-content:space-between;align-items:baseline;gap:8px;flex-wrap:wrap;">
+        <strong style="font-size:13px;">可转债非对称独立仓 · 实时温度灯</strong>
+        <span class="muted" style="font-size:11.5px;">双低中位 <strong>{{ cb_sleeve.median_double_low }}</strong>（{{ cb_sleeve.as_of_day }}）</span>
+      </div>
+      <p style="margin:5px 0 4px;font-size:12.5px;line-height:1.55;color:var(--ink-2);">
+        建议独立仓位 <strong>{{ cb_sleeve.weight_pct }}%</strong>：{{ cb_sleeve.action }}。
+      </p>
+      <a href="{{ url('/etf', account=account, tab='cb') }}" style="font-size:12px;">查看今日信用/强赎排雷后的双低可转债清单 →</a>
+    </div>
+    {% endif %}
+    <div style="padding:10px 14px;border-radius:8px;background:var(--page);border:1px solid var(--line-soft);border-left:4px solid #2c5e85;">
+      <div style="display:flex;justify-content:space-between;align-items:baseline;gap:8px;flex-wrap:wrap;">
+        <strong style="font-size:13px;">实盘日内挂单省滑点时钟</strong>
+        <span class="muted" style="font-size:11.5px;">A 股 T+1 实证</span>
+      </div>
+      <p style="margin:5px 0 0;font-size:12.5px;line-height:1.55;color:var(--ink-2);">
+        <strong>买单</strong>：常规 09:35 附近低吸；若早盘高开超 2% 或前 30 分钟冲高长上影回吐，改等午后均价附近缓买。<br>
+        <strong>卖单</strong>：避开 09:35 开盘砸盘，改在 <strong>09:50 / 11:15 / 14:30</strong> 分三段挂出。
+      </p>
+    </div>
+  </div>
 </section>
 
 <div id="rb-output">
