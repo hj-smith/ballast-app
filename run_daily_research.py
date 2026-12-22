@@ -126,6 +126,7 @@ STEP_MODULE_FILES = {
     "hk_connect": ("invest/modules/data/hk_connect.py", "invest/modules/simulation/hk_paper.py"),
     "public_feeds": ("invest/modules/data/public_feeds.py",),
     "reference_refresh": ("invest/modules/data/name_history.py", "invest/modules/data/erp.py"),
+    "intraday_fingerprint": ("invest/modules/data/intraday_fingerprint.py",),
     "semantic_gate": ("invest/modules/research/semantic_gate.py",),
     "ai_committee": ("invest/modules/research/ai_committee.py",),
 }
@@ -149,7 +150,7 @@ STEP_REVISIONS = {
     "valuation": "3", "daily_view": "2", "candidate_review": "4",
     "phase12_live_refresh": "2", "multi_year_refresh": "2", "multi_assets": "3",
     "otc_dca": "1",
-    "hk_connect": "1", "public_feeds": "1", "reference_refresh": "1", "semantic_gate": "1", "ai_committee": "1",
+    "hk_connect": "1", "public_feeds": "1", "reference_refresh": "1", "intraday_fingerprint": "1", "semantic_gate": "1", "ai_committee": "1",
 }
 
 # 允许自动退避重试的瞬断型步骤（先自动兜底重试，耗尽再上报掌门工单）
@@ -832,8 +833,23 @@ def step_hk_connect(day: date, _options):
     return STATUS_OK, detail
 
 
+def step_intraday_fingerprint(day: date, _options):
+    """每日收盘后滚存活跃 1600 只 A 股的 5 分钟 K 线 8 维主力微结构指纹（供 v5 价格行为多模态）。"""
+    if not is_trading_day("SSE", day):
+        return STATUS_SKIPPED, {"说明": "非交易日，跳过 5 分钟微结构指纹滚存"}
+    from invest.modules.data.intraday_fingerprint import refresh_intraday_fingerprints
+
+    res = refresh_intraday_fingerprints(target_day=day, max_stocks=1600, workers=12)
+    status = STATUS_OK if res.get("ok") else STATUS_WAITING
+    return status, {
+        "覆盖股数": res.get("stocks_fetched", 0),
+        "写入交易日": res.get("days_written", {}),
+        "耗时秒": res.get("elapsed_s"),
+    }
+
+
 def step_semantic_gate(day: date, _options):
-    """每日收盘后用 `gemini-4-hydrogen-low` 对二代 AI 双核 Top-30 最新公告跑五层脱敏 8 条硬排雷闸。"""
+    """每日收盘后用云端 Helium/Hydrogen 对 AI 双核与自研 JEPA-PA Top-30 最新公告跑五层脱敏排雷与 6 维前向语义滚存。"""
     from invest.modules.research import semantic_gate as sg
 
     res = sg.run_live_gate_for_dual_v2(days_back=30, save=True)
@@ -877,11 +893,12 @@ STEPS = (
     ("otc_dca", "场外定时定投自动调仓", step_otc_dca),
     ("hk_connect", "港股通行情与原生模拟盘", step_hk_connect),
     ("public_feeds", "多渠道公开宏观与微观数据", step_public_feeds),
+    ("intraday_fingerprint", "5分钟主力微结构指纹滚存(v5)", step_intraday_fingerprint),
     ("reference_refresh", "ST名录与ERP基准刷新", step_reference_refresh),
     ("valuation", "持仓与同行估值刷新", step_valuation),
     ("daily_view", "每日结论", step_daily_view),
     ("candidate_review", "候选评级", step_candidate_review),
-    ("semantic_gate", "Hydrogen脱敏公告排雷闸", step_semantic_gate),
+    ("semantic_gate", "Helium脱敏公告排雷与前向语义滚存(v6)", step_semantic_gate),
     ("multi_year_refresh", "多年度回测曲线刷新", step_multi_year_refresh),
     ("phase12_live_refresh", "策略快照刷新", step_phase12_live_refresh),
     ("ai_committee", "AI投委会动态研判", step_ai_committee),

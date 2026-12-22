@@ -103,6 +103,9 @@ SEMANTIC_GATE_SCHEMA: dict[str, Any] = {
                     "payout_intent": {"type": "number"},
                     "capex_discipline": {"type": "number"},
                     "risk_alert": {"type": "number"},
+                    "earnings_surprise": {"type": "number"},
+                    "order_momentum": {"type": "number"},
+                    "governance_quality": {"type": "number"},
                     "evidence_quote": {"type": "string"},
                 },
                 "required": [
@@ -112,6 +115,9 @@ SEMANTIC_GATE_SCHEMA: dict[str, Any] = {
                     "payout_intent",
                     "capex_discipline",
                     "risk_alert",
+                    "earnings_surprise",
+                    "order_momentum",
+                    "governance_quality",
                     "evidence_quote",
                 ],
             },
@@ -205,7 +211,10 @@ def score_batch_hydrogen(
             "3. payout_intent (-1.0~+1.0): 分红/注销式回购/重回报(+1) vs 定增/转债/减持摊薄(-1)，无相关写 0。\n"
             "4. capex_discipline (-1.0~+1.0): 聚焦主业稳健治理(+1) vs 激进跨界并购/频繁变更募投/高额担保(-1)，无相关写 0。\n"
             "5. risk_alert (-1.0~+1.0): 清晰稳健无风险(+1) vs 问询/诉讼/减持/担保/质押压力(-1)，无相关写 0。\n"
-            "6. evidence_quote (str): 必须逐字复制输入 titles 中最关键的一条完整标题或连续子串（不少于 8 字）。\n\n"
+            "6. earnings_surprise (-1.0~+1.0): 业绩预增/超预期/盈利改善(+1) vs 业绩预减/亏损/减值(-1)，无相关写 0。\n"
+            "7. order_momentum (-1.0~+1.0): 重大中标/大额合同/产能放量(+1) vs 订单取消/停产收缩(-1)，无相关写 0。\n"
+            "8. governance_quality (-1.0~+1.0): 股权激励/高管增持/规范治理(+1) vs 高管频繁离职/违规/内控缺陷(-1)，无相关写 0。\n"
+            "9. evidence_quote (str): 必须逐字复制输入 titles 中最关键的一条完整标题或连续子串（不少于 8 字）。\n\n"
             + json.dumps(payload_list, ensure_ascii=False)
         )
 
@@ -218,8 +227,11 @@ def score_batch_hydrogen(
             )
             actual_model = str(res.get("actual_model") or actual_model)
             total_elapsed += float(res.get("elapsed_seconds") or 0.0)
-            results = (res.get("data") or {}).get("results") or []
+            raw_data = res.get("data")
+            results = raw_data if isinstance(raw_data, list) else ((raw_data or {}).get("results") or [])
             for row in results:
+                if not isinstance(row, dict):
+                    continue
                 al = str(row.get("alias") or "")
                 if al not in alias_map:
                     continue
@@ -235,8 +247,13 @@ def score_batch_hydrogen(
                 p_int = max(-1.0, min(1.0, float(row.get("payout_intent") or 0.0)))
                 c_dis = max(-1.0, min(1.0, float(row.get("capex_discipline") or 0.0)))
                 r_alt = max(-1.0, min(1.0, float(row.get("risk_alert") or 0.0)))
+                e_sur = max(-1.0, min(1.0, float(row.get("earnings_surprise") or 0.0)))
+                o_mom = max(-1.0, min(1.0, float(row.get("order_momentum") or 0.0)))
+                g_qua = max(-1.0, min(1.0, float(row.get("governance_quality") or 0.0)))
                 # Composite semantic score bounded in [-1, +1] (downstream tilt bounded to <= ±10%!)
-                sem_score = round(0.40 * p_int + 0.30 * c_dis + 0.30 * r_alt, 3) if grounded else 0.0
+                sem_score = round(
+                    0.25 * p_int + 0.15 * c_dis + 0.25 * r_alt + 0.15 * e_sur + 0.10 * o_mom + 0.10 * g_qua, 3
+                ) if grounded else 0.0
                 all_items[code] = {
                     "code": code,
                     "name": str(st.get("name") or ""),
@@ -246,6 +263,9 @@ def score_batch_hydrogen(
                     "payout_intent": round(p_int, 2),
                     "capex_discipline": round(c_dis, 2),
                     "risk_alert": round(r_alt, 2),
+                    "earnings_surprise": round(e_sur, 2),
+                    "order_momentum": round(o_mom, 2),
+                    "governance_quality": round(g_qua, 2),
                     "semantic_score": sem_score,
                     "grounded": grounded,
                     "evidence_quote": quote[:120],
@@ -270,11 +290,47 @@ def score_batch_hydrogen(
     }
 
 
+def _archive_forward_semantic_parquet(result: dict[str, Any]) -> str | None:
+    """将当日零穿越前向 6 维云端大模型公告语义特征永久滚存至 `std/announcements_semantic/day=YYYY-MM-DD.parquet`，供 v6 文本多模态使用。"""
+    items = result.get("items") or {}
+    if not items:
+        return None
+    import pandas as pd
+    today_str = datetime.now(BJ).strftime("%Y-%m-%d")
+    out_dir = DATA_ROOT / "std" / "announcements_semantic"
+    out_dir.mkdir(parents=True, exist_ok=True)
+    out_p = out_dir / f"day={today_str}.parquet"
+    rows = []
+    for code, it in items.items():
+        rows.append({
+            "trading_date": today_str,
+            "scored_at": str(result.get("updated_at") or ""),
+            "model": str(result.get("model") or ""),
+            "code": str(code).zfill(6),
+            "name": str(it.get("name") or ""),
+            "hard_veto": bool(it.get("hard_veto")),
+            "veto_rule": str(it.get("veto_rule") or "NONE"),
+            "payout_intent": float(it.get("payout_intent") or 0.0),
+            "capex_discipline": float(it.get("capex_discipline") or 0.0),
+            "risk_alert": float(it.get("risk_alert") or 0.0),
+            "earnings_surprise": float(it.get("earnings_surprise") or 0.0),
+            "order_momentum": float(it.get("order_momentum") or 0.0),
+            "governance_quality": float(it.get("governance_quality") or 0.0),
+            "semantic_score": float(it.get("semantic_score") or 0.0),
+            "grounded": bool(it.get("grounded")),
+            "ann_count": int(it.get("ann_count") or 0),
+            "evidence_quote": str(it.get("evidence_quote") or ""),
+        })
+    pd.DataFrame(rows).to_parquet(out_p, index=False)
+    return str(out_p)
+
+
 def run_live_gate_for_dual_v2(*, days_back: int = 30, save: bool = True) -> dict[str, Any]:
-    """对当前 `nn_v2_live_snapshot.json` 与 `nn_v4_km_live_snapshot.json` 全部 AI 双核候选标的联合运行实盘排雷并缓存结果。"""
+    """对二代/四代 AI 双核与自研 `JEPA-PA v2` 全部 Top-30 候选标的联合运行云端大模型公告排雷并滚存前向语义库。"""
     snap_paths = [
         DATA_ROOT / "回测" / "nn_v2_live_snapshot.json",
         DATA_ROOT / "回测" / "nn_v4_km_live_snapshot.json",
+        DATA_ROOT / "回测" / "jepa_pa_v2_live_snapshot.json",
     ]
     codes: list[str] = []
     names: dict[str, str] = {}
@@ -283,7 +339,10 @@ def run_live_gate_for_dual_v2(*, days_back: int = 30, save: bool = True) -> dict
             continue
         snap = json.loads(sp.read_text(encoding="utf-8"))
         models = snap.get("models") or {}
-        for mk in ("Dual_v2_Neut_Q", "Dual_v2_Neut", "Dual_v4_KM_3SeedDet", "Dual_v4_KM_BullOnly05"):
+        for mk in (
+            "Dual_v2_Neut_Q", "Dual_v2_Neut", "Dual_v4_KM_3SeedDet", "Dual_v4_KM_BullOnly05",
+            "JEPA_NN3_Pure", "PA70_Tree_Pure", "JEPA_PA_v2_Hybrid",
+        ):
             cands = (models.get(mk) or {}).get("top30") or (models.get(mk) or {}).get("candidates") or []
             for c in cands:
                 cd = str(c.get("code") or "")
@@ -307,6 +366,10 @@ def run_live_gate_for_dual_v2(*, days_back: int = 30, save: bool = True) -> dict
         archive_gate(load_latest_gate())
         archive_gate(result)
         write_json(CACHE_PATH, result)
+        try:
+            result["forward_parquet"] = _archive_forward_semantic_parquet(result)
+        except Exception as exc:
+            logging.warning("前向公告语义库写盘失败: %s", exc)
     return result
 
 
