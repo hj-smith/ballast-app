@@ -181,13 +181,15 @@
       <label class="f">
         目标对齐策略（共 {{ catalog.alloc_items|length + catalog.rule_items|length + 1 }} 套）
         <select name="strategy">
-          <optgroup label="跨资产配置方案（{{ catalog.alloc_items|length }} 套 · 20.8年双审置顶）">
-            {% for item in catalog.alloc_items %}
+          {% for grp, items in catalog.alloc_groups %}
+          <optgroup label="{{ grp }}（{{ items|length }} 套）">
+            {% for item in items %}
             <option value="{{ item.key }}" {% if item.key == plan.strategy_key %}selected{% endif %}>
-              [{{ item.category }}] {{ item.name }}
+              {{ item.name }}
             </option>
             {% endfor %}
           </optgroup>
+          {% endfor %}
           <optgroup label="五项基本面等权纯股组合（1 套）">
             <option value="{{ catalog.five_core_item.key }}" {% if catalog.five_core_item.key == plan.strategy_key %}selected{% endif %}>
               {{ catalog.five_core_item.name }}

@@ -572,6 +572,18 @@ def list_strategy_catalog() -> dict:
             "forward_expect": meta["forward_expect"],
         })
 
+    cat_rank = {c: i for i, c in enumerate(alloc_engine.fund_portfolios.SCHEME_CATEGORY_ORDER)}
+    alloc_items.sort(key=lambda it: (
+        cat_rank.get(it["category"], 99),
+        0 if it["ref"] == alloc_engine.DEFAULT_SCHEME else 1,
+    ))
+    alloc_groups: list[tuple[str, list[dict]]] = []
+    for item in alloc_items:
+        grp_name = item["category"] or "其他跨资产"
+        if not alloc_groups or alloc_groups[-1][0] != grp_name:
+            alloc_groups.append((grp_name, [item]))
+        else:
+            alloc_groups[-1][1].append(item)
     five_core_item = {
         "key": "five_core:equal",
         "kind": "five_core",
@@ -604,6 +616,7 @@ def list_strategy_catalog() -> dict:
     by_key = {item["key"]: item for item in [*alloc_items, five_core_item, *rule_items]}
     return {
         "alloc_items": alloc_items,
+        "alloc_groups": alloc_groups,
         "five_core_item": five_core_item,
         "rule_items": rule_items,
         "by_key": by_key,

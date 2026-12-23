@@ -929,13 +929,38 @@ def history():
     return combined.div(combined.bfill().iloc[0])
 
 
+def scheme_category(key: str) -> str:
+    """电脑端与手机端统一的 6 层清晰方案分类（主力与多引擎置顶，早期研究收拢到底部）。"""
+    if key in (PROMOTED_ROTATION, DUAL_CORE_1X, JEPA_PA_V5):
+        return "主力旗舰（不借钱）"
+    if key in VANGUARD_BOOST_SPECS:
+        return "两融与期指增压"
+    if key in APEX_CTA_SPECS:
+        return "全天候多引擎（+商品多空）"
+    if key in (JEPA_PA_V45, JEPA_PA_V2):
+        return "自研世界模型演进"
+    if key in R124_OBS or key in ROTATIONS:
+        return "进攻门控与海外对照"
+    return "经典底盘与历史研究"
+
+
+SCHEME_CATEGORY_ORDER = (
+    "主力旗舰（不借钱）",
+    "两融与期指增压",
+    "全天候多引擎（+商品多空）",
+    "自研世界模型演进",
+    "进攻门控与海外对照",
+    "经典底盘与历史研究",
+)
+
+
 def schemes():
     stock_rule = ("A 股沿用 Alpha-Max 评分，模型预测占 50%，公司与交易特征占 25%，行业景气与估值占 25%。"
                   "股票资金分三组，每组 20 只，每月轮换一组。同一只股票入选几组，就占 60 个名额中的几份。")
     wdro_stock_rule = ("A 股先以候选池生成初始排序与信念分，再经换手锚定 Wasserstein DRO 凸规划求解当月个股权重"
                        "（低信念或高相关性标的权重可自然归零，单股目标不超过股票仓的 15%）。")
     wdro_schemes = {"fund_main_towdro", "fund_main_synergy"} | (set(V2_FAMILY_OBS) - {"fund_v2_mm63"})
-    return {key: dict(short=name, name=name, category="双轨与风险预算", style="月度调仓 · 场内基金与个股",
+    return {key: dict(short=name, name=name, category=scheme_category(key), style="月度调仓 · 场内基金与个股",
                       period_label="2017 年起" if key in LEARNED else "2008–2026 拼接",
                       desc=(description if key.endswith("_reference") or key in ROTATIONS
                             else (wdro_stock_rule + description if key in wdro_schemes else stock_rule + description)),

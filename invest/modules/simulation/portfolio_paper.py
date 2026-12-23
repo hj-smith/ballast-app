@@ -475,23 +475,10 @@ def default_portfolios() -> tuple[dict, ...]:
     for ref, scheme in alloc_engine.SCHEMES.items():
         if ref in established or scheme.get("paper_unavailable"):
             continue
-        category = "月度配置" if ref in alloc_engine.fund_portfolios.CATALOG else "跨资产配置"
-        if ref == alloc_engine.fund_portfolios.PROMOTED_ROTATION:
-            category = "当前预填"
-        elif ref in alloc_engine.fund_portfolios.R124_OBS:
-            category = "进攻门控 · 观察"
-        elif ref in alloc_engine.fund_portfolios.ROTATIONS:
-            category = "美股与黄金 · 观察"
-        elif ref in alloc_engine.fund_portfolios.MAINLINE_OBS:
-            category = "主线前沿 · 观察"
-        elif ref in alloc_engine.fund_portfolios.V2_FAMILY_OBS:
-            category = "全家族 2.0 · 观察"
+        if ref in alloc_engine.fund_portfolios.CATALOG:
+            category = alloc_engine.fund_portfolios.scheme_category(ref)
         else:
-            for suffix, label in (("_core", "只调 A 股"), ("_three", "三比一组合"),
-                                  ("_boost", "放宽股仓"), ("_reference", "原双轨重建")):
-                if ref.startswith("fund_") and ref.endswith(suffix):
-                    category = label
-                    break
+            category = "跨资产配置"
         period = 0 if ref in MONTHLY_ALLOCATIONS else 20
         additions.append(dict(account_id=f"PORT:{ref}", name=scheme["short"], category=category,
                               strategy_kind="allocation", strategy_ref=ref, opening_cash=DEFAULT_OPENING_CASH,
@@ -1735,15 +1722,17 @@ def ensure_default_portfolios(
             for spec in DEFAULT_PORTFOLIOS:
                 conn.execute(
                     """UPDATE port_paper_account
-                       SET name = ?, rebalance_days = ?, band_threshold = ?
+                       SET name = ?, category = ?, rebalance_days = ?, band_threshold = ?
                        WHERE account_id = ?
-                         AND (name != ? OR rebalance_days != ? OR COALESCE(band_threshold, -1.0) != ?)""",
+                         AND (name != ? OR category != ? OR rebalance_days != ? OR COALESCE(band_threshold, -1.0) != ?)""",
                     (
                         spec["name"],
+                        spec["category"],
                         int(spec["rebalance_days"]),
                         spec["band_threshold"],
                         spec["account_id"],
                         spec["name"],
+                        spec["category"],
                         int(spec["rebalance_days"]),
                         -1.0 if spec["band_threshold"] is None else float(spec["band_threshold"]),
                     ),
