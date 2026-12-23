@@ -438,6 +438,7 @@ def derivatives_page(request: Request, account: str = ""):
 
 
 @router.get("/api/derivatives/dashboard")
+@router.get("/api/m/derivatives/dashboard", dependencies=[Depends(device_from_request)])
 def derivatives_dashboard_api(as_of: str = ""):
     return _get_live_dashboard_payload(as_of=as_of)
 
@@ -520,8 +521,11 @@ def derivatives_apex_allocator_api(
     from invest.modules.allocation import fund_portfolios as fp
     if scheme not in fp.APEX_CTA_SPECS:
         scheme = fp.APEX_CTA1X
-    plan = fp.apex_cta_execution_plan(scheme, capital=max(float(capital or 0.0), 100_000.0))
-    return kit.clean_json({"status": "OK", "plan": plan})
+    cap = max(float(capital or 0.0), 100_000.0)
+    plan = fp.apex_cta_execution_plan(scheme, capital=cap)
+    boost_adap = fp.vanguard_boost_status(fp.VANGUARD_ADAP15, capital=cap)
+    boost_fix = fp.vanguard_boost_status(fp.VANGUARD_FIX15, capital=cap)
+    return kit.clean_json({"status": "OK", "plan": plan, "boost_adap": boost_adap, "boost_fix": boost_fix})
 
 
 @router.get("/api/derivatives/treasury-futures-summary")
