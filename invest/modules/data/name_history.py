@@ -133,9 +133,26 @@ def _is_delisting_period(name: str) -> bool:
 def _szse_name_changes() -> tuple[pd.DataFrame, str]:
     """深交所官方简称变更全量（一次 xlsx），原文落 raw 层，返回表和 raw 路径。"""
     requested_at = datetime.now(timezone.utc)
-    response = requests.get(SZSE_NAME_CHANGE_URL, params=SZSE_NAME_CHANGE_PARAMS,
-                            headers=SZSE_NAME_CHANGE_HEADERS, timeout=60)
-    raw_ref = str(write_http_bytes("szse", "name_change", SZSE_NAME_CHANGE_URL,
+    urls = (SZSE_NAME_CHANGE_URL, SZSE_NAME_CHANGE_URL.replace("https://", "http://", 1))
+    response, used_url, last_err = None, SZSE_NAME_CHANGE_URL, None
+    for url in urls:
+        headers = {**SZSE_NAME_CHANGE_HEADERS,
+                   "Referer": SZSE_NAME_CHANGE_HEADERS["Referer"].replace("https://", "http://", 1) if url.startswith("http://") else SZSE_NAME_CHANGE_HEADERS["Referer"]}
+        for attempt in range(2):
+            try:
+                response = requests.get(url, params=SZSE_NAME_CHANGE_PARAMS, headers=headers, timeout=60)
+                response.raise_for_status()
+                used_url = url
+                break
+            except (requests.exceptions.RequestException, OSError) as exc:
+                last_err = exc
+                if attempt == 0:
+                    time.sleep(1.5)
+        if response is not None:
+            break
+    if response is None:
+        raise last_err
+    raw_ref = str(write_http_bytes("szse", "name_change", used_url,
                                    SZSE_NAME_CHANGE_PARAMS, response.content,
                                    requested_at, response.status_code))
     frame = pd.read_excel(io.BytesIO(response.content), engine="openpyxl",

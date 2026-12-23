@@ -114,6 +114,19 @@ def _jsonp(text: str) -> dict:
     return json.loads(text[text.index("(") + 1: text.rindex(")")])
 
 
+def _request_with_retry(fn, attempts: int = 3):
+    """单页网络瞬断重试（指数退避），避免翻页中途单次 10054 导致整批重来。"""
+    last_err = None
+    for idx in range(attempts):
+        try:
+            return fn()
+        except (requests.exceptions.RequestException, OSError) as exc:
+            last_err = exc
+            if idx < attempts - 1:
+                time.sleep(2.0 * (idx + 1))
+    raise last_err
+
+
 def fetch_sse_disclosures(day: date) -> list[dict]:
     """上交所全部公告，按 BULLETIN_TYPE_DESC 与标题筛定期报告类；每页至少隔 1 秒。"""
     rows = []
@@ -128,7 +141,9 @@ def fetch_sse_disclosures(day: date) -> list[dict]:
                   "productId": "", "reportType2": "DQBG", "reportType": "ALL",
                   "beginDate": day.isoformat(), "endDate": day.isoformat()}
         requested = datetime.now(timezone.utc)
-        response = requests.get(SSE_URL, params=params, headers=SSE_HEADERS, timeout=60)
+        response = _request_with_retry(
+            lambda p=params: requests.get(SSE_URL, params=p, headers=SSE_HEADERS, timeout=60)
+        )
         ref = str(write_http_bytes("sse", "queryCompanyBulletinNew", SSE_URL, params,
                                    response.content, requested, response.status_code))
         response.raise_for_status()
@@ -156,7 +171,9 @@ def fetch_szse_disclosures(day: date) -> list[dict]:
             payload = {"seDate": [day.isoformat(), day.isoformat()],
                        "channelCode": [channel], "pageSize": 50, "pageNum": page}
             requested = datetime.now(timezone.utc)
-            response = requests.post(SZSE_URL, json=payload, headers=SZSE_HEADERS, timeout=60)
+            response = _request_with_retry(
+                lambda pl=payload: requests.post(SZSE_URL, json=pl, headers=SZSE_HEADERS, timeout=60)
+            )
             ref = str(write_http_bytes("szse", "annList", SZSE_URL, payload, response.content,
                                        requested, response.status_code))
             response.raise_for_status()
