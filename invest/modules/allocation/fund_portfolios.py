@@ -71,6 +71,12 @@ JEPA_PA_V5_TABLES = {
     TARGETS: ("jepa_pa_v5_verified_targets.parquet", "fb9f498137bb65e99c94b7c69d2ffaa87c1afe12b3e8d82457e4b29989ca0e9d"),
     SELECTION: ("jepa_pa_v5_portfolio_selection.parquet", "ec2f9cfdcb788733f8be3d8d3c3495f24fc160e6cf6e4625039879ed7bbc4d18"),
 }
+VANGUARD_BOOST_TABLES = {
+    CURVES: ("vanguard_boost_portfolio_curves.parquet", "ae8047721ef6198f737b302c414d7ca213279d560ea1aa311824e2236ebd6db9"),
+    PROXY: ("vanguard_boost_portfolio_proxy.parquet", "41e64f6f7f98f21534f02b29c255406b4b16c4a78636e1a220001a52ed3720d9"),
+    TARGETS: ("vanguard_boost_verified_targets.parquet", "ae10da2d8079b3979cc5a8bfec23ed8fd178236978484da82b7582ab6e243054"),
+    SELECTION: ("vanguard_boost_portfolio_selection.parquet", "63e2062e2465980df9a91e41c71d8ccb3b482fc8ecb844eab7a189498e827654"),
+}
 OPTIONAL_TABLE_GROUPS = (
     ("高点观察", HIGH52_TABLES),
     ("半年逆向观察", R130_TABLES),
@@ -78,6 +84,7 @@ OPTIONAL_TABLE_GROUPS = (
     ("自研世界模型v2观察", JEPA_PA_V2_TABLES),
     ("自研世界模型v4.5观察", JEPA_PA_V45_TABLES),
     ("自研世界模型v5双池观察", JEPA_PA_V5_TABLES),
+    ("猛将增压观察", VANGUARD_BOOST_TABLES),
 )
 CATALOG = {
     "fund_core": ("只调 A 股", "按股票波动调节 A 股仓位，美股和黄金保持基础比例，余量配国债。", "#007d72"),
@@ -180,7 +187,41 @@ R132_AH30 = "fund_bg_pub12_iv20_ah30"
 JEPA_PA_V2 = "fund_bg_jepa_pa_v2"
 JEPA_PA_V45 = "fund_bg_jepa_pa_v45"
 JEPA_PA_V5 = "fund_bg_jepa_pa_v5"
-R124_SCHEMES = frozenset(("fund_bg_pub12_iv20", "fund_bg_pub12_base", "fund_bg_r108a12_iv20", "fund_bg_r108a12_spd", R130_CONTRARIAN, R132_AH30, JEPA_PA_V2, JEPA_PA_V45, JEPA_PA_V5))
+VANGUARD_ADAP15 = "fund_bg_vanguard_adap15"
+VANGUARD_FIX15 = "fund_bg_vanguard_fix15"
+VANGUARD_FUT15 = "fund_bg_vanguard_fut15"
+VANGUARD_BOOST_SPECS = {
+    VANGUARD_ADAP15: {
+        "target_lev": 1.50,
+        "annual_borrow_rate": 0.060,
+        "mode": "low_churn_adaptive",
+        "dd_cut": -0.075,
+        "dd_recover": -0.025,
+        "vol_cap": 0.21,
+        "vol_recover": 0.18,
+        "label": "猛将增压 · 低频顺风1.5倍",
+        "futures_alt": False,
+    },
+    VANGUARD_FIX15: {
+        "target_lev": 1.50,
+        "annual_borrow_rate": 0.060,
+        "mode": "monthly_fixed",
+        "label": "猛将增压 · 常驻1.5倍两融",
+        "futures_alt": False,
+    },
+    VANGUARD_FUT15: {
+        "target_lev": 1.50,
+        "annual_borrow_rate": 0.000,
+        "mode": "futures_basis",
+        "label": "猛将增压 · 期指免息1.5倍（300万+对照）",
+        "futures_alt": True,
+    },
+}
+R124_SCHEMES = frozenset((
+    "fund_bg_pub12_iv20", "fund_bg_pub12_base", "fund_bg_r108a12_iv20", "fund_bg_r108a12_spd",
+    R130_CONTRARIAN, R132_AH30, JEPA_PA_V2, JEPA_PA_V45, JEPA_PA_V5,
+    VANGUARD_ADAP15, VANGUARD_FIX15, VANGUARD_FUT15,
+))
 ROTATION_EXECUTION = (
     "跨境 ETF 已知同日溢价超过 5% 时暂停新增买入、先留现金（成交当日事后溢价仍可能变动）。"
     "当日净值未公布时，溢价未知，仍按市价估算，有历史数据时列出最近一次已知溢价和日期供参考。"
@@ -297,8 +338,30 @@ R124_OBS = {
         "自研世界模型 v5 双池进攻旗舰方案（已修复重叠慢股挤占仓位并解除多余避险降仓）。由稳健底座 v4.5 与全新 4 架构跨股票自注意力连续右尾神经引擎各自挑出前 8 只尖子股合并 12 股，在最终 12 股内平等起步、按公募重仓与近 21 日趋势龙头加权并辅以轻量重叠与防守认可（单股封顶 12%），大类仓位与现役默认同等全速进攻。100 万/300 万 5% 溢价门禁内生年化 +20.50%/+20.47%（实价 +20.72%/+20.53%）、最大回撤 −14.60%/−14.54%、夏普 1.44/1.46、双倍摩擦 +19.86%/+19.53%、近 3 年年化 +30.11%/+30.38%（2024 +45.1%、2025 +28.3%、2026 +16.8%/+18.0%）、3 年滚动相对默认双资金胜率 93/103（全系统历史新高）。",
         "#c2410c",
     ),
+    VANGUARD_ADAP15: (
+        "猛将增压 · 低频顺风1.5倍（两融）",
+        "猛将顺风1.5x",
+        "高倍率进攻方案（均衡推荐 · 需融资融券账户）。以“自研新版旗舰 + 现役默认”各占一半的双核高夏普底盘为基础，顺风保持 1.5 倍仓位，当底盘近 2 日回撤超 7.5% 或 20 日年化波动达 21% 时自动退回 1.0 倍无杠杆避险，待企稳后再恢复 1.5 倍（11 年仅切换 30 次，平均每年 2～3 次）。按真实固定负债与自然日 6% 融资息核算：100 万/300 万 11.5 年年化 +24.86%/+24.81%、最大回撤 −19.25%/−19.38%、近 3 年年化 +43.9%（累计 +198%）、19 年全周期（含 2008 危机）最大回撤压在 −26.3%，全期最低维持担保比例 266%（远高于 140% 警戒线 / 130% 平仓线）。",
+        "#16a34a",
+    ),
+    VANGUARD_FIX15: (
+        "猛将增压 · 常驻1.5倍（两融）",
+        "猛将常驻1.5x",
+        "高倍率进攻方案（高攻常驻 · 需融资融券账户）。以“自研新版旗舰 + 现役默认”各半的双核底盘常驻 1.5 倍仓位，每月初再平衡，无须择时切换。按真实固定负债与自然日 6% 融资息核算：100 万/300 万 11.5 年年化 +26.95%/+26.55%（11 年 15.6 倍）、最大回撤 −22.15%/−21.07%、近 3 年年化 +48.2%（累计 +225%，2024 +76.9%、2025 +41.1%、2026 +27.6%）、历史两年翻倍率 26.6%，全期最低维持担保比例 266%。风险提示：极端大熊市（如 2008 年）19 年代理回撤可达 −39.0%，请确保风险承受力匹配。",
+        "#2563eb",
+    ),
+    VANGUARD_FUT15: (
+        "猛将增压 · 期指免息1.5倍（300万+对照）",
+        "猛将期指1.5x",
+        "300 万以上高净值进阶对照方案（需中金所股指期货账户）。与常驻 1.5 倍采用完全相同的双核 1.5 倍目标敞口，但以股指期货（如中证 500 IC / 中证 1000 IM）替代两融负债，免除每年 6% 融资利息（回测按零息保守测算，尚未计入中证 500/1000 长期贴水额外增益）。100 万/300 万 11.5 年年化 +30.75%/+30.34%（11 年 22.0 倍）、最大回撤 −20.62%/−19.27%、夏普 1.41、近 3 年年化 +52.6%（累计 +254%）、近 2 年累计 +100% 实打实翻倍，19 年全周期年化 +24.7%/+24.1%。",
+        "#7c3aed",
+    ),
 }
-IV_OBSERVATIONS = ("fund_bg_r108a12_iv20", "fund_bg_r108a12_spd", R130_CONTRARIAN, R132_AH30, JEPA_PA_V2, JEPA_PA_V45, JEPA_PA_V5)
+IV_OBSERVATIONS = (
+    "fund_bg_r108a12_iv20", "fund_bg_r108a12_spd", R130_CONTRARIAN, R132_AH30,
+    JEPA_PA_V2, JEPA_PA_V45, JEPA_PA_V5,
+    VANGUARD_ADAP15, VANGUARD_FIX15, VANGUARD_FUT15,
+)
 
 for scheme, (title, _short_label, description, color) in R124_OBS.items():
     CATALOG[scheme] = (title, description, color)
@@ -1095,3 +1158,136 @@ def choose_funds(funds, quotes, session, held=()):
         results.append(dict(exposure=exposure, anchor=anchor, weight=weight, code=chosen["code"],
                             reason=reason, choices=choices))
     return results
+
+
+def vanguard_boost_status(
+    scheme_id: str,
+    as_of_day: date | None = None,
+    capital: float = 1_000_000.0,
+) -> dict | None:
+    """计算「猛将增压」三档方案的实时挡位、两融资金拆解与 300 万+ 股指期货免息替代算盘（严格 T-2 因果）。"""
+    spec = VANGUARD_BOOST_SPECS.get(scheme_id)
+    if not spec:
+        return None
+    own_equity = max(float(capital or 0.0), 0.0)
+    target_lev = float(spec["target_lev"])
+    borrow_rate = float(spec["annual_borrow_rate"])
+    mode = str(spec["mode"])
+
+    # 基于双核底盘（50% 自研 v5 + 50% 现役默认）计算严格 T-2 回撤与 20 日波动率
+    base_dd = 0.0
+    base_vol20 = 0.13
+    obs_day_str = ""
+    active_lev = target_lev
+    try:
+        curves = table(CURVES)
+        col_v5 = f"{JEPA_PA_V5}_1000000"
+        col_def = f"{PROMOTED_ROTATION}_1000000"
+        if col_v5 in curves.columns and col_def in curves.columns:
+            sub = curves[[col_v5, col_def]].dropna()
+            if as_of_day is not None:
+                sub = sub.loc[sub.index <= pd.Timestamp(as_of_day)]
+            if len(sub) >= 30:
+                r_base = 0.5 * sub[col_v5].pct_change().fillna(0.0) + 0.5 * sub[col_def].pct_change().fillna(0.0)
+                nav_base = (1.0 + r_base).cumprod()
+                dd_raw = nav_base / nav_base.cummax() - 1.0
+                vol20_s = r_base.rolling(20, min_periods=10).std() * (252.0 ** 0.5)
+                # 严格 T-2 滞后
+                dd_lag2 = dd_raw.shift(2).fillna(0.0)
+                vol_lag2 = vol20_s.shift(2).fillna(0.13)
+                obs_day_str = sub.index[-1].date().isoformat()
+                base_dd = float(dd_lag2.iloc[-1])
+                base_vol20 = float(vol_lag2.iloc[-1])
+                if mode == "low_churn_adaptive":
+                    dd_cut = float(spec["dd_cut"])
+                    dd_rec = float(spec["dd_recover"])
+                    vol_cap = float(spec["vol_cap"])
+                    vol_rec = float(spec["vol_recover"])
+                    cur_l = target_lev
+                    weeks = sub.index.to_period("W")
+                    months = sub.index.to_period("M")
+                    for i in range(1, len(sub)):
+                        if weeks[i] != weeks[i - 1] or months[i] != months[i - 1]:
+                            d_i = float(dd_lag2.iloc[i])
+                            v_i = float(vol_lag2.iloc[i])
+                            if d_i <= dd_cut or v_i >= vol_cap:
+                                cur_l = 1.0
+                            elif d_i >= dd_rec and v_i <= vol_rec:
+                                cur_l = target_lev
+                    active_lev = cur_l
+    except Exception:
+        active_lev = target_lev
+
+    target_gross = round(own_equity * active_lev, 2)
+    borrow_amount = round(max(target_gross - own_equity, 0.0), 2)
+    est_collateral_pct = round((target_gross / borrow_amount) * 100.0, 1) if borrow_amount > 1.0 else None
+    est_annual_interest = round(borrow_amount * borrow_rate, 2)
+    est_daily_interest = round(est_annual_interest / 365.0, 2)
+
+    if mode == "low_churn_adaptive":
+        if active_lev > 1.01:
+            regime_label = f"顺风增压档 · {active_lev:.2f} 倍"
+            tone = "ok"
+            action_note = (
+                f"当前双核底盘回撤 {base_dd * 100:+.2f}%、20 日波动 {base_vol20 * 100:.1f}%，未触及避险线"
+                f"（回撤超 7.5% 或波动超 21%），保持 {active_lev:.2f} 倍顺风增压。"
+            )
+        else:
+            regime_label = "逆风避险档 · 自动退回 1.00 倍无杠杆"
+            tone = "warn"
+            action_note = (
+                f"当前双核底盘回撤 {base_dd * 100:+.2f}%、20 日波动 {base_vol20 * 100:.1f}%，已触发风控，"
+                "自动清零融资退回 1.00 倍无杠杆防守，待回撤收窄至 2.5% 以内且波动回落至 18% 以下再恢复 1.5 倍。"
+            )
+    elif mode == "futures_basis":
+        regime_label = f"300 万+ 期指免息 · {active_lev:.2f} 倍"
+        tone = "info"
+        action_note = "现货底仓满配 1.0 倍，额外 0.5 倍敞口以股指期货替代两融，省去 6% 融资利息并保留中证 500/1000 长期贴水潜力。"
+    else:
+        regime_label = f"常驻增压 · {active_lev:.2f} 倍两融"
+        tone = "info"
+        action_note = "常驻 1.50 倍双核敞口、每月初随净值再平衡，无须择时切换；请留意维持担保比例安全垫。"
+
+    # 300 万+ 股指期货替代估算（按每手 IC/IM 名义合约约 120 万元、保证金约 15% 估算）
+    contract_notional = 1_200_000.0
+    ic_lots = int(round(borrow_amount / contract_notional)) if borrow_amount >= 600_000.0 else 0
+    futures_margin_est = round(ic_lots * contract_notional * 0.15, 2)
+    saved_interest_yr = round(borrow_amount * 0.060, 2)
+    futures_ready = own_equity >= 2_400_000.0 and ic_lots >= 1
+    if futures_ready:
+        futures_summary = (
+            f"当前自有资金 {own_equity / 10000:.1f} 万，额外 0.5 倍敞口约 {borrow_amount / 10000:.1f} 万："
+            f"可用 {ic_lots} 手中证 500（IC）或中证 1000（IM）股指期货替代两融（保证金约 {futures_margin_est / 10000:.1f} 万），"
+            f"每年直接省下约 {saved_interest_yr / 10000:.2f} 万元融资利息！"
+        )
+    else:
+        futures_summary = (
+            f"1 手中证 500/1000 股指期货名义市值约 120 万元，建议自有资金达到 240～300 万元以上再启用期指替代；"
+            f"当前资金规模使用普通两融 1.5 倍（预计年息约 {saved_interest_yr:,.0f} 元，最低担保比例约 {est_collateral_pct or 300:.0f}%）最灵活省心。"
+        )
+
+    return {
+        "scheme_id": scheme_id,
+        "label": spec["label"],
+        "mode": mode,
+        "as_of_day": obs_day_str,
+        "target_leverage": target_lev,
+        "active_leverage": active_lev,
+        "regime_label": regime_label,
+        "tone": tone,
+        "action_note": action_note,
+        "base_dd_pct": round(base_dd * 100.0, 2),
+        "base_vol20_pct": round(base_vol20 * 100.0, 1),
+        "annual_borrow_rate_pct": round(borrow_rate * 100.0, 2),
+        "own_equity": round(own_equity, 2),
+        "target_gross": target_gross,
+        "borrow_amount": borrow_amount,
+        "est_collateral_pct": est_collateral_pct,
+        "est_annual_interest": est_annual_interest,
+        "est_daily_interest": est_daily_interest,
+        "futures_ready": futures_ready,
+        "futures_lots_est": ic_lots,
+        "futures_margin_est": futures_margin_est,
+        "saved_interest_yr": saved_interest_yr,
+        "futures_summary": futures_summary,
+    }

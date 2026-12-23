@@ -546,6 +546,7 @@ def signal_files():
                 *(peer.with_name(name) for peer, (name, _) in fp.HIGH52_TABLES.items()),
                 *(peer.with_name(name) for peer, (name, _) in fp.R130_TABLES.items()),
                 *(peer.with_name(name) for peer, (name, _) in fp.R132_TABLES.items()),
+                *(peer.with_name(name) for peer, (name, _) in fp.VANGUARD_BOOST_TABLES.items()),
             )),
             alloc_engine.ALPHA_MAX_LIVE_SNAPSHOT_PATH, alloc_engine.NN_V2_LIVE_SNAPSHOT_PATH,
             alloc_engine.NN_V4_KM_LIVE_SNAPSHOT_PATH, ADAPTIVE_ML_SNAPSHOT_PATH, alloc_engine.NN_SHADOW_LIVE_PATH)
@@ -1566,6 +1567,17 @@ def _quote_scope(codes, ref):
     return scope
 
 
+def _boost_leverage(strategy_ref: str, day: date) -> tuple[float, float, float]:
+    """返回 `(当前生效倍率, 最高允许倍率, 年化融资利率)`；非增压方案恒为 `(1.0, 1.0, 0.0)`。"""
+    fp = alloc_engine.fund_portfolios
+    spec = fp.VANGUARD_BOOST_SPECS.get(strategy_ref)
+    if not spec:
+        return 1.0, 1.0, 0.0
+    st = fp.vanguard_boost_status(strategy_ref, as_of_day=day)
+    active = float(st["active_leverage"]) if st else float(spec["target_lev"])
+    return active, float(spec["target_lev"]), float(spec["annual_borrow_rate"])
+
+
 def _queue_initial_orders(
     conn: sqlite3.Connection,
     account_id: str,
@@ -1575,10 +1587,12 @@ def _queue_initial_orders(
     start_day: date,
     target_provider: Callable | None = None,
 ) -> int:
+    active_lev, _, _ = _boost_leverage(strategy_ref, start_day)
+    target_cap = round(float(opening_cash) * active_lev, 2)
     basket = (
-        target_provider(strategy_kind, strategy_ref, opening_cash, start_day, set())
+        target_provider(strategy_kind, strategy_ref, target_cap, start_day, set())
         if target_provider
-        else compute_target_basket(strategy_kind, strategy_ref, opening_cash, start_day, set(),
+        else compute_target_basket(strategy_kind, strategy_ref, target_cap, start_day, set(),
                                    latest_release=strategy_kind == "nn_shadow" and start_day == latest_bar_date())
     )
     missing = basket.get("pending_codes", [])
@@ -1967,11 +1981,26 @@ def _monthly_due(account, day, conn=None):
         return False
     if (account["last_rebal_day"] or account["start_day"])[:7] < day.isoformat()[:7]:
         return True
+    # 猛将低频顺风增压：每周首个交易日检查当前杠杆与目标挡位是否发生切换（1.5x <-> 1.0x）
+    if account["strategy_ref"] == alloc_engine.fund_portfolios.VANGUARD_ADAP15 and conn is not None:
+        prev_day_s = str(account["current_day"] or account["start_day"])
+        if pd.Timestamp(day).to_period("W") != pd.Timestamp(prev_day_s).to_period("W"):
+            active_lev, _, _ = _boost_leverage(account["strategy_ref"], day)
+            row = conn.execute(
+                "SELECT nav, market_value FROM port_paper_nav WHERE account_id=? ORDER BY trading_date DESC LIMIT 1",
+                (account["account_id"],),
+            ).fetchone()
+            if row and float(row["nav"]) > 0 and float(row["market_value"]) > 0:
+                cur_lev = float(row["market_value"]) / float(row["nav"])
+                if abs(cur_lev - active_lev) >= 0.25:
+                    return True
     return conn is not None and bool(_quote_gaps(conn, account["account_id"], day))
 
 
 def _monthly_orders(conn, account, day, nav, positions, target_provider):
-    args = (account["strategy_kind"], account["strategy_ref"], nav, day, set(positions))
+    active_lev, _, _ = _boost_leverage(account["strategy_ref"], day)
+    target_cap = round(float(nav) * active_lev, 2)
+    args = (account["strategy_kind"], account["strategy_ref"], target_cap, day, set(positions))
     try:
         basket = (target_provider(*args) if target_provider else
                   compute_target_basket(*args, held_values={code: pos["market_value"] for code, pos in positions.items()},
@@ -2154,6 +2183,13 @@ def _advance_one_day(
             restore_position_costs(conn, account_id, changed_positions)
 
         # ① 撮合当日可执行委托（先卖后买）；只顺延被阻塞的那只证券，其余照常成交
+        active_lev, max_lev, borrow_rate = _boost_leverage(acct["strategy_ref"], day)
+        # 增压两融账户：负债（cash < 0）按实际自然日计扣 6% 年化融资利息
+        if cash < 0.0 and borrow_rate > 0.0:
+            prev_dt = date.fromisoformat(str(acct["current_day"] or acct["start_day"]))
+            cal_days = max(1, (day - prev_dt).days)
+            interest = round(abs(cash) * borrow_rate * cal_days / 365.0, 2)
+            cash = round(cash - interest, 2)
         blocked_sells: list[str] = []
         for order in pending_rows:
             if _executable_open(day_str, order["created_at"]) > day_str:
@@ -2211,7 +2247,13 @@ def _advance_one_day(
                     partial_count += 1
                 filled_sells += 1
             else:
-                exec_qty = _affordable_buy_qty(code, inst_type, open_px, req_qty, cash)
+                if max_lev > 1.0:
+                    est_mv = sum(p["market_value"] for p in positions.values())
+                    est_eq = max(cash + receivable_cash + est_mv, 0.0)
+                    buying_power = cash + (max_lev - 1.0 + 0.03) * est_eq
+                else:
+                    buying_power = cash
+                exec_qty = _affordable_buy_qty(code, inst_type, open_px, req_qty, buying_power)
                 if exec_qty < req_qty and blocked_sells:
                     blocked_count += 1
                     defer(order, f"卖出款待回笼（{','.join(blocked_sells)} 被阻塞，现金仅够 {exec_qty}/{req_qty}）")

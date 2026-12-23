@@ -13,7 +13,14 @@ from invest.modules.simulation import portfolio_paper as pp
 
 class TestJepaPaV2FullIntegration(unittest.TestCase):
     def test_scheme_registered_in_catalog_and_side_tables_valid(self):
-        for scheme in (fund_portfolios.JEPA_PA_V2, fund_portfolios.JEPA_PA_V45, fund_portfolios.JEPA_PA_V5):
+        for scheme in (
+            fund_portfolios.JEPA_PA_V2,
+            fund_portfolios.JEPA_PA_V45,
+            fund_portfolios.JEPA_PA_V5,
+            fund_portfolios.VANGUARD_ADAP15,
+            fund_portfolios.VANGUARD_FIX15,
+            fund_portfolios.VANGUARD_FUT15,
+        ):
             self.assertIn(scheme, fund_portfolios.CATALOG)
             self.assertIn(scheme, fund_portfolios.R124_SCHEMES)
             self.assertIn(scheme, fund_portfolios.IV_OBSERVATIONS)
@@ -41,6 +48,9 @@ class TestJepaPaV2FullIntegration(unittest.TestCase):
             ("fund_bg_jepa_pa_v2", 8),
             ("fund_bg_jepa_pa_v45", 8),
             ("fund_bg_jepa_pa_v5", 8),
+            ("fund_bg_vanguard_adap15", 8),
+            ("fund_bg_vanguard_fix15", 8),
+            ("fund_bg_vanguard_fut15", 8),
             ("jepa_pa_v2_nn_stock", 10),
             ("jepa_pa_v2_tree_stock", 10),
         ):
@@ -54,6 +64,9 @@ class TestJepaPaV2FullIntegration(unittest.TestCase):
                 ("fund_bg_jepa_pa_v2", 8),
                 ("fund_bg_jepa_pa_v45", 8),
                 ("fund_bg_jepa_pa_v5", 8),
+                ("fund_bg_vanguard_adap15", 8),
+                ("fund_bg_vanguard_fix15", 8),
+                ("fund_bg_vanguard_fut15", 8),
                 ("jepa_pa_v2_nn_stock", 10),
                 ("jepa_pa_v2_tree_stock", 10),
             ):
@@ -61,6 +74,22 @@ class TestJepaPaV2FullIntegration(unittest.TestCase):
                 res = pp.create_portfolio(**spec, start_day=day, db_path=db)
                 self.assertTrue(res["created"])
                 self.assertGreaterEqual(res["orders_queued"], min_orders, f"{ref} 建仓委托不足")
+
+    def test_vanguard_boost_status_and_300w_futures_guide(self):
+        for ref, exp_rate in (
+            (fund_portfolios.VANGUARD_ADAP15, 6.0),
+            (fund_portfolios.VANGUARD_FIX15, 6.0),
+            (fund_portfolios.VANGUARD_FUT15, 0.0),
+        ):
+            st100 = fund_portfolios.vanguard_boost_status(ref, capital=1_000_000.0)
+            self.assertIsNotNone(st100)
+            self.assertEqual(st100["annual_borrow_rate_pct"], exp_rate)
+            self.assertIn(st100["active_leverage"], (1.0, 1.5))
+            st300 = fund_portfolios.vanguard_boost_status(ref, capital=3_000_000.0)
+            self.assertIsNotNone(st300)
+            if st300["active_leverage"] > 1.0:
+                self.assertTrue(st300["futures_ready"])
+                self.assertGreaterEqual(st300["futures_lots_est"], 1)
 
 
 if __name__ == "__main__":

@@ -1050,6 +1050,7 @@ def mobile_rebalance(
         "cb_sleeve": plan.get("cb_sleeve"),
         "intraday_clock": plan.get("intraday_clock") or rd.INTRADAY_CLOCK_GUIDE,
         "us_parking_guide": plan.get("us_parking_guide"),
+        "vanguard_boost": plan.get("vanguard_boost"),
     })
 
 
@@ -1142,6 +1143,7 @@ def mobile_staged_rebalance(
         "cb_sleeve": plan.get("cb_sleeve"),
         "intraday_clock": plan.get("intraday_clock") or rd.INTRADAY_CLOCK_GUIDE,
         "us_parking_guide": plan.get("us_parking_guide"),
+        "vanguard_boost": plan.get("vanguard_boost"),
     })
 
 

@@ -345,6 +345,25 @@
   </div>
   {% endif %}
   <div style="margin-top:12px;display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:10px;">
+    {% if vanguard_boost %}
+    <div style="padding:10px 14px;border-radius:8px;background:var(--page);border:1px solid var(--line-soft);border-left:4px solid {{ '#16a34a' if vanguard_boost.tone == 'ok' else ('#d97706' if vanguard_boost.tone == 'warn' else '#2563eb') }};">
+      <div style="display:flex;justify-content:space-between;align-items:baseline;gap:8px;flex-wrap:wrap;">
+        <strong style="font-size:13px;">{{ vanguard_boost.label }} · {{ vanguard_boost.regime_label }}</strong>
+        <span class="muted" style="font-size:11.5px;">底盘回撤 <strong>{{ '%+.2f%%'|format(vanguard_boost.base_dd_pct) }}</strong> · 20日波动 <strong>{{ '%.1f%%'|format(vanguard_boost.base_vol20_pct) }}</strong>（{{ vanguard_boost.as_of_day }}）</span>
+      </div>
+      <p style="margin:5px 0 4px;font-size:12.5px;line-height:1.55;color:var(--ink-2);">
+        {{ vanguard_boost.action_note }}<br>
+        <strong>实盘资金拆解</strong>：自有净资产 <strong>{{ '{:,.0f}'.format(vanguard_boost.own_equity) }} 元</strong> → 目标总持仓 <strong>{{ '{:,.0f}'.format(vanguard_boost.target_gross) }} 元</strong>（{{ '%.2f'|format(vanguard_boost.active_leverage) }} 倍），需增压资金 <strong>{{ '{:,.0f}'.format(vanguard_boost.borrow_amount) }} 元</strong>{% if vanguard_boost.est_collateral_pct %}（预计维持担保比例 <strong>{{ '%.0f%%'|format(vanguard_boost.est_collateral_pct) }}</strong>，{% if vanguard_boost.annual_borrow_rate_pct > 0 %}6% 年息约 <strong>{{ '{:,.0f}'.format(vanguard_boost.est_daily_interest) }} 元/日</strong>{% else %}期指免息{% endif %}）{% endif %}。<br>
+        <strong>300 万+ 期指免息对照</strong>：{{ vanguard_boost.futures_summary }}
+      </p>
+      {% if vanguard_boost.borrow_amount > 0 %}
+      <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-top:6px;">
+        <button type="button" class="rb-pill" onclick="rbApplyBoostCash({{ vanguard_boost.borrow_amount|round(0)|int }})">按当前 {{ '%.2f'|format(vanguard_boost.active_leverage) }} 倍（+{{ '{:,.0f}'.format(vanguard_boost.borrow_amount) }} 元两融）重算买卖清单</button>
+        <button type="button" class="rb-pill" onclick="rbApplyBoostCash(0)">按 1.00 倍不借钱查看</button>
+      </div>
+      {% endif %}
+    </div>
+    {% endif %}
     {% if cb_sleeve %}
     <div style="padding:10px 14px;border-radius:8px;background:var(--page);border:1px solid var(--line-soft);border-left:4px solid {{ '#3b6e22' if cb_sleeve.tone == 'ok' else ('#b86e18' if cb_sleeve.tone == 'warn' else '#8c8578') }};">
       <div style="display:flex;justify-content:space-between;align-items:baseline;gap:8px;flex-wrap:wrap;">
@@ -979,6 +998,14 @@ function rbApplyCbMode(mode) {
   const form = document.getElementById('rb-form');
   const sel = document.getElementById('rb-cb-sleeve-mode');
   if (sel) sel.value = mode;
+  form.requestSubmit ? form.requestSubmit() : form.submit();
+}
+
+function rbApplyBoostCash(amount) {
+  const form = document.getElementById('rb-form');
+  if (form && form.elements.extra_cash) {
+    form.elements.extra_cash.value = String(amount || 0);
+  }
   form.requestSubmit ? form.requestSubmit() : form.submit();
 }
 

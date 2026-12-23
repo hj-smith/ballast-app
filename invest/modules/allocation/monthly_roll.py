@@ -636,6 +636,9 @@ def _compute_all_macro_budgets(
         "fund_bg_jepa_pa_v2": bg_iv20_shift,
         "fund_bg_jepa_pa_v45": bg_iv20_shift,
         "fund_bg_jepa_pa_v5": bg_iv20_shift,
+        "fund_bg_vanguard_adap15": bg_iv20_shift,
+        "fund_bg_vanguard_fix15": bg_iv20_shift,
+        "fund_bg_vanguard_fut15": bg_iv20_shift,
     }
     for scheme, (kind, pts, _color) in fund_portfolios.ROTATIONS.items():
         if scheme == "fund_bg_pub12_iv20":
@@ -1267,6 +1270,9 @@ def _budget_key_for_scheme(scheme: str) -> str:
         "fund_bg_jepa_pa_v2": "bg_ndx15_spd",
         "fund_bg_jepa_pa_v45": "bg_ndx15_spd",
         "fund_bg_jepa_pa_v5": "bg_ndx15",
+        "fund_bg_vanguard_adap15": "bg_ndx15",
+        "fund_bg_vanguard_fix15": "bg_ndx15",
+        "fund_bg_vanguard_fut15": "bg_ndx15",
         "fund_main_boost_gate": "boost_smooth_bt",
         "fund_main_towdro": "core",
         "fund_main_breadth": "core",
@@ -1420,6 +1426,8 @@ def compute_month_targets(
 
     rows: list[dict[str, Any]] = []
     for scheme in sorted(fund_portfolios.CATALOG):
+        if scheme in fund_portfolios.VANGUARD_BOOST_SPECS:
+            continue
         b_key = _budget_key_for_scheme(scheme)
         vec = budgets[b_key].copy()
         vec = np.maximum(vec, 0.0)
@@ -1527,6 +1535,58 @@ def compute_month_targets(
                 "max_sector_weight": round(max_sec_w, 6),
                 "effective_n": round(eff_n, 3),
                 "top5_weight": round(top5_w, 6),
+            })
+
+    # 为猛将增压三档方案自动生成 50% 自研 v5 + 50% 现役默认双核合并目标（严格总和=1.0）
+    by_sc_cap = {(r["scheme"], r["capital"]): r for r in rows}
+    for cap in CAPITALS:
+        r_v5 = by_sc_cap.get((fund_portfolios.JEPA_PA_V5, int(cap)))
+        r_def = by_sc_cap.get((fund_portfolios.PROMOTED_ROTATION, int(cap)))
+        if not (r_v5 and r_def):
+            continue
+        f1, f2 = json.loads(r_v5["funds"]), json.loads(r_def["funds"])
+        s1, s2 = json.loads(r_v5["stocks"]), json.loads(r_def["stocks"])
+        m_funds = {k: round(0.5 * float(f1.get(k, 0.0)) + 0.5 * float(f2.get(k, 0.0)), 10)
+                   for k in sorted(set(f1) | set(f2)) if 0.5 * float(f1.get(k, 0.0)) + 0.5 * float(f2.get(k, 0.0)) > 1e-12}
+        m_stocks = {k: round(0.5 * float(s1.get(k, 0.0)) + 0.5 * float(s2.get(k, 0.0)), 10)
+                    for k in sorted(set(s1) | set(s2)) if 0.5 * float(s1.get(k, 0.0)) + 0.5 * float(s2.get(k, 0.0)) > 1e-12}
+        m_eq = float(sum(m_stocks.values()))
+        m_cash = max(0.0, 1.0 - m_eq - float(sum(m_funds.values())))
+        m_qdii = float(sum(v for k, v in m_funds.items() if k in QDII_ETFS))
+        m_svals = sorted(m_stocks.values(), reverse=True)
+        m_max_stk = m_svals[0] if m_svals else 0.0
+        m_top5 = float(sum(m_svals[:5]))
+        m_en = [v / m_eq for v in m_svals] if m_eq > 1e-12 else []
+        m_eff_n = (1.0 / float(sum(x * x for x in m_en))) if m_en else 0.0
+        m_sec: dict[str, float] = defaultdict(float)
+        for c_k, w_k in m_stocks.items():
+            m_sec[ind_map.get(c_k, "其他")] += float(w_k)
+        m_max_sec = max(m_sec.values()) if m_sec else 0.0
+        m_funds_json = json.dumps(m_funds, ensure_ascii=False, sort_keys=True)
+        m_stocks_json = json.dumps(m_stocks, ensure_ascii=False, sort_keys=True)
+        for v_scheme in fund_portfolios.VANGUARD_BOOST_SPECS:
+            rows.append({
+                "scheme": v_scheme,
+                "capital": int(cap),
+                "date": dec_ts,
+                "last": last_ts,
+                "equity": m_eq,
+                "cash": m_cash,
+                "funds": m_funds_json,
+                "stocks": m_stocks_json,
+                "us_day": r_v5["us_day"],
+                "shift": r_v5["shift"],
+                "sr_obs_day": pd.NaT,
+                "sr_degraded": None,
+                "ah_swaps": None,
+                "stock_source": "vanguard_dual_core_boost",
+                "model_version": model_version,
+                "fallback_flag": bool(r_v5["fallback_flag"] or r_def["fallback_flag"]),
+                "qdii_weight": round(m_qdii, 6),
+                "max_stock_weight": round(m_max_stk, 6),
+                "max_sector_weight": round(m_max_sec, 6),
+                "effective_n": round(m_eff_n, 3),
+                "top5_weight": round(m_top5, 6),
             })
 
     out = pd.DataFrame(rows, columns=TARGET_COLUMNS)
