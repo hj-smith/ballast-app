@@ -110,8 +110,11 @@ class TestJepaPaV2FullIntegration(unittest.TestCase):
             self.assertTrue(p300["meets_threshold"])
             self.assertAlmostEqual(p300["spot_own"] + p300["futures_cash"], 3_000_000.0, places=1)
             self.assertGreater(p300["margin_safe_mult"], 1.0)
+            self.assertGreaterEqual(p300["total_gross_exposure_pct"], 100.0)
             p100 = fund_portfolios.apex_cta_execution_plan(ref, capital=1_000_000.0)
             self.assertFalse(p100["meets_threshold"])
+        p15 = fund_portfolios.apex_cta_execution_plan(fund_portfolios.APEX_CTA15, capital=3_000_000.0)
+        self.assertAlmostEqual(p15["total_gross_exposure_pct"], 182.0, places=1)
 
 
 if __name__ == "__main__":

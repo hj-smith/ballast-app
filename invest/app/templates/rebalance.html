@@ -354,7 +354,8 @@
       <p style="margin:5px 0 4px;font-size:12.5px;line-height:1.55;color:var(--ink-2);">
         {{ apex_cta_plan.threshold_note }}<br>
         <strong>证券现货账户</strong>：实配自有资金 <strong>{{ '{:,.0f}'.format(apex_cta_plan.spot_own) }} 元</strong>（{{ '%.0f%%'|format(apex_cta_plan.spot_pct) }}）{% if apex_cta_plan.spot_borrow > 0 %} → {{ '%.2f'|format(apex_cta_plan.spot_lev) }} 倍目标总持仓 <strong>{{ '{:,.0f}'.format(apex_cta_plan.spot_gross) }} 元</strong>（需增压 <strong>{{ '{:,.0f}'.format(apex_cta_plan.spot_borrow) }} 元</strong>{% if apex_cta_plan.ic_replace_lots > 0 %}，可用 <strong>{{ apex_cta_plan.ic_replace_lots }} 手</strong>中证500/1000期指免息替代{% endif %}）{% endif %}<br>
-        <strong>期货独立账户</strong>：实划真现金 <strong>{{ '{:,.0f}'.format(apex_cta_plan.futures_cash) }} 元</strong>（{{ '%.0f%%'|format(apex_cta_plan.cash_carve_pct) }}）→ 对应商品CTA子账户 <strong>{{ '{:,.0f}'.format(apex_cta_plan.cta_subacct) }} 元</strong>（本期实算保证金约 <strong>{{ '{:,.0f}'.format(apex_cta_plan.cta_margin_sum) }} 元</strong>，峰值安全垫 <strong>{{ '%.1f'|format(apex_cta_plan.margin_safe_mult) }} 倍</strong>）
+        <strong>期货独立账户</strong>：实划真现金 <strong>{{ '{:,.0f}'.format(apex_cta_plan.futures_cash) }} 元</strong>（{{ '%.0f%%'|format(apex_cta_plan.cash_carve_pct) }}）→ 对应商品CTA子账户 <strong>{{ '{:,.0f}'.format(apex_cta_plan.cta_subacct) }} 元</strong>（本期实算保证金约 <strong>{{ '{:,.0f}'.format(apex_cta_plan.cta_margin_sum) }} 元</strong>，峰值安全垫 <strong>{{ '%.1f'|format(apex_cta_plan.margin_safe_mult) }} 倍</strong>）<br>
+        <span class="muted">风险披露：合计名义风险敞口约 <strong>{{ '%.0f%%'|format(apex_cta_plan.total_gross_exposure_pct) }}</strong>；商品期货个人实盘预期建议按年化 3%～6% 保守预算，当前模拟盘仅追踪证券现货/两融腿与保留现金，期货周频盈亏请对照衍生品台账。</span>
       </p>
       {% if apex_cta_plan.cta_orders %}
       <div style="display:flex;flex-wrap:wrap;gap:5px;margin-top:6px;">

@@ -1394,6 +1394,7 @@ def apex_cta_execution_plan(
     mgn_safe_mult = round(futures_cash / max(peak_mgn, 1.0), 2)
     est_collateral_pct = round((spot_gross / spot_borrow) * 100.0, 1) if spot_borrow > 1.0 else None
     est_annual_interest = round(spot_borrow * borrow_rate, 2)
+    total_gross_exposure_pct = round((spot_pct * spot_lev + cta_pct + sniper_pct) * 100.0, 1)
     meets_threshold = tot >= 2_500_000.0
 
     # 读取最新 30 品种商品期货周频信号，按当前 CTA 子账户规模换算精确整手数（单手超 15% 子账户自动跳过）
@@ -1468,6 +1469,7 @@ def apex_cta_execution_plan(
         "spot_own": spot_own,
         "spot_gross": spot_gross,
         "spot_borrow": spot_borrow,
+        "total_gross_exposure_pct": total_gross_exposure_pct,
         "est_collateral_pct": est_collateral_pct,
         "annual_borrow_rate_pct": round(borrow_rate * 100.0, 2),
         "est_annual_interest": est_annual_interest,

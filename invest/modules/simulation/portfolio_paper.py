@@ -2254,10 +2254,10 @@ def _advance_one_day(
                     partial_count += 1
                 filled_sells += 1
             else:
-                if max_lev > 1.0:
+                if active_lev > 1.0:
                     est_mv = sum(p["market_value"] for p in positions.values())
                     est_eq = max(cash + receivable_cash + est_mv, 0.0)
-                    buying_power = cash + (max_lev - 1.0 + 0.03) * est_eq
+                    buying_power = cash + (active_lev - 1.0 + 0.03) * est_eq
                 else:
                     buying_power = cash
                 exec_qty = _affordable_buy_qty(code, inst_type, open_px, req_qty, buying_power)
@@ -2342,6 +2342,27 @@ def _advance_one_day(
                VALUES (?, ?, ?, ?, ?, ?, ?)""",
             (account_id, day_str, nav, cash, receivable_cash, total_mv, unit_nav),
         )
+        # 净值归零保护：极端负债导致净资产 <= 0 时强制停机并撤掉未成买单，禁止负净值继续滚单
+        if nav <= 0.0:
+            conn.execute(
+                "UPDATE port_paper_order SET status='CANCELLED', reason=? WHERE account_id=? AND status='PENDING' AND side='BUY'",
+                (f"{day_str} 净资产归零保护停机", account_id),
+            )
+            conn.execute(
+                "UPDATE port_paper_account SET cash = ?, receivable_cash = ?, current_day = ?, status = 'PAUSED' WHERE account_id = ?",
+                (cash, receivable_cash, day_str, account_id),
+            )
+            return {
+                "account_id": account_id, "trading_date": day_str, "status": "STOPPED_ZERO_EQUITY",
+                "filled_buys": filled_buys, "filled_sells": filled_sells, "partial": partial_count,
+                "cancelled": cancelled_count, "blocked": blocked_count, "dividend_cash": round(dividend_cash, 2),
+                "settled_dividend_cash": round(settled_dividend_cash, 2), "shares_added": shares_added_total,
+                "fees": round(total_fees, 2), "fees_min5_diff": round(fees_min5_diff, 2),
+                "fees_backtest_equiv": round(fees_backtest_equiv, 2),
+                "nav": nav, "cash": cash, "receivable_cash": receivable_cash, "market_value": total_mv,
+                "unit_nav": unit_nav, "rebal_orders": 0, "rebal_reason": "净资产归零保护停机",
+                "signal_day": day_str, "snapshot": {},
+            }
         conn.execute(
             "UPDATE port_paper_account SET cash = ?, receivable_cash = ?, current_day = ? WHERE account_id = ?",
             (cash, receivable_cash, day_str, account_id),
