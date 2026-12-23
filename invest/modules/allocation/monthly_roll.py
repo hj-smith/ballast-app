@@ -1554,21 +1554,24 @@ def compute_month_targets(
             continue
         f1, f2 = json.loads(r_v5["funds"]), json.loads(r_def["funds"])
         s1, s2 = json.loads(r_v5["stocks"]), json.loads(r_def["stocks"])
+        eq1, eq2 = float(r_v5["equity"]), float(r_def["equity"])
+        m_eq = 0.5 * eq1 + 0.5 * eq2
         m_funds = {k: round(0.5 * float(f1.get(k, 0.0)) + 0.5 * float(f2.get(k, 0.0)), 10)
                    for k in sorted(set(f1) | set(f2)) if 0.5 * float(f1.get(k, 0.0)) + 0.5 * float(f2.get(k, 0.0)) > 1e-12}
-        m_stocks = {k: round(0.5 * float(s1.get(k, 0.0)) + 0.5 * float(s2.get(k, 0.0)), 10)
-                    for k in sorted(set(s1) | set(s2)) if 0.5 * float(s1.get(k, 0.0)) + 0.5 * float(s2.get(k, 0.0)) > 1e-12}
-        m_eq = float(sum(m_stocks.values()))
+        raw_stk = {k: 0.5 * eq1 * float(s1.get(k, 0.0)) + 0.5 * eq2 * float(s2.get(k, 0.0))
+                   for k in sorted(set(s1) | set(s2)) if 0.5 * eq1 * float(s1.get(k, 0.0)) + 0.5 * eq2 * float(s2.get(k, 0.0)) > 1e-12}
+        rs_sum = float(sum(raw_stk.values()))
+        m_stocks = {k: round(v / rs_sum, 10) for k, v in raw_stk.items()} if rs_sum > 1e-12 else {}
         m_cash = max(0.0, 1.0 - m_eq - float(sum(m_funds.values())))
         m_qdii = float(sum(v for k, v in m_funds.items() if k in QDII_ETFS))
-        m_svals = sorted(m_stocks.values(), reverse=True)
+        m_svals = sorted((v * m_eq for v in m_stocks.values()), reverse=True)
         m_max_stk = m_svals[0] if m_svals else 0.0
         m_top5 = float(sum(m_svals[:5]))
-        m_en = [v / m_eq for v in m_svals] if m_eq > 1e-12 else []
+        m_en = [v for v in m_stocks.values() if v > 0]
         m_eff_n = (1.0 / float(sum(x * x for x in m_en))) if m_en else 0.0
         m_sec: dict[str, float] = defaultdict(float)
         for c_k, w_k in m_stocks.items():
-            m_sec[ind_map.get(c_k, "其他")] += float(w_k)
+            m_sec[ind_map.get(c_k, "其他")] += float(w_k) * m_eq
         m_max_sec = max(m_sec.values()) if m_sec else 0.0
         m_funds_json = json.dumps(m_funds, ensure_ascii=False, sort_keys=True)
         m_stocks_json = json.dumps(m_stocks, ensure_ascii=False, sort_keys=True)

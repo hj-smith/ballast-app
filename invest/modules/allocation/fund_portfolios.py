@@ -74,13 +74,13 @@ JEPA_PA_V5_TABLES = {
 VANGUARD_BOOST_TABLES = {
     CURVES: ("vanguard_boost_portfolio_curves.parquet", "ae8047721ef6198f737b302c414d7ca213279d560ea1aa311824e2236ebd6db9"),
     PROXY: ("vanguard_boost_portfolio_proxy.parquet", "41e64f6f7f98f21534f02b29c255406b4b16c4a78636e1a220001a52ed3720d9"),
-    TARGETS: ("vanguard_boost_verified_targets.parquet", "ae10da2d8079b3979cc5a8bfec23ed8fd178236978484da82b7582ab6e243054"),
+    TARGETS: ("vanguard_boost_verified_targets.parquet", "0ad45d24d5bab17dc5c883a8329c76594da6970864ebd8d12e5e0a52ed94679a"),
     SELECTION: ("vanguard_boost_portfolio_selection.parquet", "63e2062e2465980df9a91e41c71d8ccb3b482fc8ecb844eab7a189498e827654"),
 }
 APEX_CTA_TABLES = {
     CURVES: ("apex_cta_portfolio_curves.parquet", "ff826a62cddd5942658455b4d59353cb3fc04fb170fe07f25ef523ea67535eec"),
     PROXY: ("apex_cta_portfolio_proxy.parquet", "64119ec55986c720aa4adb50fdbc72d876b03718ef79d4a0888dde20274f5d81"),
-    TARGETS: ("apex_cta_verified_targets.parquet", "62c1eb6cf0ac6386de44f8c20296916d09e4b6b65587ad43db0ae8a5273823da"),
+    TARGETS: ("apex_cta_verified_targets.parquet", "ded5976bc9df5c9d26b2bf3c491174550d79fd0537a3dc95eed18d7d0ae98a07"),
     SELECTION: ("apex_cta_portfolio_selection.parquet", "2c9c90cbfcfd191bc516017537e0509cbb8d311313dca47af7cb30f422cf98e2"),
 }
 OPTIONAL_TABLE_GROUPS = (

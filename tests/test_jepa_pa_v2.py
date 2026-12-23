@@ -34,6 +34,11 @@ class TestJepaPaV2FullIntegration(unittest.TestCase):
             self.assertIn(f"{scheme}_3000000", curves.columns)
             targets = fund_portfolios.table(fund_portfolios.TARGETS)
             self.assertIn(scheme, targets.index.get_level_values(0))
+            last_row = targets.loc[scheme].iloc[-1]
+            tot_w = float(last_row["equity"]) + sum(json.loads(last_row["funds"]).values()) + float(last_row["cash"])
+            self.assertAlmostEqual(tot_w, 1.0, places=5, msg=f"{scheme} 大类目标权重未守恒至 100%: {tot_w}")
+            stk_sum = sum(json.loads(last_row["stocks"]).values())
+            self.assertAlmostEqual(stk_sum, 1.0, places=4, msg=f"{scheme} 股内相对权重未归一化至 100%: {stk_sum}")
 
     def test_live_snapshot_and_four_paper_accounts_build_orders(self):
         snap_p = alloc_engine.JEPA_V2_LIVE_SNAPSHOT_PATH
