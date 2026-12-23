@@ -291,10 +291,11 @@ def account_set_cash(account_id: str, body: SetCashBody, device: dict = Depends(
 
 @router.get("/api/m/holdings")
 def holdings(account: str = "", device: dict = Depends(device_from_request)):
-    """全部（或某个）电脑实盘账户的持仓：数量、成本来自电脑账本，价格与前收来自电脑收盘/净值。"""
+    """全部（或某个）电脑实盘账户的持仓：数量、成本来自电脑账本，价格与前收来自电脑收盘/净值（QDII 滞后时按海外指数+汇率估算）。"""
     from invest.app import server
     from invest.modules.data import get_security
     from invest.modules.data.multi_asset_nav import _last_market_day
+    from invest.modules.data.qdii_estimate import estimate_qdii_batch
     from invest.modules.portfolio.checkup import batch_checkup
 
     accts = _real_accounts()
@@ -303,6 +304,13 @@ def holdings(account: str = "", device: dict = Depends(device_from_request)):
     today = server._today()
     last_closed = _last_market_day("SSE", datetime.now(kit.BJ))
     checked = batch_checkup(ids, today, include_dividend=False)
+    qdii_inputs = [
+        (h.code, h.name, h.price, h.price_date)
+        for res in checked.values()
+        for h in res["holdings"]
+        if h.instrument_type == "OTC_FUND" and h.price is not None and h.price_date is not None
+    ]
+    qdii_ests = estimate_qdii_batch(qdii_inputs) if qdii_inputs else {}
     prev_cache: dict[tuple[str, date | None], tuple[Decimal | None, date | None]] = {}
     has_stale_multi = False
     positions, cash = [], Decimal(0)
@@ -314,13 +322,34 @@ def holdings(account: str = "", device: dict = Depends(device_from_request)):
             cost_price = h.cost_total / h.qty if h.cost_total is not None and h.qty else None
             if h.instrument_type in ("OTC_FUND", "GOLD_ACCUM") and (h.price_date is None or h.price_date < last_closed):
                 has_stale_multi = True
-            ckey = (h.security_id, h.price_date)
-            if ckey not in prev_cache:
-                sec = get_security(h.security_id, today)
-                prev_cache[ckey] = _prev_asset_price(sec, h.price_date) if sec else (None, None)
-            prev_price, prev_date = prev_cache[ckey]
-            day_pnl = (h.price - prev_price) * h.qty if (h.price is not None and prev_price is not None and prev_price > 0) else None
-            day_pct = (h.price / prev_price - Decimal(1)) if (h.price is not None and prev_price is not None and prev_price > 0) else None
+            est = qdii_ests.get((h.code, h.price_date)) if h.instrument_type == "OTC_FUND" else None
+            if est is not None:
+                eff_price = est.est_nav
+                eff_price_date = est.est_date
+                prev_price = est.prev_nav
+                prev_date = est.prev_date
+                eff_mv = eff_price * h.qty
+                eff_pnl = (eff_mv - h.cost_total) if h.cost_total is not None else h.pnl
+                eff_pnl_pct = (eff_pnl / h.cost_total) if (eff_pnl is not None and h.cost_total) else None
+                price_is_estimated = True
+                price_est_basis = est.basis_text
+                price_est_tag = est.short_tag
+            else:
+                eff_price = h.price
+                eff_price_date = h.price_date
+                ckey = (h.security_id, h.price_date)
+                if ckey not in prev_cache:
+                    sec = get_security(h.security_id, today)
+                    prev_cache[ckey] = _prev_asset_price(sec, h.price_date) if sec else (None, None)
+                prev_price, prev_date = prev_cache[ckey]
+                eff_mv = h.market_value
+                eff_pnl = h.pnl
+                eff_pnl_pct = h.pnl_pct
+                price_is_estimated = False
+                price_est_basis = None
+                price_est_tag = None
+            day_pnl = (eff_price - prev_price) * h.qty if (eff_price is not None and prev_price is not None and prev_price > 0) else None
+            day_pct = (eff_price / prev_price - Decimal(1)) if (eff_price is not None and prev_price is not None and prev_price > 0) else None
             positions.append({
                 "id": f"{aid}::{h.security_id}",
                 "account_id": aid,
@@ -334,15 +363,20 @@ def holdings(account: str = "", device: dict = Depends(device_from_request)):
                 "sellable_qty": h.sellable_qty,
                 "cost_total": h.cost_total,
                 "cost_price": cost_price,
-                "price": h.price,
-                "price_date": h.price_date,
+                "price": eff_price,
+                "price_date": eff_price_date,
                 "prev_price": prev_price,
                 "prev_price_date": prev_date,
                 "day_pnl": day_pnl,
                 "day_pct": day_pct,
-                "market_value": h.market_value,
-                "pnl": h.pnl,
-                "pnl_pct": h.pnl_pct,
+                "market_value": eff_mv,
+                "pnl": eff_pnl,
+                "pnl_pct": eff_pnl_pct,
+                "price_is_estimated": price_is_estimated,
+                "price_est_basis": price_est_basis,
+                "price_est_tag": price_est_tag,
+                "official_price": h.price,
+                "official_price_date": h.price_date,
             })
     if has_stale_multi:
         _trigger_multi_asset_refresh(force=False)

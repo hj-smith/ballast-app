@@ -1509,6 +1509,27 @@ def mobile_asset_detail(
             "is_high_premium": aligned and quote["premium_alert"],
         }
 
+    official_price = price
+    official_price_date = price_date
+    price_is_estimated = False
+    price_est_basis = None
+    price_est_tag = None
+    if itype == "OTC_FUND" and price is not None and price_date:
+        try:
+            from invest.modules.data.qdii_estimate import estimate_qdii_nav
+            est = estimate_qdii_nav(sec_code, sec_name, price, date.fromisoformat(price_date[:10]))
+            if est is not None:
+                official_price = price
+                official_price_date = price_date
+                price = round(float(est.est_nav), 4)
+                prev_close = round(float(est.prev_nav), 4)
+                price_date = est.est_date.isoformat()
+                price_is_estimated = True
+                price_est_basis = est.basis_text
+                price_est_tag = est.short_tag
+        except ValueError:
+            pass
+
     change = round(price - prev_close, 4) if (price is not None and prev_close is not None) else None
     pct = round(price / prev_close - 1.0, 4) if (price is not None and prev_close and prev_close > 0) else None
     tail_1y = closes[-250:] if len(closes) > 250 else closes
@@ -1534,6 +1555,11 @@ def mobile_asset_detail(
         "change": change,
         "pct": pct,
         "price_date": price_date,
+        "price_is_estimated": price_is_estimated,
+        "price_est_basis": price_est_basis,
+        "price_est_tag": price_est_tag,
+        "official_price": official_price,
+        "official_price_date": official_price_date,
         "high_52w": round(max(tail_1y), 4) if tail_1y else None,
         "low_52w": round(min(tail_1y), 4) if tail_1y else None,
         "ret_3m": _interval_return(closes, 63),
