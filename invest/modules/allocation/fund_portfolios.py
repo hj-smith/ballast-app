@@ -65,12 +65,19 @@ JEPA_PA_V45_TABLES = {
     TARGETS: ("jepa_pa_v45_verified_targets.parquet", "94cb57f84c0b789b33ac8ba8d48a1957d2e3373b5b67257bf5cfb068ef967d5c"),
     SELECTION: ("jepa_pa_v45_portfolio_selection.parquet", "addcccbedebdb6ac35ce387ffb78dbf62be66aaa5bf8bbfe61025f11e8e0b773"),
 }
+JEPA_PA_V5_TABLES = {
+    CURVES: ("jepa_pa_v5_portfolio_curves.parquet", "6b2d86c00889682cac4e098ea0c2b905dde1cdf1b4d1a219fa12be18a45778a8"),
+    PROXY: ("jepa_pa_v5_portfolio_proxy.parquet", "020467b738659951686c6383c15445e6f6b5cb989cef9bbcfab7fcffe1e81c32"),
+    TARGETS: ("jepa_pa_v5_verified_targets.parquet", "3da0e2e7e8d8ce9b69aa602e694ad836662bd9e46447b9393bde4460225767e8"),
+    SELECTION: ("jepa_pa_v5_portfolio_selection.parquet", "6998f8805e46b8a2e974e25f3b3ed23ed82f8212b193d86ad5046cc13e6a57b8"),
+}
 OPTIONAL_TABLE_GROUPS = (
     ("高点观察", HIGH52_TABLES),
     ("半年逆向观察", R130_TABLES),
     ("AH折价换H观察", R132_TABLES),
     ("自研世界模型v2观察", JEPA_PA_V2_TABLES),
     ("自研世界模型v4.5观察", JEPA_PA_V45_TABLES),
+    ("自研世界模型v5双池观察", JEPA_PA_V5_TABLES),
 )
 CATALOG = {
     "fund_core": ("只调 A 股", "按股票波动调节 A 股仓位，美股和黄金保持基础比例，余量配国债。", "#007d72"),
@@ -172,7 +179,8 @@ R130_CONTRARIAN = "fund_bg_pub12_iv20_c126"
 R132_AH30 = "fund_bg_pub12_iv20_ah30"
 JEPA_PA_V2 = "fund_bg_jepa_pa_v2"
 JEPA_PA_V45 = "fund_bg_jepa_pa_v45"
-R124_SCHEMES = frozenset(("fund_bg_pub12_iv20", "fund_bg_pub12_base", "fund_bg_r108a12_iv20", "fund_bg_r108a12_spd", R130_CONTRARIAN, R132_AH30, JEPA_PA_V2, JEPA_PA_V45))
+JEPA_PA_V5 = "fund_bg_jepa_pa_v5"
+R124_SCHEMES = frozenset(("fund_bg_pub12_iv20", "fund_bg_pub12_base", "fund_bg_r108a12_iv20", "fund_bg_r108a12_spd", R130_CONTRARIAN, R132_AH30, JEPA_PA_V2, JEPA_PA_V45, JEPA_PA_V5))
 ROTATION_EXECUTION = (
     "跨境 ETF 已知同日溢价超过 5% 时暂停新增买入、先留现金（成交当日事后溢价仍可能变动）。"
     "当日净值未公布时，溢价未知，仍按市价估算，有历史数据时列出最近一次已知溢价和日期供参考。"
@@ -283,8 +291,14 @@ R124_OBS = {
         "自研世界模型 v4.5 宏观门控与全球 60D 正交残差观察方案（与 v2 并行前向赛马）。100% 淘汰老一代 11 模：利用严格 T−2 全球宏观压力（VIX + 标普 500 20D，仅做门控绝不硬加 alpha）在自研防守与进攻三架构神经主干之间动态调权，并叠加全球 10 大市场 2,981 万行 60 天威科夫大周期 256 维 JEPA 大底座的零相关自适应正交残差（无增量自动归零）与平滑宏观护盾，12 股、单股封顶 12%。100 万/300 万 5% QDII 溢价门禁正式账本内生年化 +19.93%/+20.08%、最大回撤 −13.76%/−11.89%、夏普 1.44/1.47、19 年年化 +17.16%/+16.46%（夏普 1.22/1.19）、3 年滚动双资金胜率 88/103；经 2026 全年 12 个月冻结逐月重放审计与反号/随机噪声法医安慰剂核验通过，按 6.3 Astra 终审与 v2 并行影子实证。",
         "#b45309",
     ),
+    JEPA_PA_V5: (
+        "进攻门控 · 自研JEPA-PA v5双池锐矛 · 观察",
+        "自研JEPA-PA v5双池",
+        "自研世界模型 v5 双支腿分池观察方案（与 v4.5 并行影子赛跑，不直接替换 v4.5）。针对近两年主升浪偏保守痛点，让稳健底座 v4.5 与全新 4 架构跨股票自注意力连续右尾神经引擎各自独立挑出前 8 只尖子股再按 50/50 并池截取 12 股（重叠龙头自然加厚，不削平头部尖刺，单股封顶 12%），叠加严格 T−2 方向感知危机护盾（仅在跨资产 60 日下行且波动扩张时降仓）。100 万/300 万 5% 溢价门禁内生年化 +20.13%/+20.06%（实价 +20.31%/+20.17%）、最大回撤 −13.25%/−13.43%、双倍摩擦 +19.23%/+19.04%、3 年滚动相对默认双资金胜率 92/103；2024 反超默认至 +45.1%，2026 由 v4.5 的 +11.9% 提升至 +16.0%/+16.4%。诚实提示：19 年代理夏普 1.18/1.16 略低于 v4.5（1.22），300 万回撤较 v4.5 略加深，经 6.3 Astra 终审与双腿审计平账核验后并行影子运行。",
+        "#c2410c",
+    ),
 }
-IV_OBSERVATIONS = ("fund_bg_r108a12_iv20", "fund_bg_r108a12_spd", R130_CONTRARIAN, R132_AH30, JEPA_PA_V2, JEPA_PA_V45)
+IV_OBSERVATIONS = ("fund_bg_r108a12_iv20", "fund_bg_r108a12_spd", R130_CONTRARIAN, R132_AH30, JEPA_PA_V2, JEPA_PA_V45, JEPA_PA_V5)
 
 for scheme, (title, _short_label, description, color) in R124_OBS.items():
     CATALOG[scheme] = (title, description, color)

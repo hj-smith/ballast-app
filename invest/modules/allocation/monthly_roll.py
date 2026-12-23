@@ -526,6 +526,17 @@ def _compute_all_macro_budgets(
     bg_ndx15_spd[0] -= cut_eq
     bg_ndx15_spd[6] += cut_eq
 
+    # 方向感知真危机护盾（v5）：仅当跨资产等权 60 日趋势为负（真下行危机）且波动/吸收率超 70% 分位时降仓
+    bg_ndx15_spddown = bg_ndx15.copy()
+    if spd_trim > 0 and len(df_cut) >= 61:
+        risk3_cols = [c for c in ("hs300_tri", "sp500_cny_tr", "gold_cny_tr") if c in df_cut.columns]
+        if len(risk3_cols) == 3:
+            ew_r = df_cut[risk3_cols].astype(float).pct_change().mean(axis=1).fillna(0.0)
+            ew_n = (1.0 + ew_r).cumprod()
+            ret60 = float(ew_n.iloc[-1] / ew_n.iloc[-61] - 1.0) if float(ew_n.iloc[-61]) > 0 else 0.0
+            if ret60 < 0.0:
+                bg_ndx15_spddown = bg_ndx15_spd.copy()
+
     # R130: SSE T-2 126d EW-Sharpe contrarian mirror descent on NS_COLS
     c126_vec = bg_ndx15.copy()
     sr_obs_day = df_cut.index[-1]
@@ -593,6 +604,7 @@ def _compute_all_macro_budgets(
         "bg_base_ndx15": bg_base_ndx15,
         "bg_ndx15": bg_ndx15,
         "bg_ndx15_spd": bg_ndx15_spd,
+        "bg_ndx15_spddown": bg_ndx15_spddown,
         "bg_ndx15_c126": c126_vec,
     }
     # 针对每个基础模板（除 static）应用与上一期一致的 8pp 股仓不动带（如有上期记录）
@@ -604,6 +616,7 @@ def _compute_all_macro_budgets(
             "bg_base_ndx15": "fund_bg_pub12_base",
             "bg_ndx15": "fund_bg_pub12_iv20",
             "bg_ndx15_spd": "fund_bg_r108a12_spd",
+            "bg_ndx15_spddown": "fund_bg_jepa_pa_v5",
             "bg_ndx15_c126": "fund_bg_pub12_iv20_c126",
             "reserve_v2": "fund_v2_reserve",
             "blend_v2": "fund_v2_blend",
@@ -622,6 +635,7 @@ def _compute_all_macro_budgets(
         "fund_bg_pub12_iv20_ah30": bg_iv20_shift,
         "fund_bg_jepa_pa_v2": bg_iv20_shift,
         "fund_bg_jepa_pa_v45": bg_iv20_shift,
+        "fund_bg_jepa_pa_v5": bg_iv20_shift,
     }
     for scheme, (kind, pts, _color) in fund_portfolios.ROTATIONS.items():
         if scheme == "fund_bg_pub12_iv20":
@@ -1252,6 +1266,7 @@ def _budget_key_for_scheme(scheme: str) -> str:
         "fund_bg_pub12_iv20_ah30": "bg_ndx15",
         "fund_bg_jepa_pa_v2": "bg_ndx15_spd",
         "fund_bg_jepa_pa_v45": "bg_ndx15_spd",
+        "fund_bg_jepa_pa_v5": "bg_ndx15_spddown",
         "fund_main_boost_gate": "boost_smooth_bt",
         "fund_main_towdro": "core",
         "fund_main_breadth": "core",
@@ -1418,7 +1433,7 @@ def compute_month_targets(
             if etf and float(vec[idx_c]) > 1e-12:
                 funds[etf] = float(vec[idx_c])
 
-        if scheme == fund_portfolios.JEPA_PA_V45 and jepa_v45_pool:
+        if scheme in (fund_portfolios.JEPA_PA_V45, fund_portfolios.JEPA_PA_V5) and jepa_v45_pool:
             use_pool, use_shared, use_def_hits = jepa_v45_pool, jepa_v45_shared, jepa_v45_def_hits
         elif scheme == fund_portfolios.JEPA_PA_V2 and jepa_pool:
             use_pool, use_shared, use_def_hits = jepa_pool, jepa_shared, jepa_def_hits
@@ -1467,15 +1482,19 @@ def compute_month_targets(
             sec_totals[ind_map.get(c_k, "其他")] += float(w_k)
         max_sec_w = max(sec_totals.values()) if sec_totals else 0.0
         scheme_src = (
-            "jepa_pa_v45_world"
-            if (scheme == fund_portfolios.JEPA_PA_V45 and jepa_v45_pool)
+            "jepa_pa_v5_dual_pool"
+            if (scheme == fund_portfolios.JEPA_PA_V5 and jepa_v45_pool)
             else (
-                "jepa_pa_v2_world"
-                if (scheme == fund_portfolios.JEPA_PA_V2 and jepa_pool)
+                "jepa_pa_v45_world"
+                if (scheme == fund_portfolios.JEPA_PA_V45 and jepa_v45_pool)
                 else (
-                    "ai_mm63_r108a"
-                    if (scheme in r108a_schemes and r108a_pool)
-                    else stock_source
+                    "jepa_pa_v2_world"
+                    if (scheme == fund_portfolios.JEPA_PA_V2 and jepa_pool)
+                    else (
+                        "ai_mm63_r108a"
+                        if (scheme in r108a_schemes and r108a_pool)
+                        else stock_source
+                    )
                 )
             )
         )

@@ -13,7 +13,7 @@ from invest.modules.simulation import portfolio_paper as pp
 
 class TestJepaPaV2FullIntegration(unittest.TestCase):
     def test_scheme_registered_in_catalog_and_side_tables_valid(self):
-        for scheme in (fund_portfolios.JEPA_PA_V2, fund_portfolios.JEPA_PA_V45):
+        for scheme in (fund_portfolios.JEPA_PA_V2, fund_portfolios.JEPA_PA_V45, fund_portfolios.JEPA_PA_V5):
             self.assertIn(scheme, fund_portfolios.CATALOG)
             self.assertIn(scheme, fund_portfolios.R124_SCHEMES)
             self.assertIn(scheme, fund_portfolios.IV_OBSERVATIONS)
@@ -40,6 +40,7 @@ class TestJepaPaV2FullIntegration(unittest.TestCase):
         for ref, min_orders in (
             ("fund_bg_jepa_pa_v2", 8),
             ("fund_bg_jepa_pa_v45", 8),
+            ("fund_bg_jepa_pa_v5", 8),
             ("jepa_pa_v2_nn_stock", 10),
             ("jepa_pa_v2_tree_stock", 10),
         ):
@@ -52,6 +53,7 @@ class TestJepaPaV2FullIntegration(unittest.TestCase):
             for ref, min_orders in (
                 ("fund_bg_jepa_pa_v2", 8),
                 ("fund_bg_jepa_pa_v45", 8),
+                ("fund_bg_jepa_pa_v5", 8),
                 ("jepa_pa_v2_nn_stock", 10),
                 ("jepa_pa_v2_tree_stock", 10),
             ):
