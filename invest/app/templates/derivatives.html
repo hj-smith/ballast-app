@@ -946,6 +946,80 @@ details.deriv-fold summary {
     </div>
   </div>
 
+  {% if apex_allocator %}
+  <div id="apex-allocator-box" style="margin:12px 0 16px;padding:14px 16px;border-radius:10px;background:var(--page);border:1px solid var(--line-soft);border-left:4px solid #059669;">
+    <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:8px;">
+      <strong style="font-size:14px;">全天候多引擎 · 现货资金 vs 期货账户实划现金一键配平算盘</strong>
+      <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;">
+        <select id="apex-scheme-sel" style="padding:4px 8px;border-radius:6px;border:1px solid var(--line-soft);font-size:12px;" onchange="apexRecalc()">
+          {% for sid, slbl in apex_schemes %}
+          <option value="{{ sid }}" {% if apex_allocator.scheme_id == sid %}selected{% endif %}>{{ slbl }}</option>
+          {% endfor %}
+        </select>
+        <input id="apex-cap-input" type="number" step="100000" min="100000" value="{{ apex_allocator.total_capital|round(0)|int }}" style="width:118px;padding:4px 8px;border-radius:6px;border:1px solid var(--line-soft);font-size:12px;" onchange="apexRecalc()" />
+        <button type="button" class="deriv-btn" style="padding:4px 8px;font-size:11.5px;" onclick="apexSetCap(3000000)">300万</button>
+        <button type="button" class="deriv-btn" style="padding:4px 8px;font-size:11.5px;" onclick="apexSetCap(5000000)">500万</button>
+        <button type="button" class="deriv-btn" style="padding:4px 8px;font-size:11.5px;" onclick="apexSetCap(10000000)">1000万</button>
+      </div>
+    </div>
+    <p id="apex-note" style="margin:0 0 10px;font-size:12.5px;color:var(--ink-2);line-height:1.55;">{{ apex_allocator.threshold_note }}</p>
+    <div id="apex-kpis" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:8px;margin-bottom:10px;">
+      <div style="padding:8px 10px;border-radius:8px;border:1px solid var(--line-soft);background:var(--surface);">
+        <div class="muted" style="font-size:11px;">证券现货账户（自有）</div>
+        <div style="font-size:16px;font-weight:700;" id="apex-k-spot">{{ '{:,.0f}'.format(apex_allocator.spot_own) }} 元</div>
+        <div class="muted" style="font-size:11px;" id="apex-k-spot-sub">占比 {{ '%.0f%%'|format(apex_allocator.spot_pct) }} · 目标持仓 {{ '{:,.0f}'.format(apex_allocator.spot_gross) }} 元</div>
+      </div>
+      <div style="padding:8px 10px;border-radius:8px;border:1px solid var(--line-soft);background:var(--surface);">
+        <div class="muted" style="font-size:11px;">期货账户实划真现金</div>
+        <div style="font-size:16px;font-weight:700;color:#059669;" id="apex-k-fut">{{ '{:,.0f}'.format(apex_allocator.futures_cash) }} 元</div>
+        <div class="muted" style="font-size:11px;" id="apex-k-fut-sub">占比 {{ '%.0f%%'|format(apex_allocator.cash_carve_pct) }} · 峰值安全垫 {{ '%.1f'|format(apex_allocator.margin_safe_mult) }} 倍</div>
+      </div>
+      <div style="padding:8px 10px;border-radius:8px;border:1px solid var(--line-soft);background:var(--surface);">
+        <div class="muted" style="font-size:11px;">商品CTA子账户规模</div>
+        <div style="font-size:16px;font-weight:700;" id="apex-k-cta">{{ '{:,.0f}'.format(apex_allocator.cta_subacct) }} 元</div>
+        <div class="muted" style="font-size:11px;" id="apex-k-cta-sub">本期实算保证金 {{ '{:,.0f}'.format(apex_allocator.cta_margin_sum) }} 元（{{ apex_allocator.cta_order_count }}品种）</div>
+      </div>
+      <div style="padding:8px 10px;border-radius:8px;border:1px solid var(--line-soft);background:var(--surface);">
+        <div class="muted" style="font-size:11px;">增压两融 / 期指替代</div>
+        <div style="font-size:16px;font-weight:700;" id="apex-k-lev">{{ '{:,.0f}'.format(apex_allocator.spot_borrow) }} 元</div>
+        <div class="muted" style="font-size:11px;" id="apex-k-lev-sub">{% if apex_allocator.ic_replace_lots > 0 %}可用 {{ apex_allocator.ic_replace_lots }} 手 IC/IM 免息替代{% elif apex_allocator.spot_borrow > 0 %}两融预计担保 {{ '%.0f%%'|format(apex_allocator.est_collateral_pct or 300) }}{% else %}零借钱无融资息{% endif %}</div>
+      </div>
+    </div>
+    <div id="apex-orders" style="display:flex;flex-wrap:wrap;gap:6px;">
+      {% for o in apex_allocator.cta_orders %}
+      <span style="padding:3px 8px;border-radius:99px;border:1px solid var(--line-soft);background:var(--surface);font-size:11.5px;">{{ o.name }}({{ o.contract }}) <strong style="color:{{ '#059669' if o.lots > 0 else '#dc2626' }};">{{ o.direction }}{{ o.abs_lots }}手</strong> · 保¥{{ '{:,.0f}'.format(o.margin_rmb) }}</span>
+      {% endfor %}
+    </div>
+  </div>
+  <script>
+  function apexSetCap(v) {
+    document.getElementById('apex-cap-input').value = String(v);
+    apexRecalc();
+  }
+  async function apexRecalc() {
+    const scheme = document.getElementById('apex-scheme-sel').value;
+    const cap = Number(document.getElementById('apex-cap-input').value || 3000000);
+    const resp = await fetch(`/api/derivatives/apex-allocator?scheme=${encodeURIComponent(scheme)}&capital=${encodeURIComponent(cap)}`);
+    if (!resp.ok) return;
+    const data = await resp.json();
+    const p = data.plan;
+    if (!p) return;
+    const fmt = n => Math.round(Number(n || 0)).toLocaleString('zh-CN');
+    document.getElementById('apex-note').textContent = p.threshold_note || '';
+    document.getElementById('apex-k-spot').textContent = fmt(p.spot_own) + ' 元';
+    document.getElementById('apex-k-spot-sub').textContent = `占比 ${Math.round(p.spot_pct)}% · 目标持仓 ${fmt(p.spot_gross)} 元`;
+    document.getElementById('apex-k-fut').textContent = fmt(p.futures_cash) + ' 元';
+    document.getElementById('apex-k-fut-sub').textContent = `占比 ${Math.round(p.cash_carve_pct)}% · 峰值安全垫 ${Number(p.margin_safe_mult).toFixed(1)} 倍`;
+    document.getElementById('apex-k-cta').textContent = fmt(p.cta_subacct) + ' 元';
+    document.getElementById('apex-k-cta-sub').textContent = `本期实算保证金 ${fmt(p.cta_margin_sum)} 元（${p.cta_order_count}品种）`;
+    document.getElementById('apex-k-lev').textContent = fmt(p.spot_borrow) + ' 元';
+    document.getElementById('apex-k-lev-sub').textContent = p.ic_replace_lots > 0 ? `可用 ${p.ic_replace_lots} 手 IC/IM 免息替代` : (p.spot_borrow > 0 ? `两融预计担保 ${Math.round(p.est_collateral_pct || 300)}%` : '零借钱无融资息');
+    const box = document.getElementById('apex-orders');
+    box.innerHTML = (p.cta_orders || []).map(o => `<span style="padding:3px 8px;border-radius:99px;border:1px solid var(--line-soft);background:var(--surface);font-size:11.5px;">${o.name}(${o.contract}) <strong style="color:${o.lots > 0 ? '#059669' : '#dc2626'};">${o.direction}${o.abs_lots}手</strong> · 保¥${fmt(o.margin_rmb)}</span>`).join('');
+  }
+  </script>
+  {% endif %}
+
   {% if cta_live.carved_out_ledger %}
   <div class="deriv-subhead" style="margin-top:8px;">
     <h3>真实现金划出组合账本（90% 主核心 + 10% 实划期货现金 + 30% CTA 整手，2018-08–2026-12）</h3>

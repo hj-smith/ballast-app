@@ -345,6 +345,32 @@
   </div>
   {% endif %}
   <div style="margin-top:12px;display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:10px;">
+    {% if apex_cta_plan %}
+    <div style="padding:10px 14px;border-radius:8px;background:var(--page);border:1px solid var(--line-soft);border-left:4px solid {{ '#059669' if apex_cta_plan.tone == 'ok' else ('#6d28d9' if apex_cta_plan.tone == 'top' else '#1d4ed8') }};">
+      <div style="display:flex;justify-content:space-between;align-items:baseline;gap:8px;flex-wrap:wrap;">
+        <strong style="font-size:13px;">{{ apex_cta_plan.label }} · 现货/期货一键配平算盘</strong>
+        <span class="muted" style="font-size:11.5px;">商品CTA信号截至 <strong>{{ apex_cta_plan.cta_as_of or '最新周四' }}</strong> · 共 <strong>{{ apex_cta_plan.cta_order_count }}</strong> 个活跃品种</span>
+      </div>
+      <p style="margin:5px 0 4px;font-size:12.5px;line-height:1.55;color:var(--ink-2);">
+        {{ apex_cta_plan.threshold_note }}<br>
+        <strong>证券现货账户</strong>：实配自有资金 <strong>{{ '{:,.0f}'.format(apex_cta_plan.spot_own) }} 元</strong>（{{ '%.0f%%'|format(apex_cta_plan.spot_pct) }}）{% if apex_cta_plan.spot_borrow > 0 %} → {{ '%.2f'|format(apex_cta_plan.spot_lev) }} 倍目标总持仓 <strong>{{ '{:,.0f}'.format(apex_cta_plan.spot_gross) }} 元</strong>（需增压 <strong>{{ '{:,.0f}'.format(apex_cta_plan.spot_borrow) }} 元</strong>{% if apex_cta_plan.ic_replace_lots > 0 %}，可用 <strong>{{ apex_cta_plan.ic_replace_lots }} 手</strong>中证500/1000期指免息替代{% endif %}）{% endif %}<br>
+        <strong>期货独立账户</strong>：实划真现金 <strong>{{ '{:,.0f}'.format(apex_cta_plan.futures_cash) }} 元</strong>（{{ '%.0f%%'|format(apex_cta_plan.cash_carve_pct) }}）→ 对应商品CTA子账户 <strong>{{ '{:,.0f}'.format(apex_cta_plan.cta_subacct) }} 元</strong>（本期实算保证金约 <strong>{{ '{:,.0f}'.format(apex_cta_plan.cta_margin_sum) }} 元</strong>，峰值安全垫 <strong>{{ '%.1f'|format(apex_cta_plan.margin_safe_mult) }} 倍</strong>）
+      </p>
+      {% if apex_cta_plan.cta_orders %}
+      <div style="display:flex;flex-wrap:wrap;gap:5px;margin-top:6px;">
+        {% for o in apex_cta_plan.cta_orders[:8] %}
+        <span class="rb-pill" style="font-size:11.5px;">{{ o.name }}({{ o.contract }}) <strong style="color:{{ '#059669' if o.lots > 0 else '#dc2626' }};">{{ o.direction }}{{ o.abs_lots }}手</strong></span>
+        {% endfor %}
+      </div>
+      {% endif %}
+      <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-top:7px;">
+        {% if apex_cta_plan.spot_borrow > 0 %}
+        <button type="button" class="rb-pill" onclick="rbApplyBoostCash({{ (apex_cta_plan.spot_gross - apex_cta_plan.total_capital)|round(0)|int }})">按现货实际目标（{{ '{:,.0f}'.format(apex_cta_plan.spot_gross) }}元）重算买卖清单</button>
+        {% endif %}
+        <a href="{{ url('/derivatives', account=account) }}#commodity-cta" style="font-size:12px;margin-left:auto;">打开衍生品配平算盘与完整 30 品种手数表 →</a>
+      </div>
+    </div>
+    {% endif %}
     {% if vanguard_boost %}
     <div style="padding:10px 14px;border-radius:8px;background:var(--page);border:1px solid var(--line-soft);border-left:4px solid {{ '#16a34a' if vanguard_boost.tone == 'ok' else ('#d97706' if vanguard_boost.tone == 'warn' else '#2563eb') }};">
       <div style="display:flex;justify-content:space-between;align-items:baseline;gap:8px;flex-wrap:wrap;">

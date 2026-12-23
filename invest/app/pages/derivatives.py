@@ -408,6 +408,9 @@ def derivatives_page(request: Request, account: str = ""):
             "total_assets_rmb": None,
         }
     cta_live = _load_commodity_cta_live()
+    from invest.modules.allocation import fund_portfolios as fp
+    apex_default_cap = float(user_assets) if (user_assets and user_assets >= 500_000.0) else 3_000_000.0
+    apex_allocator = fp.apex_cta_execution_plan(fp.APEX_CTA1X, capital=apex_default_cap)
 
     return page(
         request,
@@ -426,6 +429,8 @@ def derivatives_page(request: Request, account: str = ""):
         initial_overlay=initial_overlay,
         initial_shield=initial_shield,
         cta_live=cta_live,
+        apex_allocator=kit.clean_json(apex_allocator),
+        apex_schemes=[(k, v["label"]) for k, v in fp.APEX_CTA_SPECS.items()],
         option_underlyings=OPTION_UNDERLYINGS,
         quick_positions=QUICK_POSITIONS,
         otm_options=OTM_OPTIONS,
@@ -503,6 +508,20 @@ def derivatives_commodity_cta_signals_api():
     if not doc:
         return {"status": "MISSING", "detail": "尚未生成 cta_full30_live_signals.json"}
     return kit.clean_json({"status": "OK", **doc})
+
+
+@router.get("/api/derivatives/apex-allocator")
+@router.get("/api/m/derivatives/apex-allocator", dependencies=[Depends(device_from_request)])
+def derivatives_apex_allocator_api(
+    scheme: str = "fund_bg_apex_cta1x",
+    capital: float = 3_000_000.0,
+):
+    """全天候多引擎：按总本金一键测算现货账户 vs 期货账户实划现金与每周四 CTA 整手开平清单。"""
+    from invest.modules.allocation import fund_portfolios as fp
+    if scheme not in fp.APEX_CTA_SPECS:
+        scheme = fp.APEX_CTA1X
+    plan = fp.apex_cta_execution_plan(scheme, capital=max(float(capital or 0.0), 100_000.0))
+    return kit.clean_json({"status": "OK", "plan": plan})
 
 
 @router.get("/api/derivatives/treasury-futures-summary")

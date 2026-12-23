@@ -403,6 +403,7 @@ def _render_plan_page(request: Request, account: str, plan: dict, *,
         cb_sleeve_options=list(rd.CB_SLEEVE_MODES.items()),
         intraday_clock=plan.get("intraday_clock") or rd.INTRADAY_CLOCK_GUIDE,
         vanguard_boost=plan.get("vanguard_boost"),
+        apex_cta_plan=plan.get("apex_cta_plan"),
         staged_results=_staged_results(
             plan, stages, monthly_cash, staged_incremental,
             max_turnover_per_stage=max_turnover_per_stage, optimizer=optimizer,

@@ -4177,7 +4177,7 @@ def generate_rebalance_plan(
                 keep_cap=keep_cap if rotate_stocks else 0.0, max_stocks=max_stocks if rotate_stocks else 0,
                 cb_sleeve_mode=resolved_cb_mode, cb_sleeve=cb_sleeve_info,
                 intraday_clock=dict(INTRADAY_CLOCK_GUIDE), us_parking_guide=us_parking_guide,
-                vanguard_boost=None)
+                vanguard_boost=None, apex_cta_plan=None)
     boost_ref = strategy_key.removeprefix("alloc:")
     if boost_ref in alloc_engine.fund_portfolios.VANGUARD_BOOST_SPECS:
         own_eq = max(0.0, float(est_mv + est_cash))
@@ -4185,6 +4185,12 @@ def generate_rebalance_plan(
         if vb:
             plan["vanguard_boost"] = vb
             plan["warnings"].append(f"{vb['label']}（{vb['regime_label']}）：{vb['action_note']}")
+    elif boost_ref in alloc_engine.fund_portfolios.APEX_CTA_SPECS:
+        own_eq = max(0.0, float(est_mv + est_cash))
+        ap = alloc_engine.fund_portfolios.apex_cta_execution_plan(boost_ref, capital=own_eq)
+        if ap:
+            plan["apex_cta_plan"] = ap
+            plan["warnings"].append(f"{ap['label']}：{ap['threshold_note']}")
     mark_buy_funding(plan, accounts_list)
     if reserve_ratio:
         summary = plan["summary"]

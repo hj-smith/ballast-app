@@ -77,6 +77,12 @@ VANGUARD_BOOST_TABLES = {
     TARGETS: ("vanguard_boost_verified_targets.parquet", "ae10da2d8079b3979cc5a8bfec23ed8fd178236978484da82b7582ab6e243054"),
     SELECTION: ("vanguard_boost_portfolio_selection.parquet", "63e2062e2465980df9a91e41c71d8ccb3b482fc8ecb844eab7a189498e827654"),
 }
+APEX_CTA_TABLES = {
+    CURVES: ("apex_cta_portfolio_curves.parquet", "ff826a62cddd5942658455b4d59353cb3fc04fb170fe07f25ef523ea67535eec"),
+    PROXY: ("apex_cta_portfolio_proxy.parquet", "64119ec55986c720aa4adb50fdbc72d876b03718ef79d4a0888dde20274f5d81"),
+    TARGETS: ("apex_cta_verified_targets.parquet", "62c1eb6cf0ac6386de44f8c20296916d09e4b6b65587ad43db0ae8a5273823da"),
+    SELECTION: ("apex_cta_portfolio_selection.parquet", "2c9c90cbfcfd191bc516017537e0509cbb8d311313dca47af7cb30f422cf98e2"),
+}
 OPTIONAL_TABLE_GROUPS = (
     ("高点观察", HIGH52_TABLES),
     ("半年逆向观察", R130_TABLES),
@@ -85,6 +91,7 @@ OPTIONAL_TABLE_GROUPS = (
     ("自研世界模型v4.5观察", JEPA_PA_V45_TABLES),
     ("自研世界模型v5双池观察", JEPA_PA_V5_TABLES),
     ("猛将增压观察", VANGUARD_BOOST_TABLES),
+    ("全天候多引擎观察", APEX_CTA_TABLES),
 )
 CATALOG = {
     "fund_core": ("只调 A 股", "按股票波动调节 A 股仓位，美股和黄金保持基础比例，余量配国债。", "#007d72"),
@@ -190,6 +197,10 @@ JEPA_PA_V5 = "fund_bg_jepa_pa_v5"
 VANGUARD_ADAP15 = "fund_bg_vanguard_adap15"
 VANGUARD_FIX15 = "fund_bg_vanguard_fix15"
 VANGUARD_FUT15 = "fund_bg_vanguard_fut15"
+DUAL_CORE_1X = "fund_bg_dual_core_1x"
+APEX_CTA1X = "fund_bg_apex_cta1x"
+APEX_CTA15 = "fund_bg_apex_cta15"
+APEX_FUT15 = "fund_bg_apex_fut15"
 VANGUARD_BOOST_SPECS = {
     VANGUARD_ADAP15: {
         "target_lev": 1.50,
@@ -217,10 +228,50 @@ VANGUARD_BOOST_SPECS = {
         "futures_alt": True,
     },
 }
+APEX_CTA_SPECS = {
+    APEX_CTA1X: {
+        "spot_pct": 0.88,
+        "cash_carve_pct": 0.12,
+        "spot_lev": 1.00,
+        "annual_borrow_rate": 0.000,
+        "cta_notional_pct": 0.45,
+        "sniper_pct": 0.00,
+        "min_capital_rmb": 3_000_000.0,
+        "label": "全天候五引擎 · 不借钱（双核+商品多空）",
+        "tone": "ok",
+    },
+    APEX_CTA15: {
+        "spot_pct": 0.88,
+        "cash_carve_pct": 0.12,
+        "spot_lev": 1.50,
+        "annual_borrow_rate": 0.060,
+        "cta_notional_pct": 0.50,
+        "sniper_pct": 0.00,
+        "min_capital_rmb": 3_000_000.0,
+        "label": "全天候五引擎 · 常驻1.5倍两融+商品多空",
+        "tone": "info",
+    },
+    APEX_FUT15: {
+        "spot_pct": 0.85,
+        "cash_carve_pct": 0.15,
+        "spot_lev": 1.50,
+        "annual_borrow_rate": 0.000,
+        "cta_notional_pct": 0.50,
+        "sniper_pct": 0.25,
+        "min_capital_rmb": 3_000_000.0,
+        "label": "全天候六引擎 · 300万+期指免息+商品多空",
+        "tone": "top",
+    },
+}
+DUAL_CORE_MERGED_SCHEMES = frozenset((
+    VANGUARD_ADAP15, VANGUARD_FIX15, VANGUARD_FUT15,
+    DUAL_CORE_1X, APEX_CTA1X, APEX_CTA15, APEX_FUT15,
+))
 R124_SCHEMES = frozenset((
     "fund_bg_pub12_iv20", "fund_bg_pub12_base", "fund_bg_r108a12_iv20", "fund_bg_r108a12_spd",
     R130_CONTRARIAN, R132_AH30, JEPA_PA_V2, JEPA_PA_V45, JEPA_PA_V5,
     VANGUARD_ADAP15, VANGUARD_FIX15, VANGUARD_FUT15,
+    DUAL_CORE_1X, APEX_CTA1X, APEX_CTA15, APEX_FUT15,
 ))
 ROTATION_EXECUTION = (
     "跨境 ETF 已知同日溢价超过 5% 时暂停新增买入、先留现金（成交当日事后溢价仍可能变动）。"
@@ -356,11 +407,36 @@ R124_OBS = {
         "300 万以上高净值进阶对照方案（需中金所股指期货账户）。与常驻 1.5 倍采用完全相同的双核 1.5 倍目标敞口，但以股指期货（如中证 500 IC / 中证 1000 IM）替代两融负债，免除每年 6% 融资利息（回测按零息保守测算，尚未计入中证 500/1000 长期贴水额外增益）。100 万/300 万 11.5 年年化 +30.75%/+30.34%（11 年 22.0 倍）、最大回撤 −20.62%/−19.27%、夏普 1.41、近 3 年年化 +52.6%（累计 +254%）、近 2 年累计 +100% 实打实翻倍，19 年全周期年化 +24.7%/+24.1%。",
         "#7c3aed",
     ),
+    DUAL_CORE_1X: (
+        "双核纯现货 · 不借钱基准（自研新版+现役默认各半）",
+        "双核纯现货1.0x",
+        "不借钱、不开期货的双核纯现货旗舰底盘。将“自研新版双池旗舰”与“现役默认”各占 50% 合并成统一账户，每月初再平衡，兼顾自研模型的长周期稳健与现役默认的近三年爆发力。100 万/300 万 11.5 年年化 +19.93%/+19.66%、最大回撤 −14.1%/−13.4%、夏普 1.35，近 8.4 年年化 +22.8%/+22.2%（夏普 1.46/1.44），适合希望风格最均衡、零杠杆稳健复利的个人账户。",
+        "#0284c7",
+    ),
+    APEX_CTA1X: (
+        "全天候五引擎 · 不借钱（双核底盘+30品种商品多空）",
+        "五引擎不借钱",
+        "零借钱机构级全天候组合（需 300 万+ 并开通商品期货账户）。88% 资金配置双核纯现货底盘，12% 实划真现金至期货户运行 30 品种商品期货多空趋势（绝不用股债 ETF 充抵保证金，峰值保证金仅占总资金约 9%）。2018-08 起叠加真实商品逐合约实测：8.4 年年化 +24.52%、最大回撤仅 −14.4%、夏普飙升至 1.63（2022 全球股债双杀大熊市逆势赚 +4.1%，2026 年 +28.0%）；2018-08 前无全量商品合约段严格沿用双核底盘（零编造）。注：模拟盘同步追踪 88% 现货底仓与 12% 保留现金，商品期货周频开平手数见衍生品工具箱与调仓配平卡。",
+        "#059669",
+    ),
+    APEX_CTA15: (
+        "全天候五引擎 · 常驻1.5倍两融+商品多空",
+        "五引擎两融1.5x",
+        "高倍率全天候进攻旗舰（需 300 万+、两融与商品期货账户）。88% 资金运行双核底盘常驻 1.5 倍两融（实扣自然日 6% 息），12% 实划现金运行 50% 30 品种商品期货多空趋势（两者相关性仅 +0.05）。2018-08 起真实逐合约全扣费实测：8.4 年年化 +32.35%（10.4 倍）、最大回撤压在 −20.3%、夏普 1.51，近 2 年累计 +103% 实打实翻倍，2022 熊市仍正收益 +1.9%，2026 年 +35.8%。注：模拟盘同步追踪现货两融腿与 12% 保留现金，商品期货周频手数见配平算盘。",
+        "#1d4ed8",
+    ),
+    APEX_FUT15: (
+        "全天候六引擎 · 期指免息1.5倍+商品多空（300万+终极）",
+        "六引擎终极1.5x",
+        "300 万/500 万+ 全天候终极形态（需中金所股指期货与商品期货账户）。85% 资金运行双核底盘（额外 0.5 倍以股指期货替代免除 6% 融资息），15% 实划真现金运行 50% 30 品种商品期货多空趋势与 25% 顺势深贴水股指期货狙击（仅中证 500 站上 60 日线且年化贴水超 4% 时开仓）。2018-08 起全合约实测：8.4 年年化 +34.83%（12.2 倍）、最大回撤 −22.8%、夏普 1.54、双倍交易费率压测仍达 +33.64%，近 2 年累计 +116%，2022 熊市大赚 +4.6%，2026 年 +40.5%。",
+        "#6d28d9",
+    ),
 }
 IV_OBSERVATIONS = (
     "fund_bg_r108a12_iv20", "fund_bg_r108a12_spd", R130_CONTRARIAN, R132_AH30,
     JEPA_PA_V2, JEPA_PA_V45, JEPA_PA_V5,
     VANGUARD_ADAP15, VANGUARD_FIX15, VANGUARD_FUT15,
+    DUAL_CORE_1X, APEX_CTA1X, APEX_CTA15, APEX_FUT15,
 )
 
 for scheme, (title, _short_label, description, color) in R124_OBS.items():
@@ -1290,4 +1366,123 @@ def vanguard_boost_status(
         "futures_margin_est": futures_margin_est,
         "saved_interest_yr": saved_interest_yr,
         "futures_summary": futures_summary,
+    }
+
+
+def apex_cta_execution_plan(
+    scheme_id: str,
+    capital: float = 3_000_000.0,
+) -> dict | None:
+    """生成「全天候多引擎」现货账户 vs 期货账户实划现金一键配平算盘与每周四 30 品种商品 CTA 具体开平手数。"""
+    spec = APEX_CTA_SPECS.get(scheme_id)
+    if not spec:
+        return None
+    tot = max(float(capital or 0.0), 0.0)
+    spot_pct = float(spec["spot_pct"])
+    cash_pct = float(spec["cash_carve_pct"])
+    spot_lev = float(spec["spot_lev"])
+    borrow_rate = float(spec["annual_borrow_rate"])
+    cta_pct = float(spec["cta_notional_pct"])
+    sniper_pct = float(spec["sniper_pct"])
+
+    spot_own = round(tot * spot_pct, 2)
+    spot_gross = round(spot_own * spot_lev, 2)
+    spot_borrow = round(max(spot_gross - spot_own, 0.0), 2)
+    futures_cash = round(tot * cash_pct, 2)
+    cta_subacct = round(tot * cta_pct, 2)
+    peak_mgn = round(tot * (cta_pct * 0.20 + sniper_pct * 0.15), 2)
+    mgn_safe_mult = round(futures_cash / max(peak_mgn, 1.0), 2)
+    est_collateral_pct = round((spot_gross / spot_borrow) * 100.0, 1) if spot_borrow > 1.0 else None
+    est_annual_interest = round(spot_borrow * borrow_rate, 2)
+    meets_threshold = tot >= 2_500_000.0
+
+    # 读取最新 30 品种商品期货周频信号，按当前 CTA 子账户规模换算精确整手数（单手超 15% 子账户自动跳过）
+    cta_path = DATA_ROOT / "回测" / "cta_full30_live_signals.json"
+    cta_as_of = ""
+    cta_orders: list[dict] = []
+    cta_skipped: list[str] = []
+    cta_margin_sum = 0.0
+    if cta_path.is_file():
+        try:
+            doc = json.loads(cta_path.read_text(encoding="utf-8"))
+            cta_as_of = str(doc.get("as_of") or "")
+            sigs = doc.get("signals") or []
+            # 按参考 150W 子账户整手数等比缩放至当前 cta_subacct，同时严守单手 <= 15% 子账户红线
+            scale = cta_subacct / 1_500_000.0 if cta_subacct > 0 else 0.0
+            for item in sigs:
+                base_lots = int(item.get("lots_150w") or 0)
+                if base_lots == 0:
+                    continue
+                notional_1 = float(item.get("lot_notional_rmb") or 0.0)
+                mgn_1 = float(item.get("lot_margin_rmb") or 0.0)
+                if cta_subacct > 0 and notional_1 > cta_subacct * 0.15:
+                    cta_skipped.append(f"{item.get('name', item.get('product'))}(单手{notional_1 / 10000:.1f}万超限)")
+                    continue
+                scaled = int(round(base_lots * scale))
+                if scaled == 0 and abs(base_lots) >= 1 and abs(float(item.get("sig_combined") or 0.0)) >= 0.35 and scale >= 0.45:
+                    scaled = 1 if base_lots > 0 else -1
+                if scaled == 0:
+                    continue
+                mgn_need = round(abs(scaled) * mgn_1, 2)
+                cta_margin_sum += mgn_need
+                cta_orders.append({
+                    "product": str(item.get("product") or ""),
+                    "name": str(item.get("name") or ""),
+                    "contract": str(item.get("dominant_contract") or ""),
+                    "direction": "做多" if scaled > 0 else "做空",
+                    "lots": scaled,
+                    "abs_lots": abs(scaled),
+                    "signal": round(float(item.get("sig_combined") or 0.0), 3),
+                    "notional_rmb": round(abs(scaled) * notional_1, 0),
+                    "margin_rmb": round(mgn_need, 0),
+                    "exec_window": str(item.get("next_exec_window_bj") or "周四 20:55–21:05"),
+                })
+        except Exception:
+            pass
+
+    cta_orders.sort(key=lambda r: abs(r["signal"]), reverse=True)
+    # 300 万+ 股指期货替代手数（IC/IM 按 120 万/手估算）
+    ic_replace_lots = int(round(spot_borrow / 1_200_000.0)) if (scheme_id == APEX_FUT15 and spot_borrow >= 600_000.0) else 0
+    sniper_notional = round(tot * sniper_pct, 2)
+
+    if not meets_threshold:
+        threshold_note = (
+            f"当前试算资金 {tot / 10000:.1f} 万元低于 300 万元商品期货整手分散门槛（易因单手门槛过高导致品种集中），"
+            "建议 300 万以下先用「双核纯现货 1.0x」或「猛将增压·低频顺风 1.5 倍」，资金上 300 万后再实盘启用商品期货多空腿。"
+        )
+    else:
+        threshold_note = (
+            f"资金已达实盘门槛：请从总资金中实划 {futures_cash / 10000:.1f} 万元真现金进入期货账户"
+            f"（覆盖本期 CTA 实测保证金约 {cta_margin_sum / 10000:.1f} 万元，留足约 {mgn_safe_mult:.1f} 倍安全垫，绝不用股债 ETF 充抵），"
+            f"其余 {spot_own / 10000:.1f} 万元留在证券账户执行下方股票/ETF 买单。"
+        )
+
+    return {
+        "scheme_id": scheme_id,
+        "label": spec["label"],
+        "tone": spec["tone"],
+        "total_capital": round(tot, 2),
+        "spot_pct": round(spot_pct * 100.0, 1),
+        "cash_carve_pct": round(cash_pct * 100.0, 1),
+        "spot_lev": spot_lev,
+        "spot_own": spot_own,
+        "spot_gross": spot_gross,
+        "spot_borrow": spot_borrow,
+        "est_collateral_pct": est_collateral_pct,
+        "annual_borrow_rate_pct": round(borrow_rate * 100.0, 2),
+        "est_annual_interest": est_annual_interest,
+        "futures_cash": futures_cash,
+        "cta_notional_pct": round(cta_pct * 100.0, 1),
+        "cta_subacct": cta_subacct,
+        "peak_margin": peak_mgn,
+        "margin_safe_mult": mgn_safe_mult,
+        "cta_as_of": cta_as_of,
+        "cta_orders": cta_orders,
+        "cta_order_count": len(cta_orders),
+        "cta_margin_sum": round(cta_margin_sum, 0),
+        "cta_skipped": cta_skipped,
+        "ic_replace_lots": ic_replace_lots,
+        "sniper_notional": sniper_notional,
+        "meets_threshold": meets_threshold,
+        "threshold_note": threshold_note,
     }

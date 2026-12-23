@@ -639,6 +639,10 @@ def _compute_all_macro_budgets(
         "fund_bg_vanguard_adap15": bg_iv20_shift,
         "fund_bg_vanguard_fix15": bg_iv20_shift,
         "fund_bg_vanguard_fut15": bg_iv20_shift,
+        "fund_bg_dual_core_1x": bg_iv20_shift,
+        "fund_bg_apex_cta1x": bg_iv20_shift,
+        "fund_bg_apex_cta15": bg_iv20_shift,
+        "fund_bg_apex_fut15": bg_iv20_shift,
     }
     for scheme, (kind, pts, _color) in fund_portfolios.ROTATIONS.items():
         if scheme == "fund_bg_pub12_iv20":
@@ -1273,6 +1277,10 @@ def _budget_key_for_scheme(scheme: str) -> str:
         "fund_bg_vanguard_adap15": "bg_ndx15",
         "fund_bg_vanguard_fix15": "bg_ndx15",
         "fund_bg_vanguard_fut15": "bg_ndx15",
+        "fund_bg_dual_core_1x": "bg_ndx15",
+        "fund_bg_apex_cta1x": "bg_ndx15",
+        "fund_bg_apex_cta15": "bg_ndx15",
+        "fund_bg_apex_fut15": "bg_ndx15",
         "fund_main_boost_gate": "boost_smooth_bt",
         "fund_main_towdro": "core",
         "fund_main_breadth": "core",
@@ -1426,7 +1434,7 @@ def compute_month_targets(
 
     rows: list[dict[str, Any]] = []
     for scheme in sorted(fund_portfolios.CATALOG):
-        if scheme in fund_portfolios.VANGUARD_BOOST_SPECS:
+        if scheme in fund_portfolios.DUAL_CORE_MERGED_SCHEMES:
             continue
         b_key = _budget_key_for_scheme(scheme)
         vec = budgets[b_key].copy()
@@ -1564,7 +1572,7 @@ def compute_month_targets(
         m_max_sec = max(m_sec.values()) if m_sec else 0.0
         m_funds_json = json.dumps(m_funds, ensure_ascii=False, sort_keys=True)
         m_stocks_json = json.dumps(m_stocks, ensure_ascii=False, sort_keys=True)
-        for v_scheme in fund_portfolios.VANGUARD_BOOST_SPECS:
+        for v_scheme in sorted(fund_portfolios.DUAL_CORE_MERGED_SCHEMES):
             rows.append({
                 "scheme": v_scheme,
                 "capital": int(cap),

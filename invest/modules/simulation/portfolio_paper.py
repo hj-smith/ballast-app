@@ -547,6 +547,7 @@ def signal_files():
                 *(peer.with_name(name) for peer, (name, _) in fp.R130_TABLES.items()),
                 *(peer.with_name(name) for peer, (name, _) in fp.R132_TABLES.items()),
                 *(peer.with_name(name) for peer, (name, _) in fp.VANGUARD_BOOST_TABLES.items()),
+                *(peer.with_name(name) for peer, (name, _) in fp.APEX_CTA_TABLES.items()),
             )),
             alloc_engine.ALPHA_MAX_LIVE_SNAPSHOT_PATH, alloc_engine.NN_V2_LIVE_SNAPSHOT_PATH,
             alloc_engine.NN_V4_KM_LIVE_SNAPSHOT_PATH, ADAPTIVE_ML_SNAPSHOT_PATH, alloc_engine.NN_SHADOW_LIVE_PATH)
@@ -1568,14 +1569,20 @@ def _quote_scope(codes, ref):
 
 
 def _boost_leverage(strategy_ref: str, day: date) -> tuple[float, float, float]:
-    """返回 `(当前生效倍率, 最高允许倍率, 年化融资利率)`；非增压方案恒为 `(1.0, 1.0, 0.0)`。"""
+    """返回 `(当前生效现货总倍率, 最高允许现货倍率, 年化融资利率)`；非增压方案恒为 `(1.0, 1.0, 0.0)`。
+    注：对于全天候多引擎方案（`APEX_CTA_SPECS`），模拟盘严格保留 `12%～15%` 现金作期货保证金，现货腿按 `spot_pct * spot_lev` 建仓。
+    """
     fp = alloc_engine.fund_portfolios
     spec = fp.VANGUARD_BOOST_SPECS.get(strategy_ref)
-    if not spec:
-        return 1.0, 1.0, 0.0
-    st = fp.vanguard_boost_status(strategy_ref, as_of_day=day)
-    active = float(st["active_leverage"]) if st else float(spec["target_lev"])
-    return active, float(spec["target_lev"]), float(spec["annual_borrow_rate"])
+    if spec:
+        st = fp.vanguard_boost_status(strategy_ref, as_of_day=day)
+        active = float(st["active_leverage"]) if st else float(spec["target_lev"])
+        return active, float(spec["target_lev"]), float(spec["annual_borrow_rate"])
+    aspec = fp.APEX_CTA_SPECS.get(strategy_ref)
+    if aspec:
+        eff_spot_lev = round(float(aspec["spot_pct"]) * float(aspec["spot_lev"]), 4)
+        return eff_spot_lev, max(1.0, eff_spot_lev), float(aspec["annual_borrow_rate"])
+    return 1.0, 1.0, 0.0
 
 
 def _queue_initial_orders(
