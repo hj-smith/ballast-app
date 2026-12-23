@@ -1516,8 +1516,9 @@ def mobile_asset_detail(
     price_est_tag = None
     if itype == "OTC_FUND" and price is not None and price_date:
         try:
+            from datetime import date as _date
             from invest.modules.data.qdii_estimate import estimate_qdii_nav
-            est = estimate_qdii_nav(sec_code, sec_name, price, date.fromisoformat(price_date[:10]))
+            est = estimate_qdii_nav(sec_code, sec_name, price, _date.fromisoformat(price_date[:10]))
             if est is not None:
                 official_price = price
                 official_price_date = price_date
