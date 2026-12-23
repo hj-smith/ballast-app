@@ -28,16 +28,19 @@ HEADERS = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/
 
 
 def _http_json(url: str, timeout: int = 20, retries: int = 3) -> dict:
-    for attempt in range(retries):
-        try:
-            req = urllib.request.Request(url, headers=HEADERS)
-            with urllib.request.urlopen(req, timeout=timeout) as resp:
-                return json.loads(resp.read().decode("utf-8"))
-        except Exception:
-            if attempt == retries - 1:
-                raise
-            time.sleep(1.5 * (attempt + 1))
-    raise RuntimeError("unreachable")
+    urls = [url, "http://" + url[8:]] if url.startswith("https://www.szse.cn/") else [url]
+    last_err = None
+    for candidate in urls:
+        for attempt in range(retries):
+            try:
+                req = urllib.request.Request(candidate, headers=HEADERS)
+                with urllib.request.urlopen(req, timeout=timeout) as resp:
+                    return json.loads(resp.read().decode("utf-8"))
+            except Exception as exc:
+                last_err = exc
+                if attempt < retries - 1:
+                    time.sleep(1.5 * (attempt + 1))
+    raise last_err if last_err is not None else RuntimeError("unreachable")
 
 
 def refresh_sgt_fx(root: Path = HK_ROOT) -> dict:
@@ -62,16 +65,19 @@ def refresh_sgt_fx(root: Path = HK_ROOT) -> dict:
 
 
 def _http_bytes(url: str, timeout: int = 25, retries: int = 3) -> bytes:
-    for attempt in range(retries):
-        try:
-            req = urllib.request.Request(url, headers=HEADERS)
-            with urllib.request.urlopen(req, timeout=timeout) as resp:
-                return resp.read()
-        except Exception:
-            if attempt == retries - 1:
-                raise
-            time.sleep(1.5 * (attempt + 1))
-    raise RuntimeError("unreachable")
+    urls = [url, "http://" + url[8:]] if url.startswith("https://www.szse.cn/") else [url]
+    last_err = None
+    for candidate in urls:
+        for attempt in range(retries):
+            try:
+                req = urllib.request.Request(candidate, headers=HEADERS)
+                with urllib.request.urlopen(req, timeout=timeout) as resp:
+                    return resp.read()
+            except Exception as exc:
+                last_err = exc
+                if attempt < retries - 1:
+                    time.sleep(1.5 * (attempt + 1))
+    raise last_err if last_err is not None else RuntimeError("unreachable")
 
 
 def refresh_ggt_lists(root: Path = HK_ROOT, force: bool = False) -> dict:

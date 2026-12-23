@@ -223,7 +223,11 @@ def _take_etf(items: dict, unrecognized: list, df: pd.DataFrame,
 
 def _szse_fund_names(codes: list[str], today: date) -> dict:
     """交易所基金公告的季度报告标题含基金全称；不把简称冒充全称。"""
-    url = "https://www.szse.cn/api/disc/announcement/annList"
+    urls = (
+        "https://www.szse.cn/api/disc/announcement/annList",
+        "http://www.szse.cn/api/disc/announcement/annList",
+    )
+    active_url = urls[0]
     quarter = date(today.year, (today.month - 1) // 3 * 3 + 1, 1)
     previous = quarter - timedelta(days=1)
     previous = date(previous.year, (previous.month - 1) // 3 * 3 + 1, 1)
@@ -236,8 +240,20 @@ def _szse_fund_names(codes: list[str], today: date) -> dict:
                       "channelCode": ["fundinfoNotice_disc"], "searchKey": ["季度报告"],
                       "pageSize": 50, "pageNum": page}
             requested_at = datetime.now(timezone.utc)
-            response = requests.post(url, json=params, headers=ETF_LIST_SZSE_HEADERS, timeout=60)
-            write_http_bytes("szse", "fund_quarter_names", url, params, response.content,
+            response = None
+            last_err = None
+            candidates = (active_url,) + tuple(u for u in urls if u != active_url)
+            for cand in candidates:
+                try:
+                    response = requests.post(cand, json=params, headers=ETF_LIST_SZSE_HEADERS, timeout=60)
+                    response.raise_for_status()
+                    active_url = cand
+                    break
+                except (requests.exceptions.RequestException, OSError) as exc:
+                    last_err = exc
+            if response is None:
+                raise last_err
+            write_http_bytes("szse", "fund_quarter_names", active_url, params, response.content,
                              requested_at, response.status_code)
             payload = response.json()
             count = payload["announceCount"]
@@ -429,51 +445,101 @@ def _fill_history_dates(items: dict, official: dict, today: date) -> dict:
     return delisted
 
 
+def _szse_report_xlsx(catalog_id: str, tab_key: str) -> pd.DataFrame:
+    """深交所官方 ShowReport 报表拉取：优先 HTTPS，遇 443 端口断连自动回退官方 HTTP。"""
+    params = {"SHOWTYPE": "xlsx", "CATALOGID": catalog_id, "TABKEY": tab_key, "random": "0.123"}
+    last_err = None
+    for scheme in ("https", "http"):
+        url = f"{scheme}://www.szse.cn/api/report/ShowReport"
+        try:
+            r = requests.get(url, params=params, headers={"User-Agent": USER_AGENT}, timeout=30)
+            r.raise_for_status()
+            return pd.read_excel(io.BytesIO(r.content), engine="openpyxl")
+        except (requests.exceptions.RequestException, OSError) as exc:
+            last_err = exc
+    raise last_err
+
+
+def _fetch_szse_a_list() -> pd.DataFrame:
+    try:
+        return _call_with_retry(ak.stock_info_sz_name_code, symbol="A股列表", attempts=2)
+    except (requests.exceptions.RequestException, OSError):
+        df = _szse_report_xlsx("1110", "tab1")
+        df["A股代码"] = df["A股代码"].astype(str).str.split(".", expand=True).iloc[:, 0].str.zfill(6).str.replace("000nan", "")
+        return df[["板块", "A股代码", "A股简称", "A股上市日期", "A股总股本", "A股流通股本", "所属行业"]]
+
+
+def _fetch_szse_delist() -> pd.DataFrame:
+    try:
+        return _call_with_retry(ak.stock_info_sz_delist, symbol="终止上市公司", attempts=2)
+    except (requests.exceptions.RequestException, OSError):
+        df = _szse_report_xlsx("1793_ssgs", "tab2")
+        if df.empty:
+            return pd.DataFrame()
+        df["证券代码"] = df["证券代码"].astype(str).str.zfill(6)
+        df["上市日期"] = pd.to_datetime(df["上市日期"]).dt.date
+        df["终止上市日期"] = pd.to_datetime(df["终止上市日期"]).dt.date
+        return df
+
+
+def _call_with_retry(fn, *args, attempts: int = 3, **kwargs):
+    """单次交易所/公开接口瞬断重试（指数退避），避免多源串行时单点断连导致整批重来。"""
+    last_err = None
+    for idx in range(attempts):
+        try:
+            return fn(*args, **kwargs)
+        except (requests.exceptions.RequestException, OSError) as exc:
+            last_err = exc
+            if idx < attempts - 1:
+                time.sleep(2 * (idx + 1))
+    raise last_err
+
+
 def _snapshot(today: date) -> tuple[dict, list[str], dict]:
     """串行取各名单（每次请求间隔 ≥1 秒），每份先落 raw，再按 (exchange, code) 归并。"""
     items: dict[tuple[str, str], dict] = {}
     unrecognized: list[str] = []
 
-    df = ak.stock_info_sh_name_code(symbol="主板A股")
+    df = _call_with_retry(ak.stock_info_sh_name_code, symbol="主板A股")
     write_sdk_frame("sse", "stock_info_sh_name_code", {"symbol": "主板A股"}, df)
     _take_stock(items, unrecognized, "SSE", df, "证券代码", "证券简称", "上市日期", None,
                 "akshare.stock_info_sh_name_code")
     time.sleep(PAUSE_SECONDS)
 
-    df = ak.stock_info_sh_name_code(symbol="科创板")
+    df = _call_with_retry(ak.stock_info_sh_name_code, symbol="科创板")
     write_sdk_frame("sse", "stock_info_sh_name_code", {"symbol": "科创板"}, df)
     _take_stock(items, unrecognized, "SSE", df, "证券代码", "证券简称", "上市日期", None,
                 "akshare.stock_info_sh_name_code")
     time.sleep(PAUSE_SECONDS)
 
-    df = ak.stock_info_sz_name_code(symbol="A股列表")
+    df = _fetch_szse_a_list()
     write_sdk_frame("szse", "stock_info_sz_name_code", {"symbol": "A股列表"}, df)
     _take_stock(items, unrecognized, "SZSE", df, "A股代码", "A股简称", "A股上市日期", None,
                 "akshare.stock_info_sz_name_code")
     time.sleep(PAUSE_SECONDS)
 
-    df = ak.stock_info_bj_name_code()
+    df = _call_with_retry(ak.stock_info_bj_name_code)
     write_sdk_frame("bse", "stock_info_bj_name_code", {}, df)
     _take_stock(items, unrecognized, "BSE", df, "证券代码", "证券简称", "上市日期", None,
                 "akshare.stock_info_bj_name_code")
     time.sleep(PAUSE_SECONDS)
 
-    df = ak.stock_info_sh_delist()
+    df = _call_with_retry(ak.stock_info_sh_delist)
     write_sdk_frame("sse", "stock_info_sh_delist", {}, df)
     _take_stock(items, unrecognized, "SSE", df, "公司代码", "公司简称", "上市日期", "暂停上市日期",
                 "akshare.stock_info_sh_delist")
     time.sleep(PAUSE_SECONDS)
 
-    df = ak.stock_info_sz_delist(symbol="终止上市公司")
+    df = _fetch_szse_delist()
     write_sdk_frame("szse", "stock_info_sz_delist", {"symbol": "终止上市公司"}, df)
     _take_stock(items, unrecognized, "SZSE", df, "证券代码", "证券简称", "上市日期", "终止上市日期",
                 "akshare.stock_info_sz_delist")
     time.sleep(PAUSE_SECONDS)
 
-    df = ak.fund_etf_category_sina(symbol="ETF基金")
+    df = _call_with_retry(ak.fund_etf_category_sina, symbol="ETF基金")
     write_sdk_frame("sina", "fund_etf_category_sina", {"symbol": "ETF基金"}, df)
     time.sleep(PAUSE_SECONDS)
-    official, listed_funds, official_non_etf = _official_fund_lists()
+    official, listed_funds, official_non_etf = _call_with_retry(_official_fund_lists)
     _take_etf(items, unrecognized, df, official)
     added = _take_official_funds(items, official)
     _take_official_funds(items, listed_funds)

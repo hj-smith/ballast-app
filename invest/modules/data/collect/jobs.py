@@ -497,11 +497,16 @@ def corporate_actions_job(ctx):
     for row in chosen.itertuples():
         for source in (("sina", "cninfo") if row.security_id in held else ("sina",)):
             def fetch(security_id=row.security_id, src=source):
-                result = ingest_corporate_actions([security_id], sources=(src,))
-                stats = result["sources"][src]
-                if stats["failed"]:
-                    raise RuntimeError(stats["errors"][security_id])
-                return result
+                last_err = None
+                for attempt in range(3):
+                    result = ingest_corporate_actions([security_id], sources=(src,))
+                    stats = result["sources"][src]
+                    if not stats["failed"]:
+                        return result
+                    last_err = RuntimeError(stats["errors"][security_id])
+                    if attempt < 2:
+                        time.sleep(2 * (attempt + 1))
+                raise last_err
             ctx.item(f"{row.security_id}:{source}", source, "corporate_actions", fetch)
 
 
