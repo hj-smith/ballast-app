@@ -66,10 +66,10 @@ JEPA_PA_V45_TABLES = {
     SELECTION: ("jepa_pa_v45_portfolio_selection.parquet", "addcccbedebdb6ac35ce387ffb78dbf62be66aaa5bf8bbfe61025f11e8e0b773"),
 }
 JEPA_PA_V5_TABLES = {
-    CURVES: ("jepa_pa_v5_portfolio_curves.parquet", "6b2d86c00889682cac4e098ea0c2b905dde1cdf1b4d1a219fa12be18a45778a8"),
-    PROXY: ("jepa_pa_v5_portfolio_proxy.parquet", "020467b738659951686c6383c15445e6f6b5cb989cef9bbcfab7fcffe1e81c32"),
-    TARGETS: ("jepa_pa_v5_verified_targets.parquet", "3da0e2e7e8d8ce9b69aa602e694ad836662bd9e46447b9393bde4460225767e8"),
-    SELECTION: ("jepa_pa_v5_portfolio_selection.parquet", "6998f8805e46b8a2e974e25f3b3ed23ed82f8212b193d86ad5046cc13e6a57b8"),
+    CURVES: ("jepa_pa_v5_portfolio_curves.parquet", "8d71f0af9032958383d32c68e4e027e74a9807f10b0a15932326b7ed7758564e"),
+    PROXY: ("jepa_pa_v5_portfolio_proxy.parquet", "d531ce55b7665207e49b9a5dbc91516dcbbf83c580526faa1cff8b66ae0e640c"),
+    TARGETS: ("jepa_pa_v5_verified_targets.parquet", "fb9f498137bb65e99c94b7c69d2ffaa87c1afe12b3e8d82457e4b29989ca0e9d"),
+    SELECTION: ("jepa_pa_v5_portfolio_selection.parquet", "ec2f9cfdcb788733f8be3d8d3c3495f24fc160e6cf6e4625039879ed7bbc4d18"),
 }
 OPTIONAL_TABLE_GROUPS = (
     ("高点观察", HIGH52_TABLES),
@@ -294,7 +294,7 @@ R124_OBS = {
     JEPA_PA_V5: (
         "进攻门控 · 自研JEPA-PA v5双池锐矛 · 观察",
         "自研JEPA-PA v5双池",
-        "自研世界模型 v5 双支腿分池观察方案（与 v4.5 并行影子赛跑，不直接替换 v4.5）。针对近两年主升浪偏保守痛点，让稳健底座 v4.5 与全新 4 架构跨股票自注意力连续右尾神经引擎各自独立挑出前 8 只尖子股再按 50/50 并池截取 12 股（重叠龙头自然加厚，不削平头部尖刺，单股封顶 12%），叠加严格 T−2 方向感知危机护盾（仅在跨资产 60 日下行且波动扩张时降仓）。100 万/300 万 5% 溢价门禁内生年化 +20.13%/+20.06%（实价 +20.31%/+20.17%）、最大回撤 −13.25%/−13.43%、双倍摩擦 +19.23%/+19.04%、3 年滚动相对默认双资金胜率 92/103；2024 反超默认至 +45.1%，2026 由 v4.5 的 +11.9% 提升至 +16.0%/+16.4%。诚实提示：19 年代理夏普 1.18/1.16 略低于 v4.5（1.22），300 万回撤较 v4.5 略加深，经 6.3 Astra 终审与双腿审计平账核验后并行影子运行。",
+        "自研世界模型 v5 双池进攻旗舰方案（已修复重叠慢股挤占仓位并解除多余避险降仓）。由稳健底座 v4.5 与全新 4 架构跨股票自注意力连续右尾神经引擎各自挑出前 8 只尖子股合并 12 股，在最终 12 股内平等起步、按公募重仓与近 21 日趋势龙头加权并辅以轻量重叠与防守认可（单股封顶 12%），大类仓位与现役默认同等全速进攻。100 万/300 万 5% 溢价门禁内生年化 +20.50%/+20.47%（实价 +20.72%/+20.53%）、最大回撤 −14.60%/−14.54%、夏普 1.44/1.46、双倍摩擦 +19.86%/+19.53%、近 3 年年化 +30.11%/+30.38%（2024 +45.1%、2025 +28.3%、2026 +16.8%/+18.0%）、3 年滚动相对默认双资金胜率 93/103（全系统历史新高）。",
         "#c2410c",
     ),
 }

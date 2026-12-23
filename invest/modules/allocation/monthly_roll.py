@@ -1266,7 +1266,7 @@ def _budget_key_for_scheme(scheme: str) -> str:
         "fund_bg_pub12_iv20_ah30": "bg_ndx15",
         "fund_bg_jepa_pa_v2": "bg_ndx15_spd",
         "fund_bg_jepa_pa_v45": "bg_ndx15_spd",
-        "fund_bg_jepa_pa_v5": "bg_ndx15_spddown",
+        "fund_bg_jepa_pa_v5": "bg_ndx15",
         "fund_main_boost_gate": "boost_smooth_bt",
         "fund_main_towdro": "core",
         "fund_main_breadth": "core",
