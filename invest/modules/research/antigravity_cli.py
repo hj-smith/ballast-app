@@ -724,6 +724,13 @@ def post_chat(
     model_arg = resolve_model_arg(model, effort)
 
     system_prompt, non_system = _split_system_and_non_system(messages)
+    if json_schema is not None:
+        schema_rule = (
+            "只输出一个严格符合以下 JSON Schema 的单个 JSON 对象；"
+            "必须严格使用 schema 中定义的每一个精确字段名和值类型，禁止自造字段名、改名、漏字段或输出多余文字：\n"
+            + json.dumps(json_schema, ensure_ascii=False)
+        )
+        system_prompt = f"{system_prompt}\n\n{schema_rule}" if system_prompt else schema_rule
     config_hash = hash_cli_config(
         model_arg,
         system_prompt,

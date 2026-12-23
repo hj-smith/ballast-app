@@ -95,10 +95,137 @@ def _history(table, security_id, limit):
             f"SELECT * FROM {table} WHERE security_id=? ORDER BY id DESC LIMIT ?", (security_id, limit))]
 
 
+def _to_point_list(items) -> list[dict]:
+    """将多形态条目统一规整为 [{'text': str, 'refs': [str, ...]}] 列表。"""
+    if items is None:
+        return []
+    if isinstance(items, dict):
+        items = [items]
+    elif isinstance(items, str):
+        items = [items]
+    out: list[dict] = []
+    for item in items:
+        if isinstance(item, dict):
+            text = str(item.get('text') or item.get('summary') or item.get('content') or '').strip()
+            refs = [str(r) for r in (item.get('refs') or []) if r is not None]
+            if text:
+                out.append({'text': text, 'refs': refs})
+        elif isinstance(item, str) and item.strip():
+            out.append({'text': item.strip(), 'refs': []})
+    return out
+
+
+def _to_str_list(items) -> list[str]:
+    if items is None:
+        return []
+    if isinstance(items, str):
+        items = [items]
+    out: list[str] = []
+    for item in items:
+        if isinstance(item, dict):
+            text = str(item.get('text') or item.get('summary') or item.get('content') or '').strip()
+            if text:
+                out.append(text)
+        elif isinstance(item, str) and item.strip():
+            out.append(item.strip())
+    return out
+
+
+def _normalize_verdict(raw_val) -> str:
+    txt = str(raw_val or '').strip()
+    for choice in ('加仓', '持有', '观望', '减仓'):
+        if choice in txt:
+            return choice
+    if any(k in txt for k in ('买入', '看多', '增持')):
+        return '加仓'
+    if any(k in txt for k in ('卖出', '回避', '看空')):
+        return '减仓'
+    return txt or '观望'
+
+
+def _normalize_debate_output(output: dict) -> dict:
+    """将辩论输出统一规整为标准 DEBATE 结构，同时无损兼容早期 CLI 非严格字段名。"""
+    if not isinstance(output, dict):
+        return {}
+    out = dict(output)
+    verdict = out.get('verdict') or out.get('rating') or out.get('conclusion')
+    if verdict:
+        out['verdict'] = _normalize_verdict(verdict)
+
+    reasons = _to_point_list(out.get('reasons'))
+    if not reasons:
+        for alt in ('key_evidence', 'key_points', 'evidence'):
+            reasons = _to_point_list(out.get(alt))
+            if reasons:
+                break
+    if not reasons and out.get('summary'):
+        reasons = _to_point_list(out.get('summary'))
+    out['reasons'] = reasons
+
+    bull = _to_point_list(out.get('bull'))
+    bear = _to_point_list(out.get('bear'))
+    if not bull or not bear:
+        rb = out.get('red_blue_debate')
+        if isinstance(rb, dict):
+            if not bull:
+                bull = _to_point_list(rb.get('red_side') or rb.get('red') or rb.get('bull'))
+            if not bear:
+                bear = _to_point_list(rb.get('blue_side') or rb.get('blue') or rb.get('bear'))
+        clash = out.get('red_blue_clash') or out.get('debate')
+        if isinstance(clash, list):
+            for entry in clash:
+                if not isinstance(entry, dict):
+                    continue
+                refs = [str(r) for r in (entry.get('refs') or []) if r is not None]
+                topic = str(entry.get('topic') or '').strip()
+                prefix = f"{topic}：" if topic else ""
+                if not bull and entry.get('red'):
+                    rtxt = re.sub(r'^红方[：:]\s*', '', str(entry['red']).strip())
+                    bull.append({'text': prefix + rtxt, 'refs': refs})
+                if not bear and entry.get('blue'):
+                    btxt = re.sub(r'^蓝方[：:]\s*', '', str(entry['blue']).strip())
+                    bear.append({'text': prefix + btxt, 'refs': refs})
+            # 若 clash 有多条，全部收齐
+            if not out.get('bull') and clash:
+                all_red, all_blue = [], []
+                for entry in clash:
+                    if not isinstance(entry, dict):
+                        continue
+                    refs = [str(r) for r in (entry.get('refs') or []) if r is not None]
+                    topic = str(entry.get('topic') or '').strip()
+                    prefix = f"{topic}：" if topic else ""
+                    if entry.get('red'):
+                        rtxt = re.sub(r'^红方[：:]\s*', '', str(entry['red']).strip())
+                        all_red.append({'text': prefix + rtxt, 'refs': refs})
+                    if entry.get('blue'):
+                        btxt = re.sub(r'^蓝方[：:]\s*', '', str(entry['blue']).strip())
+                        all_blue.append({'text': prefix + btxt, 'refs': refs})
+                if all_red:
+                    bull = all_red
+                if all_blue:
+                    bear = all_blue
+    out['bull'] = bull
+    out['bear'] = bear
+
+    counter = out.get('counter')
+    if not counter:
+        counter = out.get('strongest_counter') or out.get('strongest_counterargument')
+    if isinstance(counter, dict):
+        counter = str(counter.get('text') or counter.get('summary') or '').strip()
+    out['counter'] = str(counter or '').strip()
+
+    out['blind_spots'] = _to_str_list(out.get('blind_spots'))
+    cm = out.get('change_mind')
+    if not cm:
+        cm = out.get('change_conditions')
+    out['change_mind'] = _to_str_list(cm)
+    return out
+
+
 def debates(security_id, limit=-1):
     rows = _history('ai_debate_report', security_id, limit)
     for row in rows:
-        row['output'] = json.loads(row['output'])
+        row['output'] = _normalize_debate_output(json.loads(row['output']))
         row.pop('fact_pack')
     return rows
 
@@ -108,7 +235,8 @@ def debate_report(security_id, report_id):
     with closing(_db()) as conn:
         row = conn.execute('SELECT * FROM ai_debate_report WHERE security_id=? AND id=?',
                            (security_id, report_id)).fetchone()
-    return (dict(row, output=json.loads(row['output']), fact_pack=json.loads(row['fact_pack'])) if row else None)
+    return (dict(row, output=_normalize_debate_output(json.loads(row['output'])),
+                 fact_pack=json.loads(row['fact_pack'])) if row else None)
 
 
 def notes(security_id):
@@ -435,6 +563,9 @@ def run_debate(facts, mode):
                    '汇总评级、关键依据、红蓝方交锋、最强反方、盲点和能改变结论的具体条件。'
                    '每条不超过70字。refs 是事实包字段路径，数组用数字下标，只引用实际存在字段。')
     result, meta = _call('ai_debate', instruction, {'facts': facts, 'stages': stages}, DEBATE, max_tokens=4000)
+    result = _normalize_debate_output(result)
+    if not result.get('verdict') or (not result.get('reasons') and not result.get('bull') and not result.get('bear')):
+        raise ResearchError('AI 辩论返回缺少核心结论或多空观点，请重试。')
     result.update(stages=stages, usage=[*usage, dict(meta, role='投委会裁判')])
     rid = _insert('ai_debate_report', facts['security']['security_id'], mode=mode, fact_pack=_json(facts), output=_json(result))
     return dict(result, id=rid)

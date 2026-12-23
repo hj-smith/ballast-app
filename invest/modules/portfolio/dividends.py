@@ -126,10 +126,10 @@ def _holding_row(state, security_id: str, on_date: date) -> dict:
     elif security["instrument_type"] == "OTC_FUND":
         ttm, ttm_reason = ZERO, "场外基金分红默认红利再投资，收益已体现在净值里，这里不单列"
     elif not actions:
-        note = ("该 ETF 无分红记录"
-                if security["instrument_type"] == "ETF"
-                else "公司行动表里没有这只证券的记录，TTM 每股分红未知")
-        ttm, ttm_reason = None, note
+        if security["instrument_type"] == "ETF":
+            ttm, ttm_reason = ZERO, "该 ETF 近一年无现金分红"
+        else:
+            ttm, ttm_reason = None, "公司行动表里没有这只证券的记录，TTM 每股分红未知"
     else:
         ttm, ttm_reason = _ttm_from(actions, on_date), None
     price_reason = None if price is not None else "日线库在估值日前 365 天里没有收盘价"

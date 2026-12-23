@@ -159,7 +159,9 @@ def _stock_debate(sec: dict) -> dict | None:
     out = rows[0]["output"]
     texts = lambda items: [i["text"] if isinstance(i, dict) else str(i) for i in (items or [])]
     return {"at": str(rows[0].get("created_at") or "")[:16].replace("T", " "), "verdict": out.get("verdict"),
-            "reasons": texts(out.get("reasons")), "bull": texts(out.get("bull")), "bear": texts(out.get("bear"))}
+            "reasons": texts(out.get("reasons")), "bull": texts(out.get("bull")), "bear": texts(out.get("bear")),
+            "counter": out.get("counter") or "", "blind_spots": texts(out.get("blind_spots")),
+            "change_mind": texts(out.get("change_mind"))}
 
 
 def _stock_announcements(sec: dict, limit: int = 8) -> list[dict]:

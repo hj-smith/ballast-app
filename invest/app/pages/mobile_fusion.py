@@ -405,7 +405,7 @@ def stock_debate_run(code: str, body: DebateBody, device: dict = Depends(device_
     sec = kit.find_security(code)
     if sec is None:
         raise HTTPException(404, f"未找到证券 {code}")
-    mode = "deep" if body.mode == "deep" else "quick"
+    mode = "full" if body.mode in ("deep", "full") else "quick"
     try:
         facts = multi_agent.build_fact_pack(sec)
         out = multi_agent.run_debate(facts, mode)
@@ -418,6 +418,9 @@ def stock_debate_run(code: str, body: DebateBody, device: dict = Depends(device_
         "reasons": texts(out.get("reasons")),
         "bull": texts(out.get("bull")),
         "bear": texts(out.get("bear")),
+        "counter": out.get("counter") or "",
+        "blind_spots": texts(out.get("blind_spots")),
+        "change_mind": texts(out.get("change_mind")),
     })
 
 
@@ -449,11 +452,14 @@ def stock_financials(code: str, device: dict = Depends(device_from_request)):
         prof = tools.get_stock_profile(code, recent_bars=0)
     except ValueError as exc:
         raise HTTPException(404, str(exc)) from exc
+    raw_dy = prof.get("dividend_yield")
+    dy_val = raw_dy.get("value") if isinstance(raw_dy, dict) else raw_dy
     return _plain({
         "security": prof.get("security"),
         "as_of": prof.get("as_of"),
         "market": prof.get("market"),
-        "dividend_yield": prof.get("dividend_yield"),
+        "dividend_yield": dy_val,
+        "dividend_yield_detail": raw_dy if isinstance(raw_dy, dict) else None,
         "financials": prof.get("financials"),
         "risk": prof.get("risk"),
     })
@@ -469,8 +475,10 @@ def _all_scheme_ids() -> list[str]:
 
 def _scheme_display_meta(sid: str, sc: dict) -> tuple[str, str | None]:
     """根据单一真相源 SCHEMES 生成准确的年化口径标签与顶部横幅，避免前端硬编码错配。"""
+    from invest.modules.allocation import fund_portfolios
+
     period = str(sc.get("period_label") or "")
-    if sc.get("category") == "双轨与风险预算":
+    if sid in fund_portfolios.CATALOG or sc.get("category") == "双轨与风险预算":
         return period + "年化", sc["desc"]
     if sid == "ballast_alpha_max":
         return (
