@@ -442,6 +442,8 @@ def allocation_page(
         share_class=sc,
         otc_plan=otc_plan,
         schemes=data["all_schemes"] if scheme in alloc.fund_portfolios.CATALOG else {**alloc.SCHEMES, **alloc._fund_schemes(full_data["capital"])},
+        category_order=alloc.fund_portfolios.SCHEME_CATEGORY_ORDER,
+        fund_catalog_ids=set(alloc.fund_portfolios.CATALOG),
         default_scheme=alloc.DEFAULT_SCHEME,
         quick_capitals=QUICK_CAPITALS,
     )

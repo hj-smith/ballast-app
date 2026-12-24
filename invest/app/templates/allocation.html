@@ -233,7 +233,7 @@
       {% else %}
       <a href="{{ url('/rebalance', account=account, strategy='alloc:' ~ data.scheme_id) }}">原方案调仓建议</a>
       {% endif %}</p>
-    {% if mode != 'otc' and data.scheme.category == '双轨与风险预算' %}
+    {% if mode != 'otc' and (data.scheme_id in fund_catalog_ids or data.scheme.category == '双轨与风险预算') %}
     <p class="sub">{{ data.scheme.desc }}</p>
     {% for item in data.fund_choices if item.choices|length > 1 %}
       <details><summary>{{ item.exposure }} · {{ item.code }} · {{ item.reason }}</summary>
@@ -434,31 +434,26 @@
   <form method="get" action="/allocation" class="alloc-controls">
     <label class="f" style="flex:1;min-width:260px;">选择配置方案（共 {{ schemes|length }} 套）
       <select name="scheme" onchange="this.form.elements.concise.disabled=true;this.form.submit()">
-        <optgroup label="双轨与风险预算">
-          {% for sid, s in schemes.items() if s.category == '双轨与风险预算' %}
+        {% for cat in category_order %}
+        {% set cat_items = [] %}
+        {% for sid, s in schemes.items() if s.category == cat %}{% set _ = cat_items.append((sid, s)) %}{% endfor %}
+        {% if cat_items %}
+        <optgroup label="{{ cat }}（{{ cat_items|length }}）">
+          {% for sid, s in cat_items %}
           <option value="{{ sid }}" {% if sid == data.scheme_id %}selected{% endif %}>{{ s.short }}{% if sid == default_scheme %}（默认）{% endif %}</option>
           {% endfor %}
         </optgroup>
-        <optgroup label="双轨确定性与进攻旗舰">
-          {% for sid, s in schemes.items() if s.category in ('双轨配置', '双轨确定性', '进攻复利旗舰', '19年深度学习融合', '20.6年选股融合', '零QDII港股研究腿') %}
+        {% endif %}
+        {% endfor %}
+        {% set other_items = [] %}
+        {% for sid, s in schemes.items() if s.category not in category_order %}{% set _ = other_items.append((sid, s)) %}{% endfor %}
+        {% if other_items %}
+        <optgroup label="其他跨资产与经典策略（{{ other_items|length }}）">
+          {% for sid, s in other_items %}
           <option value="{{ sid }}" {% if sid == data.scheme_id %}selected{% endif %}>{{ s.short }}（{{ s.style }}）</option>
           {% endfor %}
         </optgroup>
-        <optgroup label="固定配比与波动管理">
-          {% for sid, s in schemes.items() if s.category in ('实盘主锚', '20.8年双审主力') %}
-          <option value="{{ sid }}" {% if sid == data.scheme_id %}selected{% endif %}>{{ s.short }}（{{ s.style }}）</option>
-          {% endfor %}
-        </optgroup>
-        <optgroup label="估值重力与时代自适应">
-          {% for sid, s in schemes.items() if s.category in ('可选增强', '时代自适应旗舰', '低利率增强', '前向对照', '盲审整改对照', 'AI前向实验') %}
-          <option value="{{ sid }}" {% if sid == data.scheme_id %}selected{% endif %}>{{ s.short }}（{{ s.style }}）</option>
-          {% endfor %}
-        </optgroup>
-        <optgroup label="活态辅助、影子盘与静态经典">
-          {% for sid, s in schemes.items() if s.category not in ('双轨与风险预算', '双轨配置', '双轨确定性', '进攻复利旗舰', '19年深度学习融合', '20.6年选股融合', '零QDII港股研究腿', '实盘主锚', '20.8年双审主力', '可选增强', '时代自适应旗舰', '低利率增强', '前向对照', '盲审整改对照', 'AI前向实验') %}
-          <option value="{{ sid }}" {% if sid == data.scheme_id %}selected{% endif %}>{{ s.short }}（{{ s.style }}）</option>
-          {% endfor %}
-        </optgroup>
+        {% endif %}
       </select>
     </label>
     <label class="f" style="width:170px;">测算总资金（元）

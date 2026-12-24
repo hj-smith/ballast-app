@@ -94,7 +94,7 @@
 <div class="head" style="margin-bottom:14px;">
   <div>
     <h1>差额调仓指令单</h1>
-    {% if sm.category == '双轨与风险预算' %}
+    {% if sm.category == '双轨与风险预算' or (sm.ref and sm.ref.startswith('fund_')) %}
     <p><strong>{{ sm.name }}</strong> · <a href="{{ url('/holdings-backtest', account=account, target_scheme=sm.ref) }}">持仓回测</a> ·
       <a href="{{ url('/backtest', account=account, focus=sm.ref) }}#bt-main-chart">区间曲线</a></p>
     {% endif %}

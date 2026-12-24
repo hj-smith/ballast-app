@@ -479,7 +479,7 @@ def _scheme_display_meta(sid: str, sc: dict) -> tuple[str, str | None]:
 
     period = str(sc.get("period_label") or "")
     if sid in fund_portfolios.CATALOG or sc.get("category") == "双轨与风险预算":
-        return period + "年化", sc["desc"]
+        return period + "年化", sc.get("desc") or sc.get("description")
     if sid == "ballast_alpha_max":
         return (
             "10 年年化",

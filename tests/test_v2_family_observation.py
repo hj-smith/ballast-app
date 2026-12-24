@@ -66,14 +66,14 @@ class V2FamilyObservationTest(unittest.TestCase):
         for sid in fp.V2_FAMILY_OBS:
             spec = by_ref[sid]
             self.assertEqual(spec["account_id"], f"PORT:{sid}")
-            self.assertEqual(spec["category"], "全家族 2.0 · 观察")
+            self.assertEqual(spec["category"], "经典底盘与历史研究")
             self.assertEqual(spec["rebalance_days"], 0)
             self.assertIsNone(spec["band_threshold"])
 
         client = TestClient(app)
         r = client.get("/allocation?scheme=fund_v2_reserve&capital=1000000")
         self.assertEqual(r.status_code, 200)
-        self.assertIn("全家族 2.0 · 观察", r.text)
+        self.assertIn("经典底盘与历史研究", r.text)
         self.assertIn("全家族 2.0 研究观察", r.text)
 
         r_otc = client.get("/allocation?scheme=fund_v2_core&capital=3000000&mode=otc")

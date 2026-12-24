@@ -400,7 +400,7 @@ class RotationTests(unittest.TestCase):
 
         account = paper.ALLOCATION_POLICIES[sid]
         self.assertEqual(account["account_id"], f"PORT:{sid}")
-        self.assertEqual(account["category"], "进攻门控 · 观察")
+        self.assertEqual(account["category"], "进攻门控与海外对照")
         self.assertEqual(account["opening_cash"], 1000000)
 
         # Corrupting a sibling r130 file hides only R130_CONTRARIAN and leaves PROMOTED_ROTATION intact

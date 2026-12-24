@@ -331,11 +331,116 @@ def _apply_stock_hysteresis(vec: np.ndarray, prev_equity: float | None, band: fl
     return out
 
 
+def _load_gate_shadow_series(
+    df_cut: pd.DataFrame,
+    last_day: date,
+    capital: int = 1_000_000,
+    prev_targets: pd.DataFrame | None = None,
+) -> pd.Series:
+    """加载与历史回测同源的策略股票账（round59_stock）并无缝续算至 `last_day`（T−2）。
+
+    历史段（2008 起至封存末日）直接对接 `round59_stock.parquet` 中 `{capital}_2008_1_alpha_base_alpha`，
+    2008 年前以 `hs300_tri` 预热；若 `last_day` 晚于封存末日，则严格按 `<= last_day` 的复权日线与
+    `fund_core` 月度持仓篮子逐日续算，避免门控在跨年后静默退回沪深 300 产生约 8 个百分点的股仓漂移。
+    """
+    base_px = (
+        df_cut["hs300_tri"].astype(float).copy()
+        if "hs300_tri" in df_cut.columns
+        else df_cut["csi_div_lowvol_tri"].astype(float).copy()
+    )
+    r59_path = DATA_ROOT / "回测" / "round59_stock.parquet"
+    if not r59_path.is_file():
+        return base_px
+    try:
+        st = pd.read_parquet(r59_path, columns=["book", "date", "nav"])
+    except Exception:
+        return base_px
+    book = f"{int(capital)}_2008_1_alpha_base_alpha"
+    sub = st[st["book"] == book]
+    if sub.empty:
+        return base_px
+    sh = sub.set_index("date")["nav"].astype(float).sort_index()
+    sh.index = pd.to_datetime(sh.index).normalize()
+    sh = sh[sh.index <= pd.Timestamp(last_day)]
+    if sh.empty:
+        return base_px
+
+    first_dt = sh.index[0]
+    last_sh_dt = sh.index[-1]
+    pre = base_px.loc[:first_dt]
+    scale0 = float(pre.iloc[-1]) if not pre.empty and np.isfinite(pre.iloc[-1]) and pre.iloc[-1] > 0 else 1.0
+    out = base_px.copy()
+    mask_sh = (out.index >= first_dt) & (out.index <= last_sh_dt)
+    sh_aligned = sh.reindex(out.index).ffill()
+    out.loc[mask_sh] = sh_aligned.loc[mask_sh] / float(sh.iloc[0]) * scale0
+
+    # 若 last_day 超过 round59_stock 末日（如 2027-01 及以后），用 fund_core 当月股票篮子 + 日线续算
+    tail_dates = out.index[out.index > last_sh_dt]
+    if len(tail_dates) > 0:
+        ext_nav = float(out.loc[last_sh_dt]) if last_sh_dt in out.index else float(sh.iloc[-1] / sh.iloc[0] * scale0)
+        basket: dict[str, float] = {}
+        if prev_targets is not None and not prev_targets.empty:
+            for key_c in (("fund_core", int(capital)), ("fund_bg_pub12_iv20", int(capital))):
+                if key_c in prev_targets.index:
+                    raw_s = prev_targets.loc[key_c].iloc[-1].get("stocks")
+                    if isinstance(raw_s, str) and raw_s:
+                        parsed = json.loads(raw_s)
+                        s_tot = sum(float(v) for v in parsed.values() if float(v) > 0)
+                        if s_tot > 1e-12:
+                            basket = {str(k).zfill(6): float(v) / s_tot for k, v in parsed.items() if float(v) > 0}
+                            break
+        bar_rets: pd.DataFrame | None = None
+        if basket:
+            bar_files = sorted((STD_ROOT / "daily_bars").glob("year=*/*.parquet"))
+            if bar_files:
+                try:
+                    codes_list = sorted(basket.keys())
+                    start_q = (last_sh_dt - pd.Timedelta(days=10)).date().isoformat()
+                    end_q = last_day.isoformat()
+                    with duckdb.connect(config={"threads": 4}) as con:
+                        df_b = con.execute(
+                            """
+                            SELECT CAST(trading_date AS DATE) AS dt,
+                                   LPAD(regexp_extract(CAST(code AS VARCHAR), '([0-9]{6})', 1), 6, '0') AS c6,
+                                   COALESCE(adj_close, close) AS px
+                            FROM read_parquet(?)
+                            WHERE CAST(trading_date AS DATE) BETWEEN CAST(? AS DATE) AND CAST(? AS DATE)
+                              AND LPAD(regexp_extract(CAST(code AS VARCHAR), '([0-9]{6})', 1), 6, '0') IN (SELECT UNNEST(?))
+                            """,
+                            [[str(p) for p in bar_files[-2:]], start_q, end_q, codes_list],
+                        ).fetchdf()
+                    if not df_b.empty:
+                        df_b["dt"] = pd.to_datetime(df_b["dt"]).dt.normalize()
+                        piv = df_b.pivot_table(index="dt", columns="c6", values="px", aggfunc="last").sort_index().ffill()
+                        bar_rets = piv.pct_change()
+                except Exception:
+                    bar_rets = None
+        hs_ret = base_px.pct_change().fillna(0.0)
+        for d in tail_dates:
+            r_day = float(hs_ret.loc[d]) if d in hs_ret.index and np.isfinite(hs_ret.loc[d]) else 0.0
+            if bar_rets is not None and d in bar_rets.index:
+                row_r = bar_rets.loc[d]
+                w_ok = 0.0
+                acc_r = 0.0
+                for c6, wv in basket.items():
+                    if c6 in row_r.index and np.isfinite(row_r[c6]):
+                        acc_r += wv * float(np.clip(row_r[c6], -0.25, 0.25))
+                        w_ok += wv
+                if w_ok >= 0.5:
+                    r_day = acc_r / w_ok
+            ext_nav *= 1.0 + r_day
+            out.loc[d] = ext_nav
+    return out
+
+
 def _compute_all_macro_budgets(
     last_day: date,
     sse_days: pd.DatetimeIndex,
     iv_info: dict[str, Any],
     prev_equity_map: dict[str, float],
+    *,
+    capital: int = 1_000_000,
+    prev_targets: pd.DataFrame | None = None,
 ) -> tuple[dict[str, np.ndarray], dict[str, Any]]:
     """严格基于截至 `last_day`（T−2）的 SSE 真实交易日行情计算全家族大类预算向量（9 维）。"""
     panel_cache = adaptive_20y._load_extended_panel()
@@ -369,8 +474,8 @@ def _compute_all_macro_budgets(
     attack_vec = np.array([0.565, 0.085, 0.20, 0.15, 0.0, 0.0, 0.0, 0.0, 0.0], dtype=np.float64)
     original_vec = 0.5 * (attack_vec + vm_vec)
 
-    # 2. 5 资产 252 日 EW-60 收缩协方差 + 吸收率 Z + 21/63/126 日趋势信号（与 round59_budget.py 一致）
-    sel_px = df_cut["hs300_tri"] if "hs300_tri" in df_cut.columns else df_cut["csi_div_lowvol_tri"]
+    # 2. 5 资产 252 日 EW-60 收缩协方差 + 吸收率 Z + 21/63/126 日趋势信号（与 round59_budget.py / round87a 完全一致）
+    sel_px = _load_gate_shadow_series(df_cut, last_day, capital=capital, prev_targets=prev_targets)
     levels = pd.DataFrame({
         "selection": sel_px,
         "sp500_cny_tr": df_cut["sp500_cny_tr"],
@@ -443,24 +548,20 @@ def _compute_all_macro_budgets(
     reserve_vec[8] += reserve_vec[4]
     reserve_vec[4] = 0.0
 
-    # core: 只调 A 股（按股票 63 日波动率向目标波动 13% 调节，上限 56.5%，美股/黄金沿用基础比例，余量配 10 年国债）
+    # core: 只调 A 股（与 round59_budget / round66_signals 严格同公式：min(0.565, 0.09/vol)，余量配 30 年国债）
     a_vol63 = float(np.std(rets5[cut - 62 : cut + 1, 0], ddof=1) * math.sqrt(242.0))
     a_down63 = float(np.sqrt(np.mean(np.minimum(rets5[cut - 62 : cut + 1, 0], 0.0) ** 2)) * math.sqrt(242.0))
-    core_eq = float(np.clip(0.565 * min(1.0, 0.18 / max(a_vol63, 0.06)), 0.15, 0.565))
+    core_eq = float(np.clip(min(0.565, 0.09 / max(a_vol63, 0.06)), 0.15, 0.565))
     core_vec = np.array([core_eq, 0.085, 0.20, 0.15, 0.0, 0.0, 0.0, 0.0, 0.0], dtype=np.float64)
-    core_vec[6] = max(0.0, 1.0 - float(core_vec.sum()))
+    core_vec[5] = max(0.0, 1.0 - float(core_vec.sum()))
 
-    # boost: 放宽股仓至 75%，超过 56.5% 部分按比例缩减美股与黄金
-    boost_eq = float(np.clip(0.75 * min(1.0, 0.20 / max(a_vol63, 0.06)), 0.15, 0.75))
+    # boost: 放宽股仓至 75%（与 round87a / round124 严格同公式：min(0.75, 0.11/vol)，余量配 30 年国债）
+    boost_eq = float(np.clip(min(0.75, 0.11 / max(a_vol63, 0.06)), 0.15, 0.75))
+    boost_scale = min(1.0, (1.0 - boost_eq) / 0.435)
     boost_vec = np.zeros(9, dtype=np.float64)
     boost_vec[0] = boost_eq
-    if boost_eq > 0.565:
-        rem = 1.0 - boost_eq
-        base_ug = np.array([0.085, 0.20, 0.15], dtype=np.float64)
-        boost_vec[1:4] = base_ug / float(base_ug.sum()) * rem
-    else:
-        boost_vec[1:4] = np.array([0.085, 0.20, 0.15], dtype=np.float64)
-        boost_vec[6] = max(0.0, 1.0 - float(boost_vec.sum()))
+    boost_vec[1:4] = np.array([0.085, 0.20, 0.15], dtype=np.float64) * boost_scale
+    boost_vec[5] = max(0.0, 1.0 - float(boost_vec.sum()))
 
     # relay: 三类分调
     us_vol63 = float(np.std(rets5[cut - 62 : cut + 1, 1], ddof=1) * math.sqrt(242.0))
@@ -1363,7 +1464,17 @@ def compute_month_targets(
 
     sse_days = _sse_sessions()
     iv_info = _compute_cboe_iv_shifts(last_day)
-    budgets, diag = _compute_all_macro_budgets(last_day, sse_days, iv_info, prev_equity_map)
+    budgets_by_cap: dict[int, tuple[dict[str, np.ndarray], dict[str, Any]]] = {}
+    for cap in CAPITALS:
+        cap_prev_eq: dict[str, float] = {}
+        for scheme in fund_portfolios.CATALOG:
+            if (scheme, int(cap)) in prev_targets.index:
+                cap_prev_eq[scheme] = float(prev_targets.loc[(scheme, int(cap))].iloc[-1]["equity"])
+            elif scheme in prev_equity_map:
+                cap_prev_eq[scheme] = prev_equity_map[scheme]
+        budgets_by_cap[int(cap)] = _compute_all_macro_budgets(
+            last_day, sse_days, iv_info, cap_prev_eq, capital=int(cap), prev_targets=prev_targets
+        )
     feat = _load_pit_stock_features(last_day)
 
     ai_row = ai_pool_row if ai_pool_row is not None else ai_stock_roll.load_ai_pool_row(decision_day)
@@ -1393,12 +1504,12 @@ def compute_month_targets(
     jepa_v45_pool, jepa_v45_shared, jepa_v45_def_hits = {}, set(), {}
     try:
         from invest.modules.allocation import jepa_pa_roll
-        j_atk, j_def = jepa_pa_roll.load_jepa_v2_orders()
+        j_atk, j_def = jepa_pa_roll.load_jepa_v2_orders(expected_decision_day=decision_day)
         if j_atk and j_def:
             jepa_pool, jepa_shared, jepa_def_hits = _build_ai_60_pool(
                 j_atk, j_def, feat, prev_targets, prev_scheme=fund_portfolios.JEPA_PA_V2
             )
-        j45_atk, j45_def = jepa_pa_roll.load_jepa_v45_orders()
+        j45_atk, j45_def = jepa_pa_roll.load_jepa_v45_orders(expected_decision_day=decision_day)
         if j45_atk and j45_def:
             jepa_v45_pool, jepa_v45_shared, jepa_v45_def_hits = _build_ai_60_pool(
                 j45_atk, j45_def, feat, prev_targets, prev_scheme=fund_portfolios.JEPA_PA_V45
@@ -1433,90 +1544,105 @@ def compute_month_targets(
     r108a_schemes = {"fund_bg_r108a12_iv20", "fund_bg_r108a12_spd", "fund_v2_mm63"}
 
     rows: list[dict[str, Any]] = []
+    dedicated_pool_schemes = (
+        {fund_portfolios.JEPA_PA_V2, fund_portfolios.JEPA_PA_V45, fund_portfolios.JEPA_PA_V5} | r108a_schemes
+    )
     for scheme in sorted(fund_portfolios.CATALOG):
         if scheme in fund_portfolios.DUAL_CORE_MERGED_SCHEMES:
             continue
         b_key = _budget_key_for_scheme(scheme)
-        vec = budgets[b_key].copy()
-        vec = np.maximum(vec, 0.0)
-        vec /= max(float(vec.sum()), 1e-12)
 
-        equity = float(vec[0])
-        cash = float(vec[8])
-        funds: dict[str, float] = {}
-        for idx_c, col in enumerate(COMPONENTS):
-            etf = COL_TO_ETF.get(col)
-            if etf and float(vec[idx_c]) > 1e-12:
-                funds[etf] = float(vec[idx_c])
-
-        if scheme in (fund_portfolios.JEPA_PA_V45, fund_portfolios.JEPA_PA_V5) and jepa_v45_pool:
-            use_pool, use_shared, use_def_hits = jepa_v45_pool, jepa_v45_shared, jepa_v45_def_hits
-        elif scheme == fund_portfolios.JEPA_PA_V2 and jepa_pool:
-            use_pool, use_shared, use_def_hits = jepa_pool, jepa_shared, jepa_def_hits
-        elif scheme in r108a_schemes and r108a_pool:
-            use_pool, use_shared, use_def_hits = r108a_pool, r108a_shared, r108a_def_hits
+        dedicated_missing = False
+        if scheme in (fund_portfolios.JEPA_PA_V45, fund_portfolios.JEPA_PA_V5):
+            if jepa_v45_pool:
+                use_pool, use_shared, use_def_hits = jepa_v45_pool, jepa_v45_shared, jepa_v45_def_hits
+            else:
+                use_pool, use_shared, use_def_hits = base_pool, shared, defense_hits
+                dedicated_missing = True
+        elif scheme == fund_portfolios.JEPA_PA_V2:
+            if jepa_pool:
+                use_pool, use_shared, use_def_hits = jepa_pool, jepa_shared, jepa_def_hits
+            else:
+                use_pool, use_shared, use_def_hits = base_pool, shared, defense_hits
+                dedicated_missing = True
+        elif scheme in r108a_schemes:
+            if r108a_pool:
+                use_pool, use_shared, use_def_hits = r108a_pool, r108a_shared, r108a_def_hits
+            else:
+                use_pool, use_shared, use_def_hits = base_pool, shared, defense_hits
+                dedicated_missing = True
         else:
             use_pool, use_shared, use_def_hits = base_pool, shared, defense_hits
 
-        # 精确补齐至 1.0（若有注水封顶截断导致股票实际权重低于 equity，余量自动留现金）
-        stocks = _select_stocks_for_scheme(
-            scheme,
-            equity,
-            use_pool,
-            use_shared,
-            use_def_hits,
-            feat,
-            held_map.get(scheme, set()),
-            decision_day,
+        if scheme == fund_portfolios.JEPA_PA_V5 and jepa_v45_pool:
+            scheme_src = "jepa_pa_v45_proxy"
+        elif scheme == fund_portfolios.JEPA_PA_V45 and jepa_v45_pool:
+            scheme_src = "jepa_pa_v45_world"
+        elif scheme == fund_portfolios.JEPA_PA_V2 and jepa_pool:
+            scheme_src = "jepa_pa_v2_world"
+        elif scheme in r108a_schemes and r108a_pool:
+            scheme_src = "ai_mm63_r108a"
+        elif dedicated_missing:
+            scheme_src = f"{stock_source}_fallback"
+        else:
+            scheme_src = stock_source
+        is_fallback = (stock_source == "rule_fallback") or dedicated_missing or (
+            scheme in dedicated_pool_schemes and scheme_src.endswith("_fallback")
         )
-        actual_eq = float(sum(stocks.values()))
-        if actual_eq < equity - 1e-12:
-            cash += equity - actual_eq
-            equity = actual_eq
-        rem_err = 1.0 - (equity + cash + sum(funds.values()))
-        if abs(rem_err) > 1e-12:
-            cash = max(0.0, cash + rem_err)
 
         is_iv = scheme in iv_schemes
-        us_day_val = iv_info["us_day"] if (is_iv and iv_info["valid"]) else pd.NaT
-        shift_val = diag["iv_shifts"].get(scheme, float("nan")) if (is_iv and iv_info["valid"]) else float("nan")
-        sr_obs_val = diag["sr_obs_day"] if scheme == fund_portfolios.R130_CONTRARIAN else pd.NaT
-        sr_deg_val = bool(diag["sr_degraded"]) if scheme == fund_portfolios.R130_CONTRARIAN else None
-
-        stocks_json = json.dumps(stocks, ensure_ascii=False, sort_keys=True)
-        funds_json = json.dumps(funds, ensure_ascii=False, sort_keys=True)
-
-        # 组合级防漂移与集中度审计指标（总资产口径）
-        qdii_w = float(sum(v for k, v in funds.items() if k in QDII_ETFS))
-        stk_vals = sorted((float(v) for v in stocks.values() if float(v) > 0), reverse=True)
-        max_stk_w = stk_vals[0] if stk_vals else 0.0
-        top5_w = float(sum(stk_vals[:5]))
-        eq_norm = [v / actual_eq for v in stk_vals] if actual_eq > 1e-12 else []
-        eff_n = (1.0 / float(sum(x * x for x in eq_norm))) if eq_norm else 0.0
-        sec_totals: dict[str, float] = defaultdict(float)
-        for c_k, w_k in stocks.items():
-            sec_totals[ind_map.get(c_k, "其他")] += float(w_k)
-        max_sec_w = max(sec_totals.values()) if sec_totals else 0.0
-        scheme_src = (
-            "jepa_pa_v5_dual_pool"
-            if (scheme == fund_portfolios.JEPA_PA_V5 and jepa_v45_pool)
-            else (
-                "jepa_pa_v45_world"
-                if (scheme == fund_portfolios.JEPA_PA_V45 and jepa_v45_pool)
-                else (
-                    "jepa_pa_v2_world"
-                    if (scheme == fund_portfolios.JEPA_PA_V2 and jepa_pool)
-                    else (
-                        "ai_mm63_r108a"
-                        if (scheme in r108a_schemes and r108a_pool)
-                        else stock_source
-                    )
-                )
-            )
-        )
-        is_fallback = scheme_src == "rule_fallback"
-
         for cap in CAPITALS:
+            budgets, diag = budgets_by_cap[int(cap)]
+            vec = budgets[b_key].copy()
+            vec = np.maximum(vec, 0.0)
+            vec /= max(float(vec.sum()), 1e-12)
+
+            equity = float(vec[0])
+            cash = float(vec[8])
+            funds: dict[str, float] = {}
+            for idx_c, col in enumerate(COMPONENTS):
+                etf = COL_TO_ETF.get(col)
+                if etf and float(vec[idx_c]) > 1e-12:
+                    funds[etf] = float(vec[idx_c])
+
+            # 精确补齐至 1.0（若有注水封顶截断导致股票实际权重低于 equity，余量自动留现金）
+            stocks = _select_stocks_for_scheme(
+                scheme,
+                equity,
+                use_pool,
+                use_shared,
+                use_def_hits,
+                feat,
+                held_map.get(scheme, set()),
+                decision_day,
+            )
+            actual_eq = float(sum(stocks.values()))
+            if actual_eq < equity - 1e-12:
+                cash += equity - actual_eq
+                equity = actual_eq
+            rem_err = 1.0 - (equity + cash + sum(funds.values()))
+            if abs(rem_err) > 1e-12:
+                cash = max(0.0, cash + rem_err)
+
+            us_day_val = iv_info["us_day"] if (is_iv and iv_info["valid"]) else pd.NaT
+            shift_val = diag["iv_shifts"].get(scheme, float("nan")) if (is_iv and iv_info["valid"]) else float("nan")
+            sr_obs_val = diag["sr_obs_day"] if scheme == fund_portfolios.R130_CONTRARIAN else pd.NaT
+            sr_deg_val = bool(diag["sr_degraded"]) if scheme == fund_portfolios.R130_CONTRARIAN else None
+
+            stocks_json = json.dumps(stocks, ensure_ascii=False, sort_keys=True)
+            funds_json = json.dumps(funds, ensure_ascii=False, sort_keys=True)
+
+            qdii_w = float(sum(v for k, v in funds.items() if k in QDII_ETFS))
+            stk_vals = sorted((float(v) for v in stocks.values() if float(v) > 0), reverse=True)
+            max_stk_w = stk_vals[0] if stk_vals else 0.0
+            top5_w = float(sum(stk_vals[:5]))
+            eq_norm = [v / actual_eq for v in stk_vals] if actual_eq > 1e-12 else []
+            eff_n = (1.0 / float(sum(x * x for x in eq_norm))) if eq_norm else 0.0
+            sec_totals: dict[str, float] = defaultdict(float)
+            for c_k, w_k in stocks.items():
+                sec_totals[ind_map.get(c_k, "其他")] += float(w_k)
+            max_sec_w = max(sec_totals.values()) if sec_totals else 0.0
+
             ah_swaps_json = None
             if scheme == fund_portfolios.R132_AH30:
                 sw = _compute_ah_swaps_for_month(stocks, cap, last_day, feat, prev_ah_swaps.get(cap, {}))
@@ -1628,7 +1754,18 @@ def ensure_monthly_targets(
     all_targets = fund_portfolios.table(fund_portfolios.TARGETS)
     expected_keys = {(scheme, cap, dec_ts) for scheme in fund_portfolios.CATALOG for cap in CAPITALS}
     existing_keys = set(all_targets.index)
-    missing = expected_keys - existing_keys
+    # 若 live 表中已有当期降级行（fallback_flag=True），允许后续正式结果覆盖升级
+    degraded_live_keys: set[tuple[str, int, pd.Timestamp]] = set()
+    if out_path.is_file():
+        old_live_chk = pd.read_parquet(out_path)
+        if not old_live_chk.empty and "fallback_flag" in old_live_chk.columns:
+            deg = old_live_chk[old_live_chk["fallback_flag"].fillna(False).astype(bool)]
+            degraded_live_keys = {
+                (str(r.scheme), int(r.capital), pd.Timestamp(r.date))
+                for r in deg.itertuples(index=False)
+                if pd.Timestamp(r.date) == dec_ts
+            }
+    missing = (expected_keys - existing_keys) | degraded_live_keys
     if not missing:
         return {
             "status": "up_to_date",
@@ -1674,9 +1811,13 @@ def ensure_monthly_targets(
             ai_summary["jepa_pa_v2_error"] = str(exc)
 
     new_df = compute_month_targets(decision_day, last_day, refresh_cboe=False, ai_pool_row=ai_row)
-    # 仅保留尚缺失的 (scheme, capital, date)
+    # 仅保留尚缺失的，或能用正式非降级行替换原降级行的 (scheme, capital, date)
     keep_mask = [
-        (r.scheme, int(r.capital), pd.Timestamp(r.date)) in missing
+        ((r.scheme, int(r.capital), pd.Timestamp(r.date)) in (expected_keys - existing_keys))
+        or (
+            (r.scheme, int(r.capital), pd.Timestamp(r.date)) in degraded_live_keys
+            and not bool(getattr(r, "fallback_flag", False))
+        )
         for r in new_df.itertuples(index=False)
     ]
     to_append = new_df.loc[keep_mask].copy()
@@ -1684,7 +1825,8 @@ def ensure_monthly_targets(
     if out_path.is_file():
         old_live = pd.read_parquet(out_path)
         combined = pd.concat([old_live, to_append], ignore_index=True)
-        combined = combined.drop_duplicates(subset=["scheme", "capital", "date"], keep="first")
+        # 正式行可覆盖旧降级行，同等级保留新行（keep="last"）
+        combined = combined.drop_duplicates(subset=["scheme", "capital", "date"], keep="last")
     else:
         combined = to_append
 

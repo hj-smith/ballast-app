@@ -59,14 +59,14 @@ class MainlineObservationTest(unittest.TestCase):
         for sid in fp.MAINLINE_OBS:
             spec = by_ref[sid]
             self.assertEqual(spec["account_id"], f"PORT:{sid}")
-            self.assertEqual(spec["category"], "主线前沿 · 观察")
+            self.assertEqual(spec["category"], "经典底盘与历史研究")
             self.assertEqual(spec["rebalance_days"], 0)
             self.assertIsNone(spec["band_threshold"])
 
         client = TestClient(app)
         r = client.get("/allocation?scheme=fund_main_synergy&capital=1000000")
         self.assertEqual(r.status_code, 200)
-        self.assertIn("主线前沿 · 观察", r.text)
+        self.assertIn("经典底盘与历史研究", r.text)
         self.assertIn("主线研究观察", r.text)
 
         r_otc = client.get("/allocation?scheme=fund_main_towdro&capital=3000000&mode=otc")

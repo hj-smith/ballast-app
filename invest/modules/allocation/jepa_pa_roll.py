@@ -676,24 +676,35 @@ def _pack_jepa_v45_hybrid(
     return sc_v45_atk, sc_v45_def
 
 
-def load_jepa_v2_orders() -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    """供 `monthly_roll.py` 读取最新自研 `JEPA-PA v2` 攻防排序。"""
+def _snapshot_matches_day(doc: dict[str, Any], expected_decision_day: date | None) -> bool:
+    if expected_decision_day is None:
+        return True
+    snap_day = str(doc.get("decision_day") or "").strip()[:10]
+    return snap_day == expected_decision_day.isoformat()
+
+
+def load_jepa_v2_orders(expected_decision_day: date | None = None) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """供 `monthly_roll.py` 读取最新自研 `JEPA-PA v2` 攻防排序（传入决策日时严格核对同月，绝不复用过期快照）。"""
     if not JEPA_V2_SNAP_PATH.is_file():
         return [], []
     try:
         doc = json.loads(JEPA_V2_SNAP_PATH.read_text(encoding="utf-8"))
+        if not _snapshot_matches_day(doc, expected_decision_day):
+            return [], []
         hyb = (doc.get("models") or {}).get("JEPA_PA_v2_Hybrid") or {}
         return list(hyb.get("alpha_order") or []), list(hyb.get("dual_order") or [])
     except Exception:
         return [], []
 
 
-def load_jepa_v45_orders() -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    """供 `monthly_roll.py` 读取最新自研 `JEPA-PA v4.5` 宏观门控攻防排序。"""
+def load_jepa_v45_orders(expected_decision_day: date | None = None) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """供 `monthly_roll.py` 读取最新自研 `JEPA-PA v4.5` 宏观门控攻防排序（传入决策日时严格核对同月，绝不复用过期快照）。"""
     if not JEPA_V2_SNAP_PATH.is_file():
         return [], []
     try:
         doc = json.loads(JEPA_V2_SNAP_PATH.read_text(encoding="utf-8"))
+        if not _snapshot_matches_day(doc, expected_decision_day):
+            return [], []
         hyb = (doc.get("models") or {}).get("JEPA_PA_v45_Hybrid") or (doc.get("models") or {}).get("JEPA_PA_v2_Hybrid") or {}
         return list(hyb.get("alpha_order") or []), list(hyb.get("dual_order") or [])
     except Exception:
