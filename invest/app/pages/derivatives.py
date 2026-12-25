@@ -410,7 +410,7 @@ def derivatives_page(request: Request, account: str = ""):
     cta_live = _load_commodity_cta_live()
     from invest.modules.allocation import fund_portfolios as fp
     apex_default_cap = float(user_assets) if (user_assets and user_assets >= 500_000.0) else 3_000_000.0
-    apex_allocator = fp.apex_cta_execution_plan(fp.APEX_CTA1X, capital=apex_default_cap)
+    apex_allocator = fp.apex_cta_execution_plan(fp.APEX_T_CTA1X, capital=apex_default_cap)
 
     return page(
         request,
@@ -514,7 +514,7 @@ def derivatives_commodity_cta_signals_api():
 @router.get("/api/derivatives/apex-allocator")
 @router.get("/api/m/derivatives/apex-allocator", dependencies=[Depends(device_from_request)])
 def derivatives_apex_allocator_api(
-    scheme: str = "fund_bg_apex_cta1x",
+    scheme: str = "fund_bg_apex_t_cta1x",
     capital: float = 3_000_000.0,
 ):
     """全天候多引擎：按总本金一键测算现货账户 vs 期货账户实划现金与每周四 CTA 整手开平清单。"""

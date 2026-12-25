@@ -43,11 +43,14 @@ OFFICIAL_SSE_HOLIDAYS_BY_YEAR: dict[int, frozenset[date]] = {
 }
 
 
-def _official_supplement_days(max_sina_year: int) -> list[date]:
-    """为新浪尚未发布的、但沪深交易所已正式公告节假日休市安排的年份生成官方交易日。"""
+def _official_supplement_days(sina_days: list[date]) -> list[date]:
+    """为新浪尚未发布或该年天数不全（<200 日）的、但沪深交易所已正式公告节假日休市安排的年份生成官方交易日。"""
+    by_year_cnt: dict[int, int] = {}
+    for d in sina_days:
+        by_year_cnt[d.year] = by_year_cnt.get(d.year, 0) + 1
     extra: list[date] = []
     for yr in sorted(OFFICIAL_SSE_HOLIDAYS_BY_YEAR):
-        if yr <= max_sina_year:
+        if by_year_cnt.get(yr, 0) >= 200:
             continue
         closed = OFFICIAL_SSE_HOLIDAYS_BY_YEAR[yr]
         cur = date(yr, 1, 1)
@@ -63,10 +66,15 @@ class CalendarCoverageError(Exception):
     """查询日期超出已落盘日历的覆盖范围。"""
 
 
-@lru_cache(maxsize=1)
-def _trading_days() -> tuple[date, ...]:
+@lru_cache(maxsize=2)
+def _trading_days_by_stamp(_stamp: tuple[int, int]) -> tuple[date, ...]:
     df = pd.read_parquet(STD_CALENDAR_PATH, columns=["trading_date"])
     return tuple(sorted(df["trading_date"]))
+
+
+def _trading_days() -> tuple[date, ...]:
+    stat = STD_CALENDAR_PATH.stat()
+    return _trading_days_by_stamp((stat.st_mtime_ns, stat.st_size))
 
 
 def _cn_days(exchange: str) -> tuple[date, ...]:
@@ -88,14 +96,15 @@ def refresh_cn_calendar() -> int:
     write_sdk_frame("sina", "trade_calendar", {}, raw)
 
     sina_days = sorted(set(raw["trade_date"]))
-    max_sina_year = max(sina_days).year if sina_days else 0
-    extra_days = _official_supplement_days(max_sina_year)
+    extra_days = _official_supplement_days(sina_days)
     rows = [{"trading_date": d, "source": SOURCE, "fetched_at": fetched_at} for d in sina_days]
     rows.extend({"trading_date": d, "source": "sse.official_holiday_notice", "fetched_at": fetched_at} for d in extra_days)
     std = pd.DataFrame(rows).sort_values("trading_date").drop_duplicates("trading_date", keep="first")
     STD_CALENDAR_PATH.parent.mkdir(parents=True, exist_ok=True)
-    std.to_parquet(STD_CALENDAR_PATH, index=False)
-    _trading_days.cache_clear()
+    tmp = STD_CALENDAR_PATH.with_suffix(".parquet.tmp")
+    std.to_parquet(tmp, index=False)
+    tmp.replace(STD_CALENDAR_PATH)
+    _trading_days_by_stamp.cache_clear()
     return len(std)
 
 

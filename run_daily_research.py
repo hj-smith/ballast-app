@@ -881,6 +881,8 @@ def step_ai_committee(day: date, _options):
     }
 
 
+CLOUD_LLM_STEPS = frozenset({"daily_view", "candidate_review", "semantic_gate", "ai_committee"})
+
 STEPS = (
     ("wait_collect", "等采集完成", step_wait_collect),
     ("treasury", "国债增量", step_treasury),
@@ -896,11 +898,13 @@ STEPS = (
     ("intraday_fingerprint", "5分钟主力微结构指纹滚存(v5)", step_intraday_fingerprint),
     ("reference_refresh", "ST名录与ERP基准刷新", step_reference_refresh),
     ("valuation", "持仓与同行估值刷新", step_valuation),
+    # 核心零云端大模型计算全部前置完成，确保断网/云端大模型停服时仍可独立收官
+    ("multi_year_refresh", "多年度回测曲线刷新", step_multi_year_refresh),
+    ("phase12_live_refresh", "策略快照刷新", step_phase12_live_refresh),
+    # 可选云端文本研究步骤置后，可用 --core-only 或 BALLAST_DISABLE_CLOUD_LLM=1 整组关闭
     ("daily_view", "每日结论", step_daily_view),
     ("candidate_review", "候选评级", step_candidate_review),
     ("semantic_gate", "Helium脱敏公告排雷与前向语义滚存(v6)", step_semantic_gate),
-    ("multi_year_refresh", "多年度回测曲线刷新", step_multi_year_refresh),
-    ("phase12_live_refresh", "策略快照刷新", step_phase12_live_refresh),
     ("ai_committee", "AI投委会动态研判", step_ai_committee),
 )
 
@@ -965,11 +969,21 @@ def main():
                         help="Windows Job Object 硬性提交内存上限（GB），0 表示禁用")
     parser.add_argument("--force-non-trading", action="store_true",
                         help="非交易日仍强制执行各步骤（默认非交易日立即跳过退出）")
+    parser.add_argument("--core-only", action="store_true",
+                        help="仅运行零云端大模型核心步骤（跳过 daily_view/candidate_review/semantic_gate/ai_committee）")
     options = parser.parse_args()
+    if options.core_only or os.environ.get("BALLAST_DISABLE_CLOUD_LLM", "").strip() in ("1", "true", "TRUE", "yes"):
+        options.skip = list(dict.fromkeys([*options.skip, *sorted(CLOUD_LLM_STEPS)]))
     day = options.day
     mem_limit = apply_memory_limit(options.max_memory_gb)
     began = datetime.now(BJ)
-    if not is_trading_day("SSE", day) and not options.force_non_trading:
+    from invest.platform.calendar import CalendarCoverageError, refresh_cn_calendar
+    try:
+        day_is_trading = is_trading_day("SSE", day)
+    except CalendarCoverageError:
+        refresh_cn_calendar()
+        day_is_trading = is_trading_day("SSE", day)
+    if not day_is_trading and not options.force_non_trading:
         RUNLOG_ROOT.mkdir(parents=True, exist_ok=True)
         path = RUNLOG_ROOT / f"research_{day.isoformat()}.json"
         record = {
@@ -1083,7 +1097,9 @@ def main():
     })
     path = RUNLOG_ROOT / f"research_{day.isoformat()}.json"
     record["runlog"] = str(path)
-    path.write_text(json.dumps(record, ensure_ascii=False, indent=2, default=str), encoding="utf-8")
+    tmp_path = path.with_suffix(".json.tmp")
+    tmp_path.write_text(json.dumps(record, ensure_ascii=False, indent=2, default=str), encoding="utf-8")
+    tmp_path.replace(path)
 
     # 兜底上报闭环：有任何步骤失败则自动写掌门待修工单；全绿则自动闭环历史工单
     from invest.modules.jobs import auto_heal

@@ -201,7 +201,7 @@ def _load_or_build_training_bundle(cutoff_day: date, live_bundle: dict[str, Any]
     m7 = np.load(ai_stock_roll.SCRATCH_V4_CACHE / "ohlcv_microstructure_7f_20y.npz", allow_pickle=True)
     pa = np.load(ai_stock_roll.SCRATCH_V4_CACHE / "pit_q_accel_4f_20y.npz", allow_pickle=True)
     pa04 = np.load(VNEXT_CACHE / "exp04a_strict_pa_features_20y.npz")
-    c05 = np.load(VNEXT_CACHE / "exp05a_cash_recovery_accel_20y.npz")
+    c28_path = VNEXT_CACHE / "exp28a_clean_cash_global_t2.npz"
     pa08 = np.load(VNEXT_CACHE / "exp08a_pa20d_and_multihorizon_20y.npz")
 
     day_idx = ds["day_idx"].astype(np.int32)
@@ -243,7 +243,18 @@ def _load_or_build_training_bundle(cutoff_day: date, live_bundle: dict[str, Any]
         np.nan_to_num(pa04["Upthrust_Safe"].astype(np.float32), nan=0.0),
     ])
     PA_EX3 = np.nan_to_num(pa08["pa_extra3"].astype(np.float32), nan=0.0)
-    CASH5 = np.column_stack([np.nan_to_num(c05[k].astype(np.float32), nan=0.0) for k in ("FEY", "SY", "CQ", "ACC", "BAL")])
+    # 严格使用经 2020-06-01/2023-01-03 物理删表毒药检验零泄露的 exp28a 干净版 5 维现金回收特征（严禁回退泄露版 exp05a）
+    if not c28_path.is_file():
+        raise FileNotFoundError(f"缺少零泄露干净现金特征库：{c28_path}")
+    with np.load(c28_path, allow_pickle=True) as c28:
+        c28_key = c28["day_idx"].astype(np.int64) * 100000 + c28["sec_idx"].astype(np.int64)
+        c28_x5 = np.nan_to_num(c28["X_add28"][:, :5].astype(np.float32), nan=0.0)
+    ord_c = np.argsort(c28_key)
+    cs_k = c28_key[ord_c]
+    pos_c = np.minimum(np.searchsorted(cs_k, m_key), len(cs_k) - 1)
+    hit_c = cs_k[pos_c] == m_key
+    CASH5 = np.zeros((len(day_idx), 5), dtype=np.float32)
+    CASH5[hit_c] = c28_x5[ord_c[pos_c[hit_c]]]
 
     new_cs = np.hstack([K8, G6, M7, PA4, PA04, PA_EX3, CASH5])
     X_cs_all = np.nan_to_num(np.hstack([X38[:, :34], _cs_rank_z_per_month(new_cs, day_idx)]).astype(np.float32), nan=0.0)
@@ -485,7 +496,7 @@ def refresh_jepa_pa_v2_snapshot(
         ]
         if force_retrain:
             cmd.append("--force-retrain")
-        proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=900)
+        proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=3600)
         if proc.returncode != 0:
             raise RuntimeError(f"run_jepa_pa_gpu 失败 (rc={proc.returncode}): {proc.stderr[-1000:] or proc.stdout[-1000:]}")
         gpu_meta = json.loads(proc.stdout.strip().splitlines()[-1])

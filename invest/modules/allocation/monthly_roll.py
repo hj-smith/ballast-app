@@ -74,8 +74,26 @@ TARGET_COLUMNS = [
     "funds", "stocks", "us_day", "shift", "sr_obs_day", "sr_degraded", "ah_swaps",
     "stock_source", "model_version", "fallback_flag",
     "qdii_weight", "max_stock_weight", "max_sector_weight", "effective_n", "top5_weight",
+    "new_sleeve",
 ]
 QDII_ETFS = {"513100", "513500", "513650", "513030", "159941", "513130"}
+
+
+def _year_files_covering(subdir: Path, start_day: date, end_day: date) -> list[str]:
+    """按 [start_day.year, end_day.year] 精准枚举所有相交年份分区，彻底根除跨年 [-2:] 截断窗口漏洞。"""
+    files = sorted(subdir.glob("year=*/*.parquet"))
+    if not files:
+        files = sorted(subdir.rglob("*.parquet"))
+    picked: list[str] = []
+    for p in files:
+        part = p.parent.name
+        if part.startswith("year=") and part[5:].isdigit():
+            yr = int(part[5:])
+            if start_day.year <= yr <= end_day.year:
+                picked.append(str(p))
+        else:
+            picked.append(str(p))
+    return picked or [str(p) for p in files]
 
 
 def _sse_sessions() -> pd.DatetimeIndex:
@@ -185,40 +203,51 @@ def refresh_cboe_rotation(target_day: date | None = None, timeout: float = 12.0)
     return {"updated": True, "max_date": merged["date"].max().date().isoformat(), "rows_added": added}
 
 
-def _compute_cboe_iv_shifts(last_day: date) -> dict[str, Any]:
-    """严格按 `us_day < last_day` 计算 252 个共同交易日分位与 63 日（3 个月）均值隐波联动信号。"""
+def _compute_cboe_iv_shifts(last_day: date, sse_days: pd.DatetimeIndex | None = None) -> dict[str, Any]:
+    """严格对齐封存口径（round124 / refresh_risk_radars）：取最近 3 个境内月首对应的 T−2 之前 252 日平均秩均值。"""
     if not CBOE_ROTATION_PATH.is_file():
         return {"us_day": None, "double_tilt": float("nan"), "gold_only": float("nan"), "valid": False}
     df = pd.read_parquet(CBOE_ROTATION_PATH)
     df["date"] = pd.to_datetime(df["date"]).dt.normalize()
     df = df.dropna(subset=["date", "VIX3M", "GVZ"]).drop_duplicates("date", keep="last").sort_values("date")
+    pairs = df.set_index("date")[["VIX3M", "GVZ"]].astype(float).sort_index()
     last_ts = pd.Timestamp(last_day)
-    # 严格早于境内观察日 last_day（匹配 fund_portfolios.rotation_ready: 1 <= (last - us_day).days <= 7）
-    sub = df.loc[df["date"] < last_ts].copy()
-    if len(sub) < 252 + 63:
-        return {"us_day": None, "double_tilt": float("nan"), "gold_only": float("nan"), "valid": False}
 
-    us_day = sub["date"].iloc[-1]
-    gap_days = (last_ts - us_day).days
-    if not (1 <= gap_days <= 7):
-        return {"us_day": us_day, "double_tilt": float("nan"), "gold_only": float("nan"), "valid": False}
+    # 定位覆盖 last_day 的最近 3 个月度 T−2 观察日（第 3 个即为 last_day 本身）
+    cal = sse_days if sse_days is not None else _sse_sessions()
+    obs_days: list[pd.Timestamp] = []
+    if not cal.empty:
+        cal_pre = cal[cal <= last_ts + pd.Timedelta(days=15)]
+        first_ix = [i for i in range(2, len(cal_pre)) if cal_pre[i].month != cal_pre[i - 1].month]
+        cand_obs = [pd.Timestamp(cal_pre[i - 2]) for i in first_ix if pd.Timestamp(cal_pre[i - 2]) <= last_ts]
+        if len(cand_obs) >= 3:
+            obs_days = cand_obs[-3:]
+            obs_days[-1] = last_ts
+    if len(obs_days) < 3:
+        obs_days = [
+            last_ts - pd.Timedelta(days=62),
+            last_ts - pd.Timedelta(days=31),
+            last_ts,
+        ]
 
-    vix = sub["VIX3M"].to_numpy(dtype=np.float64)
-    gvz = sub["GVZ"].to_numpy(dtype=np.float64)
-    n = len(sub)
-    # 逐日 252 交易日因果百分位排名（仅看 <= t）
     diffs_double: list[float] = []
     diffs_gold: list[float] = []
-    for t in range(n - 63, n):
-        w_v = vix[t - 251 : t + 1]
-        w_g = gvz[t - 251 : t + 1]
-        p_v = float(np.mean(w_v <= vix[t]))
-        p_g = float(np.mean(w_g <= gvz[t]))
-        diffs_double.append(p_v - p_g)
-        diffs_gold.append(0.50 - p_g)
+    latest_us_day = None
+    for obs_ts in obs_days:
+        window = pairs.loc[pairs.index < obs_ts].tail(252)
+        if len(window) < 252:
+            return {"us_day": None, "double_tilt": float("nan"), "gold_only": float("nan"), "valid": False}
+        us_d = window.index[-1]
+        gap = (obs_ts - us_d).days
+        if not (1 <= gap <= 7):
+            return {"us_day": us_d if obs_ts == last_ts else None, "double_tilt": float("nan"), "gold_only": float("nan"), "valid": False}
+        ranks = window.rank(pct=True).iloc[-1]
+        diffs_double.append(float(ranks["VIX3M"] - ranks["GVZ"]))
+        diffs_gold.append(float(0.50 - ranks["GVZ"]))
+        latest_us_day = us_d
 
     return {
-        "us_day": us_day,
+        "us_day": latest_us_day,
         "double_tilt": float(np.mean(diffs_double)),
         "gold_only": float(np.mean(diffs_gold)),
         "valid": True,
@@ -374,55 +403,106 @@ def _load_gate_shadow_series(
     sh_aligned = sh.reindex(out.index).ffill()
     out.loc[mask_sh] = sh_aligned.loc[mask_sh] / float(sh.iloc[0]) * scale0
 
-    # 若 last_day 超过 round59_stock 末日（如 2027-01 及以后），用 fund_core 当月股票篮子 + 日线续算
+    # 若 last_day 超过 round59_stock 末日（如 2027-01 及以后），逐月按当期生效 fund_core 股票篮子 + 真实日线复权收益续算（绝不改写历史、绝不吞错退回沪深300）
     tail_dates = out.index[out.index > last_sh_dt]
     if len(tail_dates) > 0:
         ext_nav = float(out.loc[last_sh_dt]) if last_sh_dt in out.index else float(sh.iloc[-1] / sh.iloc[0] * scale0)
-        basket: dict[str, float] = {}
+        baskets_by_date: list[tuple[pd.Timestamp, dict[str, float]]] = []
         if prev_targets is not None and not prev_targets.empty:
             for key_c in (("fund_core", int(capital)), ("fund_bg_pub12_iv20", int(capital))):
                 if key_c in prev_targets.index:
-                    raw_s = prev_targets.loc[key_c].iloc[-1].get("stocks")
-                    if isinstance(raw_s, str) and raw_s:
-                        parsed = json.loads(raw_s)
-                        s_tot = sum(float(v) for v in parsed.values() if float(v) > 0)
-                        if s_tot > 1e-12:
-                            basket = {str(k).zfill(6): float(v) / s_tot for k, v in parsed.items() if float(v) > 0}
-                            break
+                    sub_t = prev_targets.loc[key_c].sort_index()
+                    for dt_idx, row_t in sub_t.iterrows():
+                        dt_ts = pd.Timestamp(dt_idx).normalize()
+                        if dt_ts > pd.Timestamp(last_day):
+                            continue
+                        raw_s = row_t.get("stocks")
+                        if isinstance(raw_s, str) and raw_s:
+                            parsed = json.loads(raw_s)
+                            s_tot = sum(float(v) for v in parsed.values() if float(v) > 0)
+                            if s_tot > 1e-12:
+                                baskets_by_date.append(
+                                    (dt_ts, {str(k).zfill(6): float(v) / s_tot for k, v in parsed.items() if float(v) > 0})
+                                )
+                    if baskets_by_date:
+                        break
+        all_codes = sorted({c for _, b in baskets_by_date for c in b})
         bar_rets: pd.DataFrame | None = None
-        if basket:
-            bar_files = sorted((STD_ROOT / "daily_bars").glob("year=*/*.parquet"))
-            if bar_files:
-                try:
-                    codes_list = sorted(basket.keys())
-                    start_q = (last_sh_dt - pd.Timedelta(days=10)).date().isoformat()
-                    end_q = last_day.isoformat()
-                    with duckdb.connect(config={"threads": 4}) as con:
-                        df_b = con.execute(
-                            """
-                            SELECT CAST(trading_date AS DATE) AS dt,
-                                   LPAD(regexp_extract(CAST(code AS VARCHAR), '([0-9]{6})', 1), 6, '0') AS c6,
-                                   COALESCE(adj_close, close) AS px
-                            FROM read_parquet(?)
-                            WHERE CAST(trading_date AS DATE) BETWEEN CAST(? AS DATE) AND CAST(? AS DATE)
-                              AND LPAD(regexp_extract(CAST(code AS VARCHAR), '([0-9]{6})', 1), 6, '0') IN (SELECT UNNEST(?))
-                            """,
-                            [[str(p) for p in bar_files[-2:]], start_q, end_q, codes_list],
-                        ).fetchdf()
-                    if not df_b.empty:
-                        df_b["dt"] = pd.to_datetime(df_b["dt"]).dt.normalize()
-                        piv = df_b.pivot_table(index="dt", columns="c6", values="px", aggfunc="last").sort_index().ffill()
-                        bar_rets = piv.pct_change()
-                except Exception:
-                    bar_rets = None
+        if all_codes:
+            start_dt = (last_sh_dt - pd.Timedelta(days=15)).date()
+            use_files = _year_files_covering(STD_ROOT / "daily_bars", start_dt, last_day)
+            sec = pd.read_parquet(STD_ROOT / "securities" / "securities.parquet", columns=["security_id", "code", "valid_from", "instrument_type"])
+            sec = sec[sec["instrument_type"].eq("STOCK")].sort_values("valid_from").drop_duplicates("security_id", keep="last")
+            sec["code6"] = sec["code"].astype(str).str.slice(0, 6)
+            sec_sub = sec[sec["code6"].isin(all_codes)]
+            sid_to_c6 = dict(zip(sec_sub["security_id"], sec_sub["code6"]))
+            if use_files and sid_to_c6:
+                with duckdb.connect(config={"threads": 4}) as con:
+                    df_b = con.execute(
+                        """
+                        SELECT security_id, trading_date, close
+                        FROM read_parquet(?)
+                        WHERE security_id IN (SELECT UNNEST(?))
+                          AND trading_date BETWEEN ? AND ?
+                          AND close IS NOT NULL AND close > 0
+                        ORDER BY trading_date
+                        """,
+                        [use_files, list(sid_to_c6.keys()), start_dt.isoformat(), last_day.isoformat()],
+                    ).df()
+                if not df_b.empty:
+                    df_b["c6"] = df_b["security_id"].map(sid_to_c6)
+                    df_b["dt"] = pd.to_datetime(df_b["trading_date"]).dt.normalize()
+                    df_b["adj_close"] = df_b["close"].astype(float)
+                    ca_path = STD_ROOT / "corporate_actions" / "corporate_actions.parquet"
+                    if ca_path.is_file():
+                        ca = pd.read_parquet(ca_path)
+                        if not ca.empty and {"security_id", "ex_date", "action_type"}.issubset(ca.columns):
+                            ca = ca[ca["security_id"].isin(set(df_b["security_id"]))].copy()
+                            ca["ex_dt"] = pd.to_datetime(ca["ex_date"], errors="coerce").dt.normalize()
+                            ca = ca[(ca["ex_dt"] >= pd.Timestamp(start_dt)) & (ca["ex_dt"] <= pd.Timestamp(last_day))]
+                            if "plan_status" in ca.columns:
+                                ca = ca[~ca["plan_status"].fillna("").astype(str).str.contains("不分配|取消|未通过|否决|终止", na=False)]
+                            if not ca.empty:
+                                if "source" in ca.columns:
+                                    prio = {"sina": 0, "cninfo": 1, "eastmoney": 2}
+                                    ca["_prio"] = ca["source"].astype(str).str.lower().map(prio).fillna(9)
+                                    ca = ca.sort_values(["security_id", "ex_dt", "action_type", "_prio"]).drop_duplicates(
+                                        subset=["security_id", "ex_dt", "action_type"], keep="first"
+                                    )
+                                ca["div_ps"] = np.where(ca["action_type"].eq("CASH_DIVIDEND"), pd.to_numeric(ca.get("cash_per_share"), errors="coerce").fillna(0.0), 0.0)
+                                ca["shr_ps"] = np.where(ca["action_type"].isin(["BONUS_SHARE", "TRANSFER_SHARE"]), pd.to_numeric(ca.get("ratio_per_share"), errors="coerce").fillna(0.0), 0.0)
+                                ca["rgt_ps"] = np.where(ca["action_type"].eq("RIGHTS"), pd.to_numeric(ca.get("ratio_per_share"), errors="coerce").fillna(0.0), 0.0)
+                                ca["rgt_px"] = np.where(ca["action_type"].eq("RIGHTS"), pd.to_numeric(ca.get("rights_price"), errors="coerce").fillna(0.0), 0.0)
+                                ca_agg = ca.groupby(["security_id", "ex_dt"], as_index=False).agg(
+                                    div_ps=("div_ps", "sum"), shr_ps=("shr_ps", "sum"), rgt_ps=("rgt_ps", "sum"), rgt_px=("rgt_px", "max")
+                                )
+                                df_b = df_b.merge(ca_agg.rename(columns={"ex_dt": "dt"}), on=["security_id", "dt"], how="left")
+                                for col in ("div_ps", "shr_ps", "rgt_ps", "rgt_px"):
+                                    df_b[col] = df_b[col].fillna(0.0)
+                                df_b = df_b.sort_values(["security_id", "dt"])
+                                prev_c = df_b.groupby("security_id")["close"].shift(1)
+                                ex_ref = (prev_c - df_b["div_ps"] + df_b["rgt_ps"] * df_b["rgt_px"]) / (1.0 + df_b["shr_ps"] + df_b["rgt_ps"])
+                                has_act = (df_b["div_ps"] > 0) | (df_b["shr_ps"] > 0) | (df_b["rgt_ps"] > 0)
+                                step_fac = np.where(has_act, np.where(ex_ref > 0, prev_c / ex_ref, 1.0), 1.0)
+                                df_b["_fac"] = pd.Series(step_fac, index=df_b.index).groupby(df_b["security_id"]).cumprod()
+                                df_b["adj_close"] = df_b["close"] * df_b["_fac"]
+                    piv = df_b.pivot_table(index="dt", columns="c6", values="adj_close", aggfunc="last").sort_index().ffill()
+                    bar_rets = piv.pct_change()
         hs_ret = base_px.pct_change().fillna(0.0)
         for d in tail_dates:
+            # 严格使用截至当日 d 已生效的当期股票篮子（绝不用未来月份倒算过去日期）
+            active_basket: dict[str, float] = {}
+            for b_dt, b_map in baskets_by_date:
+                if b_dt <= d:
+                    active_basket = b_map
+                else:
+                    break
             r_day = float(hs_ret.loc[d]) if d in hs_ret.index and np.isfinite(hs_ret.loc[d]) else 0.0
-            if bar_rets is not None and d in bar_rets.index:
+            if active_basket and bar_rets is not None and d in bar_rets.index:
                 row_r = bar_rets.loc[d]
                 w_ok = 0.0
                 acc_r = 0.0
-                for c6, wv in basket.items():
+                for c6, wv in active_basket.items():
                     if c6 in row_r.index and np.isfinite(row_r[c6]):
                         acc_r += wv * float(np.clip(row_r[c6], -0.25, 0.25))
                         w_ok += wv
@@ -811,12 +891,12 @@ def _load_public_fund_counts(last_day: date) -> dict[str, int]:
 
 def _load_pit_stock_features(last_day: date) -> pd.DataFrame:
     """严格基于截至 `last_day`（T−2）的本地日线、复权因子与证券主表构建全市场 PIT 股票特征面板。"""
-    bar_files = sorted((STD_ROOT / "daily_bars").glob("year=*/*.parquet"))
-    if not bar_files:
+    start_dt = last_day - timedelta(days=430)
+    use_files = _year_files_covering(STD_ROOT / "daily_bars", start_dt, last_day)
+    if not use_files:
         raise RuntimeError("缺少 std/daily_bars 日线文件")
-    # 读取近 2 个自然年日线（确保覆盖 252 个交易日 = 52 周高点与 147 日动量）
-    use_files = [str(p) for p in bar_files[-2:]]
-    start_q = (last_day - timedelta(days=430)).isoformat()
+    idx_files = _year_files_covering(STD_ROOT / "index_daily", start_dt, last_day)
+    start_q = start_dt.isoformat()
     end_q = last_day.isoformat()
 
     sec = pd.read_parquet(STD_ROOT / "securities" / "securities.parquet")
@@ -843,7 +923,7 @@ def _load_pit_stock_features(last_day: date) -> pd.DataFrame:
                FROM read_parquet(?)
                WHERE code = '000300' AND trading_date BETWEEN ? AND ? AND close > 0
                ORDER BY trading_date""",
-            [[str(p) for p in sorted((STD_ROOT / "index_daily").glob("year=*/*.parquet"))[-2:]], start_q, end_q],
+            [idx_files, start_q, end_q],
         ).df()
 
     bars["code"] = bars["security_id"].map(sid_to_code)
@@ -971,7 +1051,7 @@ def _load_pit_stock_features(last_day: date) -> pd.DataFrame:
 
     # 读取严格 PIT 财务因子（std/financials 长表：ROE = net_income_parent / equity_parent、现金流质量 = OCF / |NI|）
     fin_score = pd.Series(0.5, index=codes)
-    fin_files = sorted((STD_ROOT / "financials").rglob("*.parquet"))
+    fin_files = _year_files_covering(STD_ROOT / "financials", last_day - timedelta(days=750), last_day)
     if fin_files:
         fin_cutoff = f"{end_q} 15:00:00+08:00"
         with duckdb.connect(config={"threads": 4}) as con:
@@ -979,10 +1059,10 @@ def _load_pit_stock_features(last_day: date) -> pd.DataFrame:
                 """SELECT security_id, std_item, CAST(value AS DOUBLE) AS val, report_date, available_at
                    FROM read_parquet(?)
                    WHERE std_item IN ('net_income_parent', 'equity_parent', 'operating_cash_flow')
-                     AND scope = 'CONSOLIDATED'
+                     AND scope IN ('合并', 'CONSOLIDATED')
                      AND available_at <= CAST(? AS TIMESTAMPTZ)
                      AND value IS NOT NULL""",
-                [[str(p) for p in fin_files[-2:]], fin_cutoff],
+                [fin_files, fin_cutoff],
             ).df()
         if not fin.empty:
             fin["code"] = fin["security_id"].map(sid_to_code)
@@ -1058,15 +1138,45 @@ def _build_ai_60_pool(
     off_ranks = {str(it["code"]).zfill(6): rk for rk, it in enumerate(off_items, 1)}
     off_ind = {str(it["code"]).zfill(6): str(it.get("industry") or "其他") for it in off_items}
 
-    # 读取上期组合权重，按 2.5 倍排名留任缓冲保留 2 组老名额（40 名额）
-    retained: list[str] = []
+    # 真正三组 FIFO 错峰：优先读前两期记录的 `new_sleeve` 作为未到期 2 组，2.5 倍排名缓冲作用于到期最老组（彻底根除小代码永久留任退化）
+    tranche_1: list[str] = []
+    tranche_2: list[str] = []
+    expiring_tranche: list[str] = []
     if not prev_targets.empty and (prev_scheme, 1000000) in prev_targets.index:
-        last_row = prev_targets.loc[(prev_scheme, 1000000)].iloc[-1]
-        prev_stks = json.loads(last_row["stocks"])
-        retained = [c for c, _w in sorted(prev_stks.items(), key=lambda kv: (-kv[1], kv[0])) if c in feat.index][:40]
+        hist = prev_targets.loc[(prev_scheme, 1000000)].sort_index()
+        sleeve_hist: list[list[str]] = []
+        if "new_sleeve" in hist.columns:
+            for raw_sl in hist["new_sleeve"].tail(6):
+                if isinstance(raw_sl, str) and raw_sl.strip().startswith("["):
+                    parsed_sl = [str(c).zfill(6) for c in json.loads(raw_sl) if str(c).zfill(6) in feat.index]
+                    if parsed_sl:
+                        sleeve_hist.append(parsed_sl[:off_size])
+        if len(sleeve_hist) >= 2:
+            tranche_1 = sleeve_hist[-1]
+            tranche_2 = sleeve_hist[-2]
+            expiring_tranche = sleeve_hist[-3] if len(sleeve_hist) >= 3 else []
+        else:
+            # 首次从封存表冷启前 2 个月：按当期排名打破同权平手（绝不按代码升序偏袒深市 0/3 开头）
+            last_row = hist.iloc[-1]
+            prev_stks = json.loads(last_row["stocks"])
+            ranked_prev = [
+                c for c, _w in sorted(prev_stks.items(), key=lambda kv: (-float(kv[1]), off_ranks.get(kv[0], 9999), kv[0]))
+                if c in feat.index
+            ]
+            if len(sleeve_hist) == 1:
+                tranche_1 = sleeve_hist[-1]
+                tranche_2 = [c for c in ranked_prev if c not in set(tranche_1)][:off_size]
+                expiring_tranche = ranked_prev[off_size : off_size * 2]
+            else:
+                tranche_1 = ranked_prev[:off_size]
+                tranche_2 = ranked_prev[off_size : off_size * 2]
+                expiring_tranche = ranked_prev[off_size * 2 : off_size * 3] or tranche_2
 
-    # 当月 AI 新选 1 组（20 只，单行业 ≤4，优先保送排名 <= 2.5*size 的上期留任股）
-    prior_keep = sorted([c for c in retained[:off_size] if off_ranks.get(c, 9999) <= off_size * 2.5], key=lambda c: off_ranks[c])
+    # 当月 AI 新选 1 组（20 只，单行业 ≤4，仅对到期最老组应用 2.5 倍排名留任缓冲）
+    prior_keep = sorted(
+        [c for c in expiring_tranche if off_ranks.get(c, 9999) <= off_size * 2.5],
+        key=lambda c: off_ranks[c],
+    )
     new_sleeve: list[str] = []
     sec_cnt: dict[str, int] = defaultdict(int)
     for c in prior_keep + [str(it["code"]).zfill(6) for it in off_items]:
@@ -1096,9 +1206,10 @@ def _build_ai_60_pool(
             break
 
     slots: list[str] = []
-    slots.extend(retained[:20] if len(retained) >= 20 else new_sleeve)
-    slots.extend(retained[20:40] if len(retained) >= 40 else new_sleeve)
+    slots.extend(tranche_1 if tranche_1 else new_sleeve)
+    slots.extend(tranche_2 if tranche_2 else new_sleeve)
     slots.extend(new_sleeve)
+    feat.attrs[f"_new_sleeve_{prev_scheme}"] = list(new_sleeve)
 
     counts = defaultdict(int)
     for c in slots:
@@ -1123,18 +1234,40 @@ def _build_base_60_pool(feat: pd.DataFrame, prev_targets: pd.DataFrame) -> tuple
     off_top20 = feat.sort_values(["off_score", "amt20"], ascending=[False, False]).head(20).index.tolist()
     off_top40 = feat.sort_values(["off_score", "amt20"], ascending=[False, False]).head(40).index.tolist()
 
-    # 从上期 fund_core 股票池中抽取保留的 2/3 老名额（若上期不足 40 只则由当期排序补齐）
-    retained: list[str] = []
+    # 优先使用前两期记录的 `new_sleeve` 实现真三组 FIFO 错峰；冷启期按当期 off_score 降序打破同权平手
+    tranche_1: list[str] = []
+    tranche_2: list[str] = []
     if not prev_targets.empty and ("fund_core", 1000000) in prev_targets.index:
-        last_row = prev_targets.loc[("fund_core", 1000000)].iloc[-1]
-        prev_stks = json.loads(last_row["stocks"])
-        retained = [c for c, _w in sorted(prev_stks.items(), key=lambda kv: (-kv[1], kv[0])) if c in feat.index][:40]
+        hist = prev_targets.loc[("fund_core", 1000000)].sort_index()
+        sleeve_hist: list[list[str]] = []
+        if "new_sleeve" in hist.columns:
+            for raw_sl in hist["new_sleeve"].tail(4):
+                if isinstance(raw_sl, str) and raw_sl.strip().startswith("["):
+                    parsed_sl = [str(c).zfill(6) for c in json.loads(raw_sl) if str(c).zfill(6) in feat.index]
+                    if parsed_sl:
+                        sleeve_hist.append(parsed_sl[:20])
+        if len(sleeve_hist) >= 2:
+            tranche_1, tranche_2 = sleeve_hist[-1], sleeve_hist[-2]
+        else:
+            last_row = hist.iloc[-1]
+            prev_stks = json.loads(last_row["stocks"])
+            ranked_prev = [
+                c for c, _w in sorted(prev_stks.items(), key=lambda kv: (-float(kv[1]), -float(feat.at[kv[0], "off_score"]) if kv[0] in feat.index else 0.0, kv[0]))
+                if c in feat.index
+            ]
+            if len(sleeve_hist) == 1:
+                tranche_1 = sleeve_hist[-1]
+                tranche_2 = [c for c in ranked_prev if c not in set(tranche_1)][:20]
+            else:
+                tranche_1 = ranked_prev[:20]
+                tranche_2 = ranked_prev[20:40]
 
     slots: list[str] = []
-    # 3 组共 60 个名额：2 组沿用留任/高分 + 1 组当月新选（防单月 100% 剧烈换仓）
-    slots.extend(retained[:20] if len(retained) >= 20 else def_top20)
-    slots.extend(retained[20:40] if len(retained) >= 40 else off_top20)
+    # 3 组共 60 个名额：2 组未到期老组 + 1 组当月新选
+    slots.extend(tranche_1 if tranche_1 else def_top20)
+    slots.extend(tranche_2 if tranche_2 else off_top20)
     slots.extend(off_top20)
+    feat.attrs["_new_sleeve_fund_core"] = list(off_top20)
 
     def_set = set(def_top20)
     off_set = set(off_top40[:25])
@@ -1318,30 +1451,37 @@ def _compute_ah_swaps_for_month(
     map_p = HK_ROOT / "ah_code_map.parquet"
     ggt_p = HK_ROOT / "ggt_eligible.parquet"
     meta_p = HK_ROOT / "hk_meta.parquet"
-    fx_p = HK_ROOT / "hk_fx.parquet"
-    bars_p = HK_ROOT / "hk_bars.parquet"
-    if not all(p.is_file() for p in (map_p, ggt_p, meta_p, fx_p, bars_p)):
-        return {}
+    fx_p = (HK_ROOT / "sgt_fx.parquet") if (HK_ROOT / "sgt_fx.parquet").is_file() else (HK_ROOT / "hk_fx.parquet")
+    bars_p = (HK_ROOT / "hk_daily_raw.parquet") if (HK_ROOT / "hk_daily_raw.parquet").is_file() else (HK_ROOT / "hk_bars.parquet")
+    missing = [p.name for p in (map_p, ggt_p, meta_p, fx_p, bars_p) if not p.is_file()]
+    if missing:
+        raise FileNotFoundError(f"AH30 换股缺少必要港股通基础文件：{missing}（目录 {HK_ROOT}）")
 
     ah_map = pd.read_parquet(map_p)
     a_to_hk = dict(zip(ah_map["a_code"].astype(str).str.zfill(6), ah_map["hk_code"].astype(str).str.zfill(5)))
     a_to_name = dict(zip(ah_map["a_code"].astype(str).str.zfill(6), ah_map["hk_name"].astype(str)))
     ggt = set(pd.read_parquet(ggt_p)["code"].astype(str).str.zfill(5))
-    meta = pd.read_parquet(meta_p).set_index("code")
+    meta = pd.read_parquet(meta_p).copy()
+    meta["code"] = meta["code"].astype(str).str.zfill(5)
+    meta = meta.drop_duplicates("code", keep="last").set_index("code")
 
     last_ts = pd.Timestamp(last_day)
     fx_df = pd.read_parquet(fx_p)
-    fx_df["trading_date"] = pd.to_datetime(fx_df["trading_date"]).dt.normalize()
-    fx_df = fx_df[fx_df["trading_date"] <= last_ts].sort_values("trading_date")
+    fx_dcol = "trading_date" if "trading_date" in fx_df.columns else "date"
+    fx_vcol = "mid_fx" if "mid_fx" in fx_df.columns else "hkdcny"
+    fx_df[fx_dcol] = pd.to_datetime(fx_df[fx_dcol]).dt.normalize()
+    fx_df = fx_df[fx_df[fx_dcol] <= last_ts].sort_values(fx_dcol)
     if fx_df.empty:
-        return {}
-    hkdcny = float(fx_df["hkdcny"].iloc[-1])
+        raise RuntimeError(f"港股通汇率 {fx_p.name} 在 {last_day} 及之前无可用记录")
+    hkdcny = float(fx_df[fx_vcol].iloc[-1])
 
     bars_df = pd.read_parquet(bars_p)
-    bars_df["trading_date"] = pd.to_datetime(bars_df["trading_date"]).dt.normalize()
-    bars_df = bars_df[bars_df["trading_date"] <= last_ts]
+    b_dcol = "date" if "date" in bars_df.columns else "trading_date"
+    bars_df[b_dcol] = pd.to_datetime(bars_df[b_dcol]).dt.normalize()
+    bars_df["code"] = bars_df["code"].astype(str).str.zfill(5)
+    bars_df = bars_df[bars_df[b_dcol] <= last_ts]
     hk_close_map = (
-        bars_df.sort_values("trading_date")
+        bars_df.sort_values(b_dcol)
         .drop_duplicates("code", keep="last")
         .set_index("code")["close"]
         .to_dict()
@@ -1365,10 +1505,13 @@ def _compute_ah_swaps_for_month(
         stay = already_h and (prem >= 0.20) and (budget_cny >= min_notional)
         if enter or stay:
             div_tax = 0.20
+            if hk_code in meta.index and "div_tax_rate" in meta.columns and pd.notna(meta.at[hk_code, "div_tax_rate"]):
+                div_tax = float(meta.at[hk_code, "div_tax_rate"])
             swaps[ac] = {
                 "hk_code": hk_code,
                 "hk_name": a_to_name.get(ac, ""),
                 "prem": round(float(prem), 6),
+                "fx": round(hkdcny, 6),
                 "hkdcny": round(hkdcny, 6),
                 "lot_size": lot_size,
                 "div_tax": div_tax,
@@ -1465,7 +1608,10 @@ def compute_month_targets(
     if refresh_cboe:
         refresh_cboe_rotation(target_day=last_day - timedelta(days=1))
 
-    prev_targets = fund_portfolios.table(fund_portfolios.TARGETS)
+    all_prev = fund_portfolios.table(fund_portfolios.TARGETS)
+    dec_ts_cut = pd.Timestamp(decision_day)
+    # 严格截断前态：绝不把当月已写入的降级行或未来行当作“上期持仓/股仓”（修复同月重算自读漏洞）
+    prev_targets = all_prev.loc[all_prev.index.get_level_values("date") < dec_ts_cut] if not all_prev.empty else all_prev
     prev_equity_map: dict[str, float] = {}
     prev_ah_swaps: dict[int, dict[str, Any]] = {}
     for scheme in fund_portfolios.CATALOG:
@@ -1479,7 +1625,7 @@ def compute_month_targets(
             prev_ah_swaps[cap] = {}
 
     sse_days = _sse_sessions()
-    iv_info = _compute_cboe_iv_shifts(last_day)
+    iv_info = _compute_cboe_iv_shifts(last_day, sse_days=sse_days)
     budgets_by_cap: dict[int, tuple[dict[str, np.ndarray], dict[str, Any]]] = {}
     for cap in CAPITALS:
         cap_prev_eq: dict[str, float] = {}
@@ -1670,6 +1816,12 @@ def compute_month_targets(
             if scheme == fund_portfolios.R132_AH30:
                 sw = _compute_ah_swaps_for_month(stocks_total, cap, last_day, feat, prev_ah_swaps.get(cap, {}))
                 ah_swaps_json = json.dumps(sw, ensure_ascii=False, sort_keys=True)
+            sleeve_key = (
+                fund_portfolios.JEPA_PA_V45 if scheme in (fund_portfolios.JEPA_PA_V45, fund_portfolios.JEPA_PA_V5) and jepa_v45_pool
+                else (fund_portfolios.JEPA_PA_V2 if scheme == fund_portfolios.JEPA_PA_V2 and jepa_pool
+                      else ("fund_bg_r108a12_iv20" if scheme in r108a_schemes and r108a_pool else "fund_core"))
+            )
+            new_sl = feat.attrs.get(f"_new_sleeve_{sleeve_key}")
             rows.append({
                 "scheme": scheme,
                 "capital": int(cap),
@@ -1692,6 +1844,7 @@ def compute_month_targets(
                 "max_sector_weight": round(max_sec_w, 6),
                 "effective_n": round(eff_n, 3),
                 "top5_weight": round(top5_w, 6),
+                "new_sleeve": json.dumps(new_sl, ensure_ascii=False) if new_sl else None,
             })
 
     # 为猛将增压三档方案自动生成 50% 自研 v5 + 50% 现役默认双核合并目标（严格总和=1.0）
@@ -1747,6 +1900,7 @@ def compute_month_targets(
                 "max_sector_weight": round(m_max_sec, 6),
                 "effective_n": round(m_eff_n, 3),
                 "top5_weight": round(m_top5, 6),
+                "new_sleeve": None,
             })
 
     out = pd.DataFrame(rows, columns=TARGET_COLUMNS)

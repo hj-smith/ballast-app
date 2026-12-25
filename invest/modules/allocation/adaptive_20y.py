@@ -100,7 +100,12 @@ def _append_live_etf_tail(df: pd.DataFrame) -> tuple[pd.DataFrame, int]:
     if not bar_files or df.empty:
         return df, 0
     last_dt = df.index[-1]
-    latest_files = [str(p) for p in bar_files[-2:]]
+    # 按年份严格覆盖从面板末日所在年份至今的全部日线分区，防止 2028 年起 [-2:] 截断衔接基期
+    latest_files = [
+        str(p) for p in bar_files
+        if not (p.parent.name.startswith("year=") and p.parent.name[5:].isdigit())
+        or int(p.parent.name[5:]) >= last_dt.year
+    ] or [str(p) for p in bar_files[-2:]]
     import duckdb
     from invest.modules.data import etf_actions
 

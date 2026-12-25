@@ -436,7 +436,7 @@ R124_OBS = {
     APEX_T_CTA1X: (
         "全天候纯净六引擎 · 默认+商品+国债期货（不借钱）",
         "纯净全天候1.0x",
-        "100% 零泄露纯净全天候旗舰（不借钱、零老 v5 依赖、零额外择时参数 · 建议 300 万+并开通商品与国债期货账户）。87% 资金直接配置现役默认「进攻门控·隐波20精选12」现货底盘（2027-01 起原生自动月滚），13% 实划真现金至期货户同步运行 45% 30 品种商品期货多空趋势与常驻 50% 中金所 10 年期国债期货（T 主力合约，300 万档约 1–2 手），总峰值保证金仅约 12.0% 稳落 13% 实划现金内。300 万档逐合约真实整数手实测：2018-08 起全合约 8.4 年年化 +24.65%（门禁内生 +24.78%）、最大回撤压浅至 −13.03%（门禁内生 −12.71%）、夏普 1.65（内生 1.74）、2022 熊市 +5.0%、2026 年 +29.9%，双倍交易摩擦压测仍达 +23.26%；11.5 年实价段 +20.91%/−13.64%（2018-08 前零编造商品历史，2015-06 前零编造国债期货历史）。模拟盘同步追踪 87% 现役默认现货腿与 13% 期货保留现金。",
+        "100% 零老 v5 依赖的纯净全天候观察方案（不借钱 · 建议 300 万+并开通商品与国债期货账户）。87% 资金直接配置现役默认「进攻门控·隐波20精选12」现货底盘（2027-01 起原生自动月滚），13% 实划真现金至期货户同步运行 45% 商品期货多空趋势与常驻 50% 中金所 10 年期国债期货（T 主力合约，300 万档约 1–2 手）。诚实说明：当前模拟盘仅追踪 87% 现役默认现货腿与 13% 保留现金（不含商品与国债期货逐日盈亏）；历史整手回测的结算价基数与周更期货信号生产链正在统一重算口径，接入实时周更信号前页面仅作资金分账参考，请勿照旧手数直接下单。",
         "#047857",
     ),
     APEX_CTA1X: (
@@ -1266,10 +1266,15 @@ def choose_funds(funds, quotes, session, held=()):
         chosen = choices[0]
         is_iopv = chosen.get("premium_basis") == "same_date_iopv"
         if not chosen["ready"]:
+            otc_tip = (
+                "；建议改走 0% 溢价场外纳指 100 纯指数联接多只并排日定投（如 000834/008971/017091 等，满 7 天免惩罚费）"
+                if anchor == "513100"
+                else ("；建议改走 0% 溢价场外标普 500 纯指数联接分批申购（如 017641/050025 等，满 7 天免惩罚费）" if anchor == "513500" else "")
+            )
             if is_iopv:
-                reason = f"按 {session} 交易所 IOPV 估算溢价 {chosen['premium']:+.2%}（超过 5%，暂停新增买入，列出目标差额）"
+                reason = f"按 {session} 交易所 IOPV 估算溢价 {chosen['premium']:+.2%}（超过 5%，暂停新增买入，列出目标差额{otc_tip}）"
             else:
-                reason = "同日溢价超过 5%，暂停新增买入，列出目标差额"
+                reason = f"同日溢价超过 5%，暂停新增买入，列出目标差额{otc_tip}"
         elif foreign and chosen["premium"] is None:
             reason = f"按市价估算，净值日 {chosen['nav_date'] or '暂无'}，当日溢价未知"
         elif chosen["held"]:
@@ -1444,16 +1449,16 @@ def apex_cta_execution_plan(
     cta_subacct = round(tot * cta_pct, 2)
     treasury_t_notional = round(tot * treasury_t_pct, 2)
     treasury_t_lots = int(round(treasury_t_notional / 1_050_000.0)) if treasury_t_notional >= 500_000.0 else 0
-    peak_mgn = round(tot * (cta_pct * 0.20 + treasury_t_pct * 0.025 + sniper_pct * 0.15), 2)
-    mgn_safe_mult = round(futures_cash / max(peak_mgn, 1.0), 2)
+    treasury_t_margin = round(treasury_t_lots * 1_050_000.0 * 0.025, 2)
     est_collateral_pct = round((spot_gross / spot_borrow) * 100.0, 1) if spot_borrow > 1.0 else None
     est_annual_interest = round(spot_borrow * borrow_rate, 2)
     total_gross_exposure_pct = round((spot_pct * spot_lev + cta_pct + treasury_t_pct + sniper_pct) * 100.0, 1)
-    meets_threshold = tot >= 2_500_000.0
+    meets_threshold = tot >= 3_000_000.0
 
-    # 读取最新 30 品种商品期货周频信号，按当前 CTA 子账户规模换算精确整手数（单手超 15% 子账户自动跳过）
+    # 读取最新商品期货周频信号，强制校验时效（>10 自然日视为过期，禁止输出误导性可执行手数）与真实保证金硬约束
     cta_path = DATA_ROOT / "回测" / "cta_full30_live_signals.json"
     cta_as_of = ""
+    cta_stale = True
     cta_orders: list[dict] = []
     cta_skipped: list[str] = []
     cta_margin_sum = 0.0
@@ -1461,56 +1466,93 @@ def apex_cta_execution_plan(
         try:
             doc = json.loads(cta_path.read_text(encoding="utf-8"))
             cta_as_of = str(doc.get("as_of") or "")
+            if cta_as_of:
+                try:
+                    cta_stale = (date.today() - date.fromisoformat(cta_as_of[:10])).days > 10
+                except ValueError:
+                    cta_stale = True
             sigs = doc.get("signals") or []
-            # 按参考 150W 子账户整手数等比缩放至当前 cta_subacct，同时严守单手 <= 15% 子账户红线
-            scale = cta_subacct / 1_500_000.0 if cta_subacct > 0 else 0.0
-            for item in sigs:
-                base_lots = int(item.get("lots_150w") or 0)
-                if base_lots == 0:
-                    continue
-                notional_1 = float(item.get("lot_notional_rmb") or 0.0)
-                mgn_1 = float(item.get("lot_margin_rmb") or 0.0)
-                if cta_subacct > 0 and notional_1 > cta_subacct * 0.15:
-                    cta_skipped.append(f"{item.get('name', item.get('product'))}(单手{notional_1 / 10000:.1f}万超限)")
-                    continue
-                scaled = int(round(base_lots * scale))
-                if scaled == 0 and abs(base_lots) >= 1 and abs(float(item.get("sig_combined") or 0.0)) >= 0.35 and scale >= 0.45:
-                    scaled = 1 if base_lots > 0 else -1
-                if scaled == 0:
-                    continue
-                mgn_need = round(abs(scaled) * mgn_1, 2)
-                cta_margin_sum += mgn_need
-                cta_orders.append({
-                    "product": str(item.get("product") or ""),
-                    "name": str(item.get("name") or ""),
-                    "contract": str(item.get("dominant_contract") or ""),
-                    "direction": "做多" if scaled > 0 else "做空",
-                    "lots": scaled,
-                    "abs_lots": abs(scaled),
-                    "signal": round(float(item.get("sig_combined") or 0.0), 3),
-                    "notional_rmb": round(abs(scaled) * notional_1, 0),
-                    "margin_rmb": round(mgn_need, 0),
-                    "exec_window": str(item.get("next_exec_window_bj") or "周四 20:55–21:05"),
-                })
-        except Exception:
-            pass
+            # 仅在信号新鲜（<=10 天）时生成参考手数，且严格按期货现金 85% 上限（扣除 T 保证金后）缩放防保证金超支
+            if not cta_stale:
+                scale = cta_subacct / 1_500_000.0 if cta_subacct > 0 else 0.0
+                for item in sigs:
+                    base_lots = int(item.get("lots_150w") or 0)
+                    if base_lots == 0:
+                        continue
+                    notional_1 = float(item.get("lot_notional_rmb") or 0.0)
+                    mgn_1 = float(item.get("lot_margin_rmb") or 0.0)
+                    if cta_subacct > 0 and notional_1 > cta_subacct * 0.15:
+                        cta_skipped.append(f"{item.get('name', item.get('product'))}(单手{notional_1 / 10000:.1f}万超限)")
+                        continue
+                    scaled = int(round(base_lots * scale))
+                    if scaled == 0 and abs(base_lots) >= 1 and abs(float(item.get("sig_combined") or 0.0)) >= 0.35 and scale >= 0.45:
+                        scaled = 1 if base_lots > 0 else -1
+                    if scaled == 0:
+                        continue
+                    mgn_need = round(abs(scaled) * mgn_1, 2)
+                    cta_orders.append({
+                        "product": str(item.get("product") or ""),
+                        "name": str(item.get("name") or ""),
+                        "contract": str(item.get("dominant_contract") or ""),
+                        "direction": "做多" if scaled > 0 else "做空",
+                        "lots": scaled,
+                        "abs_lots": abs(scaled),
+                        "signal": round(float(item.get("sig_combined") or 0.0), 3),
+                        "notional_rmb": round(abs(scaled) * notional_1, 0),
+                        "margin_rmb": round(mgn_need, 0),
+                        "lot_margin_rmb": mgn_1,
+                        "lot_notional_rmb": notional_1,
+                        "exec_window": str(item.get("next_exec_window_bj") or "周四 20:55–21:05"),
+                    })
+                cta_orders.sort(key=lambda r: abs(r["signal"]), reverse=True)
+                # 硬预算守恒：按强信号保留最多 12 个品种，并确保实测总保证金 <= 期货现金 * 85%
+                cta_orders = cta_orders[:12]
+                max_cta_mgn = max(0.0, futures_cash * 0.85 - treasury_t_margin)
+                raw_mgn = sum(float(r["margin_rmb"]) for r in cta_orders)
+                if raw_mgn > max_cta_mgn and raw_mgn > 0:
+                    ratio = max_cta_mgn / raw_mgn
+                    trimmed: list[dict] = []
+                    for r in cta_orders:
+                        nl = int(r["abs_lots"] * ratio)
+                        if nl <= 0:
+                            cta_skipped.append(f"{r['name']}(保证金预算缩手)")
+                            continue
+                        sign = 1 if r["lots"] > 0 else -1
+                        r["lots"] = sign * nl
+                        r["abs_lots"] = nl
+                        r["notional_rmb"] = round(nl * r["lot_notional_rmb"], 0)
+                        r["margin_rmb"] = round(nl * r["lot_margin_rmb"], 0)
+                        trimmed.append(r)
+                    cta_orders = trimmed
+                cta_margin_sum = sum(float(r["margin_rmb"]) for r in cta_orders)
+        except Exception as exc:
+            logger.warning("读取商品期货信号失败 %s: %s", cta_path, exc)
+            cta_stale = True
 
-    cta_orders.sort(key=lambda r: abs(r["signal"]), reverse=True)
+    actual_total_margin = round(cta_margin_sum + treasury_t_margin, 2)
+    peak_mgn = actual_total_margin if actual_total_margin > 0 else round(tot * (cta_pct * 0.20 + treasury_t_pct * 0.025 + sniper_pct * 0.15), 2)
+    mgn_safe_mult = round(futures_cash / max(peak_mgn, 1.0), 2)
+
     # 300 万+ 股指期货替代手数（IC/IM 按 120 万/手估算）
     ic_replace_lots = int(round(spot_borrow / 1_200_000.0)) if (scheme_id == APEX_FUT15 and spot_borrow >= 600_000.0) else 0
     sniper_notional = round(tot * sniper_pct, 2)
 
     if not meets_threshold:
         threshold_note = (
-            f"当前试算资金 {tot / 10000:.1f} 万元低于 300 万元商品期货整手分散门槛（易因单手门槛过高导致品种集中），"
-            "建议 300 万以下先用「双核纯现货 1.0x」或「猛将增压·低频顺风 1.5 倍」，资金上 300 万后再实盘启用商品期货多空腿。"
+            f"当前试算资金 {tot / 10000:.1f} 万元低于 300 万元商品期货整手分散门槛（易因单手门槛过高导致保证金超支或品种集中），"
+            "建议 300 万以下先用现役默认或纯现货方案，资金达 300 万后再评估期货腿。"
+        )
+    elif cta_stale:
+        threshold_note = (
+            f"【信号待刷新 · 暂不出手数】商品期货周频信号停在 {cta_as_of or '未知'}（已超 10 天未更新），"
+            f"下方仅展示资金分账框架（期货户实划 {futures_cash / 10000:.1f} 万元现金，证券户留 {spot_own / 10000:.1f} 万元执行现货），请勿照旧手数下单。"
         )
     else:
-        t_note = f"并常驻做多中金所 10 年期国债期货 T 主力约 {treasury_t_lots} 手（名义 {treasury_t_notional / 10000:.0f} 万、保证金约 {treasury_t_notional * 0.025 / 10000:.1f} 万），" if treasury_t_lots > 0 else ""
+        t_note = f"并常驻做多中金所 10 年期国债期货 T 主力约 {treasury_t_lots} 手（名义 {treasury_t_notional / 10000:.0f} 万、保证金约 {treasury_t_margin / 10000:.1f} 万），" if treasury_t_lots > 0 else ""
         threshold_note = (
-            f"资金已达实盘门槛：请从总资金中实划 {futures_cash / 10000:.1f} 万元真现金进入期货账户"
-            f"（覆盖本期 CTA 实测保证金约 {cta_margin_sum / 10000:.1f} 万元，{t_note}留足约 {mgn_safe_mult:.1f} 倍安全垫，绝不用股债 ETF 充抵），"
-            f"其余 {spot_own / 10000:.1f} 万元留在证券账户执行下方股票/ETF 买单。"
+            f"资金已达 300 万门槛：请从总资金实划 {futures_cash / 10000:.1f} 万元真现金进入期货账户"
+            f"（覆盖本期 CTA 实测保证金 {cta_margin_sum / 10000:.1f} 万元，{t_note}合计保证金 {actual_total_margin / 10000:.1f} 万元，实测安全垫 {mgn_safe_mult:.2f} 倍，绝不用股债 ETF 充抵），"
+            f"其余 {spot_own / 10000:.1f} 万元留在证券账户执行现货。"
         )
 
     return {
@@ -1534,9 +1576,11 @@ def apex_cta_execution_plan(
         "treasury_t_notional_pct": round(treasury_t_pct * 100.0, 1),
         "treasury_t_notional": treasury_t_notional,
         "treasury_t_lots": treasury_t_lots,
+        "treasury_t_margin": treasury_t_margin,
         "peak_margin": peak_mgn,
         "margin_safe_mult": mgn_safe_mult,
         "cta_as_of": cta_as_of,
+        "cta_stale": cta_stale,
         "cta_orders": cta_orders,
         "cta_order_count": len(cta_orders),
         "cta_margin_sum": round(cta_margin_sum, 0),

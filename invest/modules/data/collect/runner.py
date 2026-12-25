@@ -218,7 +218,13 @@ def run_daily(trade_date: date, jobs: list[str] | None = None, sample: int | Non
               "jobs": [], "status": "running"}
     t0 = time.monotonic()
     print(f"北京时间 {datetime.now(BJ):%Y-%m-%d %H:%M:%S}，采集交易日 {trade_date}", flush=True)
-    if not is_trading_day("SSE", trade_date):
+    from invest.platform.calendar import CalendarCoverageError, refresh_cn_calendar
+    try:
+        trading_now = is_trading_day("SSE", trade_date)
+    except CalendarCoverageError:
+        refresh_cn_calendar()
+        trading_now = is_trading_day("SSE", trade_date)
+    if not trading_now:
         record.update({"status": "non_trading_day", "finished_at": _now(),
                        "seconds": time.monotonic() - t0, "ok": 0, "failed": 0})
         print(f"{trade_date} 非交易日，直接退出；记录 {_save(record, append=True)}", flush=True)

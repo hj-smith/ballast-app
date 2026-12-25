@@ -88,7 +88,7 @@ class TestMonthlyRollGateAndFallback(unittest.TestCase):
         from invest.modules.simulation import portfolio_paper
         from invest.platform.calendar import trading_calendar
 
-        days_2027 = set(trading_calendar._official_supplement_days(2026))
+        days_2027 = set(trading_calendar._official_supplement_days([date(2026, 12, 31)]))
         self.assertIn(date(2027, 1, 4), days_2027)
         self.assertNotIn(date(2027, 1, 1), days_2027)
         self.assertNotIn(date(2027, 2, 5), days_2027)
@@ -96,11 +96,85 @@ class TestMonthlyRollGateAndFallback(unittest.TestCase):
         self.assertIn(date(2027, 2, 15), days_2027)
         self.assertNotIn(date(2027, 10, 1), days_2027)
         self.assertIn(date(2027, 10, 8), days_2027)
-        self.assertEqual(trading_calendar._official_supplement_days(2027), [])
+        # 若新浪仅返回 2027 年 1 天，仍须补齐全年；若已含 >=200 天才跳过
+        self.assertEqual(len(trading_calendar._official_supplement_days([date(2027, 1, 4)])), 243)
+        self.assertEqual(trading_calendar._official_supplement_days(sorted(days_2027)), [])
 
         sf_names = {p.name for p in portfolio_paper.signal_files()}
         self.assertIn("apex_t_cta_verified_targets.parquet", sf_names)
         self.assertIn("jepa_pa_v5_verified_targets.parquet", sf_names)
+
+    def test_windows_npz_append_no_self_lock(self):
+        """回归 P0-01：Windows 上连续追加历史特征库与 Kronos 嵌入库不得出现 [WinError 5] 句柄自锁。"""
+        import numpy as np
+        from invest.modules.allocation import ai_stock_roll
+
+        with tempfile.TemporaryDirectory() as tmp:
+            hp = Path(tmp) / "hist.npz"
+            khp = Path(tmp) / "kronos.npz"
+            n = 4
+            np.savez_compressed(
+                hp,
+                rebal_dates=np.full(n, "2026-12-01", dtype="<U10"),
+                end60_dates=np.full(n, "9999-12-31", dtype="<U10"),
+                codes=np.array(["000001", "000002", "600000", "600519"], dtype="<U6"),
+                industries=np.full(n, "银行", dtype="<U16"),
+                mcap_yi=np.full(n, 100.0, dtype=np.float32),
+                X38=np.zeros((n, 38), dtype=np.float32),
+                S=np.zeros((n, 12, 5), dtype=np.float32),
+                G6=np.zeros((n, 6), dtype=np.float32),
+                K6=np.zeros((n, 6), dtype=np.float32),
+                K_p20=np.zeros(n, dtype=np.float32),
+                K_p60=np.zeros(n, dtype=np.float32),
+                M7=np.zeros((n, 7), dtype=np.float32),
+                PA4=np.zeros((n, 4), dtype=np.float32),
+                y60_raw=np.full(n, np.nan, dtype=np.float32),
+                y60_neut=np.full(n, np.nan, dtype=np.float32),
+            )
+            ok1 = ai_stock_roll._append_month_to_history(
+                hp, "2026-12-30",
+                np.array(["000001", "000002", "600000", "600519"], dtype="<U6"),
+                np.full(n, "银行", dtype="<U16"),
+                np.full(n, 100.0, dtype=np.float32),
+                np.zeros((n, 38), dtype=np.float32), np.zeros((n, 12, 5), dtype=np.float32),
+                np.zeros((n, 6), dtype=np.float32), np.zeros((n, 6), dtype=np.float32),
+                np.zeros(n, dtype=np.float32), np.zeros(n, dtype=np.float32),
+                np.zeros((n, 7), dtype=np.float32), np.zeros((n, 4), dtype=np.float32),
+            )
+            self.assertTrue(ok1)
+            self.assertFalse(ai_stock_roll._append_month_to_history(
+                hp, "2026-12-30",
+                np.array(["000001", "000002", "600000", "600519"], dtype="<U6"),
+                np.full(n, "银行", dtype="<U16"),
+                np.full(n, 100.0, dtype=np.float32),
+                np.zeros((n, 38), dtype=np.float32), np.zeros((n, 12, 5), dtype=np.float32),
+                np.zeros((n, 6), dtype=np.float32), np.zeros((n, 6), dtype=np.float32),
+                np.zeros(n, dtype=np.float32), np.zeros(n, dtype=np.float32),
+                np.zeros((n, 7), dtype=np.float32), np.zeros((n, 4), dtype=np.float32),
+            ))
+            ai_stock_roll._append_kronos_embedding_history(khp, "2026-12-01", np.zeros((n, 64), dtype=np.float32), hp)
+            ai_stock_roll._append_kronos_embedding_history(khp, "2026-12-30", np.zeros((n, 64), dtype=np.float32), hp)
+            with np.load(khp, allow_pickle=True) as kz:
+                self.assertEqual(len(kz["rebal_dates"]), 8)
+
+    def test_ai_committee_missing_decision_raises_not_liquidates(self):
+        """回归 P0-16：AI 投委会指定历史交易日缺决议时必须抛 SignalUnavailable，严禁返回空篮子清仓。"""
+        from invest.modules.allocation import engine as alloc_engine
+        from invest.modules.allocation.signal_history import SignalUnavailable
+        from invest.modules.research import ai_committee
+
+        with patch.object(ai_committee, "load_decision_for_signal_day", return_value=None):
+            with self.assertRaises(SignalUnavailable):
+                alloc_engine.compute_live_allocation("ai_committee_neon", capital=1_000_000.0, as_of_day=date(2026, 12, 24))
+
+    def test_core_steps_precede_cloud_llm_steps(self):
+        """回归 P1-11：所有零云端大模型核心步骤须排在云端文本研究步骤之前。"""
+        import run_daily_research as rdr
+
+        keys = [k for k, _, _ in rdr.STEPS]
+        first_llm = min(keys.index(k) for k in rdr.CLOUD_LLM_STEPS)
+        for core_k in ("monthly_targets", "paper", "hk_connect", "multi_year_refresh", "phase12_live_refresh"):
+            self.assertLess(keys.index(core_k), first_llm, f"{core_k} 不得排在云端大模型步骤之后")
 
     def test_allocation_page_renders_unified_six_tier_categories(self):
         """电脑端 /allocation 下拉框应按 SCHEME_CATEGORY_ORDER 正确分组展示 6 层方案分类。"""

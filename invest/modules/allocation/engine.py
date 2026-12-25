@@ -2155,6 +2155,10 @@ def compute_live_allocation(scheme_id: str, capital: float = 1_000_000.0, as_of_
             add_etf("513100", 0.12, "纳指默认配置")
             add_etf("513500", 0.08, "标普默认配置")
             add_etf("511260" if "511260" in etfs else "511010", 0.20, "十年国债默认防守")
+        else:
+            raise SignalUnavailable(
+                f"AI 投委会截至 {as_of_day.isoformat()} 暂无可用决议，冻结调仓维持现仓（绝不按空篮子清仓）。"
+            )
     elif scheme_id == "core_band_rebal":
         add_stock_sleeve(
             0.45,

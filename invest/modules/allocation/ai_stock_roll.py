@@ -263,8 +263,8 @@ def ensure_history_features_store(model_root: Path | None = None) -> Path:
 
 def _backfill_matured_labels(hp: Path, last_day: date) -> int:
     """自动回填历史库中尚未有 60 日标签但截至 `last_day` 已满 61 个交易日的月份（严格零泄漏）。"""
-    z = np.load(hp, allow_pickle=True)
-    data = {k: z[k].copy() for k in z.files}
+    with np.load(hp, allow_pickle=True) as z:
+        data = {k: z[k].copy() for k in z.files}
     rebal_dates = data["rebal_dates"].astype(str)
     y60_neut = data["y60_neut"].astype(np.float32)
 
@@ -290,8 +290,9 @@ def _backfill_matured_labels(hp: Path, last_day: date) -> int:
         return 0
 
     min_d = cal_str[min(p for _, p in pending_dates)]
-    # 一次性读取所需区间的日线复权价
-    panel = _load_recent_stock_panel(date.fromisoformat(min_d) - timedelta(days=20), last_day)
+    # 前推足够预热期（至少覆盖 60 日事前波动率与 _load_recent_stock_panel 120 交易日硬门槛，避免 2/3 月首期回填报错）
+    panel_start = min(date.fromisoformat(min_d) - timedelta(days=110), last_day - timedelta(days=230))
+    panel = _load_recent_stock_panel(panel_start, last_day)
     p_days = panel["days"]
     p_codes = [str(c).zfill(6) for c in panel["codes"]]
     code_to_j = {c: j for j, c in enumerate(p_codes)}
@@ -371,9 +372,10 @@ def _append_month_to_history(
     PA4: np.ndarray,
 ) -> bool:
     """幂等追加当月特征至持久化历史库（若该 `rebal_date_str` 已存在则跳过，避免重复）。"""
-    z = np.load(hp, allow_pickle=True)
-    if rebal_date_str in set(z["rebal_dates"].astype(str).tolist()):
-        return False
+    with np.load(hp, allow_pickle=True) as z:
+        if rebal_date_str in set(z["rebal_dates"].astype(str).tolist()):
+            return False
+        existing = {k: z[k].copy() for k in z.files}
 
     n = len(codes)
     new_chunk = {
@@ -393,7 +395,7 @@ def _append_month_to_history(
         "y60_raw": np.full(n, np.nan, dtype=np.float32),
         "y60_neut": np.full(n, np.nan, dtype=np.float32),
     }
-    merged = {k: np.concatenate([z[k], new_chunk[k]], axis=0) for k in new_chunk}
+    merged = {k: np.concatenate([existing[k], new_chunk[k]], axis=0) for k in new_chunk}
     tmp = hp.with_suffix(".tmp.npz")
     np.savez_compressed(tmp, **merged)
     os.replace(tmp, hp)
@@ -410,19 +412,20 @@ def _append_kronos_embedding_history(
     """增量累积最近 60 个月的 Kronos embedding（并同步对齐回填后的 `y60_neut` / `end60_dates`）。"""
     if H_cur.ndim != 2 or H_cur.shape[1] < 64:
         return
-    hz = np.load(hp, allow_pickle=True)
-    h_dates = hz["rebal_dates"].astype(str)
-    h_end60 = hz["end60_dates"].astype(str)
-    h_y60 = hz["y60_neut"].astype(np.float32)
+    with np.load(hp, allow_pickle=True) as hz:
+        h_dates = hz["rebal_dates"].astype(str).copy()
+        h_end60 = hz["end60_dates"].astype(str).copy()
+        h_y60 = hz["y60_neut"].astype(np.float32).copy()
 
     if khp.is_file():
-        kz = np.load(khp, allow_pickle=True)
-        old_dates = kz["rebal_dates"].astype(str)
+        with np.load(khp, allow_pickle=True) as kz:
+            old_dates = kz["rebal_dates"].astype(str).copy()
+            old_H = kz["H"].copy()
         if rebal_date_str in set(old_dates.tolist()):
-            H_all = kz["H"]
+            H_all = old_H
             d_all = old_dates
         else:
-            H_all = np.concatenate([kz["H"], H_cur.astype(np.float16)], axis=0)
+            H_all = np.concatenate([old_H, H_cur.astype(np.float16)], axis=0)
             d_all = np.concatenate([old_dates, np.full(len(H_cur), rebal_date_str, dtype="<U10")], axis=0)
     else:
         H_all = H_cur.astype(np.float16)
@@ -1000,7 +1003,12 @@ def build_live_month_features(last_day: date) -> dict[str, Any]:
     is_bull = False
     if LONG_ASSETS_PATH.is_file():
         la = pd.read_parquet(LONG_ASSETS_PATH)
-        la.index = pd.to_datetime(la.index).normalize()
+        if "trading_date" in la.columns:
+            la = la.set_index(pd.to_datetime(la["trading_date"]).dt.normalize())
+        elif "date" in la.columns:
+            la = la.set_index(pd.to_datetime(la["date"]).dt.normalize())
+        else:
+            la.index = pd.to_datetime(la.index).normalize()
         la = la[~la.index.duplicated(keep="last")].sort_index()
         for oc in ("sp500_cny_tr", "gold_cny_tr"):
             if oc in la.columns:
@@ -1527,7 +1535,7 @@ def ensure_monthly_ai_pool(
         if force_retrain:
             cmd.append("--force-retrain")
 
-        proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=900)
+        proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=3600)
         if proc.returncode != 0:
             raise RuntimeError(
                 f"RTX 3090 AI 推理子进程失败（exit={proc.returncode}）：\n"
