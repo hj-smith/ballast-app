@@ -616,6 +616,7 @@ def _run_agy_once(
                 if idx == len(frames) - 1:
                     proc.stdin.close()
 
+            pipe_error: OSError | None = None
             try:
                 _send_frame(0)
                 assert proc.stdout is not None
@@ -652,6 +653,12 @@ def _run_agy_once(
                             continue
                         final_result = ev
                 proc.wait(timeout=10)
+            except OSError as exc:
+                pipe_error = exc
+                try:
+                    proc.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    stop_process_tree(proc)
             except subprocess.TimeoutExpired:
                 stop_process_tree(proc)
             finally:
@@ -662,6 +669,13 @@ def _run_agy_once(
             stderr_text = "".join(stderr_lines).strip()
             if timed_out.is_set():
                 raise AntigravityCliError(f"Antigravity CLI 超时（>{timeout}s）", code="timeout", retryable=True)
+            if pipe_error is not None:
+                detail = stderr_text or f"子进程退出码 {proc.returncode}"
+                raise AntigravityCliError(
+                    f"Antigravity CLI 管道断开（{pipe_error}）：{detail}",
+                    code="broken_pipe",
+                    retryable=True,
+                ) from pipe_error
 
             combined_err = f"{(final_result or {}).get('error') or ''}\n{stderr_text}".strip()
             if _LOGIN_RE.search(combined_err):

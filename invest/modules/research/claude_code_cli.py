@@ -283,6 +283,7 @@ def post_chat(
                 is_err = False
                 err_msg = ""
 
+                pipe_error: OSError | None = None
                 try:
                     assert proc.stdin is not None and proc.stdout is not None
                     proc.stdin.write(frame)
@@ -317,6 +318,12 @@ def post_chat(
                             if is_err:
                                 err_msg = result_text or str(obj.get("error") or "Claude Code CLI error")
                     proc.wait(timeout=10)
+                except OSError as exc:
+                    pipe_error = exc
+                    try:
+                        proc.wait(timeout=5)
+                    except subprocess.TimeoutExpired:
+                        stop_process_tree(proc)
                 finally:
                     watchdog.cancel()
                     err_thread.join(timeout=2.0)
@@ -325,6 +332,13 @@ def post_chat(
                 stderr_txt = "".join(stderr_lines).strip()
                 if timed_out.is_set():
                     raise ClaudeCodeCliError(f"Claude Code CLI 超时（>{timeout}s）", code="timeout", retryable=True)
+                if pipe_error is not None:
+                    detail = stderr_txt or f"子进程退出码 {proc.returncode}"
+                    raise ClaudeCodeCliError(
+                        f"Claude Code CLI 管道断开（{pipe_error}）：{detail}",
+                        code="broken_pipe",
+                        retryable=True,
+                    ) from pipe_error
                 combined_err = f"{err_msg}\n{stderr_txt}".strip()
                 if _AUTH_ERR_RE.search(combined_err):
                     raise ClaudeCodeCliError("官方 Claude Code CLI 尚未登录或鉴权失败", code="not_signed_in", retryable=True)

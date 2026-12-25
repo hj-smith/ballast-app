@@ -372,7 +372,11 @@ def _read_security_maps() -> tuple[dict[str, dict], dict[str, dict], dict[str, d
     return by_code, by_sid, by_name
 
 
-def _fetch_etf_nav_map(codes: list[str], db_path: Path | str | None = None) -> dict[str, dict]:
+def _fetch_etf_nav_map(
+    codes: list[str],
+    db_path: Path | str | None = None,
+    as_of: str | None = None,
+) -> dict[str, dict]:
     """只读查询 `etf_nav` 分别获取各 ETF 最新官宣单位净值（unit_nav）与最新交易所参考净值（iopv）。"""
     etf_codes = sorted({c for c in codes if c})
     if not etf_codes:
@@ -387,20 +391,22 @@ def _fetch_etf_nav_map(codes: list[str], db_path: Path | str | None = None) -> d
         cols = {r[1] for r in conn.execute("PRAGMA table_info(etf_nav)").fetchall()}
         has_iopv = "iopv" in cols
         ph = ",".join("?" for _ in etf_codes)
+        as_of_clause = " AND as_of <= ?" if as_of else ""
+        params = [*etf_codes, as_of] if as_of else etf_codes
         nav_rows = conn.execute(
             f"""SELECT code, as_of, unit_nav
                 FROM etf_nav
-                WHERE code IN ({ph}) AND unit_nav IS NOT NULL AND unit_nav > 0
+                WHERE code IN ({ph}) AND unit_nav IS NOT NULL AND unit_nav > 0{as_of_clause}
                 ORDER BY code, as_of DESC""",
-            etf_codes,
+            params,
         ).fetchall()
         iopv_rows = (
             conn.execute(
                 f"""SELECT code, as_of, iopv
                     FROM etf_nav
-                    WHERE code IN ({ph}) AND iopv IS NOT NULL AND iopv > 0
+                    WHERE code IN ({ph}) AND iopv IS NOT NULL AND iopv > 0{as_of_clause}
                     ORDER BY code, as_of DESC""",
-                etf_codes,
+                params,
             ).fetchall()
             if has_iopv
             else []
@@ -427,14 +433,27 @@ def _fetch_etf_nav_map(codes: list[str], db_path: Path | str | None = None) -> d
 def fetch_market_snapshots(
     codes: list[str] | set[str],
     db_path: Path | str | None = None,
+    as_of: date | str | None = None,
 ) -> tuple[dict[str, dict], str]:
-    """批量读取每只证券的真实最新收盘价、逐券最新行情日、20 日均额、停牌状态、涨跌停风险与 ETF 溢价。"""
+    """批量读取每只证券的真实最新收盘价、逐券最新行情日、20 日均额、停牌状态、涨跌停风险与 ETF 溢价。
+
+    传入 `as_of` 时严格按 `trading_date <= as_of` 与 `etf_nav.as_of <= as_of` 截取历史快照，
+    供港股通/混合模拟盘跨日补跑按目标交易日取数，避免被次日新行情覆写而触发 `SignalUnavailable`。
+    """
     code_list = sorted({str(c).strip() for c in codes if c})
     if not code_list:
         return {}, ""
 
-    valuation_day = datetime.now(BJ).date()
-    session = last_closed_session()
+    if as_of is not None:
+        as_of_date = as_of if isinstance(as_of, date) else date.fromisoformat(str(as_of)[:10])
+        valuation_day = as_of_date
+        session = as_of_date.isoformat()
+        as_of_iso: str | None = session
+    else:
+        as_of_date = None
+        valuation_day = datetime.now(BJ).date()
+        session = last_closed_session()
+        as_of_iso = None
 
     def _query() -> tuple[dict[str, dict], str]:
         by_code, _, _ = _load_security_maps()
@@ -446,31 +465,51 @@ def fetch_market_snapshots(
             return {}, ""
 
         with closing(duckdb.connect(config={"threads": 4})) as db:
-            market_latest_raw = db.execute(
-                "SELECT MAX(trading_date) FROM read_parquet(?)", [files[-1:]]
-            ).fetchone()[0]
+            if as_of_date is not None:
+                market_latest_raw = db.execute(
+                    "SELECT MAX(trading_date) FROM read_parquet(?) WHERE trading_date <= ?",
+                    [files, as_of_date],
+                ).fetchone()[0]
+            else:
+                market_latest_raw = db.execute(
+                    "SELECT MAX(trading_date) FROM read_parquet(?)", [files[-1:]]
+                ).fetchone()[0]
             market_latest_day = str(pd.Timestamp(market_latest_raw).date()) if market_latest_raw else ""
 
-            df = (
-                db.execute(
-                    """SELECT security_id, trading_date, close, volume, amount
-                       FROM read_parquet(?)
-                       WHERE security_id IN (SELECT UNNEST(?))
-                         AND close IS NOT NULL AND close > 0
-                       ORDER BY security_id, trading_date""",
-                    [files, list(sid_to_code.keys())],
-                ).df()
-                if sid_to_code
-                else pd.DataFrame()
-            )
+            if sid_to_code:
+                if as_of_date is not None:
+                    df = db.execute(
+                        """SELECT security_id, trading_date, close, volume, amount
+                           FROM read_parquet(?)
+                           WHERE security_id IN (SELECT UNNEST(?))
+                             AND trading_date <= ?
+                             AND close IS NOT NULL AND close > 0
+                           ORDER BY security_id, trading_date""",
+                        [files, list(sid_to_code.keys()), as_of_date],
+                    ).df()
+                else:
+                    df = db.execute(
+                        """SELECT security_id, trading_date, close, volume, amount
+                           FROM read_parquet(?)
+                           WHERE security_id IN (SELECT UNNEST(?))
+                             AND close IS NOT NULL AND close > 0
+                           ORDER BY security_id, trading_date""",
+                        [files, list(sid_to_code.keys())],
+                    ).df()
+            else:
+                df = pd.DataFrame()
 
         if "160216" in sid_to_code.values():
-            commodity = alloc_engine.fund_portfolios.commodity_prices().tail(25).copy()
-            commodity["security_id"] = by_code["160216"]["security_id"]
-            df = pd.concat([df.loc[df.security_id.ne(commodity["security_id"].iloc[-1])], commodity[df.columns]],
-                           ignore_index=True)
+            commodity = alloc_engine.fund_portfolios.commodity_prices()
+            if as_of_iso is not None:
+                commodity = commodity[commodity["trading_date"].astype(str).str[:10] <= as_of_iso]
+            commodity = commodity.tail(25).copy()
+            if not commodity.empty:
+                commodity["security_id"] = by_code["160216"]["security_id"]
+                df = pd.concat([df.loc[df.security_id.ne(commodity["security_id"].iloc[-1])], commodity[df.columns]],
+                               ignore_index=True)
         etf_codes = [c for c in code_list if (by_code.get(c, {}).get("instrument_type") == "ETF")]
-        nav_map = _fetch_etf_nav_map(etf_codes, db_path=db_path)
+        nav_map = _fetch_etf_nav_map(etf_codes, db_path=db_path, as_of=as_of_iso)
 
         snaps: dict[str, dict] = {}
         if not df.empty:
@@ -542,7 +581,7 @@ def fetch_market_snapshots(
     bars_sig = tuple(file_sig(p) for p in sorted(bars_dir.glob("*.parquet"))[-2:]) if bars_dir.is_dir() else ()
     lof_sig = file_sig(paths.STD_ROOT / "other_assets" / "commodity_lofs.parquet")
     snaps, market_day = cached_sig(
-        ("rb-mkt-snaps-v4", tuple(code_list), db_key, valuation_day, session),
+        ("rb-mkt-snaps-v5", tuple(code_list), db_key, valuation_day, session, as_of_iso),
         (db_sig(db_file), file_sig(SECURITIES_PATH), bars_sig, lof_sig),
         _query,
     )

@@ -223,7 +223,7 @@ def _default_ah30_plan(day: date, budget_cny: float, held_codes: set[str] | None
     funds_selected: dict[str, tuple[float, str]] = {}
     pending_funds: set[str] = set()
     universe = [code for key in plan["funds"] for code in fp.EXPOSURES[key][1]]
-    quotes, _ = fetch_market_snapshots(universe)
+    quotes, _ = fetch_market_snapshots(universe, as_of=day)
     choices = fp.choose_funds(plan["funds"], quotes, day.isoformat(), held_codes or set())
     for item in choices:
         if item["choices"][0]["ready"]:
