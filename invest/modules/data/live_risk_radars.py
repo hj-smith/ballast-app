@@ -26,6 +26,8 @@ HK_LIVE_JSON = paths.DATA_ROOT / "回测" / "hk_v2_lowbeta_live_snapshot.json"
 HK_OLD_JSON = HK_LIVE_JSON.with_name("hk_connect_v2_live_snapshot.json")
 VRP_PARQUET = paths.DATA_ROOT / "std" / "derivatives" / "pit_vol_vrp_curve.parquet"
 LH_EXT_PARQUET = paths.DATA_ROOT / "std" / "other_assets" / "long_horizon_extended.parquet"
+ALPHAPILOT_SHARES_PQ = paths.DATA_ROOT / "std" / "alphapilot" / "shares" / "cn.parquet"
+ALPHAPILOT_EARNINGS_PQ = paths.DATA_ROOT / "std" / "alphapilot" / "earnings" / "cn.parquet"
 SW_INDUSTRY_CSV = Path(__file__).resolve().parents[1] / "screening" / "sw_industry_map.csv"
 
 
@@ -47,7 +49,7 @@ def latest_close():
 def radar_signature(files_sig):
     bar_files = sorted((paths.STD_ROOT / "daily_bars").glob("year=*/*.parquet"))
     extra = [bar_files[-1]] if bar_files else []
-    return radar_clock(), latest_close(), files_sig([SFC_PARQUET, VRP_PARQUET, HK_LIVE_JSON, HK_OLD_JSON, LH_EXT_PARQUET, POLY_LATEST_JSON, *extra])
+    return radar_clock(), latest_close(), files_sig([SFC_PARQUET, VRP_PARQUET, HK_LIVE_JSON, HK_OLD_JSON, LH_EXT_PARQUET, POLY_LATEST_JSON, ALPHAPILOT_SHARES_PQ, ALPHAPILOT_EARNINGS_PQ, *extra])
 
 
 def _load_live_extended_frame(asset_cols: list[str]) -> pd.DataFrame:
@@ -776,6 +778,154 @@ def build_covariance_calibration_radar() -> dict:
     }
 
 
+def build_etf_flow_radar() -> dict:
+    """基于 AlphaPilot 严格次日可用（available <= 今日）全市场 ETF 每日总份额，追踪 6 只旗舰宽基/红利 ETF 净申赎资金流。"""
+    if not ALPHAPILOT_SHARES_PQ.is_file():
+        return {"available": False, "note": "本地尚未镜像 AlphaPilot ETF 每日份额表"}
+
+    flagships = [
+        ("510300.SH", "510300", "沪深300ETF"),
+        ("510500.SH", "510500", "中证500ETF"),
+        ("512100.SH", "512100", "中证1000ETF"),
+        ("588000.SH", "588000", "科创50ETF"),
+        ("510050.SH", "510050", "上证50ETF"),
+        ("510880.SH", "510880", "红利ETF"),
+    ]
+    syms = [x[0] for x in flagships]
+    today = radar_clock()[0]
+    df = pd.read_parquet(ALPHAPILOT_SHARES_PQ, filters=[("symbol", "in", syms)])
+    if df.empty:
+        return {"available": False, "note": "旗舰宽基 ETF 份额记录为空"}
+    df["available"] = pd.to_datetime(df["available"]).dt.date
+    df = df[df["available"] <= today].sort_values(["symbol", "available"])
+    if df.empty:
+        return {"available": False, "note": "无满足次日可用约束的 ETF 份额记录"}
+
+    # 读取最新一年 AlphaPilot 日线收盘价用于估算申赎金额（亿元）
+    px_map: dict[str, float] = {}
+    kline_dir = ALPHAPILOT_SHARES_PQ.parents[1] / "kline" / "1d" / "cn"
+    yr_files = sorted(kline_dir.glob("*.parquet")) if kline_dir.is_dir() else []
+    if yr_files:
+        kdf = pd.read_parquet(yr_files[-1], columns=["coin", "datetime", "close"], filters=[("coin", "in", syms)])
+        if not kdf.empty:
+            kdf = kdf.sort_values("datetime")
+            for sym, grp in kdf.groupby("coin"):
+                px_map[str(sym)] = float(grp["close"].iloc[-1])
+
+    rows: list[dict] = []
+    tot_5d_yi = 0.0
+    tot_20d_yi = 0.0
+    latest_avail = None
+    for sym, code6, label in flagships:
+        sub = df[df["symbol"] == sym].drop_duplicates("available", keep="last").sort_values("available")
+        if len(sub) < 6:
+            continue
+        cur = sub.iloc[-1]
+        cur_sh = float(cur["shares"])
+        sh_5 = float(sub.iloc[-6]["shares"]) if len(sub) >= 6 else cur_sh
+        sh_20 = float(sub.iloc[-21]["shares"]) if len(sub) >= 21 else float(sub.iloc[0]["shares"])
+        d5_sh = cur_sh - sh_5
+        d20_sh = cur_sh - sh_20
+        px = px_map.get(sym, 0.0)
+        flow_5d_yi = (d5_sh * px) / 1e8 if px > 0 else 0.0
+        flow_20d_yi = (d20_sh * px) / 1e8 if px > 0 else 0.0
+        tot_5d_yi += flow_5d_yi
+        tot_20d_yi += flow_20d_yi
+        av_d = cur["available"]
+        if latest_avail is None or av_d > latest_avail:
+            latest_avail = av_d
+        rows.append({
+            "code": code6,
+            "name": label,
+            "available_date": av_d.isoformat(),
+            "counted_date": str(cur["counted"])[:10],
+            "shares_yi": round(cur_sh / 1e8, 2),
+            "flow_5d_yi_rmb": round(flow_5d_yi, 2),
+            "flow_20d_yi_rmb": round(flow_20d_yi, 2),
+            "chg_20d_pct": round(100.0 * d20_sh / max(sh_20, 1.0), 2),
+        })
+
+    if not rows or latest_avail is None:
+        return {"available": False, "note": "宽基 ETF 份额样本不足"}
+
+    expected = latest_close()
+    stale = bool(expected and (expected - latest_avail).days > 5)
+    if tot_20d_yi >= 80.0:
+        regime, level = "机构资金显著净申购（宽基托底偏强）", "ok"
+    elif tot_20d_yi <= -80.0:
+        regime, level = "宽基 ETF 持续净赎回（留意筹码派发）", "warn"
+    else:
+        regime, level = "宽基 ETF 资金流相对平稳", "live"
+
+    return {
+        "available": True,
+        "as_of": latest_avail.isoformat(),
+        "stale": stale,
+        "total_flow_5d_yi_rmb": round(tot_5d_yi, 2),
+        "total_flow_20d_yi_rmb": round(tot_20d_yi, 2),
+        "regime_label": regime,
+        "level": level,
+        "rows": rows,
+        "policy_note": "基于 AlphaPilot 严格次日可用（available <= 今日）交易所 ETF 每日总份额，跟踪 6 只主力宽基与红利 ETF 的近 5 日 / 20 日净申赎资金流，仅作机构筹码风向观察，不改动封存主方案。",
+    }
+
+
+def build_earnings_reschedule_radar(picks: list[dict] | None = None) -> dict:
+    """基于 AlphaPilot A 股财报预约与改期日历，预警持仓中临时推迟披露（rescheduled > scheduled）的会计排雷红灯。"""
+    if not ALPHAPILOT_EARNINGS_PQ.is_file():
+        return {"available": False, "note": "本地尚未镜像 AlphaPilot A 股财报预约改期表"}
+
+    today = radar_clock()[0]
+    df = pd.read_parquet(ALPHAPILOT_EARNINGS_PQ)
+    if df.empty:
+        return {"available": False, "note": "财报预约改期表为空"}
+
+    df["code6"] = df["symbol"].astype(str).str.split(".").str[0].str.zfill(6)
+    df["sched_d"] = pd.to_datetime(df["scheduled"], errors="coerce").dt.date
+    df["resched_d"] = pd.to_datetime(df["rescheduled"], errors="coerce").dt.date
+    df["actual_d"] = pd.to_datetime(df["date"], errors="coerce").dt.date
+
+    # 聚焦近 180 天至未来 150 天内的报告预约窗
+    win_start = today - timedelta(days=180)
+    win_end = today + timedelta(days=150)
+    eff_d = df["resched_d"].fillna(df["sched_d"])
+    sub = df[eff_d.notna() & (eff_d >= win_start) & (eff_d <= win_end)].copy()
+    sub["is_delayed"] = sub["resched_d"].notna() & sub["sched_d"].notna() & (sub["resched_d"] > sub["sched_d"])
+    market_delayed = int(sub["is_delayed"].sum())
+
+    pick_map = {str(p.get("code", "")).split(".")[0].zfill(6): str(p.get("name") or "") for p in (picks or [])}
+    delayed_alerts: list[dict] = []
+    upcoming: list[dict] = []
+    if pick_map:
+        psub = sub[sub["code6"].isin(pick_map)].sort_values(["code6", "period"], ascending=[True, False])
+        for code6, grp in psub.groupby("code6"):
+            r = grp.iloc[0]
+            rec = {
+                "code": code6,
+                "name": pick_map.get(code6) or "",
+                "period": str(r["period"])[:10],
+                "scheduled": str(r["sched_d"]) if pd.notna(r["sched_d"]) else "",
+                "rescheduled": str(r["resched_d"]) if pd.notna(r["resched_d"]) else "",
+                "actual_date": str(r["actual_d"]) if pd.notna(r["actual_d"]) else "",
+                "delayed": bool(r["is_delayed"]),
+            }
+            if rec["delayed"]:
+                delayed_alerts.append(rec)
+            elif rec["scheduled"] and not rec["actual_date"]:
+                upcoming.append(rec)
+
+    return {
+        "available": True,
+        "as_of": today.isoformat(),
+        "market_delayed_count": market_delayed,
+        "checked_picks": len(pick_map),
+        "delayed_alert_count": len(delayed_alerts),
+        "delayed_alerts": delayed_alerts,
+        "upcoming": upcoming[:12],
+        "policy_note": "学术与实盘法证信号：财报预约披露日被临时推迟（rescheduled > scheduled）往往伴随审计分歧或业绩不及预期，现作选股持仓法证预警雷达。",
+    }
+
+
 def build_all_live_radars(picks: list[dict] | None = None) -> dict:
     hk_sfc = build_hk_sfc_crowding_radar()
     etf_option_vrp = build_etf_option_vrp_radar()
@@ -785,6 +935,8 @@ def build_all_live_radars(picks: list[dict] | None = None) -> dict:
     absorption_ratio = build_absorption_ratio_radar()
     polymarket_macro = build_polymarket_macro_radar()
     cov_calibration = build_covariance_calibration_radar()
+    etf_flow = build_etf_flow_radar()
+    earnings_reschedule = build_earnings_reschedule_radar(picks=picks)
 
     freshness_summary = decorate_payload_freshness(
         {
@@ -795,6 +947,7 @@ def build_all_live_radars(picks: list[dict] | None = None) -> dict:
                 "absorption_ratio": {"available": absorption_ratio.get("available"), "stale": absorption_ratio.get("stale"), "as_of": absorption_ratio.get("as_of"), "max_age_seconds": 5 * 86400},
                 "polymarket_macro": {"available": polymarket_macro.get("available"), "stale": polymarket_macro.get("stale"), "updated_at": polymarket_macro.get("fetched_at_utc") or polymarket_macro.get("as_of"), "max_age_seconds": 36 * 3600},
                 "covariance_calibration": {"available": cov_calibration.get("available"), "stale": cov_calibration.get("stale"), "as_of": cov_calibration.get("as_of"), "max_age_seconds": 5 * 86400},
+                "etf_flow": {"available": etf_flow.get("available"), "stale": etf_flow.get("stale"), "as_of": etf_flow.get("as_of"), "max_age_seconds": 5 * 86400},
             }
         }
     )
@@ -808,6 +961,8 @@ def build_all_live_radars(picks: list[dict] | None = None) -> dict:
         "absorption_ratio": absorption_ratio,
         "polymarket_macro": polymarket_macro,
         "covariance_calibration": cov_calibration,
+        "etf_flow": etf_flow,
+        "earnings_reschedule": earnings_reschedule,
         "freshness_guard": {
             "stale": freshness_summary["stale"],
             "stale_components": freshness_summary["stale_components"],

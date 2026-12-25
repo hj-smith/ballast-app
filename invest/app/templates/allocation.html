@@ -1440,6 +1440,36 @@
   {% endif %}
 </section>
 {% endif %}
+{% if live_radars.etf_flow %}
+{% set ef = live_radars.etf_flow %}
+<section class="alloc-card" style="margin-bottom:16px;" aria-label="宽基ETF每日净申赎资金流与财报改期排雷雷达">
+  <h3>
+    <span>宽基 ETF 每日净申赎资金流 & 财报改期排雷雷达（AlphaPilot 严格次日 PIT）</span>
+    {% if ef.available %}
+    <span class="alloc-badge {{ ef.level }}">{{ ef.regime_label }}</span>
+    {% endif %}
+  </h3>
+  {% if ef.available %}
+  <div class="sub" style="margin-bottom:8px;">
+    可用日 <strong>{{ ef.as_of }}</strong> · 6 大宽基/红利 ETF 合计：近 5 日 <strong>{{ "%+.1f"|format(ef.total_flow_5d_yi_rmb) }} 亿</strong> / 近 20 日 <strong>{{ "%+.1f"|format(ef.total_flow_20d_yi_rmb) }} 亿</strong>
+  </div>
+  <div class="sub" style="margin-bottom:8px;">
+    {% for r in ef.rows %}
+    <strong>{{ r.name }}</strong>（{{ r.code }}）：20日 <strong>{{ "%+.1f"|format(r.flow_20d_yi_rmb) }}亿</strong>（{{ "%+.1f%%"|format(r.chg_20d_pct) }}）{% if not loop.last %} · {% endif %}
+    {% endfor %}
+  </div>
+  {% if live_radars.earnings_reschedule and live_radars.earnings_reschedule.available %}
+  {% set er = live_radars.earnings_reschedule %}
+  <div class="sub" style="margin-bottom:8px;">
+    财报预约改期排雷（全市场近期推迟 <strong>{{ er.market_delayed_count }}</strong> 例）：当前持仓核查 {{ er.checked_picks }} 只，命中推迟预警 <strong>{{ er.delayed_alert_count }}</strong> 只{% if er.delayed_alerts %}（{% for a in er.delayed_alerts %}{{ a.name }} {{ a.code }}：{{ a.scheduled }}→{{ a.rescheduled }}{% if not loop.last %}、{% endif %}{% endfor %}）{% endif %}
+  </div>
+  {% endif %}
+  <p class="sub" style="margin:0;">{{ ef.policy_note }}</p>
+  {% else %}
+  <p class="sub" style="margin:0;">{{ ef.note }}</p>
+  {% endif %}
+</section>
+{% endif %}
 {% endif %}
 
 <div class="alloc-card">

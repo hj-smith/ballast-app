@@ -298,6 +298,18 @@ class TestOssUpgrades(unittest.TestCase):
             for f in matched:
                 self.assertIn("同花顺扶摇", str(f.get("daily_limit_text") or ""))
 
+    def test_alphapilot_etf_flow_and_earnings_reschedule_radars(self):
+        from invest.modules.data import live_risk_radars as lr
+
+        ef = lr.build_etf_flow_radar()
+        if lr.ALPHAPILOT_SHARES_PQ.is_file():
+            self.assertTrue(ef["available"])
+            self.assertGreaterEqual(len(ef["rows"]), 4)
+        er = lr.build_earnings_reschedule_radar(picks=[{"code": "600519", "name": "贵州茅台"}])
+        if lr.ALPHAPILOT_EARNINGS_PQ.is_file():
+            self.assertTrue(er["available"])
+            self.assertEqual(er["checked_picks"], 1)
+
 
 if __name__ == "__main__":
     unittest.main()
