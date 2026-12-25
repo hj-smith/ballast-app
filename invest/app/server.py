@@ -473,6 +473,7 @@ def home_head():
 
 @app.get("/api/health", include_in_schema=False)
 def health(detail: int = 0):
+    from datetime import timezone as _tz
     from invest.modules.data.feed_guard import GLOBAL_FEED_GUARD, decorate_payload_freshness
     from invest.modules.data.polymarket_macro import POLY_LATEST_JSON
     from invest.modules.data.live_risk_radars import SFC_PARQUET, VRP_PARQUET
@@ -481,7 +482,7 @@ def health(detail: int = 0):
     if detail:
         def _mtime_iso(p: Path) -> str | None:
             try:
-                return datetime.fromtimestamp(p.stat().st_mtime, tz=timezone.utc).isoformat().replace("+00:00", "Z")
+                return datetime.fromtimestamp(p.stat().st_mtime, tz=_tz.utc).isoformat().replace("+00:00", "Z")
             except OSError:
                 return None
 
