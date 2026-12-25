@@ -32,7 +32,22 @@ import torch.nn.functional as F
 from sklearn.linear_model import Ridge
 
 torch.set_num_threads(4)
-DEVICE = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+
+
+def _select_device(min_free_gb: float = 6.0) -> torch.device:
+    if not torch.cuda.is_available():
+        return torch.device("cpu")
+    try:
+        free_bytes, _total = torch.cuda.mem_get_info()
+        if free_bytes < int(min_free_gb * (1024 ** 3)):
+            print(f"[run_ai_stock_gpu] GPU 空闲显存仅 {free_bytes / (1024 ** 3):.2f} GB < {min_free_gb:.1f} GB，安全切 CPU 防止 OOM", file=sys.stderr)
+            return torch.device("cpu")
+    except Exception:
+        return torch.device("cpu")
+    return torch.device("cuda")
+
+
+DEVICE = _select_device(6.0)
 TABICL_SEEDS = (42, 137, 2026)
 
 

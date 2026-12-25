@@ -25,6 +25,39 @@ SOURCE = "sina.klc_td_sh"
 STD_CALENDAR_PATH = STD_ROOT / "calendar" / "exchange=CN" / "calendar.parquet"
 RAW_DIR = RAW_ROOT / "sina" / "trade_calendar"
 
+# 仅用于新浪日历接口跨年滞后时的官方交易所休市公告补齐（一旦新浪同步该年份即自动以新浪为准，绝不瞎猜工作日）
+# 2027 年依据《关于上海证券交易所2027年部分节假日休市安排的通知》：
+# 元旦 1/1-1/3，春节 2/5-2/14，清明 4/3-4/5，劳动节 5/1-5/5，端午 6/9，中秋 9/15，国庆 10/1-10/7（均含周末休市）
+OFFICIAL_SSE_HOLIDAYS_BY_YEAR: dict[int, frozenset[date]] = {
+    2027: frozenset(
+        [
+            date(2027, 1, 1),
+            *(date(2027, 2, d) for d in range(5, 14)),
+            date(2027, 4, 5),
+            *(date(2027, 5, d) for d in range(3, 6)),
+            date(2027, 6, 9),
+            date(2027, 9, 15),
+            *(date(2027, 10, d) for d in range(1, 8)),
+        ]
+    ),
+}
+
+
+def _official_supplement_days(max_sina_year: int) -> list[date]:
+    """为新浪尚未发布的、但沪深交易所已正式公告节假日休市安排的年份生成官方交易日。"""
+    extra: list[date] = []
+    for yr in sorted(OFFICIAL_SSE_HOLIDAYS_BY_YEAR):
+        if yr <= max_sina_year:
+            continue
+        closed = OFFICIAL_SSE_HOLIDAYS_BY_YEAR[yr]
+        cur = date(yr, 1, 1)
+        end = date(yr, 12, 31)
+        while cur <= end:
+            if cur.weekday() < 5 and cur not in closed:
+                extra.append(cur)
+            cur += timedelta(days=1)
+    return extra
+
 
 class CalendarCoverageError(Exception):
     """查询日期超出已落盘日历的覆盖范围。"""
@@ -49,17 +82,21 @@ def _check_covered(days: tuple[date, ...], d: date) -> None:
 
 
 def refresh_cn_calendar() -> int:
-    """取新浪交易日历，落 raw 与 std，返回天数。"""
+    """取新浪交易日历（新浪跨年滞后时按官方沪深交易所已公告休市通知补齐），落 raw 与 std，返回天数。"""
     fetched_at = datetime.now(timezone.utc)
     raw = ak.calendar_trade_date_hist_sina()  # akshare 1.20.45 里旧的 tool_trade_date_hist_sina 改名为这个
     write_sdk_frame("sina", "trade_calendar", {}, raw)
 
-    days = sorted(set(raw["trade_date"]))
-    std = pd.DataFrame({"trading_date": days, "source": SOURCE, "fetched_at": fetched_at})
+    sina_days = sorted(set(raw["trade_date"]))
+    max_sina_year = max(sina_days).year if sina_days else 0
+    extra_days = _official_supplement_days(max_sina_year)
+    rows = [{"trading_date": d, "source": SOURCE, "fetched_at": fetched_at} for d in sina_days]
+    rows.extend({"trading_date": d, "source": "sse.official_holiday_notice", "fetched_at": fetched_at} for d in extra_days)
+    std = pd.DataFrame(rows).sort_values("trading_date").drop_duplicates("trading_date", keep="first")
     STD_CALENDAR_PATH.parent.mkdir(parents=True, exist_ok=True)
     std.to_parquet(STD_CALENDAR_PATH, index=False)
     _trading_days.cache_clear()
-    return len(days)
+    return len(std)
 
 
 def is_trading_day(exchange: str, d: date) -> bool:

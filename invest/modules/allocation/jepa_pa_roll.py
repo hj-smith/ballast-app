@@ -561,6 +561,7 @@ def refresh_jepa_pa_v2_snapshot(
     snap = {
         "model_version": "jepa_pa_v2",
         "as_of": last_day.isoformat(),
+        "decision_day": decision_day.isoformat(),
         "rebal_date": decision_day.isoformat(),
         "half_tag": half_tag,
         "generated_at": datetime.now(BJ).isoformat(timespec="seconds"),
@@ -679,7 +680,7 @@ def _pack_jepa_v45_hybrid(
 def _snapshot_matches_day(doc: dict[str, Any], expected_decision_day: date | None) -> bool:
     if expected_decision_day is None:
         return True
-    snap_day = str(doc.get("decision_day") or "").strip()[:10]
+    snap_day = str(doc.get("decision_day") or doc.get("rebal_date") or "").strip()[:10]
     return snap_day == expected_decision_day.isoformat()
 
 

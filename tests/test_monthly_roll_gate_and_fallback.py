@@ -35,13 +35,14 @@ class TestMonthlyRollGateAndFallback(unittest.TestCase):
             )
 
     def test_jepa_snapshot_rejects_stale_month(self):
-        """传入目标决策日时，旧月份快照必须被拒绝，防止静默沿用上月名单。"""
+        """传入目标决策日时，旧月份快照必须被拒绝；同时兼容 refresh_jepa_pa_v2_snapshot 真实输出的 rebal_date 字段。"""
         with tempfile.TemporaryDirectory() as tmp:
             snap = Path(tmp) / "snap.json"
+            # 模拟 refresh_jepa_pa_v2_snapshot 真实 schema（仅写 rebal_date 也能识别同月）
             snap.write_text(
                 json.dumps(
                     {
-                        "decision_day": "2026-12-01",
+                        "rebal_date": "2026-12-01",
                         "models": {
                             "JEPA_PA_v2_Hybrid": {"alpha_order": [{"code": "600519"}], "dual_order": [{"code": "600519"}]},
                             "JEPA_PA_v45_Hybrid": {"alpha_order": [{"code": "600519"}], "dual_order": [{"code": "600519"}]},
@@ -54,6 +55,9 @@ class TestMonthlyRollGateAndFallback(unittest.TestCase):
                 a_ok, d_ok = jepa_pa_roll.load_jepa_v2_orders(expected_decision_day=date(2026, 12, 1))
                 self.assertEqual(len(a_ok), 1)
                 self.assertEqual(len(d_ok), 1)
+                a45_ok, d45_ok = jepa_pa_roll.load_jepa_v45_orders(expected_decision_day=date(2026, 12, 1))
+                self.assertEqual(len(a45_ok), 1)
+                self.assertEqual(len(d45_ok), 1)
                 a_stale, d_stale = jepa_pa_roll.load_jepa_v2_orders(expected_decision_day=date(2027, 1, 4))
                 self.assertEqual(a_stale, [])
                 self.assertEqual(d_stale, [])
@@ -61,16 +65,42 @@ class TestMonthlyRollGateAndFallback(unittest.TestCase):
                 self.assertEqual(a45_stale, [])
                 self.assertEqual(d45_stale, [])
 
-    def test_compute_month_targets_honest_v5_and_per_scheme_fallback(self):
-        """缺失自研专用池时必须标 fallback_flag=True；v5 复用 v4.5 池时必须如实标 jepa_pa_v45_proxy。"""
+    def test_compute_month_targets_honest_v5_and_within_sleeve_stock_sum(self):
+        """缺失自研专用池时必须标 fallback_flag=True；所有方案 stocks 字典须与封存表一致（sum == 1.0）。"""
         with patch.object(jepa_pa_roll, "load_jepa_v2_orders", return_value=([], [])), patch.object(
             jepa_pa_roll, "load_jepa_v45_orders", return_value=([], [])
         ):
             df = monthly_roll.compute_month_targets(date(2026, 12, 1), date(2026, 11, 27), ai_pool_row={})
+        self.assertEqual(len(df), len(fund_portfolios.CATALOG) * 2)
         sub_v5 = df[(df["scheme"] == fund_portfolios.JEPA_PA_V5) & (df["capital"] == 1000000)].iloc[0]
         self.assertTrue(bool(sub_v5["fallback_flag"]))
         self.assertTrue(str(sub_v5["stock_source"]).endswith("_fallback"))
         self.assertNotEqual(str(sub_v5["stock_source"]), "jepa_pa_v5_dual_pool")
+        for row in df.itertuples(index=False):
+            stks = json.loads(row.stocks)
+            fnds = json.loads(row.funds)
+            if float(row.equity) > 1e-6:
+                self.assertAlmostEqual(sum(stks.values()), 1.0, places=5, msg=f"{row.scheme} stocks sum != 1.0")
+            self.assertAlmostEqual(float(row.equity) + sum(fnds.values()) + float(row.cash), 1.0, places=5)
+
+    def test_official_2027_calendar_and_signal_files(self):
+        """2027 年官方沪深交易日补齐逻辑与模拟盘 signal_files 监控清单核验。"""
+        from invest.modules.simulation import portfolio_paper
+        from invest.platform.calendar import trading_calendar
+
+        days_2027 = set(trading_calendar._official_supplement_days(2026))
+        self.assertIn(date(2027, 1, 4), days_2027)
+        self.assertNotIn(date(2027, 1, 1), days_2027)
+        self.assertNotIn(date(2027, 2, 5), days_2027)
+        self.assertNotIn(date(2027, 2, 12), days_2027)
+        self.assertIn(date(2027, 2, 15), days_2027)
+        self.assertNotIn(date(2027, 10, 1), days_2027)
+        self.assertIn(date(2027, 10, 8), days_2027)
+        self.assertEqual(trading_calendar._official_supplement_days(2027), [])
+
+        sf_names = {p.name for p in portfolio_paper.signal_files()}
+        self.assertIn("apex_t_cta_verified_targets.parquet", sf_names)
+        self.assertIn("jepa_pa_v5_verified_targets.parquet", sf_names)
 
     def test_allocation_page_renders_unified_six_tier_categories(self):
         """电脑端 /allocation 下拉框应按 SCHEME_CATEGORY_ORDER 正确分组展示 6 层方案分类。"""

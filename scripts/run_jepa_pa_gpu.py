@@ -27,8 +27,24 @@ import torch.nn as nn
 import torch.nn.functional as F
 from scipy.stats import rankdata
 
+import sys
 torch.set_num_threads(4)
-DEVICE = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+
+
+def _select_device(min_free_gb: float = 6.0) -> torch.device:
+    if not torch.cuda.is_available():
+        return torch.device("cpu")
+    try:
+        free_bytes, _total = torch.cuda.mem_get_info()
+        if free_bytes < int(min_free_gb * (1024 ** 3)):
+            print(f"[run_jepa_pa_gpu] GPU 空闲显存仅 {free_bytes / (1024 ** 3):.2f} GB < {min_free_gb:.1f} GB，安全切 CPU 防止 OOM", file=sys.stderr)
+            return torch.device("cpu")
+    except Exception:
+        return torch.device("cpu")
+    return torch.device("cuda")
+
+
+DEVICE = _select_device(6.0)
 SEEDS = (42, 137, 2026)
 ARCH_SPECS = (
     ("JEPA_ResGate_PA", 5.0),
@@ -199,7 +215,7 @@ class PA20Encoder(nn.Module):
 
     def forward(self, s_pa: torch.Tensor) -> torch.Tensor:
         B, M, L, C = s_pa.shape
-        x = s_pa.reshape(B * M, L, C).transpose(1, 2)
+        x = s_pa.to(dtype=self.in_proj.weight.dtype).reshape(B * M, L, C).transpose(1, 2)
         h = self.blocks(self.in_proj(x))
         feat = torch.cat([h[:, :, -1], h[:, :, -5:].mean(dim=-1), h.mean(dim=-1)], dim=-1)
         return self.fc(feat).reshape(B, M, -1)

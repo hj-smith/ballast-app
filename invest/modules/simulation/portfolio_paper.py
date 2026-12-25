@@ -530,11 +530,11 @@ def signal_files():
     return (*dict.fromkeys((
                 *fp.table_sources(fp.TARGETS),
                 *fp.table_sources(fp.SELECTION),
-                *(peer.with_name(name) for peer, (name, _) in fp.HIGH52_TABLES.items()),
-                *(peer.with_name(name) for peer, (name, _) in fp.R130_TABLES.items()),
-                *(peer.with_name(name) for peer, (name, _) in fp.R132_TABLES.items()),
-                *(peer.with_name(name) for peer, (name, _) in fp.VANGUARD_BOOST_TABLES.items()),
-                *(peer.with_name(name) for peer, (name, _) in fp.APEX_CTA_TABLES.items()),
+                *(
+                    peer.with_name(name)
+                    for _label, mapping in fp.OPTIONAL_TABLE_GROUPS
+                    for peer, (name, _) in mapping.items()
+                ),
             )),
             alloc_engine.ALPHA_MAX_LIVE_SNAPSHOT_PATH, alloc_engine.NN_V2_LIVE_SNAPSHOT_PATH,
             alloc_engine.NN_V4_KM_LIVE_SNAPSHOT_PATH, ADAPTIVE_ML_SNAPSHOT_PATH, alloc_engine.NN_SHADOW_LIVE_PATH)

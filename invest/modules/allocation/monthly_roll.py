@@ -767,31 +767,45 @@ def _compute_all_macro_budgets(
 
 
 def _load_public_fund_counts(last_day: date) -> dict[str, int]:
-    """读取截至 `last_day`（公告晚于季末 126 自然日内、且披露日严格早于 `last_day`）的公募前十重仓持股家数。"""
+    """读取截至 `last_day`（季末 126 自然日内、披露可用日严格 <= `last_day`）的公募前十重仓持股家数（严格 PIT）。"""
     counts: dict[str, int] = {}
-    if not BUSINESS_DB.is_file():
-        return counts
-    with closing(sqlite3.connect(f"file:{BUSINESS_DB}?mode=ro", uri=True, timeout=5.0)) as conn:
-        has_tbl = conn.execute(
-            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='ext_inst_holding'"
-        ).fetchone()
-        if not has_tbl:
-            return counts
-        cols = {r[1] for r in conn.execute("PRAGMA table_info(ext_inst_holding)").fetchall()}
-        date_col = "report_date" if "report_date" in cols else ("as_of" if "as_of" in cols else None)
-        code_col = "code" if "code" in cols else ("security_id" if "security_id" in cols else None)
-        cnt_col = "fund_count" if "fund_count" in cols else ("inst_count" if "inst_count" in cols else None)
-        if not (date_col and code_col and cnt_col):
-            return counts
-        cutoff_low = (last_day - timedelta(days=126)).isoformat()
-        rows = conn.execute(
-            f"SELECT {code_col}, MAX({cnt_col}) FROM ext_inst_holding "
-            f"WHERE {date_col} >= ? AND {date_col} < ? GROUP BY {code_col}",
-            (cutoff_low, last_day.isoformat()),
-        ).fetchall()
-        for c, cnt in rows:
-            if c and cnt:
-                counts[str(c).split(".")[0].zfill(6)] = int(cnt)
+    cutoff_low = (last_day - timedelta(days=126)).isoformat()
+    last_iso = last_day.isoformat()
+    if BUSINESS_DB.is_file():
+        with closing(sqlite3.connect(f"file:{BUSINESS_DB}?mode=ro", uri=True, timeout=5.0)) as conn:
+            has_tbl = conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='ext_inst_holding'"
+            ).fetchone()
+            if has_tbl:
+                cols = {r[1] for r in conn.execute("PRAGMA table_info(ext_inst_holding)").fetchall()}
+                if {"code", "portfolio", "period", "disclosed_at"}.issubset(cols):
+                    rows = conn.execute(
+                        "SELECT code, COUNT(DISTINCT portfolio) FROM ext_inst_holding "
+                        "WHERE period >= ? AND period <= ? "
+                        "  AND disclosed_at IS NOT NULL AND disclosed_at <> '' AND substr(disclosed_at, 1, 10) < ? "
+                        "GROUP BY code",
+                        (cutoff_low, last_iso, last_iso),
+                    ).fetchall()
+                    for c, cnt in rows:
+                        if c and cnt:
+                            counts[str(c).split(".")[0].zfill(6)] = int(cnt)
+    # 若存在标准 PIT 公募季报持仓表（一季报 03-31 / 四季报 12-31，含 available 公告可用日），严格过滤合并
+    pub_pq = DATA_ROOT / "回测" / "public_fund_holdings.parquet"
+    if not counts and pub_pq.is_file():
+        df_p = pd.read_parquet(pub_pq)
+        if {"fund", "code", "period", "available"}.issubset(df_p.columns) and not df_p.empty:
+            per = df_p["period"].astype(str).str.slice(0, 10)
+            avail = df_p["available"].astype(str).str.slice(0, 10)
+            ok = (
+                (per >= cutoff_low)
+                & (per <= last_iso)
+                & (avail <= last_iso)
+                & (per.str.endswith("-03-31") | per.str.endswith("-12-31"))
+            )
+            sub = df_p.loc[ok]
+            if not sub.empty:
+                grp = sub.groupby(sub["code"].astype(str).str.zfill(6))["fund"].nunique()
+                counts = {str(k): int(v) for k, v in grp.items() if int(v) > 0}
     return counts
 
 
@@ -1608,7 +1622,7 @@ def compute_month_targets(
                     funds[etf] = float(vec[idx_c])
 
             # 精确补齐至 1.0（若有注水封顶截断导致股票实际权重低于 equity，余量自动留现金）
-            stocks = _select_stocks_for_scheme(
+            stocks_total = _select_stocks_for_scheme(
                 scheme,
                 equity,
                 use_pool,
@@ -1618,7 +1632,7 @@ def compute_month_targets(
                 held_map.get(scheme, set()),
                 decision_day,
             )
-            actual_eq = float(sum(stocks.values()))
+            actual_eq = float(sum(stocks_total.values()))
             if actual_eq < equity - 1e-12:
                 cash += equity - actual_eq
                 equity = actual_eq
@@ -1626,28 +1640,35 @@ def compute_month_targets(
             if abs(rem_err) > 1e-12:
                 cash = max(0.0, cash + rem_err)
 
+            # 与全部封存目标表（tilt/r124/vanguard/apex）100% 对齐：`stocks` 字典统一存股票仓内权重（sum == 1.0）
+            stocks_in_sleeve = (
+                {k: round(float(v) / actual_eq, 10) for k, v in sorted(stocks_total.items()) if float(v) > 1e-12}
+                if actual_eq > 1e-12
+                else {}
+            )
+
             us_day_val = iv_info["us_day"] if (is_iv and iv_info["valid"]) else pd.NaT
             shift_val = diag["iv_shifts"].get(scheme, float("nan")) if (is_iv and iv_info["valid"]) else float("nan")
             sr_obs_val = diag["sr_obs_day"] if scheme == fund_portfolios.R130_CONTRARIAN else pd.NaT
             sr_deg_val = bool(diag["sr_degraded"]) if scheme == fund_portfolios.R130_CONTRARIAN else None
 
-            stocks_json = json.dumps(stocks, ensure_ascii=False, sort_keys=True)
+            stocks_json = json.dumps(stocks_in_sleeve, ensure_ascii=False, sort_keys=True)
             funds_json = json.dumps(funds, ensure_ascii=False, sort_keys=True)
 
             qdii_w = float(sum(v for k, v in funds.items() if k in QDII_ETFS))
-            stk_vals = sorted((float(v) for v in stocks.values() if float(v) > 0), reverse=True)
+            stk_vals = sorted((float(v) for v in stocks_total.values() if float(v) > 0), reverse=True)
             max_stk_w = stk_vals[0] if stk_vals else 0.0
             top5_w = float(sum(stk_vals[:5]))
             eq_norm = [v / actual_eq for v in stk_vals] if actual_eq > 1e-12 else []
             eff_n = (1.0 / float(sum(x * x for x in eq_norm))) if eq_norm else 0.0
             sec_totals: dict[str, float] = defaultdict(float)
-            for c_k, w_k in stocks.items():
+            for c_k, w_k in stocks_total.items():
                 sec_totals[ind_map.get(c_k, "其他")] += float(w_k)
             max_sec_w = max(sec_totals.values()) if sec_totals else 0.0
 
             ah_swaps_json = None
             if scheme == fund_portfolios.R132_AH30:
-                sw = _compute_ah_swaps_for_month(stocks, cap, last_day, feat, prev_ah_swaps.get(cap, {}))
+                sw = _compute_ah_swaps_for_month(stocks_total, cap, last_day, feat, prev_ah_swaps.get(cap, {}))
                 ah_swaps_json = json.dumps(sw, ensure_ascii=False, sort_keys=True)
             rows.append({
                 "scheme": scheme,
