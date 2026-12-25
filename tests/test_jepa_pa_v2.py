@@ -21,6 +21,7 @@ class TestJepaPaV2FullIntegration(unittest.TestCase):
             fund_portfolios.VANGUARD_FIX15,
             fund_portfolios.VANGUARD_FUT15,
             fund_portfolios.DUAL_CORE_1X,
+            fund_portfolios.APEX_T_CTA1X,
             fund_portfolios.APEX_CTA1X,
             fund_portfolios.APEX_CTA15,
             fund_portfolios.APEX_FUT15,
@@ -61,6 +62,7 @@ class TestJepaPaV2FullIntegration(unittest.TestCase):
             ("fund_bg_vanguard_fix15", 8),
             ("fund_bg_vanguard_fut15", 8),
             ("fund_bg_dual_core_1x", 8),
+            ("fund_bg_apex_t_cta1x", 8),
             ("fund_bg_apex_cta1x", 8),
             ("fund_bg_apex_cta15", 8),
             ("fund_bg_apex_fut15", 8),
@@ -109,7 +111,7 @@ class TestJepaPaV2FullIntegration(unittest.TestCase):
                 self.assertGreaterEqual(st300["futures_lots_est"], 1)
 
     def test_apex_cta_allocator_spot_futures_split(self):
-        for ref in (fund_portfolios.APEX_CTA1X, fund_portfolios.APEX_CTA15, fund_portfolios.APEX_FUT15):
+        for ref in (fund_portfolios.APEX_T_CTA1X, fund_portfolios.APEX_CTA1X, fund_portfolios.APEX_CTA15, fund_portfolios.APEX_FUT15):
             p300 = fund_portfolios.apex_cta_execution_plan(ref, capital=3_000_000.0)
             self.assertIsNotNone(p300)
             self.assertTrue(p300["meets_threshold"])

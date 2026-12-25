@@ -83,6 +83,12 @@ APEX_CTA_TABLES = {
     TARGETS: ("apex_cta_verified_targets.parquet", "ded5976bc9df5c9d26b2bf3c491174550d79fd0537a3dc95eed18d7d0ae98a07"),
     SELECTION: ("apex_cta_portfolio_selection.parquet", "2c9c90cbfcfd191bc516017537e0509cbb8d311313dca47af7cb30f422cf98e2"),
 }
+APEX_T_CTA_TABLES = {
+    CURVES: ("apex_t_cta_portfolio_curves.parquet", "c0e99d173b98870d3238ecd153161ee2218bfa9d0538a60c00df7e9cd7376aba"),
+    PROXY: ("apex_t_cta_portfolio_proxy.parquet", "c25c0e16c3ace86b268173e926276130b52690e9ab99d8f328d78c15a8f707cb"),
+    TARGETS: ("apex_t_cta_verified_targets.parquet", "4ad83fef9e34644a02dd9126f816f29a2fc9164a5609e1a30a3125030554156d"),
+    SELECTION: ("apex_t_cta_portfolio_selection.parquet", "3c2cc979128cda6b139e94d19cc209a7227b141312aa657f06bb95971579f39d"),
+}
 OPTIONAL_TABLE_GROUPS = (
     ("高点观察", HIGH52_TABLES),
     ("半年逆向观察", R130_TABLES),
@@ -92,6 +98,7 @@ OPTIONAL_TABLE_GROUPS = (
     ("自研世界模型v5双池观察", JEPA_PA_V5_TABLES),
     ("猛将增压观察", VANGUARD_BOOST_TABLES),
     ("全天候多引擎观察", APEX_CTA_TABLES),
+    ("全天候纯净国债商品观察", APEX_T_CTA_TABLES),
 )
 CATALOG = {
     "fund_core": ("只调 A 股", "按股票波动调节 A 股仓位，美股和黄金保持基础比例，余量配国债。", "#007d72"),
@@ -201,6 +208,7 @@ DUAL_CORE_1X = "fund_bg_dual_core_1x"
 APEX_CTA1X = "fund_bg_apex_cta1x"
 APEX_CTA15 = "fund_bg_apex_cta15"
 APEX_FUT15 = "fund_bg_apex_fut15"
+APEX_T_CTA1X = "fund_bg_apex_t_cta1x"
 VANGUARD_BOOST_SPECS = {
     VANGUARD_ADAP15: {
         "target_lev": 1.50,
@@ -229,6 +237,18 @@ VANGUARD_BOOST_SPECS = {
     },
 }
 APEX_CTA_SPECS = {
+    APEX_T_CTA1X: {
+        "spot_pct": 0.87,
+        "cash_carve_pct": 0.13,
+        "spot_lev": 1.00,
+        "annual_borrow_rate": 0.000,
+        "cta_notional_pct": 0.45,
+        "treasury_t_notional_pct": 0.50,
+        "sniper_pct": 0.00,
+        "min_capital_rmb": 3_000_000.0,
+        "label": "全天候纯净六引擎 · 默认+商品+国债期货（不借钱）",
+        "tone": "top",
+    },
     APEX_CTA1X: {
         "spot_pct": 0.88,
         "cash_carve_pct": 0.12,
@@ -271,7 +291,7 @@ R124_SCHEMES = frozenset((
     "fund_bg_pub12_iv20", "fund_bg_pub12_base", "fund_bg_r108a12_iv20", "fund_bg_r108a12_spd",
     R130_CONTRARIAN, R132_AH30, JEPA_PA_V2, JEPA_PA_V45, JEPA_PA_V5,
     VANGUARD_ADAP15, VANGUARD_FIX15, VANGUARD_FUT15,
-    DUAL_CORE_1X, APEX_CTA1X, APEX_CTA15, APEX_FUT15,
+    DUAL_CORE_1X, APEX_T_CTA1X, APEX_CTA1X, APEX_CTA15, APEX_FUT15,
 ))
 ROTATION_EXECUTION = (
     "跨境 ETF 已知同日溢价超过 5% 时暂停新增买入、先留现金（成交当日事后溢价仍可能变动）。"
@@ -413,6 +433,12 @@ R124_OBS = {
         "不借钱、不开期货的双核纯现货旗舰底盘。将“自研新版双池旗舰”与“现役默认”各占 50% 合并成统一账户，每月初再平衡，兼顾自研模型的长周期稳健与现役默认的近三年爆发力。100 万/300 万 11.5 年年化 +19.93%/+19.66%、最大回撤 −14.1%/−13.4%、夏普 1.35，近 8.4 年年化 +22.8%/+22.2%（夏普 1.46/1.44），适合希望风格最均衡、零杠杆稳健复利的个人账户。",
         "#0284c7",
     ),
+    APEX_T_CTA1X: (
+        "全天候纯净六引擎 · 默认+商品+国债期货（不借钱）",
+        "纯净全天候1.0x",
+        "100% 零泄露纯净全天候旗舰（不借钱、零老 v5 依赖、零额外择时参数 · 建议 300 万+并开通商品与国债期货账户）。87% 资金直接配置现役默认「进攻门控·隐波20精选12」现货底盘（2027-01 起原生自动月滚），13% 实划真现金至期货户同步运行 45% 30 品种商品期货多空趋势与常驻 50% 中金所 10 年期国债期货（T 主力合约，300 万档约 1–2 手），总峰值保证金仅约 12.0% 稳落 13% 实划现金内。300 万档逐合约真实整数手实测：2018-08 起全合约 8.4 年年化 +24.65%（门禁内生 +24.78%）、最大回撤压浅至 −13.03%（门禁内生 −12.71%）、夏普 1.65（内生 1.74）、2022 熊市 +5.0%、2026 年 +29.9%，双倍交易摩擦压测仍达 +23.26%；11.5 年实价段 +20.91%/−13.64%（2018-08 前零编造商品历史，2015-06 前零编造国债期货历史）。模拟盘同步追踪 87% 现役默认现货腿与 13% 期货保留现金。",
+        "#047857",
+    ),
     APEX_CTA1X: (
         "全天候五引擎 · 不借钱（双核底盘+30品种商品多空）",
         "五引擎不借钱",
@@ -436,7 +462,7 @@ IV_OBSERVATIONS = (
     "fund_bg_r108a12_iv20", "fund_bg_r108a12_spd", R130_CONTRARIAN, R132_AH30,
     JEPA_PA_V2, JEPA_PA_V45, JEPA_PA_V5,
     VANGUARD_ADAP15, VANGUARD_FIX15, VANGUARD_FUT15,
-    DUAL_CORE_1X, APEX_CTA1X, APEX_CTA15, APEX_FUT15,
+    DUAL_CORE_1X, APEX_T_CTA1X, APEX_CTA1X, APEX_CTA15, APEX_FUT15,
 )
 
 for scheme, (title, _short_label, description, color) in R124_OBS.items():
@@ -1408,6 +1434,7 @@ def apex_cta_execution_plan(
     spot_lev = float(spec["spot_lev"])
     borrow_rate = float(spec["annual_borrow_rate"])
     cta_pct = float(spec["cta_notional_pct"])
+    treasury_t_pct = float(spec.get("treasury_t_notional_pct") or 0.0)
     sniper_pct = float(spec["sniper_pct"])
 
     spot_own = round(tot * spot_pct, 2)
@@ -1415,11 +1442,13 @@ def apex_cta_execution_plan(
     spot_borrow = round(max(spot_gross - spot_own, 0.0), 2)
     futures_cash = round(tot * cash_pct, 2)
     cta_subacct = round(tot * cta_pct, 2)
-    peak_mgn = round(tot * (cta_pct * 0.20 + sniper_pct * 0.15), 2)
+    treasury_t_notional = round(tot * treasury_t_pct, 2)
+    treasury_t_lots = int(round(treasury_t_notional / 1_050_000.0)) if treasury_t_notional >= 500_000.0 else 0
+    peak_mgn = round(tot * (cta_pct * 0.20 + treasury_t_pct * 0.025 + sniper_pct * 0.15), 2)
     mgn_safe_mult = round(futures_cash / max(peak_mgn, 1.0), 2)
     est_collateral_pct = round((spot_gross / spot_borrow) * 100.0, 1) if spot_borrow > 1.0 else None
     est_annual_interest = round(spot_borrow * borrow_rate, 2)
-    total_gross_exposure_pct = round((spot_pct * spot_lev + cta_pct + sniper_pct) * 100.0, 1)
+    total_gross_exposure_pct = round((spot_pct * spot_lev + cta_pct + treasury_t_pct + sniper_pct) * 100.0, 1)
     meets_threshold = tot >= 2_500_000.0
 
     # 读取最新 30 品种商品期货周频信号，按当前 CTA 子账户规模换算精确整手数（单手超 15% 子账户自动跳过）
@@ -1477,9 +1506,10 @@ def apex_cta_execution_plan(
             "建议 300 万以下先用「双核纯现货 1.0x」或「猛将增压·低频顺风 1.5 倍」，资金上 300 万后再实盘启用商品期货多空腿。"
         )
     else:
+        t_note = f"并常驻做多中金所 10 年期国债期货 T 主力约 {treasury_t_lots} 手（名义 {treasury_t_notional / 10000:.0f} 万、保证金约 {treasury_t_notional * 0.025 / 10000:.1f} 万），" if treasury_t_lots > 0 else ""
         threshold_note = (
             f"资金已达实盘门槛：请从总资金中实划 {futures_cash / 10000:.1f} 万元真现金进入期货账户"
-            f"（覆盖本期 CTA 实测保证金约 {cta_margin_sum / 10000:.1f} 万元，留足约 {mgn_safe_mult:.1f} 倍安全垫，绝不用股债 ETF 充抵），"
+            f"（覆盖本期 CTA 实测保证金约 {cta_margin_sum / 10000:.1f} 万元，{t_note}留足约 {mgn_safe_mult:.1f} 倍安全垫，绝不用股债 ETF 充抵），"
             f"其余 {spot_own / 10000:.1f} 万元留在证券账户执行下方股票/ETF 买单。"
         )
 
@@ -1501,6 +1531,9 @@ def apex_cta_execution_plan(
         "futures_cash": futures_cash,
         "cta_notional_pct": round(cta_pct * 100.0, 1),
         "cta_subacct": cta_subacct,
+        "treasury_t_notional_pct": round(treasury_t_pct * 100.0, 1),
+        "treasury_t_notional": treasury_t_notional,
+        "treasury_t_lots": treasury_t_lots,
         "peak_margin": peak_mgn,
         "margin_safe_mult": mgn_safe_mult,
         "cta_as_of": cta_as_of,
