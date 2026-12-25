@@ -359,9 +359,12 @@
         <strong>期货独立账户</strong>：实划真现金 <strong>{{ '{:,.0f}'.format(apex_cta_plan.futures_cash) }} 元</strong>（{{ '%.0f%%'|format(apex_cta_plan.cash_carve_pct) }}）→ 对应商品CTA子账户 <strong>{{ '{:,.0f}'.format(apex_cta_plan.cta_subacct) }} 元</strong>（本期实算保证金约 <strong>{{ '{:,.0f}'.format(apex_cta_plan.cta_margin_sum) }} 元</strong>，峰值安全垫 <strong>{{ '%.1f'|format(apex_cta_plan.margin_safe_mult) }} 倍</strong>）<br>
         <span class="muted">风险披露：合计名义风险敞口约 <strong>{{ '%.0f%%'|format(apex_cta_plan.total_gross_exposure_pct) }}</strong>；商品期货个人实盘预期建议按年化 3%～6% 保守预算，当前模拟盘仅追踪证券现货/两融腿与保留现金，期货周频盈亏请对照衍生品台账。</span>
       </p>
-      {% if apex_cta_plan.cta_orders %}
+      {% if apex_cta_plan.cta_orders or apex_cta_plan.treasury_t_lots > 0 %}
       <div style="display:flex;flex-wrap:wrap;gap:5px;margin-top:6px;">
-        {% for o in apex_cta_plan.cta_orders[:8] %}
+        {% if apex_cta_plan.treasury_t_lots > 0 %}
+        <span class="rb-pill" style="font-size:11.5px;border-color:#059669;">国债期货({{ apex_cta_plan.treasury_t_contract or 'T主力' }}) <strong style="color:#059669;">做多{{ apex_cta_plan.treasury_t_lots }}手</strong></span>
+        {% endif %}
+        {% for o in apex_cta_plan.cta_orders %}
         <span class="rb-pill" style="font-size:11.5px;">{{ o.name }}({{ o.contract }}) <strong style="color:{{ '#059669' if o.lots > 0 else '#dc2626' }};">{{ o.direction }}{{ o.abs_lots }}手</strong></span>
         {% endfor %}
       </div>

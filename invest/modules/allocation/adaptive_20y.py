@@ -208,7 +208,8 @@ def _append_live_etf_tail(df: pd.DataFrame) -> tuple[pd.DataFrame, int]:
                 if not sub_y.empty and np.isfinite(sub_y.iloc[-1]):
                     cur_row[dst_col] = float(sub_y.iloc[-1])
         if fx_series is not None and "usdcny" in cur_row.index:
-            sub_fx = fx_series.loc[fx_series.index <= dt]
+            # 严格海外 T-1 时区对齐（只取严格早于 A 股交易日 dt 的已收盘汇率，零跨时区前视）
+            sub_fx = fx_series.loc[fx_series.index < dt]
             if not sub_fx.empty and np.isfinite(sub_fx.iloc[-1]):
                 cur_row["usdcny"] = float(sub_fx.iloc[-1])
         ext_rows.append((dt, cur_row))

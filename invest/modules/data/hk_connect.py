@@ -281,7 +281,7 @@ def refresh_hk_bars_incremental(target_day: date, root: Path = HK_ROOT, max_work
     ggt_path = root / "ggt_eligible.parquet"
     codes = sorted(set(pd.read_parquet(ggt_path)["code"].astype(str).str.zfill(5)) if ggt_path.exists()
                    else set(raw_old["code"].unique()))
-    # 按每只港股各自的最后交易日增量补缺（彻底根除单只漏抓一天即永久停更的全局 old_max 漏洞）
+    # 按每只港股各自的最后交易日向前重叠 7 天增量补缺（既防单只停更，又自动修复单日中间缺口如 12-15 漏采）
     per_code_max = raw_old.groupby("code")["date"].max().dt.date.to_dict()
     default_start = (target_day - timedelta(days=30)).isoformat()
     todo: list[tuple[str, str]] = []
@@ -290,7 +290,7 @@ def refresh_hk_bars_incremental(target_day: date, root: Path = HK_ROOT, max_work
         if c_max is None:
             todo.append((c, default_start))
         elif c_max < target_day:
-            todo.append((c, c_max.isoformat()))
+            todo.append((c, (c_max - timedelta(days=7)).isoformat()))
     if not todo:
         return {"old_latest": old_max.isoformat(), "latest": old_max.isoformat(), "added_rows": 0, "skipped": True}
 

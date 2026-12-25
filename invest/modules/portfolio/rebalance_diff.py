@@ -4120,10 +4120,22 @@ def generate_rebalance_plan(
         if accounts_list and not any(_is_brokerage_account(a["account_id"]) for a in accounts_list):
             warnings.append("平台权限提示：当前所选平台不支持场内单券可转债交易，请切换至同花顺等证券账户执行转债买单。")
 
-    if reserve_ratio:
-        targets = {code: dict(asset, weight=asset["weight"] * (1. - reserve_ratio))
+    boost_ref = strategy_key.removeprefix("alloc:")
+    apex_spec_pre = alloc_engine.fund_portfolios.APEX_CTA_SPECS.get(boost_ref)
+    spot_alloc_ratio = float(apex_spec_pre["spot_pct"]) if apex_spec_pre else 1.0
+    effective_spot_scale = max(0.0, (1.0 - reserve_ratio) * spot_alloc_ratio)
+    if effective_spot_scale < 0.999999:
+        targets = {code: dict(asset, weight=asset["weight"] * effective_spot_scale)
                    for code, asset in target_pack["targets"].items()}
-        target_pack = dict(target_pack, targets=targets, strategy_meta=dict(target_pack["strategy_meta"], reserve_ratio=reserve_ratio))
+        target_pack = dict(
+            target_pack,
+            targets=targets,
+            strategy_meta=dict(
+                target_pack["strategy_meta"],
+                reserve_ratio=reserve_ratio,
+                futures_cash_carve_pct=round((1.0 - spot_alloc_ratio) * 100.0, 1),
+            ),
+        )
 
     if strategy_key == "alloc:nn4_all" or strategy_key.removeprefix("alloc:") in alloc_engine.fund_portfolios.CATALOG:
         warnings.append(target_pack["strategy_note"])
@@ -4199,7 +4211,7 @@ def generate_rebalance_plan(
             plan["vanguard_boost"] = vb
             plan["warnings"].append(f"{vb['label']}（{vb['regime_label']}）：{vb['action_note']}")
     elif boost_ref in alloc_engine.fund_portfolios.APEX_CTA_SPECS:
-        own_eq = max(0.0, float(est_mv + est_cash))
+        own_eq = max(0.0, float(est_mv + est_cash + max(0.0, float(extra_cash or 0.0))))
         ap = alloc_engine.fund_portfolios.apex_cta_execution_plan(boost_ref, capital=own_eq)
         if ap:
             plan["apex_cta_plan"] = ap

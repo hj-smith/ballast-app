@@ -51,8 +51,9 @@ ALPHA_MAX_19Y_NAVS_PATH = BACKTEST_DATA_DIR / "alpha_max_valboom_eq3_19y_navs.pa
 DUAL_TRACK_19Y_NAVS_PATH = BACKTEST_DATA_DIR / "pvm30_valboom4_trueprewarm_19y_navs.parquet"
 ROUND19_HK_V2_DELAYED1D_11Y_NAVS_PATH = BACKTEST_DATA_DIR / "round19_hk_v2_delayed1d_11y_navs.parquet"
 
-RESEARCH_11Y_OUT = PROJECT_ROOT / "scratch" / "research_11y" / "out"
-RESEARCH_ADAPTIVE_OUT = PROJECT_ROOT / "scratch" / "research_adaptive" / "out"
+TRAIN_BASE_ROOT = DATA_ROOT / "模型" / "训练底座"
+RESEARCH_11Y_OUT = TRAIN_BASE_ROOT / "research_11y"
+RESEARCH_ADAPTIVE_OUT = TRAIN_BASE_ROOT / "research_adaptive"
 INDUSTRY_MAP_PATH = PROJECT_ROOT / "系统" / "invest" / "modules" / "screening" / "sw_industry_map.csv"
 
 AXIS_START = pd.Timestamp("2015-07-01")

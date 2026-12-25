@@ -324,11 +324,20 @@ def _fetch_one_yahoo_macro(sym: str, range_str: str = "3mo") -> pd.DataFrame | N
             if not c:
                 return None
             adj = adj_l if (adj_l and len(adj_l) == len(c)) else c
-            dates = pd.to_datetime(ts, unit="s", utc=True).tz_convert("America/New_York").tz_localize(None).normalize()
+            meta = item.get("meta") or {}
+            tz_name = str(meta.get("exchangeTimezoneName") or ("Europe/London" if sym.endswith("=X") else "America/New_York"))
+            try:
+                dates = pd.to_datetime(ts, unit="s", utc=True).tz_convert(tz_name).tz_localize(None).normalize()
+            except Exception:
+                dates = pd.to_datetime(ts, unit="s", utc=True).tz_localize(None).normalize()
+            # 丢弃尚未收盘或跨午夜提前冒出的未完结日线（按 UTC 完整日截断，防 CNY=X 提前入表）
+            now_utc = pd.Timestamp.now(tz="UTC")
+            ts_utc = pd.to_datetime(ts, unit="s", utc=True)
             df = pd.DataFrame({
                 "symbol": sym,
                 "market": "GLOBAL_MACRO",
                 "trading_date": dates,
+                "_ts_utc": ts_utc,
                 "open": np.asarray(pd.to_numeric(q.get("open"), errors="coerce"), dtype=np.float32),
                 "high": np.asarray(pd.to_numeric(q.get("high"), errors="coerce"), dtype=np.float32),
                 "low": np.asarray(pd.to_numeric(q.get("low"), errors="coerce"), dtype=np.float32),
@@ -336,7 +345,11 @@ def _fetch_one_yahoo_macro(sym: str, range_str: str = "3mo") -> pd.DataFrame | N
                 "adj_close": np.asarray(pd.to_numeric(adj, errors="coerce"), dtype=np.float32),
                 "volume": np.nan_to_num(np.asarray(pd.to_numeric(q.get("volume"), errors="coerce"), dtype=np.float64), nan=0.0),
             })
-            df = df.dropna(subset=["open", "high", "low", "close"])
+            # 过滤未来时间戳；对 24h 外汇品种排除当日尚未走完的 UTC 当天行
+            df = df[df["_ts_utc"] <= now_utc]
+            if sym.endswith("=X"):
+                df = df[df["trading_date"] < now_utc.tz_localize(None).normalize()]
+            df = df.drop(columns=["_ts_utc"]).dropna(subset=["open", "high", "low", "close"])
             df = df[(df["close"] > 0) & (df["open"] > 0)].drop_duplicates(subset=["trading_date"], keep="last")
             return df if not df.empty else None
         except Exception:

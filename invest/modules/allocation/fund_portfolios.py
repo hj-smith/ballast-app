@@ -436,7 +436,7 @@ R124_OBS = {
     APEX_T_CTA1X: (
         "全天候纯净六引擎 · 默认+商品+国债期货（不借钱）",
         "纯净全天候1.0x",
-        "100% 零老 v5 依赖的纯净全天候观察方案（不借钱 · 建议 300 万+并开通商品与国债期货账户）。87% 资金直接配置现役默认「进攻门控·隐波20精选12」现货底盘（2027-01 起原生自动月滚），13% 实划真现金至期货户同步运行 45% 商品期货多空趋势与常驻 50% 中金所 10 年期国债期货（T 主力合约，300 万档约 1–2 手）。诚实说明：当前模拟盘仅追踪 87% 现役默认现货腿与 13% 保留现金（不含商品与国债期货逐日盈亏）；历史整手回测的结算价基数与周更期货信号生产链正在统一重算口径，接入实时周更信号前页面仅作资金分账参考，请勿照旧手数直接下单。",
+        "100% 零老 v5 依赖的纯净全天候方案（不借钱 · 建议 300 万+并开通商品与国债期货账户）。87% 资金直接配置现役默认「进攻门控·隐波20精选12」现货底盘（调仓单自动按 87% 现货权重生成），13% 实划真现金至期货户同步运行每周自动更新的 Top-12 商品多空（严控总保证金 ≤85% 期货现金）与常驻 50% 中金所 10 年期国债期货（T 主力合约）。诚实说明：严格 T-1 统一口径下 300 万档 8.4 年年化约 24.25% / 回撤 -12.20% / 夏普 1.71（相对现货 HAC t≈+1.24，超额不显著，定位为跨资产分散降波器）；当前模拟盘仅追踪 87% 现货与 13% 现金，期货周频盈亏请对照衍生品台账。",
         "#047857",
     ),
     APEX_CTA1X: (
@@ -1062,6 +1062,12 @@ def target(scheme, session, capital=1000000):
         if scheme == R132_AH30:
             raw_sw = row.get("ah_swaps")
             observation["ah_swaps"] = json.loads(raw_sw) if isinstance(raw_sw, str) and raw_sw else {}
+    raw_src = row.get("stock_source")
+    if isinstance(raw_src, str) and raw_src.strip():
+        observation["stock_source"] = raw_src.strip()
+    raw_fb = row.get("fallback_flag")
+    if raw_fb is not None and pd.notna(raw_fb):
+        observation["fallback_flag"] = bool(raw_fb)
     return dict(date=row.name.date().isoformat(), last=row["last"].date().isoformat(),
                 carried=row.name.to_period("M") != stamp.to_period("M"), tier=tier(capital),
                 equity=float(row.equity), cash=float(row.cash),
@@ -1106,7 +1112,12 @@ def rotation_note(plan):
             prefix += f"本期触发 A/H 折价换 H 股（≥30% 门槛）{len(swaps)} 只：{items}；其余个股与 ETF 保持纯 A 股配置。"
         else:
             prefix += "本期入选 12 股中无满足 ≥30% A/H 溢价门槛的港股通标的，全部沿用 A 股持有。"
-    return (f"{prefix}{replay}{change}。"
+    extra_warn = ""
+    if plan.get("fallback_flag"):
+        extra_warn += "【降级提示：本期专属选股池缺失或回退至规则底池，请注意核查 AI 池状态。】"
+    elif plan.get("stock_source") == "jepa_pa_v45_proxy":
+        extra_warn += "【注：v5 当前沿用 v4.5 同源 AI 选股池并叠加方向感知危机护盾，并非独立新选股模型。】"
+    return (f"{prefix}{extra_warn}{replay}{change}。"
             f"目标为美股 {us:.2%}、黄金 {gold:.2%}。{split}盘中价格和整手取整会影响实际占比。")
 
 
@@ -1337,22 +1348,20 @@ def _load_live_dual_core_returns(
             r_dual = _read_ret(f"PORT:{DUAL_CORE_1X}")
             r_v5 = _read_ret(f"PORT:{JEPA_PA_V5}")
             r_def = _read_ret(f"PORT:{PROMOTED_ROTATION}")
-            # 优先使用 50/50 合并收益覆盖缺口，已有直接双核净值的交易日以双核净值为准
+            # 优先使用直接双核净值，缺口日用 50/50 合并，仍缺的过渡日（如双核刚建户前）用现役默认补齐防 9 日跳空
             r_blend = pd.Series(dtype=float)
             if not r_v5.empty and not r_def.empty:
                 common = r_v5.index.intersection(r_def.index)
                 if len(common) > 0:
                     r_blend = 0.5 * r_v5.loc[common] + 0.5 * r_def.loc[common]
-            if not r_dual.empty and not r_blend.empty:
-                merged = r_dual.combine_first(r_blend).sort_index()
-            elif not r_dual.empty:
-                merged = r_dual
-            elif not r_blend.empty:
-                merged = r_blend
-            elif not r_def.empty:
-                merged = r_def
-            else:
+            merged = r_dual.copy() if not r_dual.empty else pd.Series(dtype=float)
+            if not r_blend.empty:
+                merged = merged.combine_first(r_blend) if not merged.empty else r_blend.copy()
+            if not r_def.empty:
+                merged = merged.combine_first(r_def) if not merged.empty else r_def.copy()
+            if merged.empty:
                 return pd.Series(dtype=float)
+            merged = merged.sort_index()
             return merged.loc[merged.index > pd.Timestamp(after_iso)]
     except Exception:
         return pd.Series(dtype=float)
@@ -1389,18 +1398,20 @@ def vanguard_boost_status(
             if len(sub) >= 30:
                 r_base = 0.5 * sub[col_v5].pct_change().fillna(0.0) + 0.5 * sub[col_def].pct_change().fillna(0.0)
                 sealed_last = sub.index[-1]
-                # 衔接前向模拟盘实盘日收益（严格只读，零锁库）
+                # 衔接前向模拟盘实盘日收益（严格只读，零锁库）并检测断档
                 live_tail = _load_live_dual_core_returns(after_ts=sealed_last, as_of_day=as_of_day)
+                gap_days_live = 0
                 if not live_tail.empty:
+                    gap_days_live = int((live_tail.index[0] - sealed_last).days)
                     r_base = pd.concat([r_base, live_tail]).sort_index()
                     r_base = r_base[~r_base.index.duplicated(keep="last")]
                 nav_base = (1.0 + r_base).cumprod()
                 dd_raw = nav_base / nav_base.cummax() - 1.0
                 vol20_s = r_base.rolling(20, min_periods=10).std() * (252.0 ** 0.5)
-                # 严格 T-2 滞后
+                # 严格 T-2 滞后：真实观测日为倒数第 3 个交易日
                 dd_lag2 = dd_raw.shift(2).fillna(0.0)
                 vol_lag2 = vol20_s.shift(2).fillna(0.13)
-                obs_day_str = r_base.index[-1].date().isoformat()
+                obs_day_str = r_base.index[-3].date().isoformat() if len(r_base) >= 3 else r_base.index[-1].date().isoformat()
                 base_dd = float(dd_lag2.iloc[-1])
                 base_vol20 = float(vol_lag2.iloc[-1])
                 if mode == "low_churn_adaptive":
@@ -1419,7 +1430,8 @@ def vanguard_boost_status(
                                 cur_l = 1.0
                             elif d_i >= dd_rec and v_i <= vol_rec:
                                 cur_l = target_lev
-                    active_lev = cur_l
+                    # 若封存日与实盘净值存在超过 10 个自然日断档，暂停自动增压并保守退回 1.0 倍
+                    active_lev = 1.0 if gap_days_live > 10 else cur_l
     except Exception:
         active_lev = target_lev
 
@@ -1520,24 +1532,36 @@ def apex_cta_execution_plan(
     spot_borrow = round(max(spot_gross - spot_own, 0.0), 2)
     futures_cash = round(tot * cash_pct, 2)
     cta_subacct = round(tot * cta_pct, 2)
-    treasury_t_notional = round(tot * treasury_t_pct, 2)
-    treasury_t_lots = int(round(treasury_t_notional / 1_050_000.0)) if treasury_t_notional >= 500_000.0 else 0
-    treasury_t_margin = round(treasury_t_lots * 1_050_000.0 * 0.025, 2)
-    est_collateral_pct = round((spot_gross / spot_borrow) * 100.0, 1) if spot_borrow > 1.0 else None
-    est_annual_interest = round(spot_borrow * borrow_rate, 2)
-    total_gross_exposure_pct = round((spot_pct * spot_lev + cta_pct + treasury_t_pct + sniper_pct) * 100.0, 1)
-    meets_threshold = tot >= 3_000_000.0
-
-    # 读取最新商品期货周频信号，强制校验时效（>10 自然日视为过期，禁止输出误导性可执行手数）与真实保证金硬约束
+    # 读取最新商品期货周频信号与真实中金所 T 主力合约，强制校验时效（>10 自然日视为过期，禁止输出误导性可执行手数）与真实保证金硬约束
     cta_path = DATA_ROOT / "回测" / "cta_full30_live_signals.json"
     cta_as_of = ""
     cta_stale = True
     cta_orders: list[dict] = []
     cta_skipped: list[str] = []
     cta_margin_sum = 0.0
+    t_live: dict = {}
     if cta_path.is_file():
         try:
             doc = json.loads(cta_path.read_text(encoding="utf-8"))
+            t_live = doc.get("treasury_t_live") or {}
+        except Exception:
+            doc = {}
+    else:
+        doc = {}
+
+    t_lot_notional = float(t_live.get("lot_notional_rmb") or 1_100_000.0)
+    treasury_t_contract = str(t_live.get("symbol") or "T主力")
+    treasury_t_as_of = str(t_live.get("trading_date") or "")
+    treasury_t_notional = round(tot * treasury_t_pct, 2)
+    treasury_t_lots = int(round(treasury_t_notional / max(t_lot_notional, 100_000.0))) if treasury_t_notional >= 500_000.0 else 0
+    treasury_t_margin = round(treasury_t_lots * t_lot_notional * 0.025, 2)
+    est_collateral_pct = round((spot_gross / spot_borrow) * 100.0, 1) if spot_borrow > 1.0 else None
+    est_annual_interest = round(spot_borrow * borrow_rate, 2)
+    total_gross_exposure_pct = round((spot_pct * spot_lev + cta_pct + treasury_t_pct + sniper_pct) * 100.0, 1)
+    meets_threshold = tot >= 3_000_000.0
+
+    if doc:
+        try:
             cta_as_of = str(doc.get("as_of") or "")
             if cta_as_of:
                 try:
@@ -1549,6 +1573,8 @@ def apex_cta_execution_plan(
             if not cta_stale:
                 scale = cta_subacct / 1_500_000.0 if cta_subacct > 0 else 0.0
                 for item in sigs:
+                    if item.get("stale"):
+                        continue
                     base_lots = int(item.get("lots_150w") or 0)
                     if base_lots == 0:
                         continue
@@ -1621,7 +1647,7 @@ def apex_cta_execution_plan(
             f"下方仅展示资金分账框架（期货户实划 {futures_cash / 10000:.1f} 万元现金，证券户留 {spot_own / 10000:.1f} 万元执行现货），请勿照旧手数下单。"
         )
     else:
-        t_note = f"并常驻做多中金所 10 年期国债期货 T 主力约 {treasury_t_lots} 手（名义 {treasury_t_notional / 10000:.0f} 万、保证金约 {treasury_t_margin / 10000:.1f} 万），" if treasury_t_lots > 0 else ""
+        t_note = f"并常驻做多中金所 10 年期国债期货 {treasury_t_contract} 约 {treasury_t_lots} 手（名义 {treasury_t_notional / 10000:.0f} 万、保证金约 {treasury_t_margin / 10000:.1f} 万），" if treasury_t_lots > 0 else ""
         threshold_note = (
             f"资金已达 300 万门槛：请从总资金实划 {futures_cash / 10000:.1f} 万元真现金进入期货账户"
             f"（覆盖本期 CTA 实测保证金 {cta_margin_sum / 10000:.1f} 万元，{t_note}合计保证金 {actual_total_margin / 10000:.1f} 万元，实测安全垫 {mgn_safe_mult:.2f} 倍，绝不用股债 ETF 充抵），"
@@ -1648,6 +1674,9 @@ def apex_cta_execution_plan(
         "cta_subacct": cta_subacct,
         "treasury_t_notional_pct": round(treasury_t_pct * 100.0, 1),
         "treasury_t_notional": treasury_t_notional,
+        "treasury_t_contract": treasury_t_contract,
+        "treasury_t_as_of": treasury_t_as_of,
+        "treasury_t_lot_notional": round(t_lot_notional, 0),
         "treasury_t_lots": treasury_t_lots,
         "treasury_t_margin": treasury_t_margin,
         "peak_margin": peak_mgn,

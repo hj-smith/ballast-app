@@ -630,6 +630,12 @@ def step_public_feeds(day, options):
         res["derivatives_cta"] = cta_futures_roll.refresh_derivatives_and_cta_signals(day)
     except Exception as exc:
         res["derivatives_cta"] = {"error": f"{type(exc).__name__}: {exc}"}
+    # Q4（1/15–2/15）与 Q1（4/15–5/15）季报披露窗自动增量刷新 PIT 公募前十重仓股（其余时段秒级跳过）
+    try:
+        from invest.modules.data import public_fund_holdings
+        res["public_fund_holdings"] = public_fund_holdings.refresh_public_fund_holdings_pit(day)
+    except Exception as exc:
+        res["public_fund_holdings"] = {"error": f"{type(exc).__name__}: {exc}"}
     if res["ok_channels"] == 0:
         raise StepFailed(f"全部公开多渠道采集失败：{res['errors']}", res)
     return STATUS_OK, res

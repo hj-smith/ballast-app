@@ -513,6 +513,81 @@ def _load_gate_shadow_series(
     return out
 
 
+_SPD_ASSETS: tuple[str, ...] = (
+    "hs300_tri", "csi_div_tri", "sp500_cny_tr", "ndx100_cny_tr",
+    "gold_cny_tr", "bond10y_tr", "commodity_cny_tr", "usdcny",
+)
+
+
+def _shrunk_cov_spd(X: np.ndarray, shrink: float = 0.15) -> np.ndarray:
+    """与 round120 严格一致的 OAS 收缩协方差矩阵（保证严格正定于 SPD 流形）。"""
+    Xc = X - np.nanmean(X, axis=0, keepdims=True)
+    Xc = np.nan_to_num(Xc, nan=0.0)
+    T, d = Xc.shape
+    S = (Xc.T @ Xc) / max(T - 1, 1)
+    tr_avg = float(np.trace(S)) / d
+    target = np.eye(d, dtype=np.float64) * max(tr_avg, 1e-10)
+    C = (1.0 - shrink) * S + shrink * target
+    C = 0.5 * (C + C.T)
+    vals, vecs = np.linalg.eigh(C)
+    vals = np.maximum(vals, 1e-10)
+    return (vecs * vals) @ vecs.T
+
+
+def _airm_expansion_spd(S_short: np.ndarray, S_long: np.ndarray) -> float:
+    """与 round120 严格一致的仿射不变黎曼正扩张能量 d_exp。"""
+    vals_l, vecs_l = np.linalg.eigh(S_long)
+    inv_sqrt_l = (vecs_l * (1.0 / np.sqrt(np.maximum(vals_l, 1e-10)))) @ vecs_l.T
+    M = inv_sqrt_l @ S_short @ inv_sqrt_l
+    M = 0.5 * (M + M.T)
+    lam = np.linalg.eigvalsh(M)
+    log_lam = np.log(np.maximum(lam, 1e-10))
+    return float(np.sqrt(np.sum(np.maximum(log_lam, 0.0) ** 2)))
+
+
+def _compute_riemann_spd_pct(full_df: pd.DataFrame, sse_days: pd.DatetimeIndex, last_ts: pd.Timestamp) -> float:
+    """严格复现 round120/round124 的 8 资产 42d vs 252d 黎曼 SPD 正扩张能量历史分位（零未来函数）。"""
+    if not all(c in full_df.columns for c in _SPD_ASSETS):
+        return 0.5
+    px_spd = full_df.loc[full_df.index <= last_ts, list(_SPD_ASSETS)].astype(np.float64)
+    if len(px_spd) < 260:
+        return 0.5
+    ret_spd = np.log(px_spd / px_spd.shift(1))
+    # 沿用 round120/round124 的月度 T-2 截断序列（自 2015-05 起每月首个 SSE 交易日的前 2 个交易日）
+    sse_sorted = pd.DatetimeIndex(sse_days).sort_values()
+    s_df = pd.Series(sse_sorted, index=sse_sorted)
+    first_days = s_df.groupby(sse_sorted.to_period("M")).first()
+    first_days = first_days[first_days >= pd.Timestamp("2015-05-01")]
+    cuts: list[pd.Timestamp] = []
+    for dt in first_days:
+        pos = int(sse_sorted.searchsorted(dt, side="left")) - 2
+        if pos >= 2:
+            c_ts = sse_sorted[pos]
+            if c_ts < last_ts:
+                cuts.append(c_ts)
+    cuts.append(last_ts)
+
+    hist_exp: list[float] = []
+    cur_exp = float("nan")
+    for c_ts in cuts:
+        la_pos = int(ret_spd.index.searchsorted(c_ts, side="right")) - 1
+        if la_pos < 252:
+            continue
+        win_s = ret_spd.iloc[la_pos - 41 : la_pos + 1].to_numpy(dtype=np.float64)
+        win_l = ret_spd.iloc[la_pos - 251 : la_pos + 1].to_numpy(dtype=np.float64)
+        if np.isfinite(win_s).mean() > 0.90 and np.isfinite(win_l).mean() > 0.90:
+            S_s = _shrunk_cov_spd(win_s, shrink=0.15)
+            S_l = _shrunk_cov_spd(win_l, shrink=0.10)
+            exp_val = _airm_expansion_spd(S_s, S_l)
+            hist_exp.append(exp_val)
+            if c_ts == last_ts:
+                cur_exp = exp_val
+    if len(hist_exp) < 12 or not np.isfinite(cur_exp):
+        return 0.5
+    arr = np.asarray(hist_exp, dtype=np.float64)
+    return float(np.mean(arr <= cur_exp))
+
+
 def _compute_all_macro_budgets(
     last_day: date,
     sse_days: pd.DatetimeIndex,
@@ -699,13 +774,19 @@ def _compute_all_macro_budgets(
     bg_iv20_vec, bg_iv20_shift = _apply_iv_tilt_vec(boost_smooth_bt, iv_info["double_tilt"], 20, iv_info["valid"])
     bg_ndx15 = _apply_ndx_tilt(bg_iv20_vec, 0.15)
 
-    # Smooth SPD ramp：利用吸收率历史分位 [0.70, 0.95] 线性降股仓最多 25% 转 10Y 国债
-    ab_pct = float(np.mean(past_ab <= ab_now)) if len(past_ab) >= 60 else 0.5
-    spd_trim = float(np.clip((ab_pct - 0.70) / 0.25, 0.0, 1.0) * 0.25)
+    # Smooth Riemann SPD ramp（与 round120/round124 严格同公式：8 资产 42d vs 252d 黎曼正扩张分位 [0.70, 0.95]
+    # 线性缩减 4 大风险腿 selection/sp500/ndx100/gold 最多 25%，等分 50% 转 10Y 国债 + 50% 转短债现金）
+    spd_pct = _compute_riemann_spd_pct(full_df, sse_days, last_ts)
+    spd_trim = float(np.clip((spd_pct - 0.70) / 0.25, 0.0, 1.0) * 0.25)
     bg_ndx15_spd = bg_ndx15.copy()
-    cut_eq = bg_ndx15_spd[0] * spd_trim
-    bg_ndx15_spd[0] -= cut_eq
-    bg_ndx15_spd[6] += cut_eq
+    if spd_trim > 0.0:
+        shifted = 0.0
+        for idx_r in (0, 1, 2, 3):
+            d_r = bg_ndx15_spd[idx_r] * spd_trim
+            bg_ndx15_spd[idx_r] -= d_r
+            shifted += d_r
+        bg_ndx15_spd[6] += 0.50 * shifted
+        bg_ndx15_spd[8] += 0.50 * shifted
 
     # 方向感知真危机护盾（v5）：仅当跨资产等权 60 日趋势为负（真下行危机）且波动/吸收率超 70% 分位时降仓
     bg_ndx15_spddown = bg_ndx15.copy()
@@ -869,11 +950,10 @@ def _load_public_fund_counts(last_day: date) -> dict[str, int]:
                     for c, cnt in rows:
                         if c and cnt:
                             counts[str(c).split(".")[0].zfill(6)] = int(cnt)
-    # 若存在标准 PIT 公募季报持仓表（含 round73 官方披露归档与一/三/四季报 available 公告可用日），严格过滤合并
+    # 若存在标准 PIT 公募季报持仓表（严格对齐 R124 封存口径：仅一季报 03-31 与四季报 12-31，不混入 09-30 季报）
     pub_candidates = (
         DATA_ROOT / "回测" / "public_fund_holdings.parquet",
         DATA_ROOT / "回测" / "round73_disclosures.parquet",
-        DATA_ROOT / "回测" / "round73_q3_holdings.parquet",
     )
     if not counts:
         frames: list[pd.DataFrame] = []
@@ -891,7 +971,7 @@ def _load_public_fund_counts(last_day: date) -> dict[str, int]:
                 (per >= cutoff_low)
                 & (per <= last_iso)
                 & (avail <= last_iso)
-                & (per.str.endswith("-03-31") | per.str.endswith("-09-30") | per.str.endswith("-12-31"))
+                & (per.str.endswith("-03-31") | per.str.endswith("-12-31"))
             )
             sub = all_p.loc[ok]
             if not sub.empty:
@@ -1216,9 +1296,24 @@ def _build_ai_60_pool(
         if len(def_picks) >= def_size:
             break
 
+    def _pad_tranche(tr: list[str], fallback_src: list[str], size: int) -> list[str]:
+        out_t = list(tr[:size])
+        seen_t = set(out_t)
+        for c in fallback_src:
+            if len(out_t) >= size:
+                break
+            if c not in seen_t:
+                out_t.append(c)
+                seen_t.add(c)
+        return out_t
+
+    off_ranked_all = [str(it["code"]).zfill(6) for it in off_items]
+    tranche_1 = _pad_tranche(tranche_1, new_sleeve + off_ranked_all, off_size) if tranche_1 else list(new_sleeve)
+    tranche_2 = _pad_tranche(tranche_2, new_sleeve + off_ranked_all, off_size) if tranche_2 else list(new_sleeve)
+
     slots: list[str] = []
-    slots.extend(tranche_1 if tranche_1 else new_sleeve)
-    slots.extend(tranche_2 if tranche_2 else new_sleeve)
+    slots.extend(tranche_1)
+    slots.extend(tranche_2)
     slots.extend(new_sleeve)
     feat.attrs[f"_new_sleeve_{prev_scheme}"] = list(new_sleeve)
 
@@ -1273,10 +1368,24 @@ def _build_base_60_pool(feat: pd.DataFrame, prev_targets: pd.DataFrame) -> tuple
                 tranche_1 = ranked_prev[:20]
                 tranche_2 = ranked_prev[20:40]
 
+    def _pad_base_tranche(tr: list[str], fallback_src: list[str], size: int = 20) -> list[str]:
+        out_t = list(tr[:size])
+        seen_t = set(out_t)
+        for c in fallback_src:
+            if len(out_t) >= size:
+                break
+            if c not in seen_t:
+                out_t.append(c)
+                seen_t.add(c)
+        return out_t
+
+    tranche_1 = _pad_base_tranche(tranche_1, off_top40 + def_top20, 20) if tranche_1 else list(def_top20)
+    tranche_2 = _pad_base_tranche(tranche_2, off_top40 + def_top20, 20) if tranche_2 else list(off_top20)
+
     slots: list[str] = []
-    # 3 组共 60 个名额：2 组未到期老组 + 1 组当月新选
-    slots.extend(tranche_1 if tranche_1 else def_top20)
-    slots.extend(tranche_2 if tranche_2 else off_top20)
+    # 3 组共 60 个名额：2 组未到期老组 + 1 组当月新选（冷启期严格补足满 60 名额）
+    slots.extend(tranche_1)
+    slots.extend(tranche_2)
     slots.extend(off_top20)
     feat.attrs["_new_sleeve_fund_core"] = list(off_top20)
 
@@ -1975,28 +2084,38 @@ def ensure_monthly_targets(
     ai_summary: dict[str, Any] | None = None
     ai_row: dict[str, Any] | None = None
     if run_ai_pool:
-        ai_res = ai_stock_roll.ensure_monthly_ai_pool(decision_day, last_day)
-        ai_row = ai_res.get("row")
-        ai_summary = {
-            "status": ai_res.get("status"),
-            "model_half": ai_res.get("model_half"),
-            "model_quarter": ai_res.get("model_quarter"),
-            "retrained": ai_res.get("retrained"),
-            "device": ai_res.get("device"),
-            "n_candidates": ai_res.get("n_candidates"),
-            "snapshots_refreshed": ai_res.get("snapshots_refreshed", []),
-            "timings_sec": ai_res.get("timings_sec"),
-        }
+        try:
+            ai_res = ai_stock_roll.ensure_monthly_ai_pool(decision_day, last_day)
+            ai_row = ai_res.get("row")
+            ai_summary = {
+                "status": ai_res.get("status"),
+                "model_half": ai_res.get("model_half"),
+                "model_quarter": ai_res.get("model_quarter"),
+                "retrained": ai_res.get("retrained"),
+                "device": ai_res.get("device"),
+                "n_candidates": ai_res.get("n_candidates"),
+                "snapshots_refreshed": ai_res.get("snapshots_refreshed", []),
+                "timings_sec": ai_res.get("timings_sec"),
+            }
+        except Exception as exc:
+            # 隔离 AI 单点故障：绝不拖垮默认方案与全部非 AI 规则/大类方案当月滚算；原文错误照实记录
+            logger.exception("AI 月度选股池生成失败（隔离放行其余方案滚算）: %s", exc)
+            ai_row = None
+            ai_summary = {"status": "failed_isolated", "ai_pool_error": f"{type(exc).__name__}: {exc}"}
         try:
             from invest.modules.allocation import jepa_pa_roll
             j_snap = jepa_pa_roll.refresh_jepa_pa_v2_snapshot(decision_day, last_day)
+            if ai_summary is None:
+                ai_summary = {}
             ai_summary["jepa_pa_v2"] = {
                 "half_tag": j_snap.get("half_tag"),
                 "all_healthy": (j_snap.get("health") or {}).get("all_healthy"),
                 "elapsed_s": j_snap.get("elapsed_s"),
             }
         except Exception as exc:
-            ai_summary["jepa_pa_v2_error"] = str(exc)
+            if ai_summary is None:
+                ai_summary = {}
+            ai_summary["jepa_pa_v2_error"] = f"{type(exc).__name__}: {exc}"
 
     new_df = compute_month_targets(decision_day, last_day, refresh_cboe=False, ai_pool_row=ai_row)
     # 仅保留尚缺失的，或能用正式非降级行替换原降级行的 (scheme, capital, date)

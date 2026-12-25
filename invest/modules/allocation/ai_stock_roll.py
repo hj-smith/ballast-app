@@ -277,20 +277,30 @@ def _backfill_matured_labels(hp: Path, last_day: date) -> int:
     last_str = last_day.isoformat()
     last_pos = int(cal.searchsorted(pd.Timestamp(last_day), side="right")) - 1
 
-    # 找出存在缺失 y60_neut 且已满 61 个交易日（t_sell <= last_pos）的月份
+    # 补齐 y20_neut / end20_dates 字段（支持 20 日独立 Kronos 探针）
+    n_tot = len(rebal_dates)
+    if "y20_neut" not in data:
+        data["y20_neut"] = np.full(n_tot, np.nan, dtype=np.float32)
+    if "end20_dates" not in data:
+        data["end20_dates"] = np.full(n_tot, "9999-12-31", dtype="<U10")
+    y20_neut = data["y20_neut"]
+
+    # 找出存在缺失 y60_neut（满 61 日）或缺失 y20_neut（满 21 日）的月份
     pending_dates = []
     for d_str in sorted(set(rebal_dates.tolist())):
         pos_d = cal_pos.get(d_str)
-        if pos_d is None or pos_d + 61 > last_pos:
+        if pos_d is None:
             continue
         m = rebal_dates == d_str
-        if np.all(~np.isfinite(y60_neut[m])):
-            pending_dates.append((d_str, pos_d))
+        need60 = (pos_d + 61 <= last_pos) and bool(np.all(~np.isfinite(y60_neut[m])))
+        need20 = (pos_d + 21 <= last_pos) and bool(np.all(~np.isfinite(y20_neut[m])))
+        if need60 or need20:
+            pending_dates.append((d_str, pos_d, need60, need20))
 
     if not pending_dates:
         return 0
 
-    min_d = cal_str[min(p for _, p in pending_dates)]
+    min_d = cal_str[min(p for _, p, _, _ in pending_dates)]
     # 前推足够预热期（至少覆盖 60 日事前波动率与 _load_recent_stock_panel 120 交易日硬门槛，避免 2/3 月首期回填报错）
     panel_start = min(date.fromisoformat(min_d) - timedelta(days=110), last_day - timedelta(days=230))
     panel = _load_recent_stock_panel(panel_start, last_day)
@@ -307,47 +317,62 @@ def _backfill_matured_labels(hp: Path, last_day: date) -> int:
     vol60 = _rolling_std(ret1, 60)
 
     filled_months = 0
-    for d_str, _ in pending_dates:
+    for d_str, _, need60, need20 in pending_dates:
         ti = p_day_pos.get(d_str)
-        if ti is None or ti + 61 >= len(p_days):
+        if ti is None:
             continue
         t_buy = ti + 1
-        t_sell = ti + 61
-        end_str = p_days[t_sell].strftime("%Y-%m-%d")
-        if end_str > last_str:
-            continue
-
         row_ix = np.where(rebal_dates == d_str)[0]
         r_codes = data["codes"][row_ix].astype(str)
         r_inds = data["industries"][row_ix].astype(str)
         r_mcap = data["mcap_yi"][row_ix].astype(np.float64)
+        mc_z = _cs_rank_sym(np.log(np.where(r_mcap > 0.1, r_mcap * 1e8, np.nan))).astype(np.float64)
 
-        y60 = np.full(len(row_ix), np.nan, dtype=np.float32)
-        v60_vec = np.full(len(row_ix), 0.025, dtype=np.float64)
-        for k, c in enumerate(r_codes):
-            j = code_to_j.get(c)
-            if j is None:
-                continue
-            pb = adj_o[t_buy, j]
-            ps = adj_o[t_sell, j]
-            if not np.isfinite(ps):
-                sub = adj_c[t_buy : t_sell + 1, j]
-                ok_s = sub[np.isfinite(sub) & (sub > 0)]
-                ps = float(ok_s[-1]) if len(ok_s) > 0 else np.nan
-            if np.isfinite(pb) and np.isfinite(ps) and pb > 0 and ps > 0:
-                y60[k] = np.float32(np.clip(ps / pb - 1.0, -0.85, 3.0))
-            if np.isfinite(vol60[ti, j]):
-                v60_vec[k] = float(vol60[ti, j])
-
-        if np.any(np.isfinite(y60)):
+        def _calc_horizon_y(h_days: int) -> tuple[np.ndarray, np.ndarray, str] | None:
+            t_sell = ti + 1 + h_days
+            if t_sell >= len(p_days):
+                return None
+            end_str = p_days[t_sell].strftime("%Y-%m-%d")
+            if end_str > last_str:
+                return None
+            y_raw = np.full(len(row_ix), np.nan, dtype=np.float32)
+            v60_vec = np.full(len(row_ix), 0.025, dtype=np.float64)
+            for k, c in enumerate(r_codes):
+                j = code_to_j.get(c)
+                if j is None:
+                    continue
+                pb = adj_o[t_buy, j]
+                ps = adj_o[t_sell, j]
+                if not np.isfinite(ps):
+                    sub = adj_c[t_buy : t_sell + 1, j]
+                    ok_s = sub[np.isfinite(sub) & (sub > 0)]
+                    ps = float(ok_s[-1]) if len(ok_s) > 0 else np.nan
+                if np.isfinite(pb) and np.isfinite(ps) and pb > 0 and ps > 0:
+                    y_raw[k] = np.float32(np.clip(ps / pb - 1.0, -0.85, 3.0))
+                if np.isfinite(vol60[ti, j]):
+                    v60_vec[k] = float(vol60[ti, j])
+            if not np.any(np.isfinite(y_raw)):
+                return None
             v_floor = np.maximum(v60_vec, 0.012)
-            y_adj = (y60.astype(np.float64) - np.nanmedian(y60)) / v_floor
-            mc_z = _cs_rank_sym(np.log(np.where(r_mcap > 0.1, r_mcap * 1e8, np.nan))).astype(np.float64)
+            y_adj = (y_raw.astype(np.float64) - np.nanmedian(y_raw)) / v_floor
             y_orth = _orthogonalize_size_ind(y_adj, mc_z, r_inds)
-            y_neut = _cs_rank_sym(y_orth, keep_nan=True)
-            data["y60_raw"][row_ix] = y60
-            data["y60_neut"][row_ix] = y_neut
-            data["end60_dates"][row_ix] = end_str
+            return y_raw, _cs_rank_sym(y_orth, keep_nan=True), end_str
+
+        changed = False
+        if need60:
+            res60 = _calc_horizon_y(60)
+            if res60 is not None:
+                data["y60_raw"][row_ix] = res60[0]
+                data["y60_neut"][row_ix] = res60[1]
+                data["end60_dates"][row_ix] = res60[2]
+                changed = True
+        if need20:
+            res20 = _calc_horizon_y(20)
+            if res20 is not None:
+                data["y20_neut"][row_ix] = res20[1]
+                data["end20_dates"][row_ix] = res20[2]
+                changed = True
+        if changed:
             filled_months += 1
 
     if filled_months > 0:
@@ -395,7 +420,14 @@ def _append_month_to_history(
         "PA4": PA4.astype(np.float32),
         "y60_raw": np.full(n, np.nan, dtype=np.float32),
         "y60_neut": np.full(n, np.nan, dtype=np.float32),
+        "end20_dates": np.full(n, "9999-12-31", dtype="<U10"),
+        "y20_neut": np.full(n, np.nan, dtype=np.float32),
     }
+    n_old = len(existing["rebal_dates"])
+    if "end20_dates" not in existing:
+        existing["end20_dates"] = np.full(n_old, "9999-12-31", dtype="<U10")
+    if "y20_neut" not in existing:
+        existing["y20_neut"] = np.full(n_old, np.nan, dtype=np.float32)
     merged = {k: np.concatenate([existing[k], new_chunk[k]], axis=0) for k in new_chunk}
     tmp = hp.with_suffix(".tmp.npz")
     np.savez_compressed(tmp, **merged)
@@ -417,6 +449,8 @@ def _append_kronos_embedding_history(
         h_dates = hz["rebal_dates"].astype(str).copy()
         h_end60 = hz["end60_dates"].astype(str).copy()
         h_y60 = hz["y60_neut"].astype(np.float32).copy()
+        h_end20 = hz["end20_dates"].astype(str).copy() if "end20_dates" in hz.files else np.full(len(h_dates), "9999-12-31", dtype="<U10")
+        h_y20 = hz["y20_neut"].astype(np.float32).copy() if "y20_neut" in hz.files else np.full(len(h_dates), np.nan, dtype=np.float32)
 
     if khp.is_file():
         with np.load(khp, allow_pickle=True) as kz:
@@ -439,19 +473,31 @@ def _append_kronos_embedding_history(
         H_all = H_all[km]
         d_all = d_all[km]
 
-    # 同步每行的 end60_dates / y60_neut（按同月顺序严格对应）
+    # 同步每行的 end60_dates / y60_neut 与 end20_dates / y20_neut（按同月顺序严格对应）
     end60_out = np.full(len(d_all), "9999-12-31", dtype="<U10")
     y60_out = np.full(len(d_all), np.nan, dtype=np.float32)
+    end20_out = np.full(len(d_all), "9999-12-31", dtype="<U10")
+    y20_out = np.full(len(d_all), np.nan, dtype=np.float32)
     for d in sorted(set(d_all.tolist())):
         km = np.where(d_all == d)[0]
         hm = np.where(h_dates == d)[0]
         if len(km) == len(hm):
             end60_out[km] = h_end60[hm]
             y60_out[km] = h_y60[hm]
+            end20_out[km] = h_end20[hm]
+            y20_out[km] = h_y20[hm]
 
     khp.parent.mkdir(parents=True, exist_ok=True)
     tmp = khp.with_suffix(".tmp.npz")
-    np.savez_compressed(tmp, H=H_all, rebal_dates=d_all, end60_dates=end60_out, y60_neut=y60_out)
+    np.savez_compressed(
+        tmp,
+        H=H_all,
+        rebal_dates=d_all,
+        end60_dates=end60_out,
+        y60_neut=y60_out,
+        end20_dates=end20_out,
+        y20_neut=y20_out,
+    )
     os.replace(tmp, khp)
 
 
@@ -997,12 +1043,18 @@ def build_live_month_features(last_day: date) -> dict[str, Any]:
         lead5_gap[im] = float(np.nanmean(r5_cur[top3])) - r5_cur[im]
         ind_br[im] = float(np.nanmean(ab60_cur[im]))
 
-    # 大类资产收益（严格对海外美股/黄金做 shift(1) 防跨时区泄漏）
+    # 大类资产收益（优先读取带实时 ETF 尾段的大类面板，防原表停更后牛市标记永久冻结；海外资产已做 T-1 滞后对齐）
     c_gold = np.full(m, np.nan)
     c_us = np.full(m, np.nan)
     tb = np.full(m, np.nan)
     is_bull = False
-    if LONG_ASSETS_PATH.is_file():
+    la = None
+    try:
+        from invest.modules.allocation import adaptive_20y as _a20
+        la = _a20._load_extended_panel()["full"].copy()
+    except Exception:
+        la = None
+    if la is None and LONG_ASSETS_PATH.is_file():
         la = pd.read_parquet(LONG_ASSETS_PATH)
         if "trading_date" in la.columns:
             la = la.set_index(pd.to_datetime(la["trading_date"]).dt.normalize())
@@ -1014,6 +1066,8 @@ def build_live_month_features(last_day: date) -> dict[str, Any]:
         for oc in ("sp500_cny_tr", "gold_cny_tr"):
             if oc in la.columns:
                 la[oc] = la[oc].shift(1).bfill()
+    if la is not None and not la.empty:
+        la = la.loc[la.index <= pd.Timestamp(last_day)]
         aligned = la.reindex(days).ffill()
         r_gold = aligned["gold_cny_tr"].pct_change().to_numpy(dtype=np.float64) if "gold_cny_tr" in aligned else np.full(len(days), np.nan)
         r_us = aligned["sp500_cny_tr"].pct_change().to_numpy(dtype=np.float64) if "sp500_cny_tr" in aligned else np.full(len(days), np.nan)
@@ -1638,13 +1692,13 @@ def ensure_monthly_ai_pool(
 
     snapshots_refreshed: list[str] = []
     if not dry_run:
-        # 追加当月特征与 Kronos embedding 至持久化增量库，供下季度重训吸收新样本
+        # 追加当月特征与 Kronos embedding 至持久化增量库（以决策调仓日 decision_day 为键，对齐封存历史标签买入/卖出窗口）
         _append_month_to_history(
-            hp, last_day.isoformat(), feats["codes"], feats["industries"], feats["mcap_yi"],
+            hp, decision_day.isoformat(), feats["codes"], feats["industries"], feats["mcap_yi"],
             feats["X38"], feats["S"], feats["G6"], gpu_res["K6"], gpu_res["K_p20"], gpu_res["K_p60"],
             feats["M7"], feats["PA4"],
         )
-        _append_kronos_embedding_history(khp, last_day.isoformat(), gpu_res["H_cur"], hp)
+        _append_kronos_embedding_history(khp, decision_day.isoformat(), gpu_res["H_cur"], hp)
 
         # 原子写入 ai_stock_pool_monthly.parquet
         store_row = {

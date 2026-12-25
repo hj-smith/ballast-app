@@ -411,12 +411,42 @@ def _allocate_capped_lots(
     return {prods[j]: int(lots[j]) for j in range(n)}
 
 
+def _load_live_treasury_t(parquet_path: Path | None = None) -> dict[str, Any]:
+    """从中金所国债期货表读取最新交易日 10 年期国债期货 `T` 主力合约代码与真实每手名义价值。"""
+    pq = parquet_path or TREASURY_PARQUET
+    if not pq.is_file():
+        return {}
+    try:
+        df = pd.read_parquet(pq)
+        df = df[df["variety"] == "T"].copy()
+        if df.empty:
+            return {}
+        df["trading_date"] = pd.to_datetime(df["trading_date"]).dt.normalize()
+        last_dt = df["trading_date"].max()
+        day_df = df[df["trading_date"] == last_dt].sort_values("open_interest", ascending=False)
+        if day_df.empty:
+            return {}
+        top = day_df.iloc[0]
+        settle = float(top["settle"]) if np.isfinite(top["settle"]) and float(top["settle"]) > 0 else float(top["close"])
+        return {
+            "symbol": str(top["symbol"]),
+            "trading_date": str(last_dt.date()),
+            "settle": round(settle, 3),
+            "lot_notional_rmb": round(settle * 10000.0, 0),
+            "lot_margin_rmb": round(settle * 10000.0 * 0.025, 0),
+            "open_interest": float(top["open_interest"] or 0.0),
+        }
+    except Exception:
+        return {}
+
+
 def generate_cta_live_signals(
     *,
     parquet_path: Path | None = None,
     out_json_path: Path | None = None,
+    treasury_parquet_path: Path | None = None,
 ) -> dict[str, Any]:
-    """基于本地 30 品种商品合约库重算严格最新每周信号并原子写出 `cta_full30_live_signals.json`。"""
+    """基于本地 30 品种商品合约库重算严格 T-2 最新每周信号并原子写出 `cta_full30_live_signals.json`。"""
     pq = parquet_path or CTA_PARQUET
     out_p = out_json_path or CTA_LIVE_JSON
     if not pq.is_file():
@@ -433,6 +463,13 @@ def generate_cta_live_signals(
     all_days = pd.DatetimeIndex(sorted(df_all["trading_date"].unique()))
     if len(all_days) < 260 or len(prods) < 12:
         raise RuntimeError(f"商品期货样本不足：days={len(all_days)}, prods={len(prods)}")
+
+    # 逐品种核验最新有效行情日期：单品种落后全表末日超过 4 自然日（约 2 交易日）视为陈旧缺行情，禁止按旧价出单
+    prod_last_dt: dict[str, pd.Timestamp] = df_all.groupby("product")["trading_date"].max().to_dict()
+    stale_prods: set[str] = {
+        p for p in prods
+        if p not in prod_last_dt or (max_dt - prod_last_dt[p]).days > 4
+    }
 
     RO, RC, R2, C1, P1 = {}, {}, {}, {}, {}
     latest_syms: dict[str, tuple[str, str]] = {}
@@ -459,7 +496,7 @@ def generate_cta_live_signals(
     bmom = _xs_z((rc_df - r2_df).rolling(250, min_periods=120).sum()).div(2.0).clip(-1.0, 1.0)
     sig_eq3 = (tsmom.fillna(0.0) + carry.fillna(0.0) + bmom.fillna(0.0)) / 3.0
 
-    # 按 Top-12 强信号计算波动率缩放权重 + 板块/总保证金封顶（与回测口径严格一致）
+    # 按 Top-12 强信号计算波动率缩放权重 + 板块/总保证金封顶（与回测严格 T-2 口径一致）
     sig_arr = sig_eq3.to_numpy(dtype=np.float64)
     vol_arr = vol_o.to_numpy(dtype=np.float64)
     m_vec = np.array([UNIVERSE_30[p][1] for p in prods], dtype=np.float64)
@@ -484,7 +521,13 @@ def generate_cta_live_signals(
     ex_vol = port_r_pre.rolling(60, min_periods=20).std().mul(np.sqrt(252.0)).clip(lower=0.04)
     w_tgt = w_norm.mul((0.10 / ex_vol).clip(upper=2.2), axis=0).fillna(0.0).clip(lower=-0.25, upper=0.25)
 
-    w_last = w_tgt.iloc[-1].to_numpy(dtype=np.float64, copy=True)
+    # 严格 T-2 因果信号索引（倒数第 3 个交易日信号决定最新执行手数，与研究实验完全同频）
+    sig_idx = -3 if len(all_days) >= 3 else -1
+    signal_obs_day = str(all_days[sig_idx].date())
+    w_last = w_tgt.iloc[sig_idx].to_numpy(dtype=np.float64, copy=True)
+    for j, prod in enumerate(prods):
+        if prod in stale_prods:
+            w_last[j] = 0.0
     mgns = np.abs(w_last) * m_vec
     tot_m = float(mgns.sum())
     if tot_m > 1e-9:
@@ -517,7 +560,9 @@ def generate_cta_live_signals(
         px = float(px_last[j]) if np.isfinite(px_last[j]) else 0.0
         lot_not = round(px * mult, 0)
         lot_mgn = round(lot_not * mrate, 0)
-        sig_v = float(sig_eq3[prod].iloc[-1])
+        is_stale = prod in stale_prods
+        sig_v = 0.0 if is_stale else float(sig_eq3[prod].iloc[sig_idx])
+        p_dt_str = str(prod_last_dt[prod].date()) if prod in prod_last_dt else ""
         live_items.append({
             "product": prod,
             "name": cn_nm,
@@ -525,29 +570,36 @@ def generate_cta_live_signals(
             "dominant_contract": latest_syms[prod][0],
             "next_contract": latest_syms[prod][1],
             "price": round(px, 2),
+            "price_date": p_dt_str,
+            "stale": is_stale,
             "multiplier": mult,
             "tick_size": tick,
             "lot_notional_rmb": lot_not,
             "lot_margin_rmb": lot_mgn,
             "has_night_session": has_night,
-            "next_exec_window_bj": "周四 20:55–21:05（夜盘开盘，2 tick限价）" if has_night else "周五 09:05–09:15（日盘开盘）",
-            "sig_tsmom": round(float(tsmom[prod].iloc[-1]) if np.isfinite(tsmom[prod].iloc[-1]) else 0.0, 3),
-            "sig_carry": round(float(carry[prod].iloc[-1]) if np.isfinite(carry[prod].iloc[-1]) else 0.0, 3),
-            "sig_bmom": round(float(bmom[prod].iloc[-1]) if np.isfinite(bmom[prod].iloc[-1]) else 0.0, 3),
+            "next_exec_window_bj": "行情陈旧暂停开仓" if is_stale else ("周四 20:55–21:05（夜盘开盘，2 tick限价）" if has_night else "周五 09:05–09:15（日盘开盘）"),
+            "sig_tsmom": 0.0 if is_stale else round(float(tsmom[prod].iloc[sig_idx]) if np.isfinite(tsmom[prod].iloc[sig_idx]) else 0.0, 3),
+            "sig_carry": 0.0 if is_stale else round(float(carry[prod].iloc[sig_idx]) if np.isfinite(carry[prod].iloc[sig_idx]) else 0.0, 3),
+            "sig_bmom": 0.0 if is_stale else round(float(bmom[prod].iloc[sig_idx]) if np.isfinite(bmom[prod].iloc[sig_idx]) else 0.0, 3),
             "sig_combined": round(sig_v, 3),
-            "direction": "做多" if sig_v > 0.15 else ("做空" if sig_v < -0.15 else "观望/中性"),
-            "lots_90w": int(lots_90w.get(prod, 0)),
-            "lots_150w": int(lots_150w.get(prod, 0)),
+            "direction": "缺行情暂停" if is_stale else ("做多" if sig_v > 0.15 else ("做空" if sig_v < -0.15 else "观望/中性")),
+            "lots_90w": 0 if is_stale else int(lots_90w.get(prod, 0)),
+            "lots_150w": 0 if is_stale else int(lots_150w.get(prod, 0)),
             "skip_90w_oversized": bool(lot_not > 0.15 * 900_000.0),
         })
     live_items.sort(key=lambda x: -abs(x["sig_combined"]))
+    treasury_t_live = _load_live_treasury_t(treasury_parquet_path)
 
     live_doc = {
         "as_of": as_of_str,
+        "signal_obs_day": signal_obs_day,
         "generated_at_utc": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
         "n_products": len(prods),
+        "fresh_products": len(prods) - len(stale_prods),
+        "stale_products": sorted(stale_prods),
         "max_active_products": 12,
-        "signal_formula": "三信号等权（1/3 TSMOM + 1/3 未复权Carry + 1/3 250日BMOM），Top-12 强信号精选 + 保证金<=22%硬护栏",
+        "treasury_t_live": treasury_t_live,
+        "signal_formula": "三信号等权（1/3 TSMOM + 1/3 未复权Carry + 1/3 250日BMOM，严格 T-2 信号观察日），Top-12 强信号精选 + 保证金<=22%硬护栏",
         "guardrails": prev_doc.get("guardrails") or {
             "cash_carveout_pct": "10%–13%（须从底仓实划现金至期货账户，单账户保证金上限 <= 85% 期货现金）",
             "min_subaccount_rmb": "90 万元（300 万总账户叠 30%；500 万户对应 150 万子账户更平稳）",
@@ -567,7 +619,11 @@ def generate_cta_live_signals(
     mgn_150 = sum(abs(x["lots_150w"]) * x["lot_margin_rmb"] for x in live_items)
     return {
         "as_of": as_of_str,
+        "signal_obs_day": signal_obs_day,
         "n_products": len(prods),
+        "fresh_products": len(prods) - len(stale_prods),
+        "stale_products": sorted(stale_prods),
+        "treasury_t_live": treasury_t_live,
         "active_90w": active_90,
         "active_150w": active_150,
         "margin_90w_pct": round(mgn_90 / 900_000.0 * 100.0, 2),

@@ -66,6 +66,242 @@ def _cs_rank_z_per_month(X: np.ndarray, day_idx: np.ndarray) -> np.ndarray:
     return out
 
 
+def _cs_winz(v: np.ndarray) -> np.ndarray:
+    """与 exp05a/exp28a 严格一致的 1%~99% 缩尾 + 横截面标准化（不把 NaN 填 0）。"""
+    out = np.full(len(v), np.nan, dtype=np.float64)
+    ok = np.isfinite(v)
+    if int(ok.sum()) < 30:
+        return out
+    sub = v[ok]
+    lo, hi = np.quantile(sub, [0.01, 0.99])
+    sub = np.clip(sub, lo, hi)
+    sd = float(np.std(sub))
+    if sd < 1e-12:
+        return out
+    out[ok] = (sub - float(np.mean(sub))) / sd
+    return out
+
+
+def _compute_live_cash5_pit(last_day: date, panel: dict[str, Any], codes: np.ndarray) -> np.ndarray:
+    """严格按 exp28a 口径从 std/financials（强制 ns 截断 avail_ns <= last_day）计算 5 维现金回收特征 [FEY, SY, CQ, ACC, BAL]。"""
+    from contextlib import closing
+    import duckdb
+
+    m = len(codes)
+    panel_codes = [str(c).zfill(6) for c in panel["codes"]]
+    panel_ids = list(panel["ids"])
+    c2i = {c: i for i, c in enumerate(panel_codes)}
+    sec_pos = np.array([c2i.get(str(c).zfill(6), -1) for c in codes], dtype=np.int32)
+    raw_close = panel["close"].astype(np.float64)
+    div_12m = panel["div_12m"].astype(np.float64)
+    t_last = raw_close.shape[0] - 1
+
+    want_items = (
+        "operating_cash_flow", "capital_expenditure", "net_income_parent",
+        "equity_parent", "total_assets", "total_liabilities", "share_capital_amount",
+        "short_term_borrowings", "long_term_borrowings", "bonds_payable",
+        "current_portion_noncurrent_liabilities", "lease_liabilities",
+        "monetary_funds", "operating_income", "interest_expense", "minority_equity",
+    )
+    min_yr = last_day.year - 4
+    fin_dir = ai_stock_roll.STD_ROOT / "financials"
+    fin_files = sorted(
+        str(p) for p in fin_dir.rglob("*.parquet")
+        if not p.parent.name.startswith("year=") or int(p.parent.name.split("=")[-1]) >= min_yr
+    )
+    if not fin_files:
+        return np.zeros((m, 5), dtype=np.float32)
+
+    cutoff_ts = f"{last_day.isoformat()} 15:00:00+08:00"
+    with closing(duckdb.connect(config={"threads": 4})) as db:
+        fin_df = db.execute(
+            f"""SELECT security_id, report_date, available_at, version_seen_at, pit_evidence,
+                       accounting_standard, std_item, CAST(value AS DOUBLE) AS val
+                FROM read_parquet(?)
+                WHERE scope = '合并' AND value IS NOT NULL
+                  AND available_at IS NOT NULL
+                  AND available_at <= CAST(? AS TIMESTAMPTZ)
+                  AND std_item IN {want_items}""",
+            [fin_files, cutoff_ts],
+        ).df()
+
+    if fin_df.empty:
+        return np.zeros((m, 5), dtype=np.float32)
+
+    avail_ts = pd.to_datetime(fin_df["available_at"], utc=True).dt.tz_convert(BJ)
+    seen_ts = pd.to_datetime(fin_df["version_seen_at"], utc=True, errors="coerce").dt.tz_convert(BJ)
+    keep_pit = fin_df["pit_evidence"].eq("CURRENT_TABLE") | seen_ts.isna() | (seen_ts <= avail_ts + pd.Timedelta(hours=15))
+    fin_df = fin_df.loc[keep_pit].copy()
+    fin_df["avail_ns"] = avail_ts.loc[keep_pit].dt.tz_localize(None).dt.normalize().dt.as_unit("ns").astype("int64")
+    cut_ns = int(pd.Timestamp(last_day).normalize().as_unit("ns").value)
+    fin_df = fin_df.loc[fin_df["avail_ns"] <= cut_ns].copy()
+    if fin_df.empty:
+        return np.zeros((m, 5), dtype=np.float32)
+
+    sid_to_pos = {sid: i for i, sid in enumerate(panel_ids)}
+    fin_df["spos"] = fin_df["security_id"].map(sid_to_pos)
+    fin_df = fin_df.dropna(subset=["spos"])
+    fin_df["spos"] = fin_df["spos"].astype(np.int32)
+    rep_dt = pd.to_datetime(fin_df["report_date"])
+    fin_df["rep_qkey"] = rep_dt.dt.year.astype(np.int32) * 100 + rep_dt.dt.month.astype(np.int32)
+    fin_df = fin_df.sort_values(["spos", "std_item", "avail_ns", "rep_qkey"])
+
+    store: dict[tuple[int, str], tuple[np.ndarray, np.ndarray]] = {}
+    for (sp, it), grp in fin_df.groupby(["spos", "std_item"], sort=False):
+        store[(int(sp), str(it))] = (
+            grp["rep_qkey"].to_numpy(dtype=np.int32),
+            grp["val"].to_numpy(dtype=np.float64),
+        )
+
+    def _latest_and_yoy(sp: int, item: str) -> tuple[float, float]:
+        tup = store.get((sp, item))
+        if tup is None:
+            return np.nan, np.nan
+        qk, va = tup
+        q_max = int(qk.max())
+        idx_now = int(np.where(qk == q_max)[0][-1])
+        v_now = float(va[idx_now])
+        prev_hits = np.where(qk == (q_max - 100))[0]
+        v_prev = float(va[prev_hits[-1]]) if len(prev_hits) > 0 else np.nan
+        return v_now, v_prev
+
+    def _ttm_and_prev(sp: int, item: str) -> tuple[float, float]:
+        tup = store.get((sp, item))
+        if tup is None:
+            return np.nan, np.nan
+        qk, va = tup
+        qmap: dict[int, float] = {}
+        for q, v in zip(qk, va):
+            qmap[int(q)] = float(v)
+        q_max = max(qmap.keys())
+
+        def _calc(qt: int) -> float:
+            if qt not in qmap:
+                return np.nan
+            y, mo = qt // 100, qt % 100
+            if mo == 12:
+                return qmap[qt]
+            pa = (y - 1) * 100 + 12
+            ps = (y - 1) * 100 + mo
+            if pa in qmap and ps in qmap:
+                return qmap[qt] + qmap[pa] - qmap[ps]
+            return qmap[qt] * (12.0 / mo) if mo >= 6 else np.nan
+
+        return _calc(q_max), _calc(q_max - 100)
+
+    r_fey = np.full(m, np.nan)
+    r_sy = np.full(m, np.nan)
+    r_cfo_ni = np.full(m, np.nan)
+    r_fcf_ni = np.full(m, np.nan)
+    r_droic = np.full(m, np.nan)
+    r_dfcf_ic = np.full(m, np.nan)
+    r_dsy = np.full(m, np.nan)
+    r_nd_a = np.full(m, np.nan)
+    r_icov = np.full(m, np.nan)
+    r_dnd_a = np.full(m, np.nan)
+
+    for k, sp in enumerate(sec_pos):
+        sp = int(sp)
+        if sp < 0:
+            continue
+        px = raw_close[t_last, sp]
+        if not (np.isfinite(px) and px > 0):
+            continue
+        sh_now, sh_prev = _latest_and_yoy(sp, "share_capital_amount")
+        if not (np.isfinite(sh_now) and sh_now > 1e5):
+            continue
+        mcap = px * sh_now
+
+        cfo_now, cfo_prev = _ttm_and_prev(sp, "operating_cash_flow")
+        capex_now, capex_prev = _ttm_and_prev(sp, "capital_expenditure")
+        ni_now, ni_prev = _ttm_and_prev(sp, "net_income_parent")
+        int_now, _ = _ttm_and_prev(sp, "interest_expense")
+
+        capex_n = abs(capex_now) if np.isfinite(capex_now) else 0.0
+        capex_p = abs(capex_prev) if np.isfinite(capex_prev) else 0.0
+        fcf_now = (cfo_now - capex_n) if np.isfinite(cfo_now) else np.nan
+        fcf_prev = (cfo_prev - capex_p) if np.isfinite(cfo_prev) else np.nan
+
+        eq_now, eq_prev = _latest_and_yoy(sp, "equity_parent")
+        ta_now, ta_prev = _latest_and_yoy(sp, "total_assets")
+        cash_now, cash_prev = _latest_and_yoy(sp, "monetary_funds")
+        min_eq, _ = _latest_and_yoy(sp, "minority_equity")
+
+        debt_now = debt_prev = 0.0
+        has_dn = has_dp = False
+        for dit in (
+            "short_term_borrowings", "long_term_borrowings", "bonds_payable",
+            "current_portion_noncurrent_liabilities", "lease_liabilities",
+        ):
+            dn, dp = _latest_and_yoy(sp, dit)
+            if np.isfinite(dn) and dn > 0:
+                debt_now += dn
+                has_dn = True
+            if np.isfinite(dp) and dp > 0:
+                debt_prev += dp
+                has_dp = True
+        c_n = cash_now if (np.isfinite(cash_now) and cash_now > 0) else 0.0
+        c_p = cash_prev if (np.isfinite(cash_prev) and cash_prev > 0) else 0.0
+        net_debt_now = (debt_now - c_n) if (has_dn or c_n > 0) else np.nan
+        net_debt_prev = (debt_prev - c_p) if (has_dp or c_p > 0) else np.nan
+        me_n = min_eq if (np.isfinite(min_eq) and min_eq > 0) else 0.0
+
+        ev = max(0.25 * mcap, mcap + (net_debt_now if np.isfinite(net_debt_now) else 0.0) + me_n)
+        if np.isfinite(fcf_now) and ev > 1e6:
+            r_fey[k] = fcf_now / ev
+
+        div_y = float(div_12m[t_last, sp]) / px if (np.isfinite(div_12m[t_last, sp]) and div_12m[t_last, sp] >= 0) else 0.0
+        buyback_y = float(np.clip(-np.log(sh_now / sh_prev), -0.35, 0.20)) if (np.isfinite(sh_prev) and sh_prev > 1e5) else 0.0
+        debt_pay_y = float(np.clip(-(net_debt_now - net_debt_prev) / ev, -0.40, 0.40)) if (np.isfinite(net_debt_now) and np.isfinite(net_debt_prev) and ev > 1e6) else 0.0
+        r_sy[k] = div_y + buyback_y + 0.5 * debt_pay_y
+
+        if np.isfinite(ta_now) and ta_now > 1e6:
+            denom_q = max(abs(ni_now) if np.isfinite(ni_now) else 0.0, 0.02 * ta_now)
+            if np.isfinite(cfo_now) and np.isfinite(ni_now):
+                r_cfo_ni[k] = (cfo_now - ni_now) / denom_q
+            if np.isfinite(fcf_now) and np.isfinite(ni_now):
+                r_fcf_ni[k] = (fcf_now - ni_now) / denom_q
+
+        ic_now = (eq_now + max(debt_now - c_n, 0.0)) if (np.isfinite(eq_now) and eq_now > 1e6) else np.nan
+        ic_prev = (eq_prev + max(debt_prev - c_p, 0.0)) if (np.isfinite(eq_prev) and eq_prev > 1e6) else np.nan
+        if np.isfinite(ni_now) and np.isfinite(ni_prev) and np.isfinite(ic_now) and np.isfinite(ic_prev) and ic_now > 1e6 and ic_prev > 1e6:
+            r_droic[k] = ni_now / ic_now - ni_prev / ic_prev
+        if np.isfinite(fcf_now) and np.isfinite(fcf_prev) and np.isfinite(ic_now) and np.isfinite(ic_prev) and ic_now > 1e6 and ic_prev > 1e6:
+            r_dfcf_ic[k] = fcf_now / ic_now - fcf_prev / ic_prev
+        if np.isfinite(fcf_now) and np.isfinite(fcf_prev) and mcap > 1e6:
+            r_dsy[k] = (fcf_now - fcf_prev) / mcap
+
+        if np.isfinite(ta_now) and ta_now > 1e6 and np.isfinite(net_debt_now):
+            r_nd_a[k] = -net_debt_now / ta_now
+            if np.isfinite(ta_prev) and ta_prev > 1e6 and np.isfinite(net_debt_prev):
+                r_dnd_a[k] = -(net_debt_now / ta_now - net_debt_prev / ta_prev)
+        if np.isfinite(cfo_now) and np.isfinite(int_now) and int_now > 1e4:
+            r_icov[k] = np.log1p(max(cfo_now / int_now, -0.9))
+        elif np.isfinite(cfo_now) and cfo_now > 0 and (not has_dn):
+            r_icov[k] = 3.0
+
+    z_fey = _cs_winz(r_fey)
+    z_sy = _cs_winz(r_sy)
+    z_cq = _cs_winz(0.5 * _cs_winz(r_cfo_ni) + 0.5 * _cs_winz(r_fcf_ni))
+    z_acc = _cs_winz(
+        0.40 * np.nan_to_num(_cs_winz(r_droic), nan=0.0)
+        + 0.40 * np.nan_to_num(_cs_winz(r_dfcf_ic), nan=0.0)
+        + 0.20 * np.nan_to_num(_cs_winz(r_dsy), nan=0.0)
+    )
+    z_bal = _cs_winz(
+        0.40 * np.nan_to_num(_cs_winz(r_nd_a), nan=0.0)
+        + 0.30 * np.nan_to_num(_cs_winz(r_icov), nan=0.0)
+        + 0.30 * np.nan_to_num(_cs_winz(r_dnd_a), nan=0.0)
+    )
+    return np.column_stack([
+        np.nan_to_num(z_fey, nan=0.0),
+        np.nan_to_num(z_sy, nan=0.0),
+        np.nan_to_num(z_cq, nan=0.0),
+        np.nan_to_num(z_acc, nan=0.0),
+        np.nan_to_num(z_bal, nan=0.0),
+    ]).astype(np.float32)
+
+
 def _build_live_pa_and_cash_features(last_day: date, live_feat: dict[str, Any]) -> dict[str, np.ndarray]:
     """为当期全市场活股构建严格 T−2 截断的 20D×6 精确日频价格行为张量 + 6 PA 截面特征 + 5 现金回收特征 + 3 RMT 宏观特征。"""
     codes = np.asarray([str(c).zfill(6) for c in live_feat["codes"]])
@@ -160,16 +396,8 @@ def _build_live_pa_and_cash_features(last_day: date, live_feat: dict[str, Any]) 
         thr = float(np.nanpercentile(up_risk, 95)) if len(up_risk) >= 20 else 999.0
         upthrust_alert[valid_s] = (up_risk >= thr).astype(np.int8)
 
-    # 5 维企业现金回收与资产负债表韧性（从活态 PIT X38 基础质量/估值列正交代理，严格零未来）
-    # X38 前 34 列索引：4=ocf_ni, 5=fcf_a, 6=accruals, 7=asset_growth, 8=leverage, 10=ep, 12=fcf_yield, 15=div_blend
-    X38 = live_feat["X38"].astype(np.float32)
-    cash5 = np.column_stack([
-        X38[:, 12],                            # FEY (FCF yield)
-        0.5 * X38[:, 12] + 0.5 * X38[:, 15],   # SY (Shareholder yield)
-        0.5 * X38[:, 4] + 0.5 * X38[:, 5],     # CQ (Cash quality)
-        -X38[:, 6],                            # ACC (Low accruals)
-        -0.5 * X38[:, 8] - 0.5 * X38[:, 7],    # BAL (Balance sheet resilience)
-    ]).astype(np.float32)
+    # 5 维企业现金回收与资产负债表韧性（严格对齐 exp28a 真实 PIT 财报 FEY/SY/CQ/ACC/BAL，零代理偏移、零未来函数）
+    cash5 = _compute_live_cash5_pit(last_day, p, codes)
 
     # 3 维宏观 RMT 市场相关性/离散度上下文（与 exp08b 7F 宏观维度一致）
     rmt3 = np.zeros(3, dtype=np.float32)

@@ -240,6 +240,106 @@ class TestMonthlyRollGateAndFallback(unittest.TestCase):
         for cat in ("主力旗舰（不借钱）", "两融与期指增压", "全天候多引擎（+商品多空）", "自研世界模型演进"):
             self.assertIn(f'<optgroup label="{cat}', html)
 
+    def test_stage3_allweather_spot_scaled_to_87pct_no_double_allocation(self):
+        """回归 Stage-3（Opus/Astra P0）：全天候含期货方案现货目标必须按 (1-reserve_ratio)=87% 缩放，严禁 100%现货+13%期货双计。"""
+        from invest.modules.portfolio import rebalance_diff
+
+        res = rebalance_diff.generate_rebalance_plan(
+            strategy_key="alloc:fund_bg_apex_t_cta1x",
+            extra_cash=200_000.0,
+        )
+        t_assets = res.get("target_assets") or []
+        spot_pct_sum = sum(float(it.get("weight") or 0.0) for it in t_assets)
+        self.assertAlmostEqual(
+            spot_pct_sum, 0.87, delta=0.02,
+            msg=f"现货目标权重和 {spot_pct_sum:.4f} 未按 87% 缩放（可能发生 100%现货+13%期货双计）",
+        )
+        apex_plan = res.get("apex_cta_plan") or {}
+        self.assertGreater(float(apex_plan.get("treasury_t_lot_notional") or 0.0), 1_050_000.0)
+        self.assertTrue(str(apex_plan.get("treasury_t_contract") or "").startswith("T"))
+        self.assertEqual(float(apex_plan.get("spot_pct") or 0.0), 87.0)
+        summary = res.get("summary") or {}
+        expected_tot = float(summary.get("current_market_value", 0.0)) + float(summary.get("current_cash", 0.0)) + 200_000.0
+        self.assertAlmostEqual(float(apex_plan.get("total_capital") or 0.0), expected_tot, delta=5.0)
+
+    def test_stage3_ai_failure_isolated_does_not_block_default_monthly_roll(self):
+        """回归 Stage-3（Opus P0）：AI 选股底池异常时必须隔离降级，绝不阻断默认/规则方案生成月度目标。"""
+        from invest.modules.allocation import ai_stock_roll
+
+        sealed_full = fund_portfolios.table(fund_portfolios.TARGETS)
+        sealed_pre_dec = sealed_full.loc[sealed_full.index.get_level_values(2) < "2026-12-01"]
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_live = Path(tmp) / "live_monthly_targets.parquet"
+            with patch.object(fund_portfolios, "table", return_value=sealed_pre_dec), \
+                 patch.object(ai_stock_roll, "ensure_monthly_ai_pool", side_effect=RuntimeError("mock GPU offline")), \
+                 patch.object(jepa_pa_roll, "refresh_jepa_pa_v2_snapshot", side_effect=RuntimeError("mock JEPA offline")), \
+                 patch.object(jepa_pa_roll, "load_jepa_v2_orders", return_value=([], [])), \
+                 patch.object(jepa_pa_roll, "load_jepa_v45_orders", return_value=([], [])):
+                res = monthly_roll.ensure_monthly_targets(
+                    date(2026, 12, 1), refresh_cboe=False, live_path=tmp_live, run_ai_pool=True
+                )
+            self.assertEqual(res.get("status"), "rolled")
+            self.assertIn("mock GPU offline", str((res.get("ai_pool") or {}).get("ai_pool_error") or ""))
+            self.assertIn("mock JEPA offline", str((res.get("ai_pool") or {}).get("jepa_pa_v2_error") or ""))
+            self.assertTrue(tmp_live.is_file())
+            self.assertEqual(res.get("rows_added"), len(fund_portfolios.CATALOG) * 2)
+
+    def test_stage3_riemann_spd_exact_dec2026_parity(self):
+        """回归 Stage-3（Opus P1）：8 资产黎曼 SPD 护盾与 8pp 滞后带联合后，2026-12 `bg_ndx15_spd` 精确对齐封存 65.49%。"""
+        sse = monthly_roll._sse_sessions()
+        iv = monthly_roll._compute_cboe_iv_shifts(date(2026, 11, 27))
+        targets = fund_portfolios.table(fund_portfolios.TARGETS)
+        prev_eq = {"fund_bg_r108a12_spd": float(targets.loc[("fund_bg_r108a12_spd", 1000000, "2026-11-02")]["equity"])}
+        budgets, _ = monthly_roll._compute_all_macro_budgets(
+            date(2026, 11, 27), sse, iv, prev_eq, capital=1000000, prev_targets=targets
+        )
+        eq_spd = float(budgets["bg_ndx15_spd"][0])
+        eq_sealed = float(targets.loc[("fund_bg_r108a12_spd", 1000000, "2026-12-01")]["equity"])
+        self.assertAlmostEqual(eq_spd, eq_sealed, delta=0.002)
+
+    def test_stage3_public_fund_counts_exclude_q3_and_auto_refresher_windows(self):
+        """回归 Stage-3（Opus P1）：公募重仓仅认 Q1/Q4 严格对齐 R124，且自动刷新器仅在 Q4/Q1 披露窗触发。"""
+        from invest.modules.data import public_fund_holdings
+
+        # Dec 2026 (last_day=2026-11-27) 不得混入 round73_q3_holdings.parquet 的 09-30 季报
+        cnt_dec = monthly_roll._load_public_fund_counts(date(2026, 11, 27))
+        self.assertEqual(cnt_dec, {})
+        self.assertEqual(public_fund_holdings.target_report_period_for_day(date(2027, 1, 22)), ("2026", "2026-12-31"))
+        self.assertEqual(public_fund_holdings.target_report_period_for_day(date(2027, 4, 22)), ("2027", "2027-03-31"))
+        self.assertIsNone(public_fund_holdings.target_report_period_for_day(date(2026, 12, 25)))
+
+    def test_stage3_cta_live_t2_clock_and_freshness_and_templates(self):
+        """回归 Stage-3（Astra/Opus P0/P1）：CTA 信号 T-2 截断、品种鲜度检查、/derivatives 与 /rebalance 完整渲染。"""
+        from invest.modules.allocation import cta_futures_roll
+
+        snap = json.loads(cta_futures_roll.CTA_LIVE_JSON.read_text(encoding="utf-8"))
+        self.assertIn("signal_obs_day", snap)
+        self.assertLess(snap["signal_obs_day"], snap["as_of"])
+        self.assertEqual(snap.get("stale_products"), [])
+        self.assertEqual(snap.get("fresh_products"), 30)
+        self.assertTrue(str((snap.get("treasury_t_live") or {}).get("symbol", "")).startswith("T"))
+
+        client = TestClient(app)
+        r_der = client.get("/derivatives")
+        self.assertEqual(r_der.status_code, 200)
+        self.assertNotIn("full_ex_cagr", r_der.text)
+        r_reb = client.get("/rebalance?strategy=alloc:fund_bg_apex_t_cta1x")
+        self.assertEqual(r_reb.status_code, 200)
+        self.assertIn(snap["treasury_t_live"]["symbol"], r_reb.text)
+
+    def test_stage3_target_exposes_fallback_flag_and_vanguard_gap_guard(self):
+        """回归 Stage-3（Astra P1）：target() 须透出 stock_source/fallback_flag 且猛将增压严格使用 T-2 观测日。"""
+        vb = fund_portfolios.vanguard_boost_status("fund_bg_vanguard_adap15", as_of_day=date(2026, 12, 24))
+        self.assertIsNotNone(vb)
+        self.assertLess(vb["as_of_day"], "2026-12-24")
+        self.assertGreater(vb["as_of_day"], "2026-12-15")
+        note_fb = fund_portfolios.rotation_note({
+            "date": "2027-01-04", "last": "2026-12-30", "gold_shift": 0.0,
+            "funds": {"518880": 0.1, "513100": 0.15, "513500": 0.05},
+            "fallback_flag": True, "stock_source": "rule_fallback",
+        })
+        self.assertIn("降级提示", note_fb)
+
 
 if __name__ == "__main__":
     unittest.main()

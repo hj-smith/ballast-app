@@ -931,13 +931,21 @@ details.deriv-fold summary {
     </div>
     <div class="deriv-mini">
       <div class="k">90W 子账户（300W 叠 30%）</div>
-      <div class="v">{{ "%+.2f%%"|format(s90.full_cagr or 0) }} / Sh {{ "%.2f"|format(s90.full_sh or 0) }}</div>
-      <div class="n">2021–26：{{ "%+.2f%%"|format(s90.post20_cagr or 0) }} · 最大保证金 {{ "%.1f%%"|format(s90.max_mgn_pct or 0) }}</div>
+      {% set s90_cagr = s90.full_ex_cagr if s90.full_ex_cagr is defined else (s90.full_cagr or 0) %}
+      {% set s90_sh = s90.sh_ex_full if s90.sh_ex_full is defined else (s90.full_sh or 0) %}
+      {% set s90_p20 = s90.post20_ex_cagr if s90.post20_ex_cagr is defined else (s90.post20_cagr or 0) %}
+      {% set s90_mgn = s90.max_mgn if s90.max_mgn is defined else (s90.max_mgn_pct or 0) %}
+      <div class="v">{{ "%+.2f%%"|format(s90_cagr or 0) }} / Sh {{ "%.2f"|format(s90_sh or 0) }}</div>
+      <div class="n">2021–26：{{ "%+.2f%%"|format(s90_p20 or 0) }} · 最大保证金 {{ "%.1f%%"|format(s90_mgn or 0) }}</div>
     </div>
     <div class="deriv-mini">
       <div class="k">150W 子账户（500W 叠 30%）</div>
-      <div class="v">{{ "%+.2f%%"|format(s150.full_cagr or 0) }} / Sh {{ "%.2f"|format(s150.full_sh or 0) }}</div>
-      <div class="n">2021–26：{{ "%+.2f%%"|format(s150.post20_cagr or 0) }} · 最大保证金 {{ "%.1f%%"|format(s150.max_mgn_pct or 0) }}</div>
+      {% set s150_cagr = s150.full_ex_cagr if s150.full_ex_cagr is defined else (s150.full_cagr or 0) %}
+      {% set s150_sh = s150.sh_ex_full if s150.sh_ex_full is defined else (s150.full_sh or 0) %}
+      {% set s150_p20 = s150.post20_ex_cagr if s150.post20_ex_cagr is defined else (s150.post20_cagr or 0) %}
+      {% set s150_mgn = s150.max_mgn if s150.max_mgn is defined else (s150.max_mgn_pct or 0) %}
+      <div class="v">{{ "%+.2f%%"|format(s150_cagr or 0) }} / Sh {{ "%.2f"|format(s150_sh or 0) }}</div>
+      <div class="n">2021–26：{{ "%+.2f%%"|format(s150_p20 or 0) }} · 最大保证金 {{ "%.1f%%"|format(s150_mgn or 0) }}</div>
     </div>
     <div class="deriv-mini">
       <div class="k">周频下单时间窗（防夜盘跳空）</div>

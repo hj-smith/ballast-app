@@ -391,7 +391,7 @@ def fit_or_load_kronos_projector(
         V = eigvecs[:, -6:][:, ::-1].astype(np.float32)
 
         tr_mask = (end60_h <= cutoff_date) & np.isfinite(y60_h)
-        if int(tr_mask.sum()) >= 1000:
+        if tr_mask.sum() >= 1000:
             idx_r = np.where(tr_mask)[0]
             step = max(1, len(idx_r) // 45000)
             idx_rs = idx_r[::step]
@@ -402,7 +402,23 @@ def fit_or_load_kronos_projector(
         else:
             w60 = np.zeros(h_cur.shape[1], dtype=np.float32)
             b60 = 0.0
-        w20, b20 = w60.copy(), b60
+        # 若历史库已回填独立 20 日中性化标签（end20_dates / y20_neut），独立拟合 20d 探针，绝不误把 60d 权重覆写给 20d
+        if "end20_dates" in hz.files and "y20_neut" in hz.files:
+            end20_h = hz["end20_dates"].astype(str)
+            y20_h = hz["y20_neut"].astype(np.float32)
+            tr20_mask = (end20_h <= cutoff_date) & np.isfinite(y20_h)
+            if int(tr20_mask.sum()) >= 1000:
+                idx20 = np.where(tr20_mask)[0]
+                step20 = max(1, len(idx20) // 45000)
+                rdg20 = Ridge(alpha=5000.0, solver="cholesky")
+                rdg20.fit(H_all[idx20[::step20]], y20_h[idx20[::step20]])
+                w20 = rdg20.coef_.astype(np.float32)
+                b20 = float(rdg20.intercept_)
+            else:
+                w20 = np.zeros(h_cur.shape[1], dtype=np.float32)
+                b20 = 0.0
+        else:
+            w20, b20 = w60.copy(), b60
         np.savez_compressed(proj_path, mu=mu, V=V, w60=w60, b60=np.array(b60), w20=w20, b20=np.array(b20))
     else:
         # 仅当尚无任何历史 Kronos embedding 库时，用当月截面本身做无监督 PCA（零未来信息），探针置零
