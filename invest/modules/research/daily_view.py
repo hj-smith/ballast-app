@@ -24,6 +24,7 @@ from invest.platform.calendar import trading_days_between
 from invest.platform.persistence.raw import write_http_bytes, write_sdk_frame
 from invest.platform.runtime.paths import RAW_ROOT
 from . import llm
+from .ai_prediction_ledger import DATA_NOT_INSTRUCTIONS_GUARD, record_ai_prediction
 from .store import (dumps, load_previous_daily_views, save_daily_view,
                     save_trigger_checks)
 
@@ -420,9 +421,32 @@ def _call(account, security_id, day, facts, schema, instruction, model):
         output["dropped_triggers"] = [{"trigger": trigger, "reason": "字段不在事实表中"}
                                       for trigger in output["triggers"] if trigger["field"] not in fields]
         output["triggers"] = [trigger for trigger in output["triggers"] if trigger["field"] in fields]
-    return save_daily_view({**record, "actual_model": reply["actual_model"], "output": output,
+    saved = save_daily_view({**record, "actual_model": reply["actual_model"], "output": output,
                             "input_tokens": reply["input_tokens"], "output_tokens": reply["output_tokens"],
                             "elapsed_seconds": reply["elapsed_seconds"]})
+    if security_id != "组合" and output.get("verdict"):
+        try:
+            sec_meta = (facts.get("security") or {}) if isinstance(facts, dict) else {}
+            mkt_meta = (facts.get("market") or {}) if isinstance(facts, dict) else {}
+            code = str(sec_meta.get("code") or security_id)
+            close_raw = mkt_meta.get("close")
+            entry_px = float(close_raw) if close_raw not in (None, "") else None
+            record_ai_prediction(
+                source_task="daily_view",
+                code=code,
+                name=str(sec_meta.get("name") or ""),
+                direction=str(output.get("verdict") or "hold"),
+                horizon_days=20,
+                as_of_date=day,
+                entry_price=entry_px,
+                thesis="；".join(str(x) for x in (output.get("reasons") or [])),
+                invalid_if=str(output.get("change_mind") or ""),
+                evidence_ids=[str(r) for r in (output.get("refs") or [])],
+                model_used=str(reply.get("actual_model") or model),
+            )
+        except Exception:
+            pass
+    return saved
 
 
 def daily_view(account_id, day, model=None):

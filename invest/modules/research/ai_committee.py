@@ -22,6 +22,7 @@ from typing import Any
 
 from invest.modules.backtest import multi_year as my
 from invest.modules.research import llm
+from invest.modules.research.ai_prediction_ledger import DATA_NOT_INSTRUCTIONS_GUARD, record_ai_prediction
 from invest.modules.screening import alpha_rules
 from invest.platform.calendar.trading_calendar import is_trading_day, next_trading_day
 from invest.platform.runtime.paths import DATA_ROOT
@@ -759,7 +760,8 @@ def run_committee_decision(*, force: bool = False) -> dict[str, Any]:
         "2. `a_share` 在 0.20~0.65，`us_ndx + us_spx <= 0.30`（尊重国内 QDII 限购与场内高溢价风险，可适当控仓或设为0），"
         "`gold` 在 0.05~0.30，`bond_10y + bond_5y` 在 0.10~0.50，`cb` 在 0.00~0.20（转债双低分位 > 85% 高估拥挤时可直接设 0.0），七项合计严格等于 1.00；\n"
         "3. 特别关注大类趋势与回撤：例如某资产已跌破 MA200 或高溢价/高分位拥挤时，须明确依据事实包数字说明防守或减配理由；\n"
-        "4. 给出敢下结论的研判：明确最可能的结果以及还可能差多少（误差/回撤区间），全部使用简体中文。"
+        "4. 给出敢下结论的研判：明确最可能的结果以及还可能差多少（误差/回撤区间），全部使用简体中文。\n"
+        + DATA_NOT_INSTRUCTIONS_GUARD
     )
     user_prompt = (
         "请基于以下 Ballast 本地实时事实包，召开四席投委会并严格按 JSON Schema 输出决议：\n\n"
@@ -866,4 +868,21 @@ def run_committee_decision(*, force: bool = False) -> dict[str, Any]:
     # 完整归档（包含 target_allocation / selected_stocks / effective_from_day / fact_snapshot，供历史日期严格无前视回放与事后归因审计！）
     with HISTORY_PATH.open("a", encoding="utf-8") as fh:
         fh.write(json.dumps(doc, ensure_ascii=False) + "\n")
+    # 同步登记到期可验真 AI 观点台账（每只入选股默认 20 交易日视野，盘后自动结算真实超额 Alpha）
+    for st in stocks:
+        try:
+            record_ai_prediction(
+                source_task="ai_committee",
+                code=str(st.get("code") or ""),
+                name=str(st.get("name") or ""),
+                direction="bull",
+                horizon_days=20,
+                as_of_date=as_of,
+                thesis=str(st.get("reason") or raw.get("headline") or ""),
+                invalid_if=str(raw.get("next_review_trigger") or ""),
+                evidence_ids=[decision_id],
+                model_used=str(reply.get("actual_model") or ""),
+            )
+        except Exception:
+            pass
     return doc

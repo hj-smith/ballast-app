@@ -11,6 +11,12 @@ import pandas as pd
 
 from invest.modules.data.feed_guard import decorate_payload_freshness
 from invest.modules.data.polymarket_macro import POLY_LATEST_JSON, load_polymarket_macro_radar
+from invest.modules.research.covariance_lab import (
+    evaluate_covariance_forecast,
+    geodesic_shrinkage_covariance,
+    gerber_covariance,
+    oas_covariance,
+)
 from invest.platform.runtime import paths
 from invest.platform.calendar import trading_days_between, CalendarCoverageError
 
@@ -645,6 +651,131 @@ def build_polymarket_macro_radar() -> dict:
     return load_polymarket_macro_radar()
 
 
+def build_covariance_calibration_radar() -> dict:
+    """跨资产协方差事前风险校准诊断（skfolio / Riskfolio-Lib 吸收落地）。
+
+    在 8 资产扩展序列上以严格因果滚动（前 120 交易日估计 -> 后 20 交易日外样本检验，近 2 年约 24 个非重叠窗）
+    实时对照 OAS 线性收缩、SPD 仿射不变测地收缩（α=0.15）与 Gerber-Stat2 抗噪协方差的事前校准度
+    （B=std(r_p/σ̂_p)→1、Mahalanobis d²/n→1、QLIKE 越低越好），并同步做 6 资产 Gerber vs Pearson 吸收率交叉核验。
+    """
+    if not LH_EXT_PARQUET.is_file():
+        return {"available": False, "note": "本地尚未归档 8 资产长周期扩展序列"}
+
+    asset_cols = [
+        "hs300_tri", "csi_div_tri", "sp500_cny_tr", "ndx100_cny_tr",
+        "gold_cny_tr", "hsi_cny", "bond10y_tr", "commodity_cny_tr",
+    ]
+    df = _load_live_extended_frame(asset_cols)
+    if df.empty:
+        return {"available": False, "note": "8 资产扩展序列为空"}
+
+    df["trading_date"] = pd.to_datetime(df["trading_date"]).dt.date
+    expected = latest_close()
+    cutoff = expected or radar_clock()[0]
+    df = df[df["trading_date"] <= cutoff].sort_values("trading_date").drop_duplicates("trading_date", keep="last")
+    if len(df) < 420:
+        return {"available": False, "note": "有效交易日不足 420 日，无法运行 20 日外样本协方差校准"}
+
+    tail = df.tail(640).reset_index(drop=True)
+    px = tail[asset_cols].to_numpy(dtype=np.float64)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        ret = np.zeros_like(px)
+        ret[1:] = np.log(np.maximum(px[1:], 1e-8) / np.maximum(px[:-1], 1e-8))
+        ret = np.where(np.isfinite(ret) & (np.abs(ret) < 0.30), ret, 0.0)
+
+    lookback = 120
+    horizon = 20
+    realized_wins: list[np.ndarray] = []
+    covs_oas: list[np.ndarray] = []
+    covs_geo: list[np.ndarray] = []
+    covs_gerber: list[np.ndarray] = []
+
+    n = len(ret)
+    start_idx = max(lookback + 1, n - 24 * horizon)
+    idx = start_idx
+    while idx + horizon <= n:
+        train_w = ret[idx - lookback : idx]
+        test_w = ret[idx : idx + horizon]
+        c_oas = oas_covariance(train_w)
+        c_geo = geodesic_shrinkage_covariance(c_oas, alpha=0.15)
+        c_ger = gerber_covariance(train_w, threshold=0.5)
+        realized_wins.append(test_w)
+        covs_oas.append(c_oas)
+        covs_geo.append(c_geo)
+        covs_gerber.append(c_ger)
+        idx += horizon
+
+    if len(realized_wins) < 6:
+        return {"available": False, "note": "有效非重叠检验窗不足 6 个"}
+
+    # 近似 Ballast 平衡多资产检验权重（A股/红利/美股/黄金/港股/国债/商品）
+    test_w = np.array([0.20, 0.15, 0.10, 0.10, 0.15, 0.05, 0.20, 0.05], dtype=np.float64)
+    eval_oas = evaluate_covariance_forecast(realized_wins, covs_oas, test_w)
+    eval_geo = evaluate_covariance_forecast(realized_wins, covs_geo, test_w)
+    eval_ger = evaluate_covariance_forecast(realized_wins, covs_gerber, test_w)
+
+    # 最新 120 日条件数与 6 资产 Gerber vs Pearson 吸收率对照
+    latest_train = ret[-lookback:]
+    s_oas_now = oas_covariance(latest_train)
+    s_geo_now = geodesic_shrinkage_covariance(s_oas_now, alpha=0.15)
+    cond_oas = float(np.linalg.cond(s_oas_now))
+    cond_geo = float(np.linalg.cond(s_geo_now))
+
+    # 6 资产子集（沪深300/标普/纳指/黄金/国债/商品）近 63 日吸收率交叉核验
+    ar_cols = [0, 2, 3, 4, 6, 7]
+    r63 = ret[-63:, ar_cols]
+    c6_p = oas_covariance(r63)
+    s6_p = np.sqrt(np.maximum(np.diag(c6_p), 1e-12))
+    e6_p = np.linalg.eigvalsh(c6_p / np.outer(s6_p, s6_p))
+    ar_pearson_pct = round(float(np.sum(e6_p[-2:]) / np.sum(e6_p)) * 100.0, 2)
+
+    c6_g = gerber_covariance(r63, threshold=0.5)
+    s6_g = np.sqrt(np.maximum(np.diag(c6_g), 1e-12))
+    e6_g = np.linalg.eigvalsh(c6_g / np.outer(s6_g, s6_g))
+    ar_gerber_pct = round(float(np.sum(e6_g[-2:]) / np.sum(e6_g)) * 100.0, 2)
+
+    estimators = [
+        {"name": "OAS 线性收缩", **eval_oas},
+        {"name": "SPD 测地收缩 (α=0.15)", **eval_geo},
+        {"name": "Gerber 抗噪协方差", **eval_ger},
+    ]
+    best = min(
+        [e for e in estimators if e.get("available") and e.get("qlike") is not None],
+        key=lambda x: x["qlike"],
+        default=estimators[0],
+    )
+    bias_best = best.get("bias_stat")
+    if bias_best is not None and bias_best > 1.25:
+        level = "warn"
+    elif bias_best is not None and bias_best < 0.78:
+        level = "live"
+    else:
+        level = "ok"
+
+    as_of = str(tail["trading_date"].iloc[-1])
+    stale = bool(expected and (expected - tail["trading_date"].iloc[-1]).days > 5)
+    return {
+        "available": True,
+        "as_of": as_of,
+        "expected_date": expected.isoformat() if expected else None,
+        "stale": stale,
+        "n_windows": len(realized_wins),
+        "horizon_days": horizon,
+        "estimators": estimators,
+        "best_estimator": best["name"],
+        "best_verdict": best.get("verdict") or "校准良好",
+        "level": level,
+        "cond_oas": round(cond_oas, 1),
+        "cond_geodesic": round(cond_geo, 1),
+        "ar_pearson_pct": ar_pearson_pct,
+        "ar_gerber_pct": ar_gerber_pct,
+        "policy_note": (
+            "外样本 20 日窗协方差事前校准诊断（B≈1.0、d²/n≈1.0、QLIKE 越低越准）：实时核验跨资产风控矩阵是否低估波动，"
+            "并对照 Gerber 抗噪吸收率与 Pearson 吸收率是否一致，仅作诊断观察不自动改动封存主方案。"
+        ),
+    }
+
+
 def build_all_live_radars(picks: list[dict] | None = None) -> dict:
     hk_sfc = build_hk_sfc_crowding_radar()
     etf_option_vrp = build_etf_option_vrp_radar()
@@ -653,6 +784,7 @@ def build_all_live_radars(picks: list[dict] | None = None) -> dict:
     spd_manifold = build_spd_manifold_regime_radar()
     absorption_ratio = build_absorption_ratio_radar()
     polymarket_macro = build_polymarket_macro_radar()
+    cov_calibration = build_covariance_calibration_radar()
 
     freshness_summary = decorate_payload_freshness(
         {
@@ -662,6 +794,7 @@ def build_all_live_radars(picks: list[dict] | None = None) -> dict:
                 "spd_manifold": {"available": spd_manifold.get("available"), "stale": spd_manifold.get("stale"), "as_of": spd_manifold.get("as_of"), "max_age_seconds": 5 * 86400},
                 "absorption_ratio": {"available": absorption_ratio.get("available"), "stale": absorption_ratio.get("stale"), "as_of": absorption_ratio.get("as_of"), "max_age_seconds": 5 * 86400},
                 "polymarket_macro": {"available": polymarket_macro.get("available"), "stale": polymarket_macro.get("stale"), "updated_at": polymarket_macro.get("fetched_at_utc") or polymarket_macro.get("as_of"), "max_age_seconds": 36 * 3600},
+                "covariance_calibration": {"available": cov_calibration.get("available"), "stale": cov_calibration.get("stale"), "as_of": cov_calibration.get("as_of"), "max_age_seconds": 5 * 86400},
             }
         }
     )
@@ -674,6 +807,7 @@ def build_all_live_radars(picks: list[dict] | None = None) -> dict:
         "spd_manifold": spd_manifold,
         "absorption_ratio": absorption_ratio,
         "polymarket_macro": polymarket_macro,
+        "covariance_calibration": cov_calibration,
         "freshness_guard": {
             "stale": freshness_summary["stale"],
             "stale_components": freshness_summary["stale_components"],

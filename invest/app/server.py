@@ -501,6 +501,20 @@ def health(detail: int = 0):
     return res
 
 
+@app.get("/api/ai/prediction-ledger", include_in_schema=False)
+def api_ai_prediction_ledger(limit: int = 30, settle: int = 0):
+    from invest.modules.research.ai_prediction_ledger import (
+        settle_matured_predictions,
+        summarize_ai_ledger,
+    )
+
+    settle_result = settle_matured_predictions() if settle else None
+    summary = summarize_ai_ledger(limit=max(1, min(int(limit), 200)))
+    if settle_result is not None:
+        summary["settle_result"] = settle_result
+    return summary
+
+
 def _path_sig(path: Path) -> tuple[str, int, int]:
     try:
         st = path.stat()

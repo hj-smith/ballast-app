@@ -13,6 +13,7 @@ from time import perf_counter
 import requests
 
 from invest.platform.runtime.paths import DATA_ROOT
+from invest.modules.research.ai_prediction_ledger import DATA_NOT_INSTRUCTIONS_GUARD
 
 BJ = timezone(timedelta(hours=8))
 SETTINGS_FILE = DATA_ROOT / "设置" / "模型.json"
@@ -592,12 +593,45 @@ def _post_chat(p, model, messages, json_schema=None, max_tokens=4000, opts=None,
     usage = body.get("usage") or {}
     choice = body["choices"][0]
     message = choice["message"]
-    return {"content": message.get("content") or "",
-            "tool_calls": message.get("tool_calls") or [],
+    content = message.get("content") or ""
+    tool_calls = message.get("tool_calls") or []
+    finish_reason = choice.get("finish_reason")
+    regenerated_on_length = False
+
+    # 借鉴 TradingAgents 1.0.4：若推理模型把首轮输出预算耗在思考上导致正文为空且 finish_reason == "length"，
+    # 自动将 max_tokens 翻倍（受限于 limit_output / context 余量）免费自救重试一次。
+    if not content.strip() and not tool_calls and finish_reason == "length":
+        cap = opts.get("limit_output") or (max_tokens * 2)
+        if opts.get("context"):
+            estimate = int(sum(_message_chars(m) for m in messages) * 0.6)
+            cap = min(cap, max(opts["context"] - estimate, max_tokens))
+        retry_max = min(max_tokens * 2, cap)
+        if retry_max > max_tokens:
+            retry_payload = {**payload, "max_tokens": retry_max}
+            retry_resp = requests.post(
+                p["base_url"].rstrip("/") + "/chat/completions",
+                json=retry_payload,
+                headers=_headers(p),
+                timeout=timeout,
+            )
+            retry_resp.raise_for_status()
+            body = retry_resp.json()
+            usage = body.get("usage") or {}
+            choice = body["choices"][0]
+            message = choice["message"]
+            content = message.get("content") or ""
+            tool_calls = message.get("tool_calls") or []
+            finish_reason = choice.get("finish_reason")
+            params = {**params, "max_tokens": retry_max}
+            regenerated_on_length = True
+
+    return {"content": content,
+            "tool_calls": tool_calls,
             "input_tokens": usage.get("prompt_tokens", 0),
             "output_tokens": usage.get("completion_tokens", 0),
             "reasoning_tokens": (usage.get("completion_tokens_details") or {}).get("reasoning_tokens"),
-            "actual_model": body.get("model", model), "finish_reason": choice.get("finish_reason"),
+            "actual_model": body.get("model", model), "finish_reason": finish_reason,
+            "regenerated_on_length": regenerated_on_length,
             "elapsed_seconds": perf_counter() - start,
             "params": {**params, "timeout": timeout, "tools_enabled": bool(opts.get("tools_enabled", True))},
             "provider_id": p["id"], "provider_name": p["name"],

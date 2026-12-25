@@ -129,6 +129,7 @@ STEP_MODULE_FILES = {
     "intraday_fingerprint": ("invest/modules/data/intraday_fingerprint.py",),
     "semantic_gate": ("invest/modules/research/semantic_gate.py",),
     "ai_committee": ("invest/modules/research/ai_committee.py",),
+    "ai_ledger_settle": ("invest/modules/research/ai_prediction_ledger.py",),
 }
 
 # 强依赖上游：前一步失败时直接阻断下游，不在缺行情/缺扫描上盲跑
@@ -139,6 +140,7 @@ STEP_DEPS = {
     "candidate_review": ("scan",),
     "phase12_live_refresh": ("wait_collect",),
     "multi_year_refresh": ("wait_collect", "index_bars"),
+    "ai_ledger_settle": ("wait_collect", "index_bars"),
 }
 
 # 步骤实现修订号
@@ -151,6 +153,7 @@ STEP_REVISIONS = {
     "phase12_live_refresh": "2", "multi_year_refresh": "2", "multi_assets": "3",
     "otc_dca": "1",
     "hk_connect": "1", "public_feeds": "1", "reference_refresh": "1", "intraday_fingerprint": "1", "semantic_gate": "1", "ai_committee": "1",
+    "ai_ledger_settle": "1",
 }
 
 # 允许自动退避重试的瞬断型步骤（先自动兜底重试，耗尽再上报掌门工单）
@@ -876,6 +879,20 @@ def step_semantic_gate(day: date, _options):
     }
 
 
+def step_ai_ledger_settle(day: date, _options):
+    """盘后零大模型自动结算已到期的 AI 观点台账（核对真实标的收益与沪深 300 超额 Alpha）。"""
+    from invest.modules.research.ai_prediction_ledger import settle_matured_predictions, summarize_ai_ledger
+
+    res = settle_matured_predictions(as_of_date=day)
+    summary = summarize_ai_ledger(limit=5)
+    return STATUS_OK, {
+        "本次结算": res.get("settled", 0),
+        "缺价跳过": res.get("skipped_no_price", 0),
+        "累计观点": summary.get("total_predictions", 0),
+        "累计已结算": summary.get("settled_count", 0),
+    }
+
+
 def step_ai_committee(day: date, _options):
     """盘后全部 6 模块快照刷新完成后，召开当日 AI 投委会动态研判并落盘（同交易日命中缓存自动跳过）。"""
     if not is_trading_day("SSE", day):
@@ -903,6 +920,7 @@ STEPS = (
     ("scan", "扫描", step_scan),
     ("monthly_targets", "全方案月度目标滚算", step_monthly_targets),
     ("paper", "推进模拟账户", step_paper),
+    ("ai_ledger_settle", "AI观点到期自动验真结算", step_ai_ledger_settle),
     ("multi_assets", "场外基金净值与积存金克价", step_multi_assets),
     ("otc_dca", "场外定时定投自动调仓", step_otc_dca),
     ("hk_connect", "港股通行情与原生模拟盘", step_hk_connect),

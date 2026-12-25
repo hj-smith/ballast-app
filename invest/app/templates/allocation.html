@@ -1416,6 +1416,30 @@
   {% endif %}
 </section>
 {% endif %}
+{% if live_radars.covariance_calibration %}
+{% set cc = live_radars.covariance_calibration %}
+<section class="alloc-card" style="margin-bottom:16px;" aria-label="跨资产协方差事前风险校准诊断">
+  <h3>
+    <span>跨资产协方差事前风险校准诊断（OAS / SPD 测地收缩 / Gerber 抗噪对照）</span>
+    {% if cc.available %}
+    <span class="alloc-badge {{ cc.level }}">{{ cc.best_estimator }} · {{ cc.best_verdict }}</span>
+    {% endif %}
+  </h3>
+  {% if cc.available %}
+  <div class="sub" style="margin-bottom:8px;">
+    截至 <strong>{{ cc.as_of }}</strong>（近 {{ cc.n_windows }} 个非重叠 {{ cc.horizon_days }} 日窗）· 条件数压缩 <strong>{{ cc.cond_oas }} → {{ cc.cond_geodesic }}</strong> · 6资产吸收率交叉核验：Pearson <strong>{{ "%.2f%%"|format(cc.ar_pearson_pct) }}</strong> / Gerber <strong>{{ "%.2f%%"|format(cc.ar_gerber_pct) }}</strong>
+  </div>
+  <div class="sub" style="margin-bottom:8px;">
+    {% for e in cc.estimators %}
+    <strong>{{ e.name }}</strong>：偏差 B=<strong>{{ e.bias_stat }}</strong> / d²/n=<strong>{{ e.mahalanobis_ratio }}</strong> / QLIKE=<strong>{{ e.qlike }}</strong>（{{ e.verdict }}）{% if not loop.last %} · {% endif %}
+    {% endfor %}
+  </div>
+  <p class="sub" style="margin:0;">{{ cc.policy_note }}</p>
+  {% else %}
+  <p class="sub" style="margin:0;">{{ cc.note }}</p>
+  {% endif %}
+</section>
+{% endif %}
 {% endif %}
 
 <div class="alloc-card">

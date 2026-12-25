@@ -21,6 +21,12 @@ import pandas as pd
 from invest.modules.allocation import cta_futures_roll as cfr
 from invest.modules.allocation import fund_portfolios as fp
 from invest.modules.data import derivatives_live as dl
+from invest.modules.simulation.pretrade_risk_gate import (
+    OrderIntent,
+    PreTradeRiskConfig,
+    PreTradeRiskGate,
+    TradingState,
+)
 from invest.platform.runtime.paths import DATA_ROOT, STD_ROOT
 
 BJ = timezone(timedelta(hours=8))
@@ -179,8 +185,37 @@ def _rebalance_account(
 ) -> None:
     positions: dict[str, dict[str, Any]] = acct.setdefault("positions", {})
     trades: list[dict[str, Any]] = acct.setdefault("trades", [])
+    total_cap = float(acct.get("total_capital") or DEFAULT_PAPER_CAPITAL)
+    # 盘前风控硬闸机（NautilusTrader RiskEngine 规范）：保证金占总资金硬上限 25%，单笔名义金额封顶
+    gate = PreTradeRiskGate(
+        PreTradeRiskConfig(
+            trading_state=TradingState.ACTIVE,
+            max_notional_per_order=max(total_cap * 1.5, 5_000_000.0),
+            max_margin_ratio=0.25,
+            max_orders_per_window=200,
+        )
+    )
+    gate_stats = acct.setdefault(
+        "risk_gate_summary",
+        {"state": gate.trading_state.value, "checked": 0, "allowed": 0, "rejected": 0, "last_check_day": "", "rejections": []},
+    )
+
+    def _current_margin() -> float:
+        m = 0.0
+        for p in positions.values():
+            p_px = float(p.get("last_price") or p.get("entry_price") or 0.0)
+            m += abs(int(p["lots"])) * float(p["multiplier"]) * p_px * float(p["margin_rate"])
+        return m
+
     all_syms = sorted(set(positions.keys()) | set(targets.keys()))
-    for sym in all_syms:
+    # 先平/减仓释放保证金，再新开/加仓（与真实期货保证金释放顺序一致）
+    def _order_priority(sym: str) -> tuple[int, str]:
+        old_l = int(positions[sym]["lots"]) if sym in positions else 0
+        new_l = int(targets[sym]["lots"]) if sym in targets else 0
+        is_reduce = abs(new_l) < abs(old_l) or (old_l * new_l < 0)
+        return (0 if is_reduce else 1, sym)
+
+    for sym in sorted(all_syms, key=_order_priority):
         old = positions.get(sym)
         new = targets.get(sym)
         old_lots = int(old["lots"]) if old else 0
@@ -192,9 +227,77 @@ def _rebalance_account(
         mult = float(meta["multiplier"])
         tick = float(meta["tick_size"])
         comm = float(meta["commission_per_lot"])
+        mgn_rate = float(meta["margin_rate"])
         px = px_map.get((day_iso, sym)) or latest_map.get(sym, ("", 0.0))[1] or float(meta.get("ref_price") or meta.get("last_price") or 0.0)
         if px <= 0:
             continue
+
+        # 按“先平反向仓、再开新仓”拆分为严格合规的盘前风控子腿
+        legs: list[tuple[str, int, int]] = []  # (side, qty, signed_cur)
+        if old_lots > 0 and new_lots < 0:
+            legs.append(("sell", old_lots, old_lots))
+            legs.append(("short", abs(new_lots), 0))
+        elif old_lots < 0 and new_lots > 0:
+            legs.append(("cover", abs(old_lots), old_lots))
+            legs.append(("buy", new_lots, 0))
+        elif old_lots >= 0 and delta > 0:
+            legs.append(("buy", delta, old_lots))
+        elif old_lots > 0 and delta < 0:
+            legs.append(("sell", abs(delta), old_lots))
+        elif old_lots <= 0 and delta < 0:
+            legs.append(("short", abs(delta), old_lots))
+        elif old_lots < 0 and delta > 0:
+            legs.append(("cover", delta, old_lots))
+
+        approved_new_lots = old_lots
+        running_margin = _current_margin()
+        for side, qty, cur_signed in legs:
+            intent = OrderIntent(
+                symbol=sym,
+                market="futures",
+                side=side,
+                quantity=float(qty),
+                price=float(px),
+                multiplier=mult,
+                current_signed_qty=float(cur_signed),
+                margin_rate=mgn_rate,
+            )
+            decision = gate.validate(
+                intent,
+                total_equity=total_cap,
+                current_margin_used=running_margin,
+            )
+            gate_stats["checked"] = int(gate_stats.get("checked") or 0) + 1
+            gate_stats["last_check_day"] = day_iso
+            gate_stats["state"] = gate.trading_state.value
+            if not decision.allowed:
+                gate_stats["rejected"] = int(gate_stats.get("rejected") or 0) + 1
+                rejs = gate_stats.setdefault("rejections", [])
+                rejs.append({
+                    "date": day_iso,
+                    "contract": sym,
+                    "side": side,
+                    "qty": qty,
+                    "reason": decision.reason,
+                })
+                if len(rejs) > 50:
+                    gate_stats["rejections"] = rejs[-50:]
+                break
+            gate_stats["allowed"] = int(gate_stats.get("allowed") or 0) + 1
+            if side in ("buy", "cover"):
+                approved_new_lots += qty
+            else:
+                approved_new_lots -= qty
+            if side in ("sell", "cover"):
+                running_margin = max(0.0, running_margin - qty * mult * px * mgn_rate)
+            else:
+                running_margin += qty * mult * px * mgn_rate
+
+        new_lots = approved_new_lots
+        delta = new_lots - old_lots
+        if delta == 0:
+            continue
+
         # 实扣 1-tick 单边滑点 + 固定手续费
         trade_cost = round(abs(delta) * (tick * mult + comm), 2)
         acct["total_fees"] = round(float(acct.get("total_fees") or 0.0) + trade_cost, 2)
