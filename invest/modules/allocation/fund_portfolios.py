@@ -1292,6 +1292,72 @@ def choose_funds(funds, quotes, session, held=()):
     return results
 
 
+def _load_live_dual_core_returns(
+    *,
+    after_ts: pd.Timestamp,
+    as_of_day: date | None = None,
+    db_path=None,
+) -> pd.Series:
+    """从只读业务库读取前向模拟盘（PORT:fund_bg_dual_core_1x，缺失日期回退 50/50 v5+pub12）日收益尾段。"""
+    import sqlite3
+    from contextlib import closing
+    from invest.platform.runtime.paths import BUSINESS_DB
+
+    db = db_path or BUSINESS_DB
+    if not db.is_file():
+        return pd.Series(dtype=float)
+    as_of_iso = as_of_day.isoformat() if as_of_day is not None else "9999-12-31"
+    after_iso = after_ts.date().isoformat()
+    try:
+        with closing(sqlite3.connect(f"file:{db}?mode=ro", uri=True, timeout=3.0)) as conn:
+            has_tbl = conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='port_paper_nav'"
+            ).fetchone()
+            if not has_tbl:
+                return pd.Series(dtype=float)
+
+            def _read_ret(account_id: str) -> pd.Series:
+                rows = conn.execute(
+                    "SELECT trading_date, unit_nav FROM port_paper_nav "
+                    "WHERE account_id=? AND trading_date<=? AND unit_nav IS NOT NULL AND unit_nav>0 "
+                    "ORDER BY trading_date",
+                    (account_id, as_of_iso),
+                ).fetchall()
+                if len(rows) < 2:
+                    return pd.Series(dtype=float)
+                s = pd.Series(
+                    [float(r[1]) for r in rows],
+                    index=pd.to_datetime([r[0] for r in rows]).normalize(),
+                    dtype=float,
+                )
+                s = s[~s.index.duplicated(keep="last")].sort_index()
+                ret = s.pct_change().dropna()
+                return ret.loc[ret.index > after_ts]
+
+            r_dual = _read_ret(f"PORT:{DUAL_CORE_1X}")
+            r_v5 = _read_ret(f"PORT:{JEPA_PA_V5}")
+            r_def = _read_ret(f"PORT:{PROMOTED_ROTATION}")
+            # 优先使用 50/50 合并收益覆盖缺口，已有直接双核净值的交易日以双核净值为准
+            r_blend = pd.Series(dtype=float)
+            if not r_v5.empty and not r_def.empty:
+                common = r_v5.index.intersection(r_def.index)
+                if len(common) > 0:
+                    r_blend = 0.5 * r_v5.loc[common] + 0.5 * r_def.loc[common]
+            if not r_dual.empty and not r_blend.empty:
+                merged = r_dual.combine_first(r_blend).sort_index()
+            elif not r_dual.empty:
+                merged = r_dual
+            elif not r_blend.empty:
+                merged = r_blend
+            elif not r_def.empty:
+                merged = r_def
+            else:
+                return pd.Series(dtype=float)
+            return merged.loc[merged.index > pd.Timestamp(after_iso)]
+    except Exception:
+        return pd.Series(dtype=float)
+
+
 def vanguard_boost_status(
     scheme_id: str,
     as_of_day: date | None = None,
@@ -1306,7 +1372,8 @@ def vanguard_boost_status(
     borrow_rate = float(spec["annual_borrow_rate"])
     mode = str(spec["mode"])
 
-    # 基于双核底盘（50% 自研 v5 + 50% 现役默认）计算严格 T-2 回撤与 20 日波动率
+    # 基于双核底盘（50% 自研 v5 + 50% 现役默认）计算严格 T-2 回撤与 20 日波动率；
+    # 封存曲线末日之后自动无缝拼接前向模拟盘（PORT:fund_bg_dual_core_1x 或 v5/pub12 50/50）实盘净值，永不冻结在封存日
     base_dd = 0.0
     base_vol20 = 0.13
     obs_day_str = ""
@@ -1321,13 +1388,19 @@ def vanguard_boost_status(
                 sub = sub.loc[sub.index <= pd.Timestamp(as_of_day)]
             if len(sub) >= 30:
                 r_base = 0.5 * sub[col_v5].pct_change().fillna(0.0) + 0.5 * sub[col_def].pct_change().fillna(0.0)
+                sealed_last = sub.index[-1]
+                # 衔接前向模拟盘实盘日收益（严格只读，零锁库）
+                live_tail = _load_live_dual_core_returns(after_ts=sealed_last, as_of_day=as_of_day)
+                if not live_tail.empty:
+                    r_base = pd.concat([r_base, live_tail]).sort_index()
+                    r_base = r_base[~r_base.index.duplicated(keep="last")]
                 nav_base = (1.0 + r_base).cumprod()
                 dd_raw = nav_base / nav_base.cummax() - 1.0
                 vol20_s = r_base.rolling(20, min_periods=10).std() * (252.0 ** 0.5)
                 # 严格 T-2 滞后
                 dd_lag2 = dd_raw.shift(2).fillna(0.0)
                 vol_lag2 = vol20_s.shift(2).fillna(0.13)
-                obs_day_str = sub.index[-1].date().isoformat()
+                obs_day_str = r_base.index[-1].date().isoformat()
                 base_dd = float(dd_lag2.iloc[-1])
                 base_vol20 = float(vol_lag2.iloc[-1])
                 if mode == "low_churn_adaptive":
@@ -1336,9 +1409,9 @@ def vanguard_boost_status(
                     vol_cap = float(spec["vol_cap"])
                     vol_rec = float(spec["vol_recover"])
                     cur_l = target_lev
-                    weeks = sub.index.to_period("W")
-                    months = sub.index.to_period("M")
-                    for i in range(1, len(sub)):
+                    weeks = r_base.index.to_period("W")
+                    months = r_base.index.to_period("M")
+                    for i in range(1, len(r_base)):
                         if weeks[i] != weeks[i - 1] or months[i] != months[i - 1]:
                             d_i = float(dd_lag2.iloc[i])
                             v_i = float(vol_lag2.iloc[i])

@@ -618,12 +618,18 @@ def step_valuation(day, options):
 
 
 def step_public_feeds(day, options):
-    """盘后多渠道采集公开宏观（两融/PMI/CPI/PPI/中美利差）、上交所 ETF 份额、龙虎榜机构、东财人气、机构调研与券商一致预期。"""
+    """盘后多渠道采集公开宏观（两融/PMI/CPI/PPI/中美利差/全球VIX与外汇）、上交所 ETF 份额、龙虎榜机构、东财人气、机构调研、券商一致预期与衍生品期货周更信号。"""
     if not is_trading_day("SSE", day):
         return STATUS_SKIPPED, {"说明": "非交易日，跳过公开多渠道采集"}
+    from invest.modules.allocation import cta_futures_roll
     from invest.modules.data import public_feeds
 
     res = public_feeds.refresh_all_public_feeds(day, include_consensus=True)
+    # 同步触发国债期货/30品种商品期货与每周 CTA 信号刷新（非周四/五且信号未超 4 天自动跳过，单渠道隔离容错）
+    try:
+        res["derivatives_cta"] = cta_futures_roll.refresh_derivatives_and_cta_signals(day)
+    except Exception as exc:
+        res["derivatives_cta"] = {"error": f"{type(exc).__name__}: {exc}"}
     if res["ok_channels"] == 0:
         raise StepFailed(f"全部公开多渠道采集失败：{res['errors']}", res)
     return STATUS_OK, res

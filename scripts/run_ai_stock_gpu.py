@@ -635,7 +635,7 @@ def main() -> None:
     parser.add_argument("--half-tag", required=True, help="神经网络/树半年重训标签，如 2027H1（1月/7月重训，与19年回测同频）")
     parser.add_argument("--quarter-tag", required=True, help="Kronos PCA/探针季度重拟合标签，如 2027Q1（1/4/7/10月）")
     parser.add_argument("--cutoff-date", required=True, help="严格因果截断日 YYYY-MM-DD（仅用 end60_date <= cutoff_date 样本）")
-    parser.add_argument("--kronos-repo", default=r"N:\投资系统\scratch\kronos_repo", help="Kronos 模型源码目录")
+    parser.add_argument("--kronos-repo", default=r"N:\投资系统\数据\模型\训练底座\kronos_repo", help="Kronos 模型源码目录")
     parser.add_argument("--out", required=True, help="输出预测 .npz 路径")
     parser.add_argument("--force-retrain", action="store_true", help="强制当月执行全量季度重训")
     parser.add_argument("--skip-kronos", action="store_true", help="跳过 Kronos 推理（仅用于单测或已提供 K6 特征）")

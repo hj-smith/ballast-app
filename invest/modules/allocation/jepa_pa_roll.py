@@ -35,7 +35,7 @@ MODEL_ROOT = Path(os.environ.get("BALLAST_JEPA_MODEL_ROOT", r"N:\投资系统\�
 JEPA_V2_SNAP_PATH = BACKTEST_ROOT / "jepa_pa_v2_live_snapshot.json"
 REGISTRY_PATH = MODEL_ROOT / "registry.json"
 GPU_SCRIPT = Path(__file__).resolve().parents[3] / "scripts" / "run_jepa_pa_gpu.py"
-VNEXT_CACHE = Path(r"N:\投资系统\scratch\vnext")
+VNEXT_CACHE = Path(os.environ.get("BALLAST_VNEXT_CACHE", str(ai_stock_roll.TRAIN_BASE_ROOT / "vnext")))
 
 
 def _rank_z(v: np.ndarray) -> np.ndarray:

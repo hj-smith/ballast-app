@@ -869,20 +869,31 @@ def _load_public_fund_counts(last_day: date) -> dict[str, int]:
                     for c, cnt in rows:
                         if c and cnt:
                             counts[str(c).split(".")[0].zfill(6)] = int(cnt)
-    # 若存在标准 PIT 公募季报持仓表（一季报 03-31 / 四季报 12-31，含 available 公告可用日），严格过滤合并
-    pub_pq = DATA_ROOT / "回测" / "public_fund_holdings.parquet"
-    if not counts and pub_pq.is_file():
-        df_p = pd.read_parquet(pub_pq)
-        if {"fund", "code", "period", "available"}.issubset(df_p.columns) and not df_p.empty:
-            per = df_p["period"].astype(str).str.slice(0, 10)
-            avail = df_p["available"].astype(str).str.slice(0, 10)
+    # 若存在标准 PIT 公募季报持仓表（含 round73 官方披露归档与一/三/四季报 available 公告可用日），严格过滤合并
+    pub_candidates = (
+        DATA_ROOT / "回测" / "public_fund_holdings.parquet",
+        DATA_ROOT / "回测" / "round73_disclosures.parquet",
+        DATA_ROOT / "回测" / "round73_q3_holdings.parquet",
+    )
+    if not counts:
+        frames: list[pd.DataFrame] = []
+        for pub_pq in pub_candidates:
+            if not pub_pq.is_file():
+                continue
+            df_p = pd.read_parquet(pub_pq)
+            if {"fund", "code", "period", "available"}.issubset(df_p.columns) and not df_p.empty:
+                frames.append(df_p[["fund", "code", "period", "available"]].copy())
+        if frames:
+            all_p = pd.concat(frames, ignore_index=True)
+            per = all_p["period"].astype(str).str.slice(0, 10)
+            avail = all_p["available"].astype(str).str.slice(0, 10)
             ok = (
                 (per >= cutoff_low)
                 & (per <= last_iso)
                 & (avail <= last_iso)
-                & (per.str.endswith("-03-31") | per.str.endswith("-12-31"))
+                & (per.str.endswith("-03-31") | per.str.endswith("-09-30") | per.str.endswith("-12-31"))
             )
-            sub = df_p.loc[ok]
+            sub = all_p.loc[ok]
             if not sub.empty:
                 grp = sub.groupby(sub["code"].astype(str).str.zfill(6))["fund"].nunique()
                 counts = {str(k): int(v) for k, v in grp.items() if int(v) > 0}

@@ -41,9 +41,10 @@ ALPHA_MAX_SNAP_PATH = BACKTEST_ROOT / "alpha_max_valboom_live_snapshot.json"
 NN_V2_SNAP_PATH = BACKTEST_ROOT / "nn_v2_live_snapshot.json"
 NN_V4_KM_SNAP_PATH = BACKTEST_ROOT / "nn_v4_km_live_snapshot.json"
 
-SCRATCH_V2_CACHE = Path(r"N:\投资系统\scratch\nn_v2_opt\cache")
-SCRATCH_V4_CACHE = Path(r"N:\投资系统\scratch\nn_v4_e2e\cache")
-KRONOS_REPO_PATH = Path(os.environ.get("BALLAST_KRONOS_REPO", r"N:\投资系统\scratch\kronos_repo"))
+TRAIN_BASE_ROOT = Path(os.environ.get("BALLAST_TRAIN_BASE_ROOT", r"N:\投资系统\数据\模型\训练底座"))
+SCRATCH_V2_CACHE = Path(os.environ.get("BALLAST_V2_CACHE", str(TRAIN_BASE_ROOT / "nn_v2_opt")))
+SCRATCH_V4_CACHE = Path(os.environ.get("BALLAST_V4_CACHE", str(TRAIN_BASE_ROOT / "nn_v4_e2e")))
+KRONOS_REPO_PATH = Path(os.environ.get("BALLAST_KRONOS_REPO", str(TRAIN_BASE_ROOT / "kronos_repo")))
 ML_PYTHON_PATH = Path(os.environ.get("BALLAST_ML_PYTHON", r"G:\Claude\PANA_NA\env_ml\Scripts\python.exe"))
 GPU_RUNNER_SCRIPT = Path(__file__).resolve().parents[3] / "scripts" / "run_ai_stock_gpu.py"
 LONG_ASSETS_PATH = STD_ROOT / "other_assets" / "long_horizon_extended.parquet"

@@ -156,6 +156,43 @@ def _append_live_etf_tail(df: pd.DataFrame) -> tuple[pd.DataFrame, int]:
     adj_frame = pd.DataFrame(piv_adj).reindex(piv_raw.index).ffill()
     adj_rets = adj_frame.pct_change().fillna(0.0)
 
+    # 同步衔接最新中债收益率（std/macro_public/bond_zh_us_yield.parquet）与真实 USD/CNY 汇率（CNY=X），防止 y10_cn/y30_cn 冻结在封存日
+    yield_map: dict[str, pd.Series] = {}
+    yield_path = STD_ROOT / "macro_public" / "bond_zh_us_yield.parquet"
+    if yield_path.is_file():
+        try:
+            by = pd.read_parquet(yield_path)
+            if "日期" in by.columns and not by.empty:
+                by["trading_date"] = pd.to_datetime(by["日期"], errors="coerce").dt.normalize()
+                by = by.dropna(subset=["trading_date"]).drop_duplicates("trading_date", keep="last").set_index("trading_date").sort_index()
+                for src_col, dst_col in (
+                    ("中国国债收益率5年", "y5_cn"),
+                    ("中国国债收益率10年", "y10_cn"),
+                    ("中国国债收益率30年", "y30_cn"),
+                ):
+                    if src_col in by.columns:
+                        s_y = pd.to_numeric(by[src_col], errors="coerce").dropna() / 100.0
+                        if not s_y.empty:
+                            yield_map[dst_col] = s_y
+        except Exception:
+            pass
+
+    fx_series: pd.Series | None = None
+    gm_path = STD_ROOT / "global_bars" / "global_macro_futures_fx_daily.parquet"
+    if gm_path.is_file():
+        try:
+            gm = pd.read_parquet(gm_path, columns=["symbol", "trading_date", "close"])
+            fx = gm[gm["symbol"] == "CNY=X"].copy()
+            if not fx.empty:
+                fx["trading_date"] = pd.to_datetime(fx["trading_date"], errors="coerce").dt.normalize()
+                fx = fx.dropna(subset=["trading_date", "close"]).drop_duplicates("trading_date", keep="last").set_index("trading_date").sort_index()
+                s_fx = pd.to_numeric(fx["close"], errors="coerce").dropna()
+                s_fx = s_fx[(s_fx > 5.0) & (s_fx < 9.0)]
+                if not s_fx.empty:
+                    fx_series = s_fx
+        except Exception:
+            pass
+
     ext_rows = []
     prev_row = df.iloc[-1].copy()
     for dt in new_dates:
@@ -165,6 +202,15 @@ def _append_live_etf_tail(df: pd.DataFrame) -> tuple[pd.DataFrame, int]:
                 r_val = float(adj_rets.loc[dt, code])
                 if np.isfinite(r_val) and abs(r_val) < 0.25:
                     cur_row[col] = float(prev_row[col]) * (1.0 + r_val)
+        for dst_col, s_y in yield_map.items():
+            if dst_col in cur_row.index:
+                sub_y = s_y.loc[s_y.index <= dt]
+                if not sub_y.empty and np.isfinite(sub_y.iloc[-1]):
+                    cur_row[dst_col] = float(sub_y.iloc[-1])
+        if fx_series is not None and "usdcny" in cur_row.index:
+            sub_fx = fx_series.loc[fx_series.index <= dt]
+            if not sub_fx.empty and np.isfinite(sub_fx.iloc[-1]):
+                cur_row["usdcny"] = float(sub_fx.iloc[-1])
         ext_rows.append((dt, cur_row))
         prev_row = cur_row
     tail_df = pd.DataFrame({dt: r for dt, r in ext_rows}).T
@@ -210,7 +256,14 @@ def _load_extended_panel() -> dict[str, Any]:
         raise FileNotFoundError(f"缺少长周期扩展面板：{EXTENDED_PATH}")
     bar_files = sorted((STD_ROOT / "daily_bars").glob("year=*/*.parquet"))
     latest_bar_mt = bar_files[-1].stat().st_mtime_ns if bar_files else 0
-    sig = (EXTENDED_PATH.stat().st_mtime_ns, latest_bar_mt)
+    yield_p = STD_ROOT / "macro_public" / "bond_zh_us_yield.parquet"
+    gm_p = STD_ROOT / "global_bars" / "global_macro_futures_fx_daily.parquet"
+    sig = (
+        EXTENDED_PATH.stat().st_mtime_ns,
+        latest_bar_mt,
+        yield_p.stat().st_mtime_ns if yield_p.is_file() else 0,
+        gm_p.stat().st_mtime_ns if gm_p.is_file() else 0,
+    )
     if _PANEL_CACHE["sig"] == sig and _PANEL_CACHE["full"] is not None:
         return _PANEL_CACHE
 

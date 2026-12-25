@@ -176,6 +176,61 @@ class TestMonthlyRollGateAndFallback(unittest.TestCase):
         for core_k in ("monthly_targets", "paper", "hk_connect", "multi_year_refresh", "phase12_live_refresh"):
             self.assertLess(keys.index(core_k), first_llm, f"{core_k} 不得排在云端大模型步骤之后")
 
+    def test_train_base_paths_migrated_out_of_scratch(self):
+        """回归 Stage-2：生产推理与半年重训底座必须全部指向永久目录 `训练底座`，彻底脱离 scratch/。"""
+        from invest.modules.allocation import ai_stock_roll, jepa_pa_roll
+
+        for p in (
+            ai_stock_roll.SCRATCH_V2_CACHE,
+            ai_stock_roll.SCRATCH_V4_CACHE,
+            ai_stock_roll.KRONOS_REPO_PATH,
+            jepa_pa_roll.VNEXT_CACHE,
+        ):
+            self.assertNotIn("scratch", str(p).lower(), f"生产默认路径仍依赖 scratch: {p}")
+            self.assertTrue(p.exists(), f"永久训练底座路径不存在: {p}")
+
+    def test_vanguard_boost_splices_live_nav_beyond_sealed(self):
+        """回归 Stage-2：猛将增压风控档位须衔接模拟盘前向净值，不得永久冻结在封存末日 2026-12-09。"""
+        from invest.modules.allocation import fund_portfolios
+
+        vb = fund_portfolios.vanguard_boost_status("fund_bg_vanguard_adap15", as_of_day=date(2026, 12, 24))
+        self.assertIsNotNone(vb)
+        self.assertGreater(vb["as_of_day"], "2026-12-09")
+
+    def test_adaptive_20y_splices_real_yields_and_fx(self):
+        """回归 Stage-2：长周期扩展面板尾段须衔接真实每日中债收益率与 USD/CNY 汇率，不平推冻结。"""
+        from invest.modules.allocation import adaptive_20y
+
+        adaptive_20y._PANEL_CACHE["sig"] = None
+        full = adaptive_20y._load_extended_panel()["full"]
+        tail = full.loc["2026-12-10":]
+        self.assertGreater(len(tail), 0)
+        self.assertGreater(tail["y10_cn"].nunique(), 1, "y10_cn 在尾段未随中债曲线更新")
+        self.assertGreater(tail["usdcny"].nunique(), 1, "usdcny 在尾段未随真实汇率更新")
+
+    def test_cta_allocate_capped_lots_enforces_top12_and_margin(self):
+        """回归 Stage-2：商品 CTA 整数手分配必须严格守住 <=12 品种与 <=22% 子账户保证金上限。"""
+        import numpy as np
+        from invest.modules.allocation import cta_futures_roll
+
+        prods = sorted(cta_futures_roll.UNIVERSE_30.keys())
+        w_vec = np.linspace(0.25, -0.25, len(prods))
+        px_vec = np.full(len(prods), 3000.0)
+        sub_cap = 900_000.0
+        lots = cta_futures_roll._allocate_capped_lots(prods, w_vec, px_vec, sub_cap, max_products=12, max_margin_ratio=0.22)
+        active = [p for p, l in lots.items() if l != 0]
+        self.assertLessEqual(len(active), 12)
+        mgn = sum(abs(lots[p]) * px_vec[i] * cta_futures_roll.UNIVERSE_30[p][0] * cta_futures_roll.UNIVERSE_30[p][1] for i, p in enumerate(prods))
+        self.assertLessEqual(mgn, 0.22 * sub_cap + 1e-3)
+
+    def test_public_feeds_registers_global_macro_refresh(self):
+        """回归 Stage-2：public_feeds 须内置 ^VIX/^GSPC/CNY=X 全球宏观增量刷新能力。"""
+        from invest.modules.data import public_feeds
+
+        self.assertTrue(callable(public_feeds.refresh_global_macro_bars))
+        for sym in ("^VIX", "^GSPC", "CNY=X"):
+            self.assertIn(sym, public_feeds.CORE_GLOBAL_MACRO_TICKERS)
+
     def test_allocation_page_renders_unified_six_tier_categories(self):
         """电脑端 /allocation 下拉框应按 SCHEME_CATEGORY_ORDER 正确分组展示 6 层方案分类。"""
         client = TestClient(app)

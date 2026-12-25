@@ -16,20 +16,33 @@
 """
 from __future__ import annotations
 
+import json
 import os
 import sqlite3
+import time
+import urllib.parse
+import urllib.request
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import closing
 from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
 import akshare as ak
+import numpy as np
 import pandas as pd
 
 from invest.platform.runtime.paths import BUSINESS_DB, STD_ROOT
 
 BJ = timezone(timedelta(hours=8))
 MACRO_ROOT = STD_ROOT / "macro_public"
+GLOBAL_BARS_ROOT = STD_ROOT / "global_bars"
+GLOBAL_MACRO_PATH = GLOBAL_BARS_ROOT / "global_macro_futures_fx_daily.parquet"
+CORE_GLOBAL_MACRO_TICKERS = (
+    "^VIX", "^VXN", "^GSPC", "^NDX", "^TNX", "^TYX",
+    "DX-Y.NYB", "CNY=X", "GC=F", "CL=F", "HG=F", "^HSI", "^N225",
+)
+_YAHOO_HEADERS = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36"}
 
 
 def _write_parquet_atomic(df: pd.DataFrame, path: Path) -> None:
@@ -291,6 +304,102 @@ def refresh_ir_surveys(day: date, *, db_path: Path | None = None) -> dict[str, A
     return {"rows_saved": saved, "skipped_invalid_date": skipped_invalid_date}
 
 
+def _fetch_one_yahoo_macro(sym: str, range_str: str = "3mo") -> pd.DataFrame | None:
+    url = f"https://query1.finance.yahoo.com/v8/finance/chart/{urllib.parse.quote(sym)}?range={range_str}&interval=1d"
+    for attempt in range(2):
+        try:
+            req = urllib.request.Request(url, headers=_YAHOO_HEADERS)
+            with urllib.request.urlopen(req, timeout=12) as r:
+                doc = json.loads(r.read().decode("utf-8", errors="replace"))
+            res = (doc.get("chart") or {}).get("result") or []
+            if not res:
+                return None
+            item = res[0]
+            ts = item.get("timestamp") or []
+            if not ts:
+                return None
+            q = ((item.get("indicators") or {}).get("quote") or [{}])[0]
+            adj_l = ((item.get("indicators") or {}).get("adjclose") or [{}])[0].get("adjclose")
+            c = q.get("close")
+            if not c:
+                return None
+            adj = adj_l if (adj_l and len(adj_l) == len(c)) else c
+            dates = pd.to_datetime(ts, unit="s", utc=True).tz_convert("America/New_York").tz_localize(None).normalize()
+            df = pd.DataFrame({
+                "symbol": sym,
+                "market": "GLOBAL_MACRO",
+                "trading_date": dates,
+                "open": np.asarray(pd.to_numeric(q.get("open"), errors="coerce"), dtype=np.float32),
+                "high": np.asarray(pd.to_numeric(q.get("high"), errors="coerce"), dtype=np.float32),
+                "low": np.asarray(pd.to_numeric(q.get("low"), errors="coerce"), dtype=np.float32),
+                "close": np.asarray(pd.to_numeric(c, errors="coerce"), dtype=np.float32),
+                "adj_close": np.asarray(pd.to_numeric(adj, errors="coerce"), dtype=np.float32),
+                "volume": np.nan_to_num(np.asarray(pd.to_numeric(q.get("volume"), errors="coerce"), dtype=np.float64), nan=0.0),
+            })
+            df = df.dropna(subset=["open", "high", "low", "close"])
+            df = df[(df["close"] > 0) & (df["open"] > 0)].drop_duplicates(subset=["trading_date"], keep="last")
+            return df if not df.empty else None
+        except Exception:
+            time.sleep(0.4 * (attempt + 1))
+    return None
+
+
+def refresh_global_macro_bars(
+    day: date,
+    *,
+    tickers: tuple[str, ...] = CORE_GLOBAL_MACRO_TICKERS,
+    path: Path | None = None,
+) -> dict[str, Any]:
+    """增量刷新全球宏观与恐慌指数日线（^VIX/^GSPC/CNY=X/美债利率/商品），防止跨月风控门冻结。"""
+    target = path or GLOBAL_MACRO_PATH
+    existing = pd.read_parquet(target) if target.is_file() else pd.DataFrame()
+    range_str = "1mo"
+    if not existing.empty and "trading_date" in existing.columns:
+        existing["trading_date"] = pd.to_datetime(existing["trading_date"]).dt.normalize()
+        vix_sub = existing[existing["symbol"] == "^VIX"]
+        cur_max = vix_sub["trading_date"].max().date() if not vix_sub.empty else existing["trading_date"].max().date()
+        gap_days = (day - cur_max).days
+        if gap_days > 22:
+            range_str = "6mo"
+        elif gap_days > 10:
+            range_str = "3mo"
+    else:
+        range_str = "2y"
+
+    frames: list[pd.DataFrame] = []
+    failed: list[str] = []
+    with ThreadPoolExecutor(max_workers=6) as ex:
+        futs = {ex.submit(_fetch_one_yahoo_macro, sym, range_str): sym for sym in tickers}
+        for fut in as_completed(futs):
+            sym = futs[fut]
+            df_one = fut.result()
+            if df_one is not None and not df_one.empty:
+                frames.append(df_one)
+            else:
+                failed.append(sym)
+    if not frames:
+        raise RuntimeError(f"Yahoo 全球宏观增量拉取全部失败（{len(failed)}/{len(tickers)}）")
+
+    new_df = pd.concat(frames, ignore_index=True)
+    if not existing.empty:
+        merged = pd.concat([existing, new_df], ignore_index=True)
+    else:
+        merged = new_df
+    merged["trading_date"] = pd.to_datetime(merged["trading_date"]).dt.normalize()
+    merged = merged.drop_duplicates(["symbol", "trading_date"], keep="last").sort_values(["symbol", "trading_date"]).reset_index(drop=True)
+    _write_parquet_atomic(merged, target)
+    vix_rows = merged[merged["symbol"] == "^VIX"]
+    vix_max = str(vix_rows["trading_date"].max().date()) if not vix_rows.empty else str(merged["trading_date"].max().date())
+    return {
+        "rows_total": int(len(merged)),
+        "rows_fetched": int(len(new_df)),
+        "updated_tickers": len(frames),
+        "failed_tickers": failed,
+        "vix_max_date": vix_max,
+        "max_date": str(merged["trading_date"].max().date()),
+    }
+
+
 def refresh_all_public_feeds(day: date, *, include_consensus: bool = True, db_path: Path | None = None) -> dict[str, Any]:
     """统一执行全部公开多渠道数据刷新（单渠道容错隔离，返回逐渠道结果与原文错误）。"""
     results: dict[str, Any] = {}
@@ -298,6 +407,7 @@ def refresh_all_public_feeds(day: date, *, include_consensus: bool = True, db_pa
 
     tasks = [
         ("macro_public", lambda: refresh_macro_public(day)),
+        ("global_macro_bars", lambda: refresh_global_macro_bars(day)),
         ("etf_share_flow", lambda: refresh_etf_share_flow(day, db_path=db_path)),
         ("market_lhb", lambda: refresh_market_lhb(day, db_path=db_path)),
         ("crowd_sentiment", lambda: refresh_crowd_sentiment(day, db_path=db_path)),
