@@ -2223,8 +2223,12 @@ def compute_rebalance_plan(
         if sleeve_budgets is not None:
             cash_target = sleeve_budgets.get("CASH", 0.0) / target_capital
         cash_target -= sum(t["weight"] for c, t in eff_targets.items() if classes[c] == "CASH")
-    reserve_ratio = (strategy_meta or {}).get("reserve_ratio", 0.0)
-    cash_floor = round(max(0.0, cash_target, reserve_ratio) * target_capital, 2)
+    reserve_ratio = float((strategy_meta or {}).get("reserve_ratio", 0.0) or 0.0)
+    total_cash_reserve_ratio = max(
+        reserve_ratio,
+        float((strategy_meta or {}).get("total_cash_reserve_ratio", 0.0) or 0.0),
+    )
+    cash_floor = round(max(0.0, cash_target, total_cash_reserve_ratio) * target_capital, 2)
     reserved_cash = cur_cash if (policy == "residual_keep" and current_market_value > 0 and cur_cash > 0) else 0.0
     quote_previews = []
     blocked_codes = set()
@@ -2612,8 +2616,8 @@ def compute_rebalance_plan(
             if sale_budget is not None:
                 sale_budget = round(sale_budget - net_proceeds, 2)
 
-        if reserve_ratio:
-            needed = round(target_capital * reserve_ratio - cur_cash - add_cash - sum(item["cash_impact"] for item in sell_orders), 2)
+        if total_cash_reserve_ratio:
+            needed = round(target_capital * total_cash_reserve_ratio - cur_cash - add_cash - sum(item["cash_impact"] for item in sell_orders), 2)
             if needed > 0:
                 holders = sale_accounts if sale_accounts is not None else {
                     code: [(acct_tag, qty, sellable_map[code], (lots_by_code or {}).get(code, []))]
@@ -2658,7 +2662,7 @@ def compute_rebalance_plan(
             inst = row["meta"]["instrument_type"]
             px = row["price"]
             pass1_desired_map[code] = desired_buy
-            buy_cash = max(0.0, round(remaining_cash - cash_floor, 2)) if use_sleeves or reserve_ratio else remaining_cash
+            buy_cash = max(0.0, round(remaining_cash - cash_floor, 2)) if (use_sleeves or total_cash_reserve_ratio) else remaining_cash
             buy_qty = calc_buy_qty_for_cash(code, inst, px, desired_buy, buy_cash)
             if buy_qty > 0:
                 amt = round(position_value(buy_qty, px), 2)
@@ -4124,6 +4128,7 @@ def generate_rebalance_plan(
     apex_spec_pre = alloc_engine.fund_portfolios.APEX_CTA_SPECS.get(boost_ref)
     spot_alloc_ratio = float(apex_spec_pre["spot_pct"]) if apex_spec_pre else 1.0
     effective_spot_scale = max(0.0, (1.0 - reserve_ratio) * spot_alloc_ratio)
+    total_cash_reserve_ratio = round(max(0.0, 1.0 - effective_spot_scale), 8)
     if effective_spot_scale < 0.999999:
         targets = {code: dict(asset, weight=asset["weight"] * effective_spot_scale)
                    for code, asset in target_pack["targets"].items()}
@@ -4133,6 +4138,7 @@ def generate_rebalance_plan(
             strategy_meta=dict(
                 target_pack["strategy_meta"],
                 reserve_ratio=reserve_ratio,
+                total_cash_reserve_ratio=total_cash_reserve_ratio,
                 futures_cash_carve_pct=round((1.0 - spot_alloc_ratio) * 100.0, 1),
             ),
         )
@@ -4212,16 +4218,26 @@ def generate_rebalance_plan(
             plan["warnings"].append(f"{vb['label']}（{vb['regime_label']}）：{vb['action_note']}")
     elif boost_ref in alloc_engine.fund_portfolios.APEX_CTA_SPECS:
         own_eq = max(0.0, float(est_mv + est_cash + max(0.0, float(extra_cash or 0.0))))
-        ap = alloc_engine.fund_portfolios.apex_cta_execution_plan(boost_ref, capital=own_eq)
+        # 先扣用户现金留存，再将剩余可投资本金按 87%/13% 拆分现货与期货实划现金，杜绝两笔现金争用同一笔钱
+        investable_eq = round(max(0.0, own_eq * (1.0 - reserve_ratio)), 2)
+        ap = alloc_engine.fund_portfolios.apex_cta_execution_plan(boost_ref, capital=investable_eq)
         if ap:
             plan["apex_cta_plan"] = ap
             plan["warnings"].append(f"{ap['label']}：{ap['threshold_note']}")
     mark_buy_funding(plan, accounts_list)
-    if reserve_ratio:
+    futures_cash_need = round(float((plan.get("apex_cta_plan") or {}).get("futures_cash") or 0.0), 2)
+    plan["futures_cash_reserve"] = futures_cash_need
+    plan["total_cash_reserve"] = round(plan["reserve_amount"] + futures_cash_need, 2)
+    if plan["total_cash_reserve"] > 0:
         summary = plan["summary"]
-        plan["reserve_shortfall"] = round(max(0., plan["reserve_amount"] - summary["ending_cash"]), 2)
+        plan["reserve_shortfall"] = round(max(0., plan["total_cash_reserve"] - summary["ending_cash"]), 2)
         if plan["reserve_shortfall"]:
-            plan["warnings"].append(f"按本批成交与费用估算，距离预留现金还差 {plan['reserve_shortfall']:,.2f} 元。请核对可卖量、到账日和整手限制。")
+            plan["warnings"].append(
+                f"按本批成交与费用估算，距离合计应留现金（用户预留 {plan['reserve_amount']:,.2f} + 期货实划 {futures_cash_need:,.2f} = {plan['total_cash_reserve']:,.2f} 元）"
+                f"还差 {plan['reserve_shortfall']:,.2f} 元。请核对可卖量、到账日和整手限制。"
+            )
+    else:
+        plan["reserve_shortfall"] = 0.0
     plan["resolved_source_id"] = resolved_id
     plan["manual_holdings_text"] = manual_holdings
     plan["manual_cash"] = accounts_list[0]["cash"] if (resolved_mode == "manual" and accounts_list) else float(manual_cash or 0.0)

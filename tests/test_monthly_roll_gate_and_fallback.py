@@ -43,6 +43,7 @@ class TestMonthlyRollGateAndFallback(unittest.TestCase):
                 json.dumps(
                     {
                         "rebal_date": "2026-12-01",
+                        "health": {"all_healthy": True},
                         "models": {
                             "JEPA_PA_v2_Hybrid": {"alpha_order": [{"code": "600519"}], "dual_order": [{"code": "600519"}]},
                             "JEPA_PA_v45_Hybrid": {"alpha_order": [{"code": "600519"}], "dual_order": [{"code": "600519"}]},
@@ -64,6 +65,37 @@ class TestMonthlyRollGateAndFallback(unittest.TestCase):
                 a45_stale, d45_stale = jepa_pa_roll.load_jepa_v45_orders(expected_decision_day=date(2027, 1, 4))
                 self.assertEqual(a45_stale, [])
                 self.assertEqual(d45_stale, [])
+            # 体检不健康或仅存 v2 缺 v4.5 时，严禁放行或静默借用
+            snap.write_text(
+                json.dumps(
+                    {
+                        "rebal_date": "2026-12-01",
+                        "health": {"all_healthy": False},
+                        "models": {
+                            "JEPA_PA_v2_Hybrid": {"alpha_order": [{"code": "600519"}], "dual_order": [{"code": "600519"}]},
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+            with patch.object(jepa_pa_roll, "JEPA_V2_SNAP_PATH", snap):
+                self.assertEqual(jepa_pa_roll.load_jepa_v2_orders(expected_decision_day=date(2026, 12, 1)), ([], []))
+                self.assertEqual(jepa_pa_roll.load_jepa_v45_orders(expected_decision_day=date(2026, 12, 1)), ([], []))
+            snap.write_text(
+                json.dumps(
+                    {
+                        "rebal_date": "2026-12-01",
+                        "health": {"all_healthy": True},
+                        "models": {
+                            "JEPA_PA_v2_Hybrid": {"alpha_order": [{"code": "600519"}], "dual_order": [{"code": "600519"}]},
+                        },
+                    }
+                ),
+                encoding="utf-8",
+            )
+            with patch.object(jepa_pa_roll, "JEPA_V2_SNAP_PATH", snap):
+                self.assertEqual(len(jepa_pa_roll.load_jepa_v2_orders(expected_decision_day=date(2026, 12, 1))[0]), 1)
+                self.assertEqual(jepa_pa_roll.load_jepa_v45_orders(expected_decision_day=date(2026, 12, 1)), ([], []))
 
     def test_compute_month_targets_honest_v5_and_within_sleeve_stock_sum(self):
         """缺失自研专用池时必须标 fallback_flag=True；所有方案 stocks 字典须与封存表一致（sum == 1.0）。"""
@@ -374,6 +406,152 @@ class TestMonthlyRollGateAndFallback(unittest.TestCase):
         # 100 万全现金账户预留 13% = 13 万，最大可用现货购买力 87 万；高开 5% 也不得挪用预留期货现金
         qty_cap = portfolio_paper._affordable_buy_qty("510300", "ETF", 4.0, 250000, 870_000.0)
         self.assertLessEqual(qty_cap * 4.0, 870_000.0)
+
+    def test_stage5_allweather_reserve_plus_futures_cash_conservation(self):
+        """回归 Stage-5（Astra P0-1）：400万账户留10%+全天候13%期货划款须共用扣除留存后的360万本金，成交后两笔现金均足且零缺口。"""
+        from invest.modules.portfolio import rebalance_diff
+
+        fake_accounts = [{"account_id": "TEST", "holdings": {}, "cash": 3_000_000.0, "sellable": {}, "lots": {}}]
+        fake_targets = {
+            "strategy_key": "alloc:fund_bg_apex_t_cta1x",
+            "strategy_note": "test",
+            "strategy_meta": {},
+            "as_of": "2026-12-24",
+            "is_band_scheme": False,
+            "band_pct": 0.0,
+            "targets": {
+                "600000": {
+                    "code": "600000", "name": "浦发银行", "instrument_type": "STOCK",
+                    "board": "MAIN", "board_label": "主板", "sleeve": "EQUITY", "weight": 1.0,
+                }
+            },
+        }
+        fake_snaps = {"600000": {"code": "600000", "close": 10.0, "price_date": "2026-12-24", "is_suspended": False, "is_missing_price": False}}
+
+        with patch.object(rebalance_diff, "build_target_weights", return_value=fake_targets), \
+             patch.object(rebalance_diff, "fetch_market_snapshots", return_value=(fake_snaps, "2026-12-24")):
+            # Case A: 400W (300W + 100W extra), 10% user reserve -> 40W user + 46.8W futures = 86.8W total reserve
+            p10 = rebalance_diff.generate_rebalance_plan(
+                source_mode="manual",
+                manual_holdings="",
+                manual_cash=3_000_000.0,
+                strategy_key="alloc:fund_bg_apex_t_cta1x",
+                extra_cash=1_000_000.0,
+                reserve_ratio=0.10,
+                min_trade_pct=0.0,
+                tranches=1,
+            )
+            self.assertAlmostEqual(p10["reserve_amount"], 400_000.0, places=2)
+            self.assertAlmostEqual(p10["futures_cash_reserve"], 468_000.0, places=2)
+            self.assertAlmostEqual(p10["total_cash_reserve"], 868_000.0, places=2)
+            self.assertGreaterEqual(p10["summary"]["ending_cash"], 868_000.0 - 0.01)
+            self.assertEqual(p10["reserve_shortfall"], 0.0)
+
+            # Case B: 400W, 0% user reserve -> 52W futures reserve must NOT be eroded by buy fees
+            p0 = rebalance_diff.generate_rebalance_plan(
+                source_mode="manual",
+                manual_holdings="",
+                manual_cash=3_000_000.0,
+                strategy_key="alloc:fund_bg_apex_t_cta1x",
+                extra_cash=1_000_000.0,
+                reserve_ratio=0.0,
+                min_trade_pct=0.0,
+                tranches=1,
+            )
+            self.assertAlmostEqual(p0["futures_cash_reserve"], 520_000.0, places=2)
+            self.assertGreaterEqual(p0["summary"]["ending_cash"], 520_000.0 - 0.01)
+            self.assertEqual(p0["reserve_shortfall"], 0.0)
+
+    def test_stage5_treasury_t_missing_zero_lots_and_cta_sector_cap(self):
+        """回归 Stage-5（Astra P0-2/3）：缺国债 T 行情或信号文件缺失时严禁凭 110 万占位价出手数；商品整手后须守住单板块 40% 保证金上限。"""
+        with tempfile.TemporaryDirectory() as tmp:
+            # 1) Missing signal file -> 0 T lots, t_stale=True
+            with patch.object(fund_portfolios, "DATA_ROOT", Path(tmp)):
+                p_miss = fund_portfolios.apex_cta_execution_plan("fund_bg_apex_t_cta1x", 3_000_000.0)
+                self.assertEqual(p_miss["treasury_t_lots"], 0)
+                self.assertTrue(p_miss["treasury_t_stale"])
+            # 2) Missing treasury_t_live + 3-product chemical sector exceeding 22%*40% = 118,800 after rounding
+            bt_dir = Path(tmp) / "回测"
+            bt_dir.mkdir(parents=True, exist_ok=True)
+            today_iso = date.today().isoformat()
+            sig_doc = {
+                "as_of": today_iso,
+                "treasury_t_live": {},
+                "signals": [
+                    {"product": "MA", "name": "甲醇", "sector": "化工", "dominant_contract": "MA2605", "sig_combined": 0.90, "target_weight": 0.2309, "lot_notional_rmb": 29000.0, "lot_margin_rmb": 3480.0},
+                    {"product": "PP", "name": "聚丙烯", "sector": "化工", "dominant_contract": "PP2605", "sig_combined": 0.85, "target_weight": 0.2309, "lot_notional_rmb": 44000.0, "lot_margin_rmb": 5280.0},
+                    {"product": "EG", "name": "乙二醇", "sector": "化工", "dominant_contract": "EG2605", "sig_combined": 0.80, "target_weight": 0.2309, "lot_notional_rmb": 46000.0, "lot_margin_rmb": 6624.0},
+                ],
+            }
+            (bt_dir / "cta_full30_live_signals.json").write_text(json.dumps(sig_doc, ensure_ascii=False), encoding="utf-8")
+            with patch.object(fund_portfolios, "DATA_ROOT", Path(tmp)):
+                p_chem = fund_portfolios.apex_cta_execution_plan("fund_bg_apex_t_cta1x", 3_000_000.0)
+                self.assertEqual(p_chem["treasury_t_lots"], 0)
+                self.assertTrue(p_chem["treasury_t_stale"])
+                chem_mgn = sum(float(o["margin_rmb"]) for o in p_chem["cta_orders"] if o["sector"] == "化工")
+                self.assertLessEqual(chem_mgn, p_chem["cta_subacct"] * 0.22 * 0.40 + 1.0)
+
+    def test_stage5_ai_damaged_pool_not_reread_when_none_passed(self):
+        """回归 Stage-5（Astra P0-4）：隔离异常传 ai_pool_row=None 时不得二次读取损坏月池抛错。"""
+        from invest.modules.allocation import ai_stock_roll
+
+        with patch.object(ai_stock_roll, "load_ai_pool_row", side_effect=ValueError("TEST pool damaged")), \
+             patch.object(jepa_pa_roll, "load_jepa_v2_orders", return_value=([], [])), \
+             patch.object(jepa_pa_roll, "load_jepa_v45_orders", return_value=([], [])):
+            df = monthly_roll.compute_month_targets(date(2026, 12, 1), date(2026, 11, 27), ai_pool_row=None)
+            self.assertEqual(len(df), len(fund_portfolios.CATALOG) * 2)
+            self.assertEqual(df.attrs.get("stock_source"), "rule_fallback")
+
+    def test_stage5_vanguard_boost_empty_and_stale_tail_drops_to_1x(self):
+        """回归 Stage-5（Astra P0-6）：猛将增压实盘净值为空或尾段停更超 10 天时必须保守退回 1.00 倍。"""
+        import pandas as pd
+
+        # 1) 尾段停更至 2026-12-24，查询日推进至 2027-01-15 -> 必须退回 1.0 倍
+        vb_stale = fund_portfolios.vanguard_boost_status("fund_bg_vanguard_adap15", as_of_day=date(2027, 1, 15))
+        self.assertIsNotNone(vb_stale)
+        self.assertEqual(vb_stale["active_leverage"], 1.0)
+        # 2) 实盘尾段为空，查询 2026-12-25（距封存日 12-09 已 16 天） -> 必须退回 1.0 倍
+        with patch.object(fund_portfolios, "_load_live_dual_core_returns", return_value=pd.Series(dtype=float)):
+            vb_empty = fund_portfolios.vanguard_boost_status("fund_bg_vanguard_adap15", as_of_day=date(2026, 12, 25))
+            self.assertIsNotNone(vb_empty)
+            self.assertEqual(vb_empty["active_leverage"], 1.0)
+
+    def test_stage5_morning_open_fill_double_error_writes_ok_false(self):
+        """回归 Stage-5（Astra P1-3）：晨间撮合连续两次行情失败后，顶层 runlog 必须写入 ok=False。"""
+        from scripts import run_morning_open_fill as mof
+
+        fail_res = {"accounts": 1, "error": "实时开盘行情暂未获取到当日数据，保持PENDING等盘后撮合"}
+        with tempfile.TemporaryDirectory() as tmp:
+            log_p = Path(tmp) / "morning_open_fill_latest.json"
+            with patch.object(mof, "RUNLOG_PATH", log_p), \
+                 patch.object(mof.pp, "fill_pending_orders_at_morning_open", return_value=fail_res), \
+                 patch("time.sleep", return_value=None), \
+                 patch("scripts.refresh_otc_navs.run_refresh", return_value={"updated_at_bj": "2026-12-25", "held_multi_assets": {"updated": []}, "otc_catalog": {"as_of": "2026-12-24"}, "errors": []}):
+                mof.main()
+            doc = json.loads(log_p.read_text(encoding="utf-8"))
+            self.assertFalse(doc["ok"])
+            self.assertEqual(doc["status"], "deferred_quote_unavailable")
+            self.assertIn("暂未获取到当日数据", doc["error"])
+
+    def test_stage5_public_fund_hk_code_collision_blocked(self):
+        """回归 Stage-5（Opus 条件 2）：公募抓取器遇到 5 位港股代码（如腾讯 00700）绝不得 zfill(6) 撞成 A 股 000700。"""
+        import pandas as pd
+        from invest.modules.data import public_fund_holdings as pfh
+
+        fake_em = pd.DataFrame([
+            {"季度": "2026年1季度股票投资明细", "股票代码": "00700", "占净值比例": "8.5"},
+            {"季度": "2026年1季度股票投资明细", "股票代码": "00883", "占净值比例": "5.2"},
+            {"季度": "2026年1季度股票投资明细", "股票代码": "600519", "占净值比例": "9.1"},
+        ])
+        with tempfile.TemporaryDirectory() as tmp:
+            out_p = Path(tmp) / "pub.parquet"
+            with patch.object(pfh, "OUT_PATH", out_p), \
+                 patch.object(pfh, "_seed_fund_codes", return_value=["000001"]), \
+                 patch("akshare.fund_portfolio_hold_em", return_value=fake_em):
+                res = pfh.refresh_public_fund_holdings_pit(day=date(2026, 4, 25))
+            self.assertFalse(res["skipped"])
+            df = pd.read_parquet(out_p)
+            self.assertEqual(df["code"].tolist(), ["600519"])
 
 
 if __name__ == "__main__":

@@ -943,6 +943,7 @@ def _load_public_fund_counts(last_day: date) -> dict[str, int]:
                     rows = conn.execute(
                         "SELECT code, COUNT(DISTINCT portfolio) FROM ext_inst_holding "
                         "WHERE period >= ? AND period <= ? "
+                        "  AND substr(period, 6, 5) IN ('03-31', '12-31') "
                         "  AND disclosed_at IS NOT NULL AND disclosed_at <> '' AND substr(disclosed_at, 1, 10) < ? "
                         "GROUP BY code",
                         (cutoff_low, last_iso, last_iso),
@@ -1711,12 +1712,15 @@ def _load_held_codes_by_scheme(prev_targets: pd.DataFrame) -> dict[str, set[str]
     return held
 
 
+_AI_UNLOADED = object()
+
+
 def compute_month_targets(
     decision_day: date,
     last_day: date,
     *,
     refresh_cboe: bool = False,
-    ai_pool_row: dict[str, Any] | None = None,
+    ai_pool_row: Any = _AI_UNLOADED,
 ) -> pd.DataFrame:
     """为 `fund_portfolios.CATALOG` 中全部 97 套方案 × 双本金档计算指定月份的严格 T−2 月度目标行。
 
@@ -1759,7 +1763,14 @@ def compute_month_targets(
         )
     feat = _load_pit_stock_features(last_day)
 
-    ai_row = ai_pool_row if ai_pool_row is not None else ai_stock_roll.load_ai_pool_row(decision_day)
+    if ai_pool_row is _AI_UNLOADED:
+        try:
+            ai_row = ai_stock_roll.load_ai_pool_row(decision_day)
+        except Exception as exc:
+            logger.warning("读取 AI 月池失败，隔离降级为规则池: %s", exc)
+            ai_row = None
+    else:
+        ai_row = ai_pool_row
     stock_source = "rule_fallback"
     model_version = "rule_only"
     base_pool: dict[str, float] = {}
@@ -1868,8 +1879,11 @@ def compute_month_targets(
             scheme_src = f"{stock_source}_fallback"
         else:
             scheme_src = stock_source
-        is_fallback = (stock_source == "rule_fallback") or dedicated_missing or (
-            scheme in dedicated_pool_schemes and scheme_src.endswith("_fallback")
+        is_fallback = (
+            (stock_source == "rule_fallback")
+            or dedicated_missing
+            or scheme_src.endswith("_proxy")
+            or (scheme in dedicated_pool_schemes and scheme_src.endswith("_fallback"))
         )
 
         is_iv = scheme in iv_schemes
@@ -2012,7 +2026,7 @@ def compute_month_targets(
                 "sr_obs_day": pd.NaT,
                 "sr_degraded": None,
                 "ah_swaps": None,
-                "stock_source": "vanguard_dual_core_boost",
+                "stock_source": "vanguard_dual_core_boost_proxy" if (r_v5["fallback_flag"] or r_def["fallback_flag"]) else "vanguard_dual_core_boost",
                 "model_version": model_version,
                 "fallback_flag": bool(r_v5["fallback_flag"] or r_def["fallback_flag"]),
                 "qdii_weight": round(m_qdii, 6),

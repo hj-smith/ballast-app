@@ -539,7 +539,7 @@ def derivatives_treasury_futures_summary_api():
     res_path = paths.DATA_ROOT / "回测" / "round22_cffex_treasury_futures_11y.json"
     out: dict[str, Any] = {
         "status": "OK" if pq_path.is_file() else "MISSING",
-        "min_account_note": "1 手 10Y 国债期货 T 名义面值约 108–112 万元，适合 500–800 万以上且开通中金所期货账户参考；100–300 万个人户请继续用场内国债 ETF（511010/511260/511090）。",
+        "min_account_note": "1 手 10Y 国债期货 T 实际合约面值约 108–112 万元（如 T2703 约 110.5 万），适合 300 万以上全天候多引擎账户开通中金所期货账户参考（300 万档 1 手、500 万档 2 手）；300 万以下个人户请继续用场内国债 ETF（511010/511260/511090）。",
     }
     if pq_path.is_file():
         df = pd.read_parquet(pq_path, columns=["trading_date", "variety", "symbol", "close", "settle", "open_interest"])

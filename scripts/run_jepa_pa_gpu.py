@@ -552,7 +552,7 @@ def run_train_and_infer(payload_npz: Path, model_dir: Path, half_tag: str, out_n
     arch_std_def = np.std([arch_def[a] for a, _ in ARCH_SPECS], axis=0).astype(np.float32)
     seed_std_atk = np.mean(seed_std_list, axis=0).astype(np.float32)
 
-    all_healthy = all(v.get("healthy", True) for v in diagnostics.values()) if diagnostics else True
+    all_healthy = bool(diagnostics) and all(bool(v.get("healthy", False)) for v in diagnostics.values())
     np.savez_compressed(
         out_npz,
         ens_atk=ens_atk,

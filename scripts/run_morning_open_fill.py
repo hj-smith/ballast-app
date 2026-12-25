@@ -33,13 +33,17 @@ def main() -> None:
             import time
             time.sleep(3)
             res = pp.fill_pending_orders_at_morning_open(bj_now.date())
+        fill_err = str(res.get("error") or "").strip() if isinstance(res, dict) else ""
+        open_fill_ok = not bool(fill_err)
+        fill_status = "ok" if open_fill_ok else "deferred_quote_unavailable"
         # 早间同步补刷一次场外基金（含隔夜次早才公布 T-1/T-2 净值的 QDII）与到期定投，不因网络波动阻断开盘撮合
         try:
             from scripts.refresh_otc_navs import run_refresh
             otc_res = run_refresh(include_etf_nav=False, include_catalog=True)
             out = {
                 "ran_at_bj": bj_now.strftime("%Y-%m-%d %H:%M:%S"),
-                "ok": True,
+                "ok": open_fill_ok,
+                "status": fill_status,
                 "open_fill": res,
                 "otc_nav_refresh": {
                     "updated_at_bj": otc_res.get("updated_at_bj"),
@@ -48,13 +52,18 @@ def main() -> None:
                     "error_count": len(otc_res.get("errors") or []),
                 },
             }
+            if fill_err:
+                out["error"] = fill_err
         except Exception as exc:
             out = {
                 "ran_at_bj": bj_now.strftime("%Y-%m-%d %H:%M:%S"),
-                "ok": True,
+                "ok": False if not open_fill_ok else True,
+                "status": fill_status,
                 "open_fill": res,
                 "otc_nav_refresh_error": f"{type(exc).__name__}: {exc}",
             }
+            if fill_err:
+                out["error"] = fill_err
         RUNLOG_PATH.write_text(json.dumps(out, ensure_ascii=False, indent=2), encoding="utf-8")
         print(json.dumps(out, ensure_ascii=False, indent=2))
     except Exception as exc:

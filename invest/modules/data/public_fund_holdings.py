@@ -70,7 +70,9 @@ def refresh_public_fund_holdings_pit(day: date | None = None, *, force: bool = F
 
     import akshare as ak
 
-    avail_iso = day.isoformat()
+    today_bj = datetime.now(BJ).date()
+    avail_iso = max(day, today_bj).isoformat()
+    fetched_at_bj = datetime.now(BJ).strftime("%Y-%m-%d %H:%M:%S")
     new_rows: list[dict[str, Any]] = []
     ok_funds = 0
     err_funds = 0
@@ -89,9 +91,11 @@ def refresh_public_fund_holdings_pit(day: date | None = None, *, force: bool = F
                 continue
             ok_funds += 1
             for rk, (_, r) in enumerate(sub.iterrows(), start=1):
-                code6 = str(r[c_col]).strip().split(".")[0].zfill(6)
-                if not (len(code6) == 6 and code6.isdigit()):
+                raw_code = str(r[c_col]).strip().split(".")[0]
+                # 严禁对 5 位港股代码（如 00700 腾讯）做 zfill(6) 撞成 A 股 000700：只收原始 6 位数字 A 股代码
+                if not (len(raw_code) == 6 and raw_code.isdigit() and raw_code.startswith(("00", "30", "60", "68"))):
                     continue
+                code6 = raw_code
                 wt = pd.to_numeric(r[w_col], errors="coerce") if w_col else float("nan")
                 new_rows.append({
                     "fund": fcode,
@@ -99,8 +103,10 @@ def refresh_public_fund_holdings_pit(day: date | None = None, *, force: bool = F
                     "weight": float(wt) if pd.notna(wt) else 0.0,
                     "rank": int(rk),
                     "period": period_iso,
+                    "query_day": day.isoformat(),
                     "disclosure": avail_iso,
                     "available": avail_iso,
+                    "fetched_at_bj": fetched_at_bj,
                 })
         except Exception:
             err_funds += 1

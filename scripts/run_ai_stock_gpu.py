@@ -388,7 +388,22 @@ def fit_or_load_kronos_projector(
         Hc = H_sub - mu
         cov = (Hc.T @ Hc) / max(len(Hc) - 1, 1)
         _, eigvecs = np.linalg.eigh(cov)
-        V = eigvecs[:, -6:][:, ::-1].astype(np.float32)
+        V = eigvecs[:, -6:][:, ::-1].copy().astype(np.float32)
+        # 严格对齐 PCA 特征向量符号（优先对齐历史库中的训练参考基 ref_V，其次对齐上一季度投影基），杜绝跨季反号
+        ref_V = None
+        if "ref_V" in hz.files:
+            ref_V = hz["ref_V"].astype(np.float32)
+        else:
+            prev_projs = sorted(p for p in q_dir.parent.glob("*/kronos_projector.npz") if p.parent.name < q_dir.name)
+            if prev_projs:
+                try:
+                    ref_V = np.load(prev_projs[-1])["V"].astype(np.float32)
+                except Exception:
+                    ref_V = None
+        if ref_V is not None and ref_V.shape == V.shape:
+            for k in range(6):
+                if float(np.dot(V[:, k], ref_V[:, k])) < 0.0:
+                    V[:, k] = -V[:, k]
 
         tr_mask = (end60_h <= cutoff_date) & np.isfinite(y60_h)
         if tr_mask.sum() >= 1000:
@@ -418,7 +433,9 @@ def fit_or_load_kronos_projector(
                 w20 = np.zeros(h_cur.shape[1], dtype=np.float32)
                 b20 = 0.0
         else:
-            w20, b20 = w60.copy(), b60
+            # 缺独立 20d 标签时明确停用 20d 探针（置零），绝不误把 60d 系数复制给 20d
+            w20 = np.zeros(h_cur.shape[1], dtype=np.float32)
+            b20 = 0.0
         np.savez_compressed(proj_path, mu=mu, V=V, w60=w60, b60=np.array(b60), w20=w20, b20=np.array(b20))
     else:
         # 仅当尚无任何历史 Kronos embedding 库时，用当月截面本身做无监督 PCA（零未来信息），探针置零
@@ -427,7 +444,22 @@ def fit_or_load_kronos_projector(
         Hc = H_sub - mu
         cov = (Hc.T @ Hc) / max(len(Hc) - 1, 1)
         _, eigvecs = np.linalg.eigh(cov)
-        V = eigvecs[:, -6:][:, ::-1].astype(np.float32)
+        V = eigvecs[:, -6:][:, ::-1].copy().astype(np.float32)
+        # 严格对齐 PCA 特征向量符号（优先对齐历史库中的训练参考基 ref_V，其次对齐上一季度投影基），杜绝跨季反号
+        ref_V = None
+        if "ref_V" in hz.files:
+            ref_V = hz["ref_V"].astype(np.float32)
+        else:
+            prev_projs = sorted(p for p in q_dir.parent.glob("*/kronos_projector.npz") if p.parent.name < q_dir.name)
+            if prev_projs:
+                try:
+                    ref_V = np.load(prev_projs[-1])["V"].astype(np.float32)
+                except Exception:
+                    ref_V = None
+        if ref_V is not None and ref_V.shape == V.shape:
+            for k in range(6):
+                if float(np.dot(V[:, k], ref_V[:, k])) < 0.0:
+                    V[:, k] = -V[:, k]
         w60 = np.zeros(h_cur.shape[1], dtype=np.float32)
         b60 = 0.0
         w20, b20 = w60.copy(), 0.0

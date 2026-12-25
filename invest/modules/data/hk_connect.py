@@ -281,16 +281,20 @@ def refresh_hk_bars_incremental(target_day: date, root: Path = HK_ROOT, max_work
     ggt_path = root / "ggt_eligible.parquet"
     codes = sorted(set(pd.read_parquet(ggt_path)["code"].astype(str).str.zfill(5)) if ggt_path.exists()
                    else set(raw_old["code"].unique()))
-    # 按每只港股各自的最后交易日向前重叠 7 天增量补缺（既防单只停更，又自动修复单日中间缺口如 12-15 漏采）
-    per_code_max = raw_old.groupby("code")["date"].max().dt.date.to_dict()
+    # 同时核验 raw 与 hfq 两张表每只港股的最后交易日（避免 raw 齐而 hfq 缺行被跳过），向前重叠 7 天增量补缺
+    per_raw_max = raw_old.groupby("code")["date"].max().dt.date.to_dict()
+    per_hfq_max = hfq_old.groupby("code")["date"].max().dt.date.to_dict()
     default_start = (target_day - timedelta(days=30)).isoformat()
     todo: list[tuple[str, str]] = []
     for c in codes:
-        c_max = per_code_max.get(c)
-        if c_max is None:
+        r_max = per_raw_max.get(c)
+        h_max = per_hfq_max.get(c)
+        if r_max is None or h_max is None:
             todo.append((c, default_start))
-        elif c_max < target_day:
-            todo.append((c, (c_max - timedelta(days=7)).isoformat()))
+        else:
+            c_max = min(r_max, h_max)
+            if c_max < target_day:
+                todo.append((c, (c_max - timedelta(days=7)).isoformat()))
     if not todo:
         return {"old_latest": old_max.isoformat(), "latest": old_max.isoformat(), "added_rows": 0, "skipped": True}
 

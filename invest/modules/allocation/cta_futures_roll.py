@@ -374,12 +374,14 @@ def _allocate_capped_lots(
     *,
     max_products: int = 12,
     max_margin_ratio: float = 0.22,
-    max_single_lot_ratio: float = 0.15,
+    max_single_lot_ratio: float = 0.25,
+    max_sector_margin_share: float = 0.40,
 ) -> dict[str, int]:
-    """将目标权重严格离散化为整数手，并强制执行 Top-12、单手<=15%子账户、总保证金<=22%子账户硬护栏。"""
+    """将目标权重严格离散化为整数手，并强制执行 Top-12、整手单品<=25%子账户、单板块<=40%保证金上限、总保证金<=22%子账户硬护栏。"""
     n = len(prods)
     mult_v = np.array([UNIVERSE_30[p][0] for p in prods], dtype=np.float64)
     mrate_v = np.array([UNIVERSE_30[p][1] for p in prods], dtype=np.float64)
+    sec_v = [UNIVERSE_30[p][2] for p in prods]
     lot_not = px_vec * mult_v
     lot_mgn = lot_not * mrate_v
 
@@ -388,15 +390,38 @@ def _allocate_capped_lots(
     chosen = [int(j) for j in order[:max_products] if abs(w_vec[j]) > 1e-6]
 
     lots = np.zeros(n, dtype=np.int64)
+    max_single_rmb = max_single_lot_ratio * sub_cap
     for j in chosen:
         if not np.isfinite(lot_not[j]) or lot_not[j] <= 100.0:
             continue
-        if lot_not[j] > max_single_lot_ratio * sub_cap:
+        if lot_not[j] > max_single_rmb:
             continue
-        lots[j] = int(np.rint(w_vec[j] * sub_cap / lot_not[j]))
+        raw_l = int(np.rint(w_vec[j] * sub_cap / lot_not[j]))
+        # 整手后严格截断单品种总名义 <= max_single_lot_ratio * sub_cap
+        max_l = max(0, int(max_single_rmb // lot_not[j]))
+        if abs(raw_l) > max_l:
+            raw_l = max_l if raw_l > 0 else -max_l
+        lots[j] = raw_l
+
+    # 整数手取整后硬卡单板块保证金 <= max_margin_ratio * max_sector_margin_share * sub_cap
+    max_mgn_rmb = max_margin_ratio * sub_cap
+    max_sec_mgn_rmb = max_mgn_rmb * max_sector_margin_share
+    while True:
+        sec_mgn: dict[str, float] = {}
+        for j in range(n):
+            if lots[j] != 0:
+                sec_mgn[sec_v[j]] = sec_mgn.get(sec_v[j], 0.0) + float(abs(lots[j]) * lot_mgn[j])
+        over = [s for s, mv in sec_mgn.items() if mv > max_sec_mgn_rmb + 1e-6]
+        if not over:
+            break
+        sec_fix = max(over, key=lambda s: sec_mgn[s])
+        held_sec = [j for j in range(n) if lots[j] != 0 and sec_v[j] == sec_fix]
+        if not held_sec:
+            break
+        weakest = min(held_sec, key=lambda j: abs(w_vec[j]))
+        lots[weakest] = int(lots[weakest] - np.sign(lots[weakest]))
 
     # 整数手取整后再次硬卡总保证金 <= max_margin_ratio * sub_cap
-    max_mgn_rmb = max_margin_ratio * sub_cap
     while True:
         used_mgn = float(np.sum(np.abs(lots) * lot_mgn))
         if used_mgn <= max_mgn_rmb + 1e-6:

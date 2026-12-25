@@ -696,12 +696,14 @@ def refresh_jepa_pa_v2_snapshot(
         rk_map = {str(it["code"]).zfill(6): float(it.get("score", 0.0)) for it in ai_row["r108a_alpha_order"]}
         tabicl_cur = _rank_z(np.array([rk_map.get(c, np.nan) for c in codes], dtype=np.float32))
 
-    # 拼装当期 70F 全息因果特征
+    # 拼装当期 70F 全息因果特征（与训练期逐月截面秩标准化严格一致，含 PA4 四列）
+    pa4_raw = live["PA4"].astype(np.float32)
+    pa4_rz = np.column_stack([_rank_z(pa4_raw[:, j]) for j in range(pa4_raw.shape[1])]) if pa4_raw.ndim == 2 and pa4_raw.shape[1] > 0 else pa4_raw
     new_cur = np.hstack([
         K8_cur,
         live["G6"].astype(np.float32),
         live["M7"].astype(np.float32),
-        live["PA4"].astype(np.float32),
+        pa4_rz,
         np.column_stack([_rank_z(pa_live["pa04"][:, j]) for j in range(3)]),
         np.column_stack([_rank_z(pa_live["pa_ex3"][:, j]) for j in range(3)]),
         np.column_stack([_rank_z(pa_live["cash5"][:, j]) for j in range(5)]),
@@ -944,13 +946,21 @@ def _snapshot_matches_day(doc: dict[str, Any], expected_decision_day: date | Non
     return snap_day == expected_decision_day.isoformat()
 
 
+def _snapshot_healthy(doc: dict[str, Any]) -> bool:
+    """强制校验模型体检结果：缺 health 或 all_healthy 不为真时禁止进入正式目标。"""
+    health = doc.get("health")
+    if not isinstance(health, dict):
+        return False
+    return bool(health.get("all_healthy") is True)
+
+
 def load_jepa_v2_orders(expected_decision_day: date | None = None) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    """供 `monthly_roll.py` 读取最新自研 `JEPA-PA v2` 攻防排序（传入决策日时严格核对同月，绝不复用过期快照）。"""
+    """供 `monthly_roll.py` 读取最新自研 `JEPA-PA v2` 攻防排序（严验同月且体检健康，绝不放行不健康或过期快照）。"""
     if not JEPA_V2_SNAP_PATH.is_file():
         return [], []
     try:
         doc = json.loads(JEPA_V2_SNAP_PATH.read_text(encoding="utf-8"))
-        if not _snapshot_matches_day(doc, expected_decision_day):
+        if not _snapshot_matches_day(doc, expected_decision_day) or not _snapshot_healthy(doc):
             return [], []
         hyb = (doc.get("models") or {}).get("JEPA_PA_v2_Hybrid") or {}
         return list(hyb.get("alpha_order") or []), list(hyb.get("dual_order") or [])
@@ -959,14 +969,14 @@ def load_jepa_v2_orders(expected_decision_day: date | None = None) -> tuple[list
 
 
 def load_jepa_v45_orders(expected_decision_day: date | None = None) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    """供 `monthly_roll.py` 读取最新自研 `JEPA-PA v4.5` 宏观门控攻防排序（传入决策日时严格核对同月，绝不复用过期快照）。"""
+    """供 `monthly_roll.py` 读取最新自研 `JEPA-PA v4.5` 宏观门控攻防排序（严验同月、体检健康且必须存在独立 v4.5 模型，绝不静默借用 v2）。"""
     if not JEPA_V2_SNAP_PATH.is_file():
         return [], []
     try:
         doc = json.loads(JEPA_V2_SNAP_PATH.read_text(encoding="utf-8"))
-        if not _snapshot_matches_day(doc, expected_decision_day):
+        if not _snapshot_matches_day(doc, expected_decision_day) or not _snapshot_healthy(doc):
             return [], []
-        hyb = (doc.get("models") or {}).get("JEPA_PA_v45_Hybrid") or (doc.get("models") or {}).get("JEPA_PA_v2_Hybrid") or {}
+        hyb = (doc.get("models") or {}).get("JEPA_PA_v45_Hybrid") or {}
         return list(hyb.get("alpha_order") or []), list(hyb.get("dual_order") or [])
     except Exception:
         return [], []

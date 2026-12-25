@@ -917,7 +917,7 @@ details.deriv-fold summary {
     <strong>实盘定位与硬护栏（非主引擎、不加净杠杆）</strong>：{{ cg.honest_expectation }}
     <div style="margin-top:6px;font-size:12.5px;color:var(--ink-2);display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px 14px;">
       <div>• <strong>实划现金底线：</strong>{{ cg.cash_carveout_pct }}</div>
-      <div>• <strong>资金门槛与分档（第 27c 轮定案）：</strong>{{ cg.min_subaccount_rmb }}；<strong>300W 户（90W 子账户）优先仅做下表信号强度前 12 名（动态 Top-12，21–26 组合 +15.39% / 回撤 -6.3%）</strong>；<strong>500W 户（150W 子账户）铺满全 30 品种（7.5Y +15.08% / 回撤 -8.7% / LW p=0.047**）</strong>。</div>
+      <div>• <strong>资金门槛与分档（第 27c 轮定案）：</strong>{{ cg.min_subaccount_rmb }}；<strong>300W / 500W 户统一精选下表信号强度前 12 名（动态 Top-12，按连续权重一次性从真实本金取整，严守单品≤25%、单板块保证金≤40%、总保证金≤期货现金 85%）</strong>，避免低信号尾部品种分散损耗。</div>
       <div>• <strong>单品与过大合约拦截：</strong>{{ cg.single_product_cap }}</div>
       <div>• <strong>板块与总保证金红线：</strong>{{ cg.sector_margin_cap }}</div>
     </div>
@@ -950,7 +950,7 @@ details.deriv-fold summary {
     <div class="deriv-mini">
       <div class="k">周频下单时间窗（防夜盘跳空）</div>
       <div class="v" style="font-size:13.5px;">夜盘周四 20:55 · 日盘周五 09:05</div>
-      <div class="n">5 日线性换月（双边 1-tick + 1bp） · 节假日持仓过节</div>
+      <div class="n">主力合约切换与周四夜盘/周五早盘执行 · 节假日持仓过节</div>
     </div>
   </div>
 

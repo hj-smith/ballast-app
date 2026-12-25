@@ -399,6 +399,10 @@ def refresh_global_macro_bars(
     else:
         merged = new_df
     merged["trading_date"] = pd.to_datetime(merged["trading_date"]).dt.normalize()
+    # 彻底清理外汇品种（如 CNY=X）历史残留的周六/周日伪交易日键
+    is_fx_weekend = merged["symbol"].astype(str).str.endswith("=X") & (merged["trading_date"].dt.dayofweek >= 5)
+    if bool(is_fx_weekend.any()):
+        merged = merged.loc[~is_fx_weekend].copy()
     merged = merged.drop_duplicates(["symbol", "trading_date"], keep="last").sort_values(["symbol", "trading_date"]).reset_index(drop=True)
     _write_parquet_atomic(merged, target)
     vix_rows = merged[merged["symbol"] == "^VIX"]

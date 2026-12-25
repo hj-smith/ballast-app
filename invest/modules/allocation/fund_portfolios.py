@@ -1386,7 +1386,8 @@ def vanguard_boost_status(
     base_dd = 0.0
     base_vol20 = 0.13
     obs_day_str = ""
-    active_lev = target_lev
+    active_lev = 1.0 if mode == "low_churn_adaptive" else target_lev
+    ref_day = as_of_day or datetime.now(timezone(timedelta(hours=8))).date()
     try:
         curves = table(CURVES)
         col_v5 = f"{JEPA_PA_V5}_1000000"
@@ -1398,13 +1399,24 @@ def vanguard_boost_status(
             if len(sub) >= 30:
                 r_base = 0.5 * sub[col_v5].pct_change().fillna(0.0) + 0.5 * sub[col_def].pct_change().fillna(0.0)
                 sealed_last = sub.index[-1]
-                # 衔接前向模拟盘实盘日收益（严格只读，零锁库）并检测断档
+                # 衔接前向模拟盘实盘日收益（严格只读，零锁库）并全面检测首段/中间/尾段/空表断档
                 live_tail = _load_live_dual_core_returns(after_ts=sealed_last, as_of_day=as_of_day)
-                gap_days_live = 0
+                gap_days_head = 0
+                gap_days_internal = 0
                 if not live_tail.empty:
-                    gap_days_live = int((live_tail.index[0] - sealed_last).days)
+                    gap_days_head = int((live_tail.index[0] - sealed_last).days)
+                    if len(live_tail) >= 2:
+                        diffs = pd.Series(live_tail.index).diff().dropna().dt.days
+                        gap_days_internal = int(diffs.max()) if not diffs.empty else 0
                     r_base = pd.concat([r_base, live_tail]).sort_index()
                     r_base = r_base[~r_base.index.duplicated(keep="last")]
+                tail_stale_days = int((ref_day - r_base.index[-1].date()).days)
+                stale_or_gapped = (
+                    (live_tail.empty and (ref_day - sealed_last.date()).days > 10)
+                    or gap_days_head > 10
+                    or gap_days_internal > 10
+                    or tail_stale_days > 10
+                )
                 nav_base = (1.0 + r_base).cumprod()
                 dd_raw = nav_base / nav_base.cummax() - 1.0
                 vol20_s = r_base.rolling(20, min_periods=10).std() * (252.0 ** 0.5)
@@ -1430,10 +1442,12 @@ def vanguard_boost_status(
                                 cur_l = 1.0
                             elif d_i >= dd_rec and v_i <= vol_rec:
                                 cur_l = target_lev
-                    # 若封存日与实盘净值存在超过 10 个自然日断档，暂停自动增压并保守退回 1.0 倍
-                    active_lev = 1.0 if gap_days_live > 10 else cur_l
+                    # 空表、首段断档、中间断档或尾段停更超 10 自然日均强制退回 1.00 倍无杠杆防守
+                    active_lev = 1.0 if stale_or_gapped else cur_l
+                else:
+                    active_lev = 1.0 if stale_or_gapped else target_lev
     except Exception:
-        active_lev = target_lev
+        active_lev = 1.0
 
     target_gross = round(own_equity * active_lev, 2)
     borrow_amount = round(max(target_gross - own_equity, 0.0), 2)
@@ -1550,23 +1564,26 @@ def apex_cta_execution_plan(
         doc = {}
 
     bj_today = datetime.now(timezone(timedelta(hours=8))).date()
-    t_lot_notional = float(t_live.get("lot_notional_rmb") or 1_100_000.0)
-    treasury_t_contract = str(t_live.get("symbol") or "T主力")
-    treasury_t_as_of = str(t_live.get("trading_date") or "")
-    t_stale = False
-    if treasury_t_as_of:
+    t_lot_notional = float(t_live.get("lot_notional_rmb") or 0.0)
+    treasury_t_contract = str(t_live.get("symbol") or "").strip()
+    treasury_t_as_of = str(t_live.get("trading_date") or "").strip()
+    # 缺代码、缺日期、缺有效合约报价或日期超限（非 0<=age<=10）一律判停，严禁凭 110 万占位价出手数
+    t_stale = True
+    if treasury_t_contract and treasury_t_as_of and t_lot_notional > 100_000.0:
         try:
             t_age = (bj_today - date.fromisoformat(treasury_t_as_of[:10])).days
             t_stale = not (0 <= t_age <= 10)
         except ValueError:
             t_stale = True
-    treasury_t_notional = round(tot * treasury_t_pct, 2)
+    treasury_t_target_notional = round(tot * treasury_t_pct, 2)
     treasury_t_lots = (
-        int(round(treasury_t_notional / max(t_lot_notional, 100_000.0)))
-        if (not t_stale and treasury_t_notional >= 500_000.0)
+        int(round(treasury_t_target_notional / t_lot_notional))
+        if (not t_stale and treasury_t_target_notional >= 500_000.0)
         else 0
     )
-    treasury_t_margin = round(treasury_t_lots * t_lot_notional * 0.025, 2)
+    treasury_t_actual_notional = round(treasury_t_lots * t_lot_notional, 2) if treasury_t_lots > 0 else 0.0
+    treasury_t_notional = treasury_t_actual_notional if treasury_t_lots > 0 else treasury_t_target_notional
+    treasury_t_margin = round(treasury_t_actual_notional * 0.025, 2)
     est_collateral_pct = round((spot_gross / spot_borrow) * 100.0, 1) if spot_borrow > 1.0 else None
     est_annual_interest = round(spot_borrow * borrow_rate, 2)
     total_gross_exposure_pct = round((spot_pct * spot_lev + cta_pct + treasury_t_pct + sniper_pct) * 100.0, 1)
@@ -1631,24 +1648,47 @@ def apex_cta_execution_plan(
                         "exec_window": str(item.get("next_exec_window_bj") or "周四 20:55–21:05"),
                     })
                 cta_orders.sort(key=lambda r: abs(r["signal"]), reverse=True)
-                # 硬预算守恒：最多 12 个品种 + 整手后复验总保证金 <= 期货现金 * 85%
+                # 硬预算守恒：最多 12 个品种 + 整手后复验单板块保证金 <= cta_subacct * 22% * 40% + 总保证金 <= 期货现金 * 85%
                 cta_orders = cta_orders[:12]
-                raw_mgn = sum(float(r["margin_rmb"]) for r in cta_orders)
-                if raw_mgn > max_cta_mgn and raw_mgn > 0:
-                    ratio = max_cta_mgn / raw_mgn
-                    trimmed: list[dict] = []
+                max_sector_mgn = cta_subacct * 0.22 * 0.40
+                while True:
+                    sec_mgn: dict[str, float] = {}
                     for r in cta_orders:
-                        nl = int(r["abs_lots"] * ratio)
-                        if nl <= 0:
-                            cta_skipped.append(f"{r['name']}(保证金预算缩手)")
-                            continue
-                        sign = 1 if r["lots"] > 0 else -1
-                        r["lots"] = sign * nl
-                        r["abs_lots"] = nl
-                        r["notional_rmb"] = round(nl * r["lot_notional_rmb"], 0)
-                        r["margin_rmb"] = round(nl * r["lot_margin_rmb"], 0)
-                        trimmed.append(r)
-                    cta_orders = trimmed
+                        sec = r["sector"] or "其他"
+                        sec_mgn[sec] = sec_mgn.get(sec, 0.0) + float(r["margin_rmb"])
+                    over_secs = [s for s, mv in sec_mgn.items() if mv > max_sector_mgn + 1e-6]
+                    if not over_secs:
+                        break
+                    sec_fix = max(over_secs, key=lambda s: sec_mgn[s])
+                    cands = [r for r in cta_orders if (r["sector"] or "其他") == sec_fix and r["abs_lots"] > 0]
+                    if not cands:
+                        break
+                    weakest = min(cands, key=lambda r: abs(r["signal"]))
+                    nl = weakest["abs_lots"] - 1
+                    if nl <= 0:
+                        cta_skipped.append(f"{weakest['name']}(板块保证金上限缩手)")
+                        cta_orders.remove(weakest)
+                    else:
+                        sign = 1 if weakest["lots"] > 0 else -1
+                        weakest["lots"] = sign * nl
+                        weakest["abs_lots"] = nl
+                        weakest["notional_rmb"] = round(nl * weakest["lot_notional_rmb"], 0)
+                        weakest["margin_rmb"] = round(nl * weakest["lot_margin_rmb"], 0)
+                while True:
+                    raw_mgn = sum(float(r["margin_rmb"]) for r in cta_orders)
+                    if raw_mgn <= max_cta_mgn + 1e-6 or not cta_orders:
+                        break
+                    weakest = min(cta_orders, key=lambda r: abs(r["signal"]))
+                    nl = weakest["abs_lots"] - 1
+                    if nl <= 0:
+                        cta_skipped.append(f"{weakest['name']}(保证金预算缩手)")
+                        cta_orders.remove(weakest)
+                    else:
+                        sign = 1 if weakest["lots"] > 0 else -1
+                        weakest["lots"] = sign * nl
+                        weakest["abs_lots"] = nl
+                        weakest["notional_rmb"] = round(nl * weakest["lot_notional_rmb"], 0)
+                        weakest["margin_rmb"] = round(nl * weakest["lot_margin_rmb"], 0)
                 cta_margin_sum = sum(float(r["margin_rmb"]) for r in cta_orders)
         except Exception as exc:
             logger.warning("读取商品期货信号失败 %s: %s", cta_path, exc)
@@ -1673,7 +1713,12 @@ def apex_cta_execution_plan(
             f"下方仅展示资金分账框架（期货户实划 {futures_cash / 10000:.1f} 万元现金，证券户留 {spot_own / 10000:.1f} 万元执行现货），请勿照旧手数下单。"
         )
     else:
-        t_note = f"并常驻做多中金所 10 年期国债期货 {treasury_t_contract} 约 {treasury_t_lots} 手（名义 {treasury_t_notional / 10000:.0f} 万、保证金约 {treasury_t_margin / 10000:.1f} 万），" if treasury_t_lots > 0 else ""
+        t_note = (
+            f"并常驻做多中金所 10 年期国债期货 {treasury_t_contract} {treasury_t_lots} 手"
+            f"（目标名义 {treasury_t_target_notional / 10000:.0f} 万、整手实际名义 {treasury_t_actual_notional / 10000:.1f} 万、保证金约 {treasury_t_margin / 10000:.1f} 万），"
+            if treasury_t_lots > 0
+            else ("国债期货 T 信号待刷新（暂不出手数），" if treasury_t_pct > 0 else "")
+        )
         threshold_note = (
             f"资金已达 300 万门槛：请从总资金实划 {futures_cash / 10000:.1f} 万元真现金进入期货账户"
             f"（覆盖本期 CTA 实测保证金 {cta_margin_sum / 10000:.1f} 万元，{t_note}合计保证金 {actual_total_margin / 10000:.1f} 万元，实测安全垫 {mgn_safe_mult:.2f} 倍，绝不用股债 ETF 充抵），"
@@ -1699,9 +1744,12 @@ def apex_cta_execution_plan(
         "cta_notional_pct": round(cta_pct * 100.0, 1),
         "cta_subacct": cta_subacct,
         "treasury_t_notional_pct": round(treasury_t_pct * 100.0, 1),
+        "treasury_t_target_notional": treasury_t_target_notional,
+        "treasury_t_actual_notional": treasury_t_actual_notional,
         "treasury_t_notional": treasury_t_notional,
         "treasury_t_contract": treasury_t_contract,
         "treasury_t_as_of": treasury_t_as_of,
+        "treasury_t_stale": t_stale,
         "treasury_t_lot_notional": round(t_lot_notional, 0),
         "treasury_t_lots": treasury_t_lots,
         "treasury_t_margin": treasury_t_margin,

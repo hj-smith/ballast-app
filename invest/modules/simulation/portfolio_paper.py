@@ -2243,12 +2243,20 @@ def _advance_one_day(
                     partial_count += 1
                 filled_sells += 1
             else:
+                def _open_mv_step() -> float:
+                    tot_v = 0.0
+                    for pc, p in positions.items():
+                        pb = bars.get(pc)
+                        px_o = float(pb["open"]) if (pb and pb.get("open") and float(pb["open"]) > 0) else float(p["last_price"])
+                        tot_v += trade_amount(int(p["qty"]), px_o)
+                    return tot_v
+
                 if active_lev > 1.0:
-                    est_mv = sum(p["market_value"] for p in positions.values())
+                    est_mv = _open_mv_step()
                     est_eq = max(cash + receivable_cash + est_mv, 0.0)
                     buying_power = cash + (active_lev - 1.0 + 0.03) * est_eq
                 elif active_lev < 1.0:
-                    est_mv = sum(p["market_value"] for p in positions.values())
+                    est_mv = _open_mv_step()
                     est_eq = max(cash + receivable_cash + est_mv, 0.0)
                     reserved_cash = max(0.0, (1.0 - active_lev) * est_eq)
                     buying_power = max(0.0, cash - reserved_cash)
@@ -3650,14 +3658,19 @@ def fill_pending_orders_at_morning_open(day: date | None = None) -> dict:
                         a_sells += 1
                     else:
                         open_lev, _, _ = _boost_leverage(acct["strategy_ref"], day)
-                        if open_lev > 1.0:
-                            open_mv = sum(p["market_value"] for p in positions.values())
+                        if open_lev != 1.0:
+                            open_mv = sum(
+                                trade_amount(
+                                    int(p["qty"]),
+                                    float(bars[pc]["open"]) if (pc in bars and bars[pc].get("open") and float(bars[pc]["open"]) > 0) else float(p["last_price"]),
+                                )
+                                for pc, p in positions.items()
+                            )
                             open_eq = max(cash + receivable_cash + open_mv, 0.0)
-                            open_bp = cash + (open_lev - 1.0 + 0.03) * open_eq
-                        elif open_lev < 1.0:
-                            open_mv = sum(p["market_value"] for p in positions.values())
-                            open_eq = max(cash + receivable_cash + open_mv, 0.0)
-                            open_bp = max(0.0, cash - max(0.0, (1.0 - open_lev) * open_eq))
+                            if open_lev > 1.0:
+                                open_bp = cash + (open_lev - 1.0 + 0.03) * open_eq
+                            else:
+                                open_bp = max(0.0, cash - max(0.0, (1.0 - open_lev) * open_eq))
                         else:
                             open_bp = cash
                         exec_qty = _affordable_buy_qty(code, inst_type, open_px, req_qty, open_bp)
