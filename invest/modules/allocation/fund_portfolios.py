@@ -209,6 +209,7 @@ APEX_CTA1X = "fund_bg_apex_cta1x"
 APEX_CTA15 = "fund_bg_apex_cta15"
 APEX_FUT15 = "fund_bg_apex_fut15"
 APEX_T_CTA1X = "fund_bg_apex_t_cta1x"
+DATALAKE_R3 = "fund_bg_pub12_datalake_r3"
 VANGUARD_BOOST_SPECS = {
     VANGUARD_ADAP15: {
         "target_lev": 1.50,
@@ -291,7 +292,7 @@ R124_SCHEMES = frozenset((
     "fund_bg_pub12_iv20", "fund_bg_pub12_base", "fund_bg_r108a12_iv20", "fund_bg_r108a12_spd",
     R130_CONTRARIAN, R132_AH30, JEPA_PA_V2, JEPA_PA_V45, JEPA_PA_V5,
     VANGUARD_ADAP15, VANGUARD_FIX15, VANGUARD_FUT15,
-    DUAL_CORE_1X, APEX_T_CTA1X, APEX_CTA1X, APEX_CTA15, APEX_FUT15,
+    DUAL_CORE_1X, APEX_T_CTA1X, APEX_CTA1X, APEX_CTA15, APEX_FUT15, DATALAKE_R3,
 ))
 ROTATION_EXECUTION = (
     "跨境 ETF 已知同日溢价超过 5% 时暂停新增买入、先留现金（成交当日事后溢价仍可能变动）。"
@@ -457,12 +458,18 @@ R124_OBS = {
         "300 万/500 万+ 全天候终极形态（需中金所股指期货与商品期货账户）。85% 资金运行双核底盘（额外 0.5 倍以股指期货替代免除 6% 融资息），15% 实划真现金运行 50% 30 品种商品期货多空趋势与 25% 顺势深贴水股指期货狙击（仅中证 500 站上 60 日线且年化贴水超 4% 时开仓）。2018-08 起全合约实测：8.4 年年化 +34.83%（12.2 倍）、最大回撤 −22.8%、夏普 1.54、双倍交易费率压测仍达 +33.64%，近 2 年累计 +116%，2022 熊市大赚 +4.6%，2026 年 +40.5%。",
         "#6d28d9",
     ),
+    DATALAKE_R3: (
+        "数据湖三源纯规则 · 严滞10日观察",
+        "数据湖三源观察",
+        "经 2026-12-25 持衡长老（Astra）与明镜长老（Opus 5.6）双独立盲审有条件放行的前向观察模拟方案（纯规则、零 GPU 依赖，绝不替代现役默认）。在现役默认「进攻门控·隐波20精选12」12 股底盘上叠加三路严格因果正交数据湖信号：① FRED 严滞 10 自然日纯 2 通道全球宏观护盾（美联储净流动性 WALCL−WTREGEN−RRP + 10 年实际利率 DFII10，显式单位、动态日期、零 3 年截断项，陈旧超 25 日自动置中性不补造）；② 仅「归属于上市公司股东的净利润」单一指标业绩预告（同日正负冲突显式记 0，每日追加式不覆盖快照留档，冻结权重 0.20）；③ 严格 T−2 近 20 日 5 分钟高阶矩微结构 HF4（四列各自有效日 ≥10、超 10 交易日陈旧自动跳过，冻结权重 0.25）并严守单股 12% 上限。严滞 10 日历史实测：100 万/300 万 11.5 年年化 19.89%/19.70%、最大回撤 −13.43%/−12.97%、夏普 1.45/1.46（相对默认 HAC t≈1.3 尚未过双侧 5% 收益检验，2008–2014 早期代理期落后约 1.2–1.4 个百分点）；定位独立前向观察户并逐月落盘哈希审计与双源对照，12/36 个月成对复盘。",
+        "#0f766e",
+    ),
 }
 IV_OBSERVATIONS = (
     "fund_bg_r108a12_iv20", "fund_bg_r108a12_spd", R130_CONTRARIAN, R132_AH30,
     JEPA_PA_V2, JEPA_PA_V45, JEPA_PA_V5,
     VANGUARD_ADAP15, VANGUARD_FIX15, VANGUARD_FUT15,
-    DUAL_CORE_1X, APEX_T_CTA1X, APEX_CTA1X, APEX_CTA15, APEX_FUT15,
+    DUAL_CORE_1X, APEX_T_CTA1X, APEX_CTA1X, APEX_CTA15, APEX_FUT15, DATALAKE_R3,
 )
 
 for scheme, (title, _short_label, description, color) in R124_OBS.items():
@@ -666,13 +673,14 @@ def _read(path, modified):
                     live_df = pd.read_parquet(live_path)
                     if not live_df.empty and {"scheme", "capital", "date", "last"}.issubset(live_df.columns):
                         sealed_max = pd.to_datetime(combined["date"]).max()
+                        sealed_schemes = set(combined["scheme"].dropna().astype(str).unique())
                         live_df = live_df.copy()
                         live_df["date"] = pd.to_datetime(live_df["date"])
                         live_df["last"] = pd.to_datetime(live_df["last"])
                         valid_live = live_df[
                             live_df["scheme"].isin(CATALOG)
                             & live_df["capital"].isin((1000000, 3000000))
-                            & (live_df["date"] > sealed_max)
+                            & ((live_df["date"] > sealed_max) | (~live_df["scheme"].isin(sealed_schemes)))
                             & (live_df["last"] < live_df["date"])
                         ]
                         if not valid_live.empty:

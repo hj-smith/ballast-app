@@ -906,6 +906,7 @@ def _compute_all_macro_budgets(
         "fund_bg_apex_cta1x": bg_iv20_shift,
         "fund_bg_apex_cta15": bg_iv20_shift,
         "fund_bg_apex_fut15": bg_iv20_shift,
+        "fund_bg_pub12_datalake_r3": bg_iv20_shift,
     }
     for scheme, (kind, pts, _color) in fund_portfolios.ROTATIONS.items():
         if scheme == "fund_bg_pub12_iv20":
@@ -1662,6 +1663,7 @@ def _budget_key_for_scheme(scheme: str) -> str:
         "fund_bg_apex_cta1x": "bg_ndx15",
         "fund_bg_apex_cta15": "bg_ndx15",
         "fund_bg_apex_fut15": "bg_ndx15",
+        "fund_bg_pub12_datalake_r3": "bg_ndx15",
         "fund_main_boost_gate": "boost_smooth_bt",
         "fund_main_towdro": "core",
         "fund_main_breadth": "core",
@@ -1912,6 +1914,19 @@ def compute_month_targets(
                 held_map.get(scheme, set()),
                 decision_day,
             )
+            if scheme == fund_portfolios.DATALAKE_R3:
+                from invest.modules.allocation import datalake_r3
+                dl_res = datalake_r3.apply_datalake_r3_overlay(
+                    decision_day=decision_day,
+                    sse_days=sse_days,
+                    base_equity=equity,
+                    base_cash=cash,
+                    base_stocks_total=stocks_total,
+                    write_audit=(int(cap) == 3_000_000),
+                )
+                equity = float(dl_res["equity"])
+                cash = float(dl_res["cash"])
+                stocks_total = dict(dl_res["stocks_total"])
             actual_eq = float(sum(stocks_total.values()))
             if actual_eq < equity - 1e-12:
                 cash += equity - actual_eq
