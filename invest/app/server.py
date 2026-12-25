@@ -472,8 +472,32 @@ def home_head():
 
 
 @app.get("/api/health", include_in_schema=False)
-def health():
-    return {"status": "ok", "app": "ballast"}
+def health(detail: int = 0):
+    from invest.modules.data.feed_guard import GLOBAL_FEED_GUARD, decorate_payload_freshness
+    from invest.modules.data.polymarket_macro import POLY_LATEST_JSON
+    from invest.modules.data.live_risk_radars import SFC_PARQUET, VRP_PARQUET
+
+    res: dict = {"status": "ok", "app": "ballast"}
+    if detail:
+        def _mtime_iso(p: Path) -> str | None:
+            try:
+                return datetime.fromtimestamp(p.stat().st_mtime, tz=timezone.utc).isoformat().replace("+00:00", "Z")
+            except OSError:
+                return None
+
+        fresh = decorate_payload_freshness(
+            {
+                "components": {
+                    "business_db": {"updated_at": _mtime_iso(BUSINESS_DB), "max_age_seconds": 4 * 86400},
+                    "vrp_qvix": {"updated_at": _mtime_iso(VRP_PARQUET), "max_age_seconds": 5 * 86400},
+                    "sfc_short": {"updated_at": _mtime_iso(SFC_PARQUET), "max_age_seconds": 14 * 86400},
+                    "polymarket_macro": {"updated_at": _mtime_iso(POLY_LATEST_JSON), "max_age_seconds": 36 * 3600},
+                }
+            }
+        )
+        res["data_freshness"] = fresh
+        res["feed_cooldowns"] = GLOBAL_FEED_GUARD.status_snapshot()
+    return res
 
 
 def _path_sig(path: Path) -> tuple[str, int, int]:

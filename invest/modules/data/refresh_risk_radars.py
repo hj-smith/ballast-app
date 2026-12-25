@@ -10,7 +10,12 @@ from urllib.request import Request, urlopen
 import numpy as np
 import pandas as pd
 
+from invest.modules.data.feed_guard import (
+    classify_us_quote_freshness,
+    fetch_bytes_with_guard,
+)
 from invest.modules.data.live_risk_radars import BJ, SFC_PARQUET, VRP_PARQUET, latest_close
+from invest.modules.data.polymarket_macro import refresh_polymarket_macro
 from invest.modules.research.derivatives_hedging import QVIX_PATH, build_pit_vol_vrp_curve
 from invest.platform.calendar import trading_days_between
 from invest.platform.persistence.files import write_parquet
@@ -31,20 +36,18 @@ SSE_SOURCE_TAG = "sse_official_30d_atm_iv"
 
 
 def fetch(source, dataset, url, retries: int = 3):
-    last_error = None
-    for attempt in range(1, max(1, retries) + 1):
-        try:
-            requested = datetime.now(timezone.utc)
-            with urlopen(Request(url, headers={"User-Agent": "Mozilla/5.0"}), timeout=30) as response:
-                raw = response.read()
-                modified = response.headers.get("Last-Modified")
-                write_http_bytes(source, dataset, url, {"last_modified": modified}, raw, requested, response.status)
-            return raw, modified
-        except Exception as exc:
-            last_error = exc
-            if attempt < retries:
-                time.sleep(1.0 * attempt)
-    raise last_error
+    requested = datetime.now(timezone.utc)
+    raw, hdrs, status = fetch_bytes_with_guard(
+        str(source),
+        url,
+        headers={"User-Agent": "Mozilla/5.0"},
+        timeout=30.0,
+        max_retries=max(0, retries - 1),
+        backoff_base_s=1.0,
+    )
+    modified = hdrs.get("Last-Modified") or hdrs.get("last-modified")
+    write_http_bytes(source, dataset, url, {"last_modified": modified}, raw, requested, status)
+    return raw, modified
 
 
 def sfc_week(raw, day, observed, modified):
@@ -375,9 +378,11 @@ def refresh_cboe():
     if len(additions):
         write_parquet(merged.reset_index(), CBOE_PAIRS)
     last = pair.index[-1].date()
+    us_fresh = classify_us_quote_freshness(last, holiday_grace_days=5)
     return {"last_common": last, "received": received, "added": len(additions), "revisions": revisions,
             "sources": sources, "monthly_input": monthly_rotation_input(merged, latest_close()),
-            "stale": (received.date() - last).days > 7 or last < merged.index[-1].date()}
+            "us_session": us_fresh,
+            "stale": bool(us_fresh["stale"]) or last < merged.index[-1].date()}
 
 
 def main():
@@ -390,6 +395,21 @@ def main():
         except Exception as error:
             result[key] = {"error": f"{type(error).__name__}: {error}"}
             failed.append(error)
+    # Polymarket 全球宏观事件隐含概率雷达（辅助观察雷达，网络异常记录但不阻断主雷达）
+    try:
+        pm_res = refresh_polymarket_macro(verify_clob=True)
+        result["polymarket"] = {
+            "available": pm_res.get("available"),
+            "as_of": pm_res.get("as_of"),
+            "rows_archived_today": pm_res.get("rows_archived_today"),
+            "total_archive_days": pm_res.get("total_archive_days"),
+            "regime_label": pm_res.get("regime_label"),
+            "expected_annual_cuts": pm_res.get("expected_annual_cuts"),
+            "recession_prob_pct": pm_res.get("recession_prob_pct"),
+            "stale": False,
+        }
+    except Exception as error:
+        result["polymarket"] = {"available": False, "stale": True, "error": f"{type(error).__name__}: {error}"}
     result["status"] = "failed" if failed else "stale" if result["qvix"]["stale"] or result["cboe"]["stale"] else "ok"
     log = DATA_ROOT / "runlog" / f"risk_radars_{started:%Y%m%d_%H%M%S_%f}.json"
     output = json.dumps(result, default=str, ensure_ascii=False, indent=2)

@@ -21,6 +21,7 @@ from typing import Any
 import numpy as np
 import pandas as pd
 
+from invest.modules.data.feed_guard import fetch_bytes_with_guard
 from invest.platform.runtime.paths import STD_ROOT
 
 logger = logging.getLogger(__name__)
@@ -252,16 +253,18 @@ def fetch_sina_futures_quotes(
     for idx in range(0, len(to_fetch), chunk_size):
         chunk = to_fetch[idx:idx + chunk_size]
         url = "https://hq.sinajs.cn/list=" + ",".join(sc for _, sc in chunk)
-        req = urllib.request.Request(
-            url,
-            headers={
-                "Referer": "https://finance.sina.com.cn",
-                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Ballast/1.0",
-            },
-        )
         try:
-            with urllib.request.urlopen(req, timeout=timeout_sec) as resp:
-                body = resp.read().decode("gbk", errors="replace")
+            raw, _, _ = fetch_bytes_with_guard(
+                "sina_futures",
+                url,
+                headers={
+                    "Referer": "https://finance.sina.com.cn",
+                    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Ballast/1.0",
+                },
+                timeout=timeout_sec,
+                max_retries=1,
+            )
+            body = raw.decode("gbk", errors="replace")
         except Exception as exc:
             logger.warning("新浪期货实时行情请求失败 (%s): %s", len(chunk), exc)
             continue

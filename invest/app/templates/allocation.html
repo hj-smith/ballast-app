@@ -1389,6 +1389,33 @@
   {% endif %}
 </section>
 {% endif %}
+{% if live_radars.polymarket_macro %}
+{% set pm = live_radars.polymarket_macro %}
+<section class="alloc-card" style="margin-bottom:16px;" aria-label="Polymarket全球宏观事件隐含概率雷达">
+  <h3>
+    <span>全球宏观事件隐含概率雷达（Polymarket 订单簿 · 免密钥日更归档）</span>
+    {% if pm.available %}
+    <span class="alloc-badge {{ pm.level }}">{{ pm.regime_label }}</span>
+    {% endif %}
+  </h3>
+  {% if pm.available %}
+  <div class="sub" style="margin-bottom:8px;">
+    更新于 <strong>{{ pm.fetched_at_bj or pm.as_of }}</strong>（已归档 {{ pm.total_archive_days or 1 }} 天）
+    {% if pm.fed_next_meeting %} · <strong>{{ pm.fed_next_meeting.title }}</strong>：{% for b in pm.fed_next_meeting.buckets[:3] %}{{ b.label }} <strong>{{ "%.1f%%"|format(b.prob_pct) }}</strong>{% if not loop.last %} / {% endif %}{% endfor %}{% endif %}
+    {% if pm.fed_annual_cuts and pm.expected_annual_cuts is not none %} · <strong>{{ pm.fed_annual_cuts.title }}</strong> 市场隐含期望 <strong>{{ "%.2f"|format(pm.expected_annual_cuts) }} 次</strong>{% endif %}
+    {% if pm.us_recession %} · <strong>{{ pm.us_recession.title }}</strong>：<strong>{{ "%.1f%%"|format(pm.us_recession.top_prob_pct) }}</strong>{% endif %}
+  </div>
+  {% if pm.macro_tail_events %}
+  <div class="sub" style="margin-bottom:8px;">
+    高流动性宏观/地缘尾部事件：{% for ev in pm.macro_tail_events[:4] %}<strong>{{ ev.title }}</strong>（{{ ev.top_outcome }} {{ "%.1f%%"|format(ev.top_prob_pct) }}）{% if not loop.last %} · {% endif %}{% endfor %}
+  </div>
+  {% endif %}
+  <p class="sub" style="margin:0;">{{ pm.policy_note }}</p>
+  {% else %}
+  <p class="sub" style="margin:0;">{{ pm.note }}</p>
+  {% endif %}
+</section>
+{% endif %}
 {% endif %}
 
 <div class="alloc-card">

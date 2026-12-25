@@ -9,6 +9,8 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 
+from invest.modules.data.feed_guard import decorate_payload_freshness
+from invest.modules.data.polymarket_macro import POLY_LATEST_JSON, load_polymarket_macro_radar
 from invest.platform.runtime import paths
 from invest.platform.calendar import trading_days_between, CalendarCoverageError
 
@@ -39,7 +41,7 @@ def latest_close():
 def radar_signature(files_sig):
     bar_files = sorted((paths.STD_ROOT / "daily_bars").glob("year=*/*.parquet"))
     extra = [bar_files[-1]] if bar_files else []
-    return radar_clock(), latest_close(), files_sig([SFC_PARQUET, VRP_PARQUET, HK_LIVE_JSON, HK_OLD_JSON, LH_EXT_PARQUET, *extra])
+    return radar_clock(), latest_close(), files_sig([SFC_PARQUET, VRP_PARQUET, HK_LIVE_JSON, HK_OLD_JSON, LH_EXT_PARQUET, POLY_LATEST_JSON, *extra])
 
 
 def _load_live_extended_frame(asset_cols: list[str]) -> pd.DataFrame:
@@ -638,13 +640,43 @@ def build_absorption_ratio_radar() -> dict:
     }
 
 
+def build_polymarket_macro_radar() -> dict:
+    """读取本地归档的 Polymarket 全球宏观事件隐含概率（美联储议息/年度降息预期/美国衰退/地缘尾部）。"""
+    return load_polymarket_macro_radar()
+
+
 def build_all_live_radars(picks: list[dict] | None = None) -> dict:
+    hk_sfc = build_hk_sfc_crowding_radar()
+    etf_option_vrp = build_etf_option_vrp_radar()
+    wc_forensic = build_working_capital_forensic_radar(picks=picks)
+    announcements = build_announcement_event_radar(picks=picks)
+    spd_manifold = build_spd_manifold_regime_radar()
+    absorption_ratio = build_absorption_ratio_radar()
+    polymarket_macro = build_polymarket_macro_radar()
+
+    freshness_summary = decorate_payload_freshness(
+        {
+            "components": {
+                "hk_sfc": {"available": hk_sfc.get("available"), "stale": hk_sfc.get("stale"), "as_of": hk_sfc.get("available_date"), "max_age_seconds": 14 * 86400},
+                "etf_option_vrp": {"available": etf_option_vrp.get("available"), "stale": bool(etf_option_vrp.get("stale_count")), "as_of": etf_option_vrp.get("as_of"), "max_age_seconds": 5 * 86400},
+                "spd_manifold": {"available": spd_manifold.get("available"), "stale": spd_manifold.get("stale"), "as_of": spd_manifold.get("as_of"), "max_age_seconds": 5 * 86400},
+                "absorption_ratio": {"available": absorption_ratio.get("available"), "stale": absorption_ratio.get("stale"), "as_of": absorption_ratio.get("as_of"), "max_age_seconds": 5 * 86400},
+                "polymarket_macro": {"available": polymarket_macro.get("available"), "stale": polymarket_macro.get("stale"), "updated_at": polymarket_macro.get("fetched_at_utc") or polymarket_macro.get("as_of"), "max_age_seconds": 36 * 3600},
+            }
+        }
+    )
     return {
-        "schema": "ballast.live_radars.v1",
-        "hk_sfc": build_hk_sfc_crowding_radar(),
-        "etf_option_vrp": build_etf_option_vrp_radar(),
-        "wc_forensic": build_working_capital_forensic_radar(picks=picks),
-        "announcements": build_announcement_event_radar(picks=picks),
-        "spd_manifold": build_spd_manifold_regime_radar(),
-        "absorption_ratio": build_absorption_ratio_radar(),
+        "schema": "ballast.live_radars.v2",
+        "hk_sfc": hk_sfc,
+        "etf_option_vrp": etf_option_vrp,
+        "wc_forensic": wc_forensic,
+        "announcements": announcements,
+        "spd_manifold": spd_manifold,
+        "absorption_ratio": absorption_ratio,
+        "polymarket_macro": polymarket_macro,
+        "freshness_guard": {
+            "stale": freshness_summary["stale"],
+            "stale_components": freshness_summary["stale_components"],
+            "checked_at_bj": freshness_summary["checked_at_bj"],
+        },
     }

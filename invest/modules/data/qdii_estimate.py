@@ -28,6 +28,11 @@ from decimal import Decimal, ROUND_HALF_UP
 
 import pandas as pd
 
+from invest.modules.data.feed_guard import (
+    GLOBAL_FEED_GUARD,
+    classify_us_quote_freshness,
+    fetch_bytes_with_guard,
+)
 from invest.platform.runtime.paths import STD_ROOT
 
 logger = logging.getLogger(__name__)
@@ -170,9 +175,14 @@ def _fetch_tencent_kline(symbol: str, days: int = 20) -> dict[date, float]:
     else:
         return {}
 
-    req = urllib.request.Request(url, headers=_UA)
-    with urllib.request.urlopen(req, timeout=6) as resp:
-        payload = json.loads(resp.read().decode("utf-8"))
+    raw, _, _ = fetch_bytes_with_guard(
+        "tencent_kline",
+        url,
+        headers=_UA,
+        timeout=6.0,
+        max_retries=1,
+    )
+    payload = json.loads(raw.decode("utf-8"))
     node = (payload.get("data") or {}).get(symbol) or {}
     rows = node.get("day") or node.get("qfqday") or []
     series: dict[date, float] = {}
@@ -218,10 +228,14 @@ def get_market_series(symbol: str, *, force_refresh: bool = False) -> dict[date,
 
     series: dict[date, float] = {}
     if symbol.startswith(("us", "hk", "wh")):
-        try:
-            series = _fetch_tencent_kline(symbol, days=20)
-        except Exception as exc:
-            logger.warning("拉取腾讯海外行情失败(%s): %s", symbol, exc)
+        if GLOBAL_FEED_GUARD.symbol_cooldown_remaining("tencent_kline", symbol) <= 0.0:
+            try:
+                series = _fetch_tencent_kline(symbol, days=20)
+                if series:
+                    GLOBAL_FEED_GUARD.clear_symbol_failure("tencent_kline", symbol)
+            except Exception as exc:
+                GLOBAL_FEED_GUARD.record_symbol_failure("tencent_kline", symbol)
+                logger.warning("拉取腾讯海外行情失败(%s): %s", symbol, exc)
     if not series:
         series = _load_local_parquet_series(symbol)
 
