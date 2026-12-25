@@ -718,13 +718,33 @@
       </div>
     </div>
     <div class="kpi">
+      {% if data.apex_cta_plan %}
+      {% set ap = data.apex_cta_plan %}
+      {% set spot_unalloc = [es.cash_residual - ap.futures_cash, 0]|max %}
+      <div class="k">期货账户实划保证金现金（非闲置）</div>
+      <div class="v" style="color:#059669;">{{ "{:,.2f}".format(ap.futures_cash) }} 元</div>
+      <div class="n">占总本金 <strong>{{ "%.1f%%"|format(ap.cash_carve_pct) }}</strong>（国债期货 + 商品 CTA 保证金与 {{ "%.1f"|format(ap.margin_safe_mult) }} 倍安全垫） · 证券户取整/待核余款 {{ "{:,.2f}".format(spot_unalloc) }} 元</div>
+      {% else %}
       <div class="k">配置后未分配金额</div>
       <div class="v">{{ "{:,.2f}".format(es.cash_residual) }} 元</div>
       {% if es.strategic_cash is defined %}
       <div class="n">策略留现 {{ "{:,.2f}".format(es.strategic_cash) }} 元 · 个股取整 {{ "{:,.2f}".format(es.stock_rounding) }} 元 · 基金取整 {{ "{:,.2f}".format(es.etf_rounding) }} 元 · 待核 {{ "{:,.2f}".format(es.stock_pending_amount + es.etf_pending_amount + es.stock_unassigned) }} 元</div>
       {% endif %}
+      {% endif %}
     </div>
   </div>
+  {% if data.vanguard_boost %}
+  {% set vb = data.vanguard_boost %}
+  <div style="margin-bottom:14px;padding:11px 14px;border-radius:8px;background:var(--page);border:1px solid var(--line-soft);border-left:4px solid {{ '#16a34a' if vb.tone == 'ok' else '#2563eb' }};">
+    <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;margin-bottom:4px;">
+      <strong style="font-size:13.5px;">{{ vb.label }} · 增压杠杆与两融配平状态</strong>
+      <span class="sub">当前生效倍率 <strong>{{ "%.2fx"|format(vb.active_leverage) }}</strong> · 融资年化 {{ "%.1f%%"|format(vb.annual_borrow_rate_pct) }}</span>
+    </div>
+    <div style="font-size:12.5px;color:var(--ink-2);line-height:1.55;">
+      {{ vb.reason }} 自有本金 <strong>{{ "{:,.0f}".format(vb.capital) }} 元</strong> → 目标总持仓 <strong>{{ "{:,.0f}".format(vb.target_gross) }} 元</strong>（融资 <strong>{{ "{:,.0f}".format(vb.borrow_amount) }} 元</strong>{% if vb.est_collateral_pct %}，预计维持担保比例 <strong>{{ "%.0f%%"|format(vb.est_collateral_pct) }}</strong>{% endif %}）。
+    </div>
+  </div>
+  {% endif %}
 
   <div class="alloc-subhead" style="margin-top:4px;">
     <h3>场内基金参考清单（按 {{ data.as_of }} 收盘价，{{ es.etf_count_used }} / {{ es.etf_count_total }} 只可换算）</h3>
@@ -888,6 +908,86 @@
   <div class="alloc-aux-link">
     资金较小或不想折腾碎股？点击上方切换到 <a href="{{ allocation_link(mode='otc') }}">场外按金额申购模式（0 碎股浪费）</a> ·
     <a href="/alpha-rules">实证选股页</a>{% if data.has_nn_sleeve %} · <a href="/alpha-rules#adaptive-ml">小神经网络研究详情</a>{% endif %}
+  </div>
+  {% endif %}
+  {% if data.apex_cta_plan %}
+  {% set ap = data.apex_cta_plan %}
+  <div id="allocation-derivatives-leg" style="margin-top:18px;padding:14px 16px;border-radius:8px;background:var(--page);border:1px solid var(--line);border-left:4px solid #059669;">
+    <div style="display:flex;justify-content:space-between;align-items:baseline;flex-wrap:wrap;gap:8px;margin-bottom:8px;">
+      <h3 style="margin:0;font-size:15px;">衍生品执行腿 · 期货独立账户（实划 {{ "%.1f%%"|format(ap.cash_carve_pct) }} 真现金 = {{ "{:,.0f}".format(ap.futures_cash) }} 元 · 非闲置现金）</h3>
+      <span class="sub">
+        商品信号截至 <strong>{{ ap.cta_as_of or '待刷新' }}</strong>{% if ap.live_quote_time %} · 实时行情 <strong>{{ ap.live_quote_time }}</strong>{% endif %} ·
+        <a href="{{ url('/derivatives', account=account) }}#kline-panel">看期货实时行情与K线</a> ·
+        <a href="{{ url('/paper', account=account, port='PORT:' ~ data.scheme_id) }}#futures-paper-detail">看本方案衍生品模拟盘</a>
+      </span>
+    </div>
+    <p class="sub" style="margin:0 0 10px;line-height:1.6;color:var(--ink-2);">{{ ap.threshold_note }}</p>
+    <div class="kpis" style="grid-template-columns:repeat(auto-fit,minmax(170px,1fr));margin-bottom:10px;">
+      <div class="kpi">
+        <div class="k">证券现货腿（自有）</div>
+        <div class="v">{{ "{:,.0f}".format(ap.spot_own) }} 元</div>
+        <div class="n">占比 {{ "%.1f%%"|format(ap.spot_pct) }} · 目标持仓 {{ "{:,.0f}".format(ap.spot_gross) }} 元{% if ap.spot_borrow > 0 %}（增压 +{{ "{:,.0f}".format(ap.spot_borrow) }} 元）{% endif %}</div>
+      </div>
+      <div class="kpi">
+        <div class="k">期货户实划保证金现金</div>
+        <div class="v" style="color:#059669;">{{ "{:,.0f}".format(ap.futures_cash) }} 元</div>
+        <div class="n">占比 {{ "%.1f%%"|format(ap.cash_carve_pct) }} · 峰值安全垫 <strong>{{ "%.2f"|format(ap.margin_safe_mult) }} 倍</strong></div>
+      </div>
+      <div class="kpi">
+        <div class="k">本期实算占用保证金</div>
+        <div class="v">{{ "{:,.0f}".format(ap.cta_margin_sum + ap.treasury_t_margin) }} 元</div>
+        <div class="n">商品 CTA {{ "{:,.0f}".format(ap.cta_margin_sum) }} 元（{{ ap.cta_order_count }} 品种）{% if ap.treasury_t_margin > 0 %} + 国债 T {{ "{:,.0f}".format(ap.treasury_t_margin) }} 元{% endif %}</div>
+      </div>
+      <div class="kpi">
+        <div class="k">总名义敞口 / 期货腿模拟盘</div>
+        <div class="v">{{ "%.0f%%"|format(ap.total_gross_exposure_pct) }}</div>
+        <div class="n">{% if data.futures_paper %}模拟盘实时盈亏 <strong class="{{ data.futures_paper.live_cum_pnl_rmb|signed }}">{{ "{:+,.0f}".format(data.futures_paper.live_cum_pnl_rmb) }} 元</strong>（{{ data.futures_paper.observation_days }} 日）{% else %}已建衍生品前向盯市台账{% endif %}</div>
+      </div>
+    </div>
+    {% if ap.treasury_t_lots > 0 or ap.cta_orders %}
+    <div class="tablewrap">
+      <table id="allocation-derivatives">
+        <thead>
+          <tr>
+            <th class="l">类别 / 品种</th><th class="l">合约代码</th><th class="l">方向</th><th>建议手数</th>
+            <th>实时价格</th><th>今日涨跌</th><th>名义价值（元）</th><th>占用保证金（元）</th><th>综合信号</th><th class="l">执行窗 / K线</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% if ap.treasury_t_lots > 0 %}
+          <tr>
+            <td class="l"><strong>中金所 10Y 国债期货</strong><span class="s">常驻利率防御腿（目标 {{ "%.0f%%"|format(ap.treasury_t_notional_pct) }}）</span></td>
+            <td class="l"><strong>{{ ap.treasury_t_contract or 'T主力' }}</strong></td>
+            <td class="l"><span class="lim-ok">做多</span></td>
+            <td class="num"><strong>{{ ap.treasury_t_lots }} 手</strong></td>
+            <td class="num"><strong>{{ "%.3f"|format(ap.treasury_t_live_price) if ap.treasury_t_live_price else '—' }}</strong></td>
+            <td class="num {{ ap.treasury_t_live_chg_pct|signed if ap.treasury_t_live_chg_pct is not none else '' }}">{{ "%+.2f%%"|format(ap.treasury_t_live_chg_pct * 100) if ap.treasury_t_live_chg_pct is not none else '—' }}</td>
+            <td class="num">{{ "{:,.0f}".format(ap.treasury_t_actual_notional) }}</td>
+            <td class="num">{{ "{:,.0f}".format(ap.treasury_t_margin) }}</td>
+            <td class="num">常驻 1.00</td>
+            <td class="l tiny">季月换月 · <a href="{{ url('/derivatives', account=account, kline=ap.treasury_t_contract or 'T') }}#kline-panel">看K线</a></td>
+          </tr>
+          {% endif %}
+          {% for o in ap.cta_orders %}
+          <tr>
+            <td class="l"><strong>{{ o.name }}（{{ o.product }}）</strong><span class="s">{{ o.sector }}</span></td>
+            <td class="l"><strong>{{ o.contract }}</strong></td>
+            <td class="l"><span class="{{ 'lim-ok' if o.lots > 0 else 'lim-stop' }}">{{ o.direction }}</span></td>
+            <td class="num"><strong>{{ o.abs_lots }} 手</strong></td>
+            <td class="num"><strong>{{ "%.1f"|format(o.live_price) if o.live_price else '—' }}</strong></td>
+            <td class="num {{ o.live_change_pct|signed if o.live_change_pct is not none else '' }}">{{ "%+.2f%%"|format(o.live_change_pct * 100) if o.live_change_pct is not none else '—' }}</td>
+            <td class="num">{{ "{:,.0f}".format(o.notional_rmb) }}</td>
+            <td class="num">{{ "{:,.0f}".format(o.margin_rmb) }}</td>
+            <td class="num">{{ "%+.3f"|format(o.signal) }}</td>
+            <td class="l tiny">{{ o.exec_window }} · <a href="{{ url('/derivatives', account=account, kline=o.contract) }}#kline-panel">看K线</a></td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% elif not ap.meets_threshold %}
+    <p class="sub" style="margin:6px 0 0;">当前试算本金低于 300 万元整手分散门槛（将上方资金切至 <strong>300 万</strong> 可立见完整国债 + 商品 CTA 整手合约清单；当前已先按 {{ "%.1f%%"|format(ap.cash_carve_pct) }} 划出期货保证金现金框架）。</p>
+    {% endif %}
   </div>
   {% endif %}
   {% endif %}

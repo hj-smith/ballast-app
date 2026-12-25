@@ -10,7 +10,9 @@ from pydantic import BaseModel, FiniteFloat
 from invest.app import kit
 from invest.app.kit import page
 from invest.app.pages.mobile import device_from_request
+from invest.modules.data import derivatives_live as dl
 from invest.modules.research import derivatives_hedging as dh
+from invest.modules.simulation import derivatives_paper as dp
 
 router = APIRouter()
 
@@ -377,8 +379,68 @@ def _get_live_dashboard_payload(as_of: str = "") -> dict[str, Any]:
     return kit.clean_json({**raw, "empirical_verdicts": enriched_verdicts})
 
 
+def _collect_live_quotes_for_page(
+    variety_cards: list[dict[str, Any]],
+    cta_live: dict[str, Any],
+    apex_allocator: dict[str, Any] | None,
+) -> dict[str, dict[str, Any]]:
+    """批量拉取衍生品页所有在市合约（股指+现货指数+国债+30品种商品）的实时盘口报价。"""
+    syms: list[str] = list(dl.VARIETY_TO_SPOT_SINA.values())
+    for c in variety_cards:
+        for ct in c.get("contracts") or []:
+            if ct.get("symbol"):
+                syms.append(str(ct["symbol"]))
+    t_sym = ((cta_live or {}).get("treasury_t_live") or {}).get("symbol")
+    if t_sym:
+        syms.append(str(t_sym))
+    if apex_allocator and apex_allocator.get("treasury_t_contract"):
+        syms.append(str(apex_allocator["treasury_t_contract"]))
+    for item in (cta_live or {}).get("signals") or []:
+        if item.get("dominant_contract"):
+            syms.append(str(item["dominant_contract"]))
+    return dl.fetch_sina_futures_quotes(syms)
+
+
+def _apply_live_quotes_to_cards(
+    variety_cards: list[dict[str, Any]],
+    qmap: dict[str, dict[str, Any]],
+) -> None:
+    """将实时盘口价格、涨跌幅与盘中实时基差/年化贴水回填进股指卡片和合约表（不改历史收盘字段）。"""
+    for c in variety_cards:
+        var = c["variety"]
+        sp_q = qmap.get(dl.VARIETY_TO_SPOT_SINA.get(var, ""))
+        live_spot = float(sp_q["last"]) if (sp_q and sp_q.get("last")) else None
+        c["live_spot"] = live_spot
+        c["live_spot_chg_pct"] = sp_q.get("change_pct") if sp_q else None
+        c["live_quote_time"] = f"{sp_q['quote_date']} {sp_q['quote_time']}".strip() if sp_q else ""
+        for ct in c.get("contracts") or []:
+            sym = str(ct.get("symbol") or "").upper()
+            q = qmap.get(sym)
+            if not q:
+                continue
+            ct["live_price"] = q["last"]
+            ct["live_change_pct"] = q.get("change_pct")
+            ct["live_volume"] = q.get("volume")
+            ct["live_oi"] = q.get("oi")
+            ct["live_time"] = f"{q['quote_date']} {q['quote_time']}".strip()
+            if live_spot and live_spot > 0:
+                bp = round(float(q["last"]) - live_spot, 2)
+                dte = max(int(ct.get("days_to_expiry") or 1), 1)
+                ct["live_basis_points"] = bp
+                ct["live_ann_basis_pct"] = round((bp / live_spot) * (365.0 / dte), 6)
+        # 同步回远季与主力引用
+        by_sym = {str(ct.get("symbol") or "").upper(): ct for ct in c.get("contracts") or []}
+        for key in ("main_contract", "far_contract"):
+            ref = c.get(key)
+            if ref and str(ref.get("symbol") or "").upper() in by_sym:
+                src = by_sym[str(ref["symbol"]).upper()]
+                for fk in ("live_price", "live_change_pct", "live_basis_points", "live_ann_basis_pct", "live_time"):
+                    if fk in src:
+                        ref[fk] = src[fk]
+
+
 @router.get("/derivatives")
-def derivatives_page(request: Request, account: str = ""):
+def derivatives_page(request: Request, account: str = "", kline: str = ""):
     live_dash = kit.cached(("derivatives-live-dashboard",), 120, dh.compute_live_derivatives_dashboard)
     model_doc = _load_b3_model_json()
     variety_cards = _build_variety_cards(live_dash, model_doc)
@@ -407,10 +469,40 @@ def derivatives_page(request: Request, account: str = ""):
             "message": "当前暂无在用实盘账户总资产，请在上方输入拟试算资金（任意正金额）。",
             "total_assets_rmb": None,
         }
-    cta_live = _load_commodity_cta_live()
+    cta_live = json.loads(json.dumps(_load_commodity_cta_live()))
     from invest.modules.allocation import fund_portfolios as fp
     apex_default_cap = float(user_assets) if (user_assets and user_assets >= 500_000.0) else 3_000_000.0
-    apex_allocator = fp.apex_cta_execution_plan(fp.APEX_T_CTA1X, capital=apex_default_cap)
+    apex_allocator = dl.enrich_apex_plan_with_live_quotes(
+        fp.apex_cta_execution_plan(fp.APEX_T_CTA1X, capital=apex_default_cap)
+    )
+    live_quotes = _collect_live_quotes_for_page(variety_cards, cta_live, apex_allocator)
+    _apply_live_quotes_to_cards(variety_cards, live_quotes)
+    for item in (cta_live or {}).get("signals") or []:
+        dom_c = str(item.get("dominant_contract") or "").upper()
+        q = live_quotes.get(dom_c)
+        if q:
+            item["live_price"] = q["last"]
+            item["live_change_pct"] = q.get("change_pct")
+            item["live_time"] = f"{q['quote_date']} {q['quote_time']}".strip()
+    t_live_meta = (cta_live or {}).get("treasury_t_live") or {}
+    t_dom_sym = str(t_live_meta.get("symbol") or "").upper()
+    if t_dom_sym and t_dom_sym in live_quotes:
+        tq = live_quotes[t_dom_sym]
+        t_live_meta["live_price"] = tq["last"]
+        t_live_meta["live_change_pct"] = tq.get("change_pct")
+        t_live_meta["live_time"] = f"{tq['quote_date']} {tq['quote_time']}".strip()
+
+    live_quote_latest_time = max(
+        (f"{q.get('quote_date', '')} {q.get('quote_time', '')}".strip() for q in live_quotes.values() if q.get("quote_time")),
+        default="",
+    )
+    initial_kline_sym = (kline or "").strip().upper() or "IC"
+    try:
+        initial_kline = kit.clean_json(dl.load_derivatives_kline(initial_kline_sym, limit=180, include_live=True))
+    except Exception:
+        initial_kline = {"symbol": initial_kline_sym, "bars": [], "display_name": initial_kline_sym}
+
+    futures_paper_list = kit.clean_json(dp.list_all_futures_paper_summaries(include_live=True))
 
     return page(
         request,
@@ -434,6 +526,10 @@ def derivatives_page(request: Request, account: str = ""):
         option_underlyings=OPTION_UNDERLYINGS,
         quick_positions=QUICK_POSITIONS,
         otm_options=OTM_OPTIONS,
+        live_quote_latest_time=live_quote_latest_time,
+        live_quote_count=len(live_quotes),
+        initial_kline=initial_kline,
+        futures_paper_list=futures_paper_list,
     )
 
 
@@ -511,6 +607,57 @@ def derivatives_commodity_cta_signals_api():
     return kit.clean_json({"status": "OK", **doc})
 
 
+@router.get("/api/derivatives/live-quotes")
+@router.get("/api/m/derivatives/live-quotes", dependencies=[Depends(device_from_request)])
+def derivatives_live_quotes_api(symbols: str = ""):
+    """批量拉取指定或全页衍生品合约的实时盘口报价（新浪直连，5 秒短缓存）。"""
+    if symbols.strip():
+        req_syms = [s.strip() for s in symbols.split(",") if s.strip()]
+        qmap = dl.fetch_sina_futures_quotes(req_syms)
+    else:
+        live_dash = kit.cached(("derivatives-live-dashboard",), 120, dh.compute_live_derivatives_dashboard)
+        model_doc = _load_b3_model_json()
+        cards = _build_variety_cards(live_dash, model_doc)
+        cta_live = _load_commodity_cta_live()
+        qmap = _collect_live_quotes_for_page(cards, cta_live, None)
+    latest_time = max(
+        (f"{q.get('quote_date', '')} {q.get('quote_time', '')}".strip() for q in qmap.values() if q.get("quote_time")),
+        default="",
+    )
+    return kit.clean_json({
+        "status": "OK",
+        "count": len(qmap),
+        "latest_quote_time": latest_time,
+        "quotes": qmap,
+    })
+
+
+@router.get("/api/derivatives/kline")
+@router.get("/api/m/derivatives/kline", dependencies=[Depends(device_from_request)])
+def derivatives_kline_api(symbol: str = "IC", kind: str = "auto", limit: int = 180):
+    """返回股指 / 国债 / 30 品种商品期货 K 线（OHLC + MA20/MA60 + 成交量/持仓量 + 年化基差 + 当日实时 K 线）。"""
+    sym = symbol.strip()
+    if not sym:
+        raise HTTPException(422, "合约或品种代码不能为空")
+    try:
+        data = dl.load_derivatives_kline(sym, kind=kind, limit=limit, include_live=True)
+    except FileNotFoundError as exc:
+        raise HTTPException(404, str(exc)) from exc
+    return kit.clean_json({"status": "OK", **data})
+
+
+@router.get("/api/derivatives/paper-ledger")
+@router.get("/api/m/derivatives/paper-ledger", dependencies=[Depends(device_from_request)])
+def derivatives_paper_ledger_api(scheme: str = ""):
+    """返回全天候多引擎衍生品前向逐日盯市模拟账本（可按单方案或全量查询）。"""
+    if scheme.strip():
+        item = dp.get_futures_paper_summary(scheme.strip(), include_live=True)
+        if not item:
+            raise HTTPException(404, f"未知衍生品模拟方案：{scheme}")
+        return kit.clean_json({"status": "OK", "account": item})
+    return kit.clean_json({"status": "OK", "accounts": dp.list_all_futures_paper_summaries(include_live=True)})
+
+
 @router.get("/api/derivatives/apex-allocator")
 @router.get("/api/m/derivatives/apex-allocator", dependencies=[Depends(device_from_request)])
 def derivatives_apex_allocator_api(
@@ -522,7 +669,7 @@ def derivatives_apex_allocator_api(
     if scheme not in fp.APEX_CTA_SPECS:
         scheme = fp.APEX_CTA1X
     cap = max(float(capital or 0.0), 100_000.0)
-    plan = fp.apex_cta_execution_plan(scheme, capital=cap)
+    plan = dl.enrich_apex_plan_with_live_quotes(fp.apex_cta_execution_plan(scheme, capital=cap))
     boost_adap = fp.vanguard_boost_status(fp.VANGUARD_ADAP15, capital=cap)
     boost_fix = fp.vanguard_boost_status(fp.VANGUARD_FIX15, capital=cap)
     return kit.clean_json({"status": "OK", "plan": plan, "boost_adap": boost_adap, "boost_fix": boost_fix})

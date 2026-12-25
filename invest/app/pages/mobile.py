@@ -376,6 +376,14 @@ def paper_detail(account_id: str, device: dict = Depends(device_from_request), s
         payload["nn_stale_warning"] = "\n".join(filter(None, (notice, review)))
     payload["strategy_info"] = strategy_info
     payload["rebalance_rule"] = pp.rebalance_label(acct) if "rebalance_days" in acct else pp.scheme_rule(ref)
+    if kind == "allocation" and ref in alloc.fund_portfolios.APEX_CTA_SPECS:
+        from invest.modules.simulation import derivatives_paper as dp
+
+        payload["futures_paper"] = dp.get_futures_paper_summary(
+            ref,
+            spot_ending_nav=detail.get("ending_nav"),
+            spot_opening_cash=acct.get("opening_cash"),
+        )
     return _plain(payload)
 
 

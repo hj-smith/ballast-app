@@ -59,12 +59,21 @@ def _allocation(scheme: str, capital: float | str, sources: tuple | None = None,
     if not math.isfinite(amount) or amount < 0:
         raise HTTPException(422, "本金须为非负有限数值")
     if scheme in alloc.fund_portfolios.CATALOG:
+        from invest.modules.data import derivatives_live as dl
         from invest.modules.portfolio.rebalance_diff import load_account_holdings
+        from invest.modules.simulation import derivatives_paper as dp
 
         held = load_account_holdings("real", account or "ALL")["holdings"]
         data = alloc.compute_live_allocation(scheme, capital=amount, held_codes=set(held))
         entries = alloc.fund_portfolios.cash_entries(scheme, amount, with_details=True)
-        return {**data, 'cash_entries': entries}
+        extra: dict = {'cash_entries': entries}
+        if scheme in alloc.fund_portfolios.APEX_CTA_SPECS:
+            raw_plan = alloc.fund_portfolios.apex_cta_execution_plan(scheme, capital=amount)
+            extra['apex_cta_plan'] = dl.enrich_apex_plan_with_live_quotes(raw_plan)
+            extra['futures_paper'] = dp.get_futures_paper_summary(scheme)
+        elif scheme in alloc.fund_portfolios.VANGUARD_BOOST_SPECS:
+            extra['vanguard_boost'] = alloc.fund_portfolios.vanguard_boost_status(scheme, capital=amount)
+        return {**data, **extra}
     if scheme != 'core_band_rebal':
         return alloc.compute_live_allocation(scheme, capital=amount)
     anchor = kit.cached_sig('alloc-main-anchor', sources if sources is not None else _allocation_sources(),
@@ -662,6 +671,41 @@ def allocation_export_csv(
             {'short':'目标不足起买额', 'quote':'待核价', 'unit':'待核每手股数', 'volume':'当日无量',
              'ready':'已换算', 'zero':'目标为零'}[p['lot_status']],
         ])
+
+    apex_plan = data.get('apex_cta_plan')
+    if apex_plan:
+        if apex_plan.get('treasury_t_lots', 0) > 0:
+            writer.writerow([
+                '衍生品期货',
+                apex_plan.get('treasury_t_contract') or 'T主力',
+                '10年期国债期货（常驻多头）',
+                '中金所利率期货',
+                apex_plan.get('label') or data['scheme']['short'],
+                f"{apex_plan.get('treasury_t_notional_pct', 0):.2f}",
+                f"{apex_plan.get('treasury_t_actual_notional', 0):.2f}",
+                f"{apex_plan['treasury_t_live_price']:.3f}" if apex_plan.get('treasury_t_live_price') else '',
+                apex_plan['treasury_t_lots'],
+                f"{apex_plan.get('treasury_t_margin', 0):.2f}",
+                f"做多 {apex_plan['treasury_t_lots']} 手 · 参考金额列为占用保证金 · 实划期货现金 {apex_plan.get('futures_cash', 0):,.0f} 元内覆盖",
+                apex_plan.get('treasury_t_as_of') or '',
+                1, '', '', '0.00', '期货做多',
+            ])
+        for o in apex_plan.get('cta_orders') or []:
+            writer.writerow([
+                '衍生品期货',
+                o.get('contract') or '',
+                f"{o.get('name') or ''}（{o.get('direction') or ''}）",
+                o.get('sector') or '商品CTA',
+                apex_plan.get('label') or data['scheme']['short'],
+                f"{(float(o.get('notional_rmb') or 0) / cap * 100):.2f}" if cap else '',
+                f"{float(o.get('notional_rmb') or 0):.2f}",
+                f"{o['live_price']:.2f}" if o.get('live_price') else '',
+                o.get('lots') or 0,
+                f"{float(o.get('margin_rmb') or 0):.2f}",
+                f"{o.get('direction')}{o.get('abs_lots')}手 · 综合信号 {o.get('signal', 0):+.3f} · 参考金额列为占用保证金 · {o.get('exec_window') or ''}",
+                apex_plan.get('cta_as_of') or '',
+                1, '', '', '0.00', f"期货{o.get('direction') or ''}",
+            ])
 
     concentration_notes = []
     for key, label in (("target", "个股目标"), ("reference", "整手参考")):

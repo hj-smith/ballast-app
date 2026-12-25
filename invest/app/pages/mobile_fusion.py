@@ -814,7 +814,20 @@ def mobile_allocation(
     if data.get("default_reason"):
         banner_text = "\n".join(part for part in (data["default_reason"], data.get("equity_note"), banner_text) if part)
     reserve = plan["reserved_cash"] if plan else round(max(0., cap - sum(row["amount"] for row in buckets)), 2)
-    if reserve:
+    apex_plan = data.get("apex_cta_plan")
+    if apex_plan and cap > 0:
+        fut_cash = min(float(apex_plan.get("futures_cash") or 0.0), reserve)
+        if fut_cash > 0:
+            buckets.append({
+                "name": "期货保证金现金（衍生品腿）",
+                "role": "国债期货 + 商品CTA实划保证金",
+                "weight": fut_cash / cap,
+                "amount": fut_cash,
+            })
+        rem_cash = round(max(0.0, reserve - fut_cash), 2)
+        if rem_cash > 1.0:
+            buckets.append({"name": "证券留现", "weight": rem_cash / cap, "amount": rem_cash})
+    elif reserve:
         buckets.append({"name": "策略留现", "weight": reserve / cap, "amount": reserve})
     bt_pack, scheme_compare_11y, scheme_compare_20y = kit.cached(
         ("mobile-alloc-bt-pack-v1", scheme_id, alloc.fund_portfolios.tier(cap)),
@@ -859,6 +872,9 @@ def mobile_allocation(
         "erp_gravity": data.get("erp_gravity"),
         "vm_diag": data.get("vm_diag"),
         "risk_gauge": data.get("risk_gauge"),
+        "apex_cta_plan": data.get("apex_cta_plan"),
+        "vanguard_boost": data.get("vanguard_boost"),
+        "futures_paper": data.get("futures_paper"),
         "tax_cliff_advisory": None if plan else data.get("tax_cliff_advisory"),
         "backtest": bt_pack,
         "cash_entries": data.get("cash_entries"),

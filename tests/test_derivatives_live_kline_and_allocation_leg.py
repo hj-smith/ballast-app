@@ -1,0 +1,100 @@
+"""衍生品实时行情、交互 K 线、前向逐日模拟账本与跨资产配置衍生品腿一致性测试。"""
+from __future__ import annotations
+
+from fastapi.testclient import TestClient
+
+from invest.app.server import app
+from invest.modules.data import derivatives_live as dl
+from invest.modules.simulation import derivatives_paper as dp
+
+
+def test_sina_code_mapping_and_parsing() -> None:
+    assert dl.to_sina_code("IC2706") == "CFF_RE_IC2706"
+    assert dl.to_sina_code("T2703") == "CFF_RE_T2703"
+    assert dl.to_sina_code("TL2703") == "CFF_RE_TL2703"
+    assert dl.to_sina_code("TA2705") == "nf_TA2705"
+    assert dl.to_sina_code("MA2705") == "nf_MA2705"
+    assert dl.to_sina_code("sh000300") == "sh000300"
+
+    cffex_parts = [""] * 50
+    cffex_parts[0], cffex_parts[1], cffex_parts[2], cffex_parts[3] = "6250", "6330", "6160", "6180"
+    cffex_parts[4], cffex_parts[6] = "76902", "150389"
+    cffex_parts[13], cffex_parts[14] = "6200", "6240"
+    cffex_parts[36], cffex_parts[37], cffex_parts[49] = "2026-12-25", "15:00:00", "中证500期指"
+    rec = dl._parse_sina_record("CFF_RE_IC2703", ",".join(cffex_parts), "IC2703")
+    assert rec is not None
+    assert rec["last"] == 6180.0
+    assert rec["open"] == 6250.0
+    assert rec["quote_date"] == "2026-12-25"
+    assert rec["change_abs"] == -60.0
+
+    nf_parts = [""] * 20
+    nf_parts[0], nf_parts[1] = "甲醇2705", "150000"
+    nf_parts[2], nf_parts[3], nf_parts[4], nf_parts[5] = "2970", "3005", "2955", "2968"
+    nf_parts[8], nf_parts[9], nf_parts[10] = "2982", "2980", "2968"
+    nf_parts[13], nf_parts[14], nf_parts[15], nf_parts[17] = "520000", "380000", "CZCE", "2026-12-25"
+    rec2 = dl._parse_sina_record("nf_MA2705", ",".join(nf_parts), "MA2705")
+    assert rec2 is not None
+    assert rec2["last"] == 2982.0
+    assert rec2["quote_time"] == "15:00:00"
+    assert rec2["quote_date"] == "2026-12-25"
+
+
+def test_kline_loader_for_cffex_treasury_commodity() -> None:
+    for sym in ("IC", "T", "RB"):
+        res = dl.load_derivatives_kline(sym, limit=60, include_live=False)
+        assert res["bar_count"] > 20
+        last_bar = res["bars"][-1]
+        assert last_bar["open"] > 0 and last_bar["high"] >= last_bar["low"]
+        assert "ma20" in last_bar and "ma60" in last_bar
+
+
+def test_futures_paper_ledger_and_combined_nav() -> None:
+    step = dp.step_derivatives_paper_ledger()
+    assert step["ok"] is True
+    assert step["account_count"] == 4
+    summary = dp.get_futures_paper_summary(
+        "fund_bg_apex_t_cta1x",
+        include_live=False,
+        spot_ending_nav=3_050_000.0,
+        spot_opening_cash=3_000_000.0,
+    )
+    assert summary is not None
+    assert summary["live_safety_mult"] > 1.0
+    assert len(summary["position_rows"]) >= 1
+    assert summary["combined_with_spot"]["combined_nav"] is not None
+
+
+def test_derivatives_and_allocation_and_paper_endpoints() -> None:
+    client = TestClient(app)
+
+    r_deriv = client.get("/derivatives")
+    assert r_deriv.status_code == 200
+    assert "deriv-kline-canvas" in r_deriv.text
+    assert "futures-paper-box" in r_deriv.text
+    assert "deriv-refresh-btn" in r_deriv.text
+
+    r_kl = client.get("/api/derivatives/kline?symbol=IC&limit=60")
+    assert r_kl.status_code == 200
+    kl_json = r_kl.json()
+    assert kl_json["status"] == "OK"
+    assert len(kl_json["bars"]) > 20
+
+    r_pl = client.get("/api/derivatives/paper-ledger?scheme=fund_bg_apex_t_cta1x")
+    assert r_pl.status_code == 200
+    assert r_pl.json()["account"]["scheme_id"] == "fund_bg_apex_t_cta1x"
+
+    r_alloc = client.get("/allocation?scheme=fund_bg_apex_t_cta1x&capital=3000000")
+    assert r_alloc.status_code == 200
+    assert "allocation-derivatives-leg" in r_alloc.text
+    assert "期货账户实划保证金现金（非闲置）" in r_alloc.text
+    assert "allocation-derivatives" in r_alloc.text
+
+    r_csv = client.get("/allocation/export.csv?scheme=fund_bg_apex_t_cta1x&capital=3000000")
+    assert r_csv.status_code == 200
+    assert "衍生品期货" in r_csv.text
+
+    r_paper = client.get("/paper?port=PORT:fund_bg_apex_t_cta1x")
+    assert r_paper.status_code == 200
+    assert "futures-paper-detail" in r_paper.text
+    assert "现货 + 期货全口径联合净值" in r_paper.text

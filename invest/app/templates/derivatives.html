@@ -194,18 +194,23 @@ details.deriv-fold summary {
 {% block main %}
 <div class="head" style="margin-bottom:14px;">
   <div>
-    <h1>衍生品工具箱：期现贴水与期权保护 · B3</h1>
+    <h1>衍生品工具箱：实时行情、K 线与前向模拟台账 · B3</h1>
     <p class="sub">
-      中金所期指实时行情截至 <strong>{{ live_dash.as_of_day }}</strong> · 11 年真实合约与期权实证生成于 {{ model_meta.generated_at_bj or live_dash.generated_at_bj }} · 全页夏普统一按 <strong>rf = 2.0%</strong>
+      实时盘口：<strong id="deriv-live-stamp">{{ live_quote_latest_time or live_dash.as_of_day }}</strong>（已连 <span id="deriv-live-cnt">{{ live_quote_count }}</span> 个在市合约） ·
+      日线库截至 <strong>{{ live_dash.as_of_day }}</strong> · 全页夏普统一按 <strong>rf = 2.0%</strong>
     </p>
   </div>
-  <div class="deriv-anchor-links">
-    <a href="#cxsjc-shield">510300 熊市盾 & 510500 贴水</a>
-    <a href="#futures-basis">股指期货贴水看板</a>
-    <a href="#futures-backtest">11 年展期实证</a>
-    <a href="#option-calculator">期权备兑/领口计算器</a>
-    <a href="#option-backtest">期权与黑天鹅实证</a>
-    <a href="#commodity-cta">引擎 3 · 商品 CTA</a>
+  <div class="deriv-anchor-links" style="align-items:center;">
+    <button type="button" id="deriv-refresh-btn" class="deriv-chip-btn on" style="padding:4px 10px;">刷新实时行情</button>
+    <label style="font-size:12px;color:var(--ink-2);display:inline-flex;align-items:center;gap:4px;cursor:pointer;">
+      <input type="checkbox" id="deriv-auto-refresh" checked> 15秒自动刷新
+    </label>
+    <a href="#kline-panel">交互 K 线</a>
+    <a href="#futures-paper-box">衍生品模拟盘</a>
+    <a href="#futures-basis">股指期货贴水</a>
+    <a href="#cxsjc-shield">510300 熊市盾</a>
+    <a href="#option-calculator">期权计算器</a>
+    <a href="#commodity-cta">商品 CTA</a>
   </div>
 </div>
 
@@ -233,6 +238,103 @@ details.deriv-fold summary {
     </div>
   </div>
 </section>
+
+<!-- ==================== 交互式期货实时 K 线与盘口面板 ==================== -->
+<section class="deriv-card" id="kline-panel" aria-label="衍生品实时价格与交互式 K 线图">
+  <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:baseline;gap:8px;margin-bottom:10px;">
+    <h2 style="margin:0;">衍生品实时行情与交互式 K 线图
+      <span class="hint" id="kl-subtitle">{{ initial_kline.display_name }} · 本地 11 年真合约日线 + 盘中实时 K 线拼接（点击下方任意合约行均可切换）</span>
+    </h2>
+    <div class="deriv-chip-group" id="kl-range-group">
+      <button type="button" class="deriv-chip-btn" data-kl-limit="60">60日</button>
+      <button type="button" class="deriv-chip-btn" data-kl-limit="120">120日</button>
+      <button type="button" class="deriv-chip-btn on" data-kl-limit="180">180日</button>
+      <button type="button" class="deriv-chip-btn" data-kl-limit="360">360日</button>
+      <button type="button" class="deriv-chip-btn" data-kl-limit="1000">近4年</button>
+    </div>
+  </div>
+
+  <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-bottom:10px;" id="kl-symbol-pills">
+    <span style="font-size:12px;color:var(--ink-2);">股指：</span>
+    {% for s in ('IF','IC','IM','IH') %}
+    <button type="button" class="deriv-chip-btn {% if initial_kline.symbol == s %}on{% endif %}" data-kl-sym="{{ s }}">{{ s }}</button>
+    {% endfor %}
+    <span style="font-size:12px;color:var(--ink-2);margin-left:6px;">国债：</span>
+    {% for s in ('T','TL','TF','TS') %}
+    <button type="button" class="deriv-chip-btn {% if initial_kline.symbol == s %}on{% endif %}" data-kl-sym="{{ s }}">{{ s }}</button>
+    {% endfor %}
+    <span style="font-size:12px;color:var(--ink-2);margin-left:6px;">主力商品：</span>
+    {% for s, lbl in (('RB','螺纹'),('I','铁矿'),('AG','沪银'),('AL','沪铝'),('MA','甲醇'),('TA','PTA'),('M','豆粕'),('P','棕榈'),('SR','白糖'),('CF','棉花')) %}
+    <button type="button" class="deriv-chip-btn {% if initial_kline.symbol == s %}on{% endif %}" data-kl-sym="{{ s }}">{{ s }} {{ lbl }}</button>
+    {% endfor %}
+    <form id="kl-custom-form" style="display:inline-flex;gap:4px;margin-left:auto;">
+      <input id="kl-custom-input" type="text" placeholder="合约如 IC2706 / T2703 / MA2705" style="width:190px;padding:4px 8px;border:1px solid var(--line);border-radius:6px;font-size:12px;background:var(--page);color:var(--ink);">
+      <button type="submit" class="deriv-chip-btn">查合约</button>
+    </form>
+  </div>
+
+  <div id="kl-quote-strip" style="display:flex;flex-wrap:wrap;gap:14px;align-items:baseline;padding:9px 12px;background:var(--page);border:1px solid var(--line-soft);border-radius:6px;margin-bottom:10px;font-size:12.5px;">
+    <span><strong id="kl-title-name" style="font-size:15px;">{{ initial_kline.display_name }}</strong> <span class="muted" id="kl-contract-tag">{{ initial_kline.active_contract }}</span></span>
+    <span>实时价 <strong id="kl-last" class="num" style="font-size:17px;">—</strong> <strong id="kl-chg" class="num">—</strong></span>
+    <span id="kl-ohlc" class="muted num">开 — · 高 — · 低 — · 收 —</span>
+    <span id="kl-vol-oi" class="muted num">量 — · 持仓 —</span>
+    <span id="kl-basis-info" class="muted num"></span>
+    <span id="kl-time-tag" class="muted" style="margin-left:auto;"></span>
+  </div>
+
+  <div style="position:relative;width:100%;background:var(--page);border:1px solid var(--line-soft);border-radius:8px;padding:8px;">
+    <canvas id="deriv-kline-canvas" style="width:100%;height:340px;display:block;cursor:crosshair;"></canvas>
+    <div id="kl-legend" style="display:flex;flex-wrap:wrap;gap:14px;font-size:11.5px;color:var(--ink-2);margin-top:4px;padding:0 4px;">
+      <span><i style="display:inline-block;width:10px;height:10px;background:#b83a2d;border-radius:2px;vertical-align:-1px;margin-right:4px;"></i>阳线（涨）</span>
+      <span><i style="display:inline-block;width:10px;height:10px;background:#1f643e;border-radius:2px;vertical-align:-1px;margin-right:4px;"></i>阴线（跌）</span>
+      <span><i style="display:inline-block;width:14px;height:2px;background:#1f5f8b;vertical-align:3px;margin-right:4px;"></i>MA20</span>
+      <span><i style="display:inline-block;width:14px;height:2px;background:#b45309;vertical-align:3px;margin-right:4px;"></i>MA60</span>
+      <span id="kl-hover-bar" style="margin-left:auto;font-variant-numeric:tabular-nums;">移动鼠标查看逐日 OHLC / 成交量 / 贴水明细</span>
+    </div>
+  </div>
+</section>
+
+<!-- ==================== 全天候多引擎衍生品前向模拟盘实证台账 ==================== -->
+{% if futures_paper_list %}
+<section class="deriv-card" id="futures-paper-box" aria-label="全天候多引擎衍生品前向逐日模拟账本">
+  <h2>全天候衍生品前向逐日盯市模拟盘（为实盘切换积累真实逐日实证）
+    <span class="hint">按真实交易所结算/收盘价逐日盯市，实扣手续费与 1-tick 滑点，实时叠加盘中浮盈 · 300 万档标准口径</span>
+  </h2>
+  <div class="deriv-fut-grid">
+    {% for fp_item in futures_paper_list %}
+    <article class="deriv-fut-card tone-ok">
+      <div class="deriv-fut-top">
+        <div class="deriv-fut-title">
+          {{ fp_item.label }} · 期货子账户
+          <small>建账 {{ fp_item.start_day }} · 盯市至 {{ fp_item.last_marked_day }}（{{ fp_item.observation_days }} 日） · 实划 {{ "%.0f%%"|format(fp_item.cash_carve_pct) }} 真现金 = ¥{{ "{:,.0f}".format(fp_item.opening_futures_cash) }}</small>
+        </div>
+        <a class="deriv-badge ok" style="text-decoration:none;" href="{{ url('/paper', account=account, port='PORT:' ~ fp_item.scheme_id) }}#futures-paper-detail">看完整联合模拟盘 →</a>
+      </div>
+      <div class="deriv-mini-grid">
+        <div class="deriv-mini">
+          <div class="k">期货户实时权益 / 累计净盈亏</div>
+          <div class="v num">¥{{ "{:,.0f}".format(fp_item.live_equity) }} · <span class="{{ 'deriv-pos' if fp_item.live_cum_pnl_rmb >= 0 else 'deriv-neg' }}">{{ "{:+,.0f}".format(fp_item.live_cum_pnl_rmb) }}</span></div>
+          <div class="n">占 300 万总资金 {{ "%+.2f%%"|format(fp_item.live_cum_return_on_total_pct) }} · 已扣费 ¥{{ "{:,.0f}".format(fp_item.total_fees) }}</div>
+        </div>
+        <div class="deriv-mini">
+          <div class="k">保证金占用 / 实时安全垫</div>
+          <div class="v num">¥{{ "{:,.0f}".format(fp_item.live_margin_used) }}（{{ "%.1f%%"|format(fp_item.live_margin_ratio_pct) }}）</div>
+          <div class="n">安全垫 <strong>{{ "%.2f"|format(fp_item.live_safety_mult) }} 倍</strong> · 在持 {{ fp_item.position_rows|length }} 合约 · 盘中 {{ "{:+,.0f}".format(fp_item.intraday_pnl_rmb) }} 元</div>
+        </div>
+      </div>
+      <div style="display:flex;flex-wrap:wrap;gap:5px;">
+        {% for pos in fp_item.position_rows[:8] %}
+        <button type="button" class="deriv-chip-btn" style="padding:2px 7px;font-size:11.5px;" onclick="loadDerivKline('{{ pos.contract }}')">
+          {{ pos.contract }} <strong style="color:{{ '#1f643e' if pos.lots > 0 else '#b83a2d' }};">{{ pos.direction }}{{ pos.abs_lots }}手</strong> · <span class="num" data-live-sym="{{ pos.contract }}">{{ "%.3f"|format(pos.live_price) if pos.kind == 'treasury' else "%.1f"|format(pos.live_price) }}</span>
+        </button>
+        {% endfor %}
+        {% if fp_item.position_rows|length > 8 %}<span class="muted" style="font-size:11.5px;align-self:center;">…共 {{ fp_item.position_rows|length }} 合约</span>{% endif %}
+      </div>
+    </article>
+    {% endfor %}
+  </div>
+</section>
+{% endif %}
 
 <!-- ==================== 模块零：510300 CXSJC 熊市盾与 510500 全现金合成多头实时面板 ==================== -->
 {% set sh = initial_shield.bear_shield_510300 %}
@@ -426,21 +528,25 @@ details.deriv-fold summary {
       <div class="deriv-fut-top">
         <div class="deriv-fut-title">
           {{ c.variety }} · {{ c.name }}
-          <small>标的指数 {{ c.index_code }}（现价 {% if c.spot_close is not none %}{{ "%.2f"|format(c.spot_close) }}{% else %}待补{% endif %}） · 对应 ETF {{ c.etf_code|stock }}</small>
+          <small>标的指数 {{ c.index_code }}（{% if c.live_spot is not none %}实时 <strong class="num" data-live-sym="sh{{ c.index_code }}">{{ "%.2f"|format(c.live_spot) }}</strong>{% if c.live_spot_chg_pct is not none %} <span class="{{ 'deriv-neg' if c.live_spot_chg_pct > 0 else 'deriv-pos' }}" data-live-chg="sh{{ c.index_code }}">{{ "%+.2f%%"|format(c.live_spot_chg_pct * 100) }}</span>{% endif %}{% elif c.spot_close is not none %}收盘 {{ "%.2f"|format(c.spot_close) }}{% else %}待补{% endif %}） · 对应 ETF {{ c.etf_code|stock }}</small>
         </div>
-        <span class="deriv-badge {{ c.badge_tone }}">{{ c.badge_label }}</span>
+        <div style="display:flex;gap:6px;align-items:center;">
+          <button type="button" class="deriv-chip-btn" style="padding:2px 8px;font-size:11.5px;" onclick="loadDerivKline('{{ c.variety }}')">看K线</button>
+          <span class="deriv-badge {{ c.badge_tone }}">{{ c.badge_label }}</span>
+        </div>
       </div>
 
       <div class="deriv-fut-hero">
         <div>
-          <div class="sym">远季合约 <strong>{{ far.symbol }}</strong>（剩余 {{ far.days_to_expiry }} 天 · 到期 {{ far.expiry_date }}）</div>
+          <div class="sym">远季合约 <strong>{{ far.symbol }}</strong> · 实时 <strong class="num" data-live-sym="{{ far.symbol }}">{{ "%.2f"|format(far.live_price) if far.live_price is defined and far.live_price else ("%.2f"|format(far.close) if far.close is not none else "—") }}</strong> {% if far.live_change_pct is defined and far.live_change_pct is not none %}<span class="num {{ 'deriv-neg' if far.live_change_pct > 0 else 'deriv-pos' }}" data-live-chg="{{ far.symbol }}">{{ "%+.2f%%"|format(far.live_change_pct * 100) }}</span>{% endif %}（剩余 {{ far.days_to_expiry }} 天）</div>
           <div class="pct">
             严格 PIT 5 年分位：<strong>{% if c.far_pit_pct is not none %}{{ "%.1f%%"|format(c.far_pit_pct * 100) }}{% else %}—{% endif %}</strong>
             <span class="muted">（近 {{ c.pit_window_days }} 交易日，分位越低贴水越深）</span>
           </div>
         </div>
-        <div class="val num {{ 'deriv-pos' if (far.ann_basis_pct or 0) < 0 else 'deriv-neg' }}">
-          {% if far.ann_basis_pct is not none %}{{ "%+.2f%%"|format(far.ann_basis_pct * 100) }}{% else %}—{% endif %}
+        <div class="val num {{ 'deriv-pos' if (far.live_ann_basis_pct if far.live_ann_basis_pct is defined and far.live_ann_basis_pct is not none else (far.ann_basis_pct or 0)) < 0 else 'deriv-neg' }}">
+          {% set show_ab = far.live_ann_basis_pct if (far.live_ann_basis_pct is defined and far.live_ann_basis_pct is not none) else far.ann_basis_pct %}
+          {% if show_ab is not none %}{{ "%+.2f%%"|format(show_ab * 100) }}{% else %}—{% endif %}
         </div>
       </div>
 
@@ -488,6 +594,7 @@ details.deriv-fold summary {
             <th class="l">角色</th>
             <th>到期日</th>
             <th>剩余天数</th>
+            <th>实时价 / 涨跌</th>
             <th>收盘价</th>
             <th>基差（点）</th>
             <th>基差率</th>
@@ -495,6 +602,7 @@ details.deriv-fold summary {
             <th>预估净展期超额</th>
             <th>单手名义市值（元）</th>
             <th>成交量 / 持仓量</th>
+            <th class="l">K线</th>
           </tr>
         </thead>
         <tbody>
@@ -509,17 +617,23 @@ details.deriv-fold summary {
             </td>
             <td class="num">{{ ct.expiry_date }}</td>
             <td class="num">{{ ct.days_to_expiry }} 天</td>
+            <td class="num">
+              <strong data-live-sym="{{ ct.symbol }}">{{ "%.2f"|format(ct.live_price) if ct.live_price is defined and ct.live_price else '—' }}</strong>
+              <span class="s {{ 'deriv-neg' if (ct.live_change_pct or 0) > 0 else 'deriv-pos' }}" data-live-chg="{{ ct.symbol }}">{{ "%+.2f%%"|format(ct.live_change_pct * 100) if ct.live_change_pct is defined and ct.live_change_pct is not none else '' }}</span>
+            </td>
             <td class="num">{% if ct.close is not none %}{{ "%.2f"|format(ct.close) }}{% else %}—{% endif %}</td>
-            <td class="num">{% if ct.basis_points is not none %}{{ "%+.2f"|format(ct.basis_points) }}{% else %}—{% endif %}</td>
+            <td class="num">{% if ct.live_basis_points is defined and ct.live_basis_points is not none %}{{ "%+.2f"|format(ct.live_basis_points) }}{% elif ct.basis_points is not none %}{{ "%+.2f"|format(ct.basis_points) }}{% else %}—{% endif %}</td>
             <td class="num">{% if ct.basis_pct is not none %}{{ "%+.2f%%"|format(ct.basis_pct * 100) }}{% else %}—{% endif %}</td>
-            <td class="num {{ 'deriv-pos' if (ct.ann_basis_pct or 0) < 0 else 'deriv-neg' }}">
-              {% if ct.ann_basis_pct is not none %}{{ "%+.2f%%"|format(ct.ann_basis_pct * 100) }}{% else %}—{% endif %}
+            <td class="num {{ 'deriv-pos' if (ct.live_ann_basis_pct if ct.live_ann_basis_pct is defined and ct.live_ann_basis_pct is not none else (ct.ann_basis_pct or 0)) < 0 else 'deriv-neg' }}">
+              {% set ab_cell = ct.live_ann_basis_pct if (ct.live_ann_basis_pct is defined and ct.live_ann_basis_pct is not none) else ct.ann_basis_pct %}
+              {% if ab_cell is not none %}{{ "%+.2f%%"|format(ab_cell * 100) }}{% else %}—{% endif %}
             </td>
             <td class="num {{ 'deriv-pos' if (ct.div_adj_net_carry_est or 0) > 0 and c.variety != 'IH' else '' }}">
               {% if ct.div_adj_net_carry_est is not none %}{{ "%+.2f%%"|format(ct.div_adj_net_carry_est * 100) }}{% else %}—{% endif %}
             </td>
             <td class="num">{% if ct.notional_1lot_rmb is not none %}{{ "{:,.0f}".format(ct.notional_1lot_rmb) }}{% else %}—{% endif %}</td>
-            <td class="num">{% if ct.volume is not none %}{{ "{:,}".format(ct.volume) }}{% else %}—{% endif %} / {% if ct.open_interest is not none %}{{ "{:,}".format(ct.open_interest) }}{% else %}—{% endif %}</td>
+            <td class="num">{% if ct.live_volume is defined and ct.live_volume is not none %}{{ "{:,}".format(ct.live_volume) }}{% elif ct.volume is not none %}{{ "{:,}".format(ct.volume) }}{% else %}—{% endif %} / {% if ct.live_oi is defined and ct.live_oi is not none %}{{ "{:,}".format(ct.live_oi) }}{% elif ct.open_interest is not none %}{{ "{:,}".format(ct.open_interest) }}{% else %}—{% endif %}</td>
+            <td class="l"><button type="button" class="deriv-chip-btn" style="padding:2px 7px;font-size:11.5px;" onclick="loadDerivKline('{{ ct.symbol }}')">K线</button></td>
           </tr>
           {% endfor %}
           {% endfor %}
@@ -1073,13 +1187,13 @@ details.deriv-fold summary {
         <tr>
           <th class="l">品种 / 板块</th>
           <th class="l">主力 / 次主力合约</th>
-          <th>最新价</th>
+          <th>实时价 / 涨跌</th>
           <th>单手名义 / 保证金</th>
           <th>TSMOM / Carry / BMOM</th>
           <th>综合信号</th>
           <th>90W 手数</th>
           <th>150W 手数</th>
-          <th class="l">建议执行时间窗</th>
+          <th class="l">建议执行时间窗 / K线</th>
         </tr>
       </thead>
       <tbody>
@@ -1090,7 +1204,10 @@ details.deriv-fold summary {
             <span class="s">{{ item.sector }}</span>
           </td>
           <td class="l"><strong>{{ item.dominant_contract }}</strong><span class="s">次：{{ item.next_contract }}</span></td>
-          <td class="num">{{ "%.1f"|format(item.price) if item.price is not none else "—" }}</td>
+          <td class="num">
+            <strong data-live-sym="{{ item.dominant_contract }}">{{ "%.1f"|format(item.live_price) if item.live_price is defined and item.live_price else ("%.1f"|format(item.price) if item.price is not none else "—") }}</strong>
+            <span class="s {{ 'deriv-neg' if (item.live_change_pct or 0) > 0 else 'deriv-pos' }}" data-live-chg="{{ item.dominant_contract }}">{{ "%+.2f%%"|format(item.live_change_pct * 100) if item.live_change_pct is defined and item.live_change_pct is not none else ("收盘 " ~ ("%.1f"|format(item.price) if item.price is not none else "")) }}</span>
+          </td>
           <td class="num">{{ "{:,.0f}".format(item.lot_notional_rmb) if item.lot_notional_rmb is not none else "—" }}<span class="s">保 ¥{{ "{:,.0f}".format(item.lot_margin_rmb) if item.lot_margin_rmb is not none else "—" }}</span></td>
           <td class="num">{{ "%+.2f"|format(item.sig_tsmom) if item.sig_tsmom is not none else "—" }} / {{ "%+.2f"|format(item.sig_carry) if item.sig_carry is not none else "—" }} / {{ "%+.2f"|format(item.sig_bmom) if item.sig_bmom is not none else "—" }}</td>
           <td class="num {{ 'deriv-pos' if (item.sig_combined or 0) > 0.15 else 'deriv-neg' if (item.sig_combined or 0) < -0.15 else '' }}">
@@ -1105,7 +1222,7 @@ details.deriv-fold summary {
             {% endif %}
           </td>
           <td class="num"><strong>{{ "%+d"|format(item.lots_150w) if item.lots_150w != 0 else "0" }}</strong></td>
-          <td class="l tiny">{{ item.next_exec_window_bj }}</td>
+          <td class="l tiny">{{ item.next_exec_window_bj }} · <button type="button" class="deriv-chip-btn" style="padding:1px 6px;font-size:11px;" onclick="loadDerivKline('{{ item.dominant_contract }}')">K线</button></td>
         </tr>
         {% endfor %}
       </tbody>
@@ -1383,6 +1500,296 @@ details.deriv-fold summary {
     var el = document.getElementById(id);
     if (el) el.addEventListener('change', recalcShield);
   });
+})();
+
+/* ==================== 衍生品交互式 K 线图引擎 + 15 秒实时行情自动刷新 ==================== */
+(function () {
+  var canvas = document.getElementById('deriv-kline-canvas');
+  if (!canvas) return;
+  var initialData = {{ initial_kline | tojson }};
+  var currentSym = initialData.symbol || 'IC';
+  var currentLimit = 180;
+  var currentPayload = initialData;
+  var hoverIdx = -1;
+
+  function fmtPx(v, kind) {
+    if (v == null || !isFinite(Number(v))) return '—';
+    return Number(v).toFixed(kind === 'treasury' ? 3 : 2);
+  }
+  function fmtPctSigned(v) {
+    if (v == null || !isFinite(Number(v))) return '—';
+    var p = Number(v) * 100;
+    return (p >= 0 ? '+' : '') + p.toFixed(2) + '%';
+  }
+
+  function updateHeader(d, idx) {
+    var bars = d.bars || [];
+    var bar = (idx != null && idx >= 0 && idx < bars.length) ? bars[idx] : (bars.length ? bars[bars.length - 1] : null);
+    var lq = d.live_quote || null;
+    document.getElementById('kl-title-name').textContent = d.display_name || d.symbol || '';
+    document.getElementById('kl-contract-tag').textContent = (bar && bar.contract) || d.active_contract || '';
+    document.getElementById('kl-subtitle').textContent =
+      (d.display_name || d.symbol) + ' · 共 ' + bars.length + ' 根日K（自动拼接当日实时盘中K线）';
+    var lastEl = document.getElementById('kl-last');
+    var chgEl = document.getElementById('kl-chg');
+    if (lq && idx == null) {
+      lastEl.textContent = fmtPx(lq.last, d.kind);
+      chgEl.textContent = fmtPctSigned(lq.change_pct);
+      chgEl.style.color = (lq.change_pct || 0) >= 0 ? '#b83a2d' : '#1f643e';
+      document.getElementById('kl-time-tag').textContent = '实时 ' + (lq.quote_date || '') + ' ' + (lq.quote_time || '');
+    } else if (bar) {
+      lastEl.textContent = fmtPx(bar.close, d.kind);
+      var prev = (idx != null && idx > 0) ? bars[idx - 1].close : bar.open;
+      var chg = prev ? (bar.close - prev) / prev : null;
+      chgEl.textContent = fmtPctSigned(chg);
+      chgEl.style.color = (chg || 0) >= 0 ? '#b83a2d' : '#1f643e';
+      document.getElementById('kl-time-tag').textContent = bar.date + (bar.is_live ? '（实时盘中）' : '（收盘）');
+    }
+    if (bar) {
+      document.getElementById('kl-ohlc').textContent =
+        '开 ' + fmtPx(bar.open, d.kind) + ' · 高 ' + fmtPx(bar.high, d.kind) + ' · 低 ' + fmtPx(bar.low, d.kind) + ' · 收 ' + fmtPx(bar.close, d.kind);
+      document.getElementById('kl-vol-oi').textContent =
+        '量 ' + Number(bar.volume || 0).toLocaleString('zh-CN') + ' · 持仓 ' + Number(bar.oi || 0).toLocaleString('zh-CN');
+      var bEl = document.getElementById('kl-basis-info');
+      if (bar.ann_basis_pct != null) {
+        bEl.textContent = '现货 ' + fmtPx(bar.spot_close, 'cffex') + ' · 基差 ' + (bar.basis_points >= 0 ? '+' : '') + Number(bar.basis_points).toFixed(2) + '（年化 ' + fmtPctSigned(bar.ann_basis_pct) + '）';
+      } else {
+        bEl.textContent = bar.ma20 != null ? ('MA20 ' + fmtPx(bar.ma20, d.kind) + (bar.ma60 != null ? ' · MA60 ' + fmtPx(bar.ma60, d.kind) : '')) : '';
+      }
+      var hv = document.getElementById('kl-hover-bar');
+      if (hv) {
+        hv.textContent = bar.date + ' ' + (bar.contract || '') + ' | 开 ' + fmtPx(bar.open, d.kind) + ' 高 ' + fmtPx(bar.high, d.kind) + ' 低 ' + fmtPx(bar.low, d.kind) + ' 收 ' + fmtPx(bar.close, d.kind);
+      }
+    }
+  }
+
+  function drawKline(d, activeIdx) {
+    var bars = (d && d.bars) || [];
+    var dpr = window.devicePixelRatio || 1;
+    var rect = canvas.getBoundingClientRect();
+    var w = Math.max(rect.width || 680, 320);
+    var h = 340;
+    canvas.width = Math.round(w * dpr);
+    canvas.height = Math.round(h * dpr);
+    var ctx = canvas.getContext('2d');
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, w, h);
+
+    if (!bars.length) {
+      ctx.fillStyle = '#6b7280';
+      ctx.font = '13px sans-serif';
+      ctx.fillText('暂无该合约历史 K 线数据', 20, 40);
+      return;
+    }
+
+    var padL = 62, padR = 14, padT = 16, padB = 22;
+    var mainH = Math.round((h - padT - padB) * 0.72);
+    var volTop = padT + mainH + 14;
+    var volH = h - padB - volTop;
+    var plotW = w - padL - padR;
+
+    var minP = Infinity, maxP = -Infinity, maxVol = 1;
+    for (var i = 0; i < bars.length; i++) {
+      var b = bars[i];
+      if (b.low < minP) minP = b.low;
+      if (b.high > maxP) maxP = b.high;
+      if (b.ma20 != null) { if (b.ma20 < minP) minP = b.ma20; if (b.ma20 > maxP) maxP = b.ma20; }
+      if (b.ma60 != null) { if (b.ma60 < minP) minP = b.ma60; if (b.ma60 > maxP) maxP = b.ma60; }
+      if ((b.volume || 0) > maxVol) maxVol = b.volume;
+    }
+    var span = Math.max(maxP - minP, Math.abs(maxP) * 0.005 || 1);
+    minP -= span * 0.05;
+    maxP += span * 0.05;
+    span = maxP - minP;
+
+    var step = plotW / Math.max(bars.length, 1);
+    var bodyW = Math.max(Math.min(step * 0.68, 11), 1.5);
+    var yOf = function (p) { return padT + (maxP - p) / span * mainH; };
+    var xOf = function (idx) { return padL + (idx + 0.5) * step; };
+
+    // 网格与价格刻度
+    ctx.strokeStyle = 'rgba(120,113,108,0.16)';
+    ctx.lineWidth = 1;
+    ctx.fillStyle = '#6b7280';
+    ctx.font = '11px ui-monospace, SFMono-Regular, Menlo, monospace';
+    ctx.textAlign = 'right';
+    for (var g = 0; g <= 4; g++) {
+      var gy = padT + (mainH * g) / 4;
+      var gp = maxP - (span * g) / 4;
+      ctx.beginPath(); ctx.moveTo(padL, gy); ctx.lineTo(w - padR, gy); ctx.stroke();
+      ctx.fillText(fmtPx(gp, d.kind), padL - 6, gy + 4);
+    }
+    ctx.beginPath(); ctx.moveTo(padL, volTop - 4); ctx.lineTo(w - padR, volTop - 4); ctx.stroke();
+
+    // K 线蜡烛与成交量柱
+    for (var i = 0; i < bars.length; i++) {
+      var b = bars[i];
+      var x = xOf(i);
+      var up = b.close >= b.open;
+      var col = up ? '#b83a2d' : '#1f643e';
+      ctx.strokeStyle = col;
+      ctx.fillStyle = col;
+      ctx.lineWidth = 1;
+      ctx.beginPath(); ctx.moveTo(x, yOf(b.high)); ctx.lineTo(x, yOf(b.low)); ctx.stroke();
+      var yO = yOf(b.open), yC = yOf(b.close);
+      var topY = Math.min(yO, yC), bh = Math.max(Math.abs(yC - yO), 1.2);
+      ctx.fillRect(x - bodyW / 2, topY, bodyW, bh);
+
+      var vh = Math.max(((b.volume || 0) / maxVol) * volH, 1);
+      ctx.globalAlpha = 0.55;
+      ctx.fillRect(x - bodyW / 2, volTop + volH - vh, bodyW, vh);
+      ctx.globalAlpha = 1.0;
+    }
+
+    // MA20 / MA60 均线
+    function drawMA(key, color) {
+      ctx.strokeStyle = color;
+      ctx.lineWidth = 1.4;
+      ctx.beginPath();
+      var started = false;
+      for (var i = 0; i < bars.length; i++) {
+        var v = bars[i][key];
+        if (v == null) continue;
+        var x = xOf(i), y = yOf(v);
+        if (!started) { ctx.moveTo(x, y); started = true; } else { ctx.lineTo(x, y); }
+      }
+      ctx.stroke();
+    }
+    drawMA('ma20', '#1f5f8b');
+    drawMA('ma60', '#b45309');
+
+    // X 轴日期标签
+    ctx.fillStyle = '#6b7280';
+    ctx.textAlign = 'center';
+    var ticks = Math.min(6, bars.length);
+    for (var t = 0; t < ticks; t++) {
+      var ti = Math.round(t * (bars.length - 1) / Math.max(ticks - 1, 1));
+      ctx.fillText(bars[ti].date.slice(2), xOf(ti), h - 6);
+    }
+
+    // 十字光标
+    if (activeIdx != null && activeIdx >= 0 && activeIdx < bars.length) {
+      var ab = bars[activeIdx];
+      var ax = xOf(activeIdx), ay = yOf(ab.close);
+      ctx.strokeStyle = 'rgba(31,95,139,0.55)';
+      ctx.setLineDash([4, 3]);
+      ctx.lineWidth = 1;
+      ctx.beginPath(); ctx.moveTo(ax, padT); ctx.lineTo(ax, volTop + volH); ctx.stroke();
+      ctx.beginPath(); ctx.moveTo(padL, ay); ctx.lineTo(w - padR, ay); ctx.stroke();
+      ctx.setLineDash([]);
+    }
+  }
+
+  window.loadDerivKline = async function (sym, limitOverride) {
+    currentSym = String(sym || currentSym || 'IC').trim().toUpperCase();
+    if (limitOverride != null) currentLimit = Number(limitOverride);
+    document.querySelectorAll('[data-kl-sym]').forEach(function (b) {
+      b.classList.toggle('on', b.dataset.klSym === currentSym);
+    });
+    try {
+      var resp = await fetch('/api/derivatives/kline?symbol=' + encodeURIComponent(currentSym) + '&limit=' + encodeURIComponent(currentLimit));
+      if (!resp.ok) return;
+      var data = await resp.json();
+      currentPayload = data;
+      hoverIdx = -1;
+      updateHeader(data, null);
+      drawKline(data, -1);
+      var panel = document.getElementById('kline-panel');
+      if (panel && limitOverride == null) {
+        var r = panel.getBoundingClientRect();
+        if (r.top < -80 || r.top > window.innerHeight - 120) {
+          panel.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        }
+      }
+    } catch (e) {}
+  };
+
+  document.querySelectorAll('[data-kl-sym]').forEach(function (b) {
+    b.addEventListener('click', function () { window.loadDerivKline(b.dataset.klSym); });
+  });
+  document.querySelectorAll('[data-kl-limit]').forEach(function (b) {
+    b.addEventListener('click', function () {
+      document.querySelectorAll('[data-kl-limit]').forEach(function (x) { x.classList.remove('on'); });
+      b.classList.add('on');
+      window.loadDerivKline(currentSym, Number(b.dataset.klLimit));
+    });
+  });
+  var cForm = document.getElementById('kl-custom-form');
+  if (cForm) {
+    cForm.addEventListener('submit', function (e) {
+      e.preventDefault();
+      var v = (document.getElementById('kl-custom-input').value || '').trim();
+      if (v) window.loadDerivKline(v);
+    });
+  }
+
+  canvas.addEventListener('mousemove', function (ev) {
+    var bars = (currentPayload && currentPayload.bars) || [];
+    if (!bars.length) return;
+    var rect = canvas.getBoundingClientRect();
+    var x = ev.clientX - rect.left;
+    var padL = 62, padR = 14;
+    var plotW = Math.max(rect.width - padL - padR, 1);
+    var idx = Math.floor((x - padL) / (plotW / bars.length));
+    idx = Math.max(0, Math.min(bars.length - 1, idx));
+    if (idx !== hoverIdx) {
+      hoverIdx = idx;
+      updateHeader(currentPayload, idx);
+      drawKline(currentPayload, idx);
+    }
+  });
+  canvas.addEventListener('mouseleave', function () {
+    hoverIdx = -1;
+    updateHeader(currentPayload, null);
+    drawKline(currentPayload, -1);
+  });
+  window.addEventListener('resize', function () { drawKline(currentPayload, hoverIdx); });
+
+  updateHeader(initialData, null);
+  drawKline(initialData, -1);
+
+  async function refreshLiveQuotes() {
+    try {
+      var resp = await fetch('/api/derivatives/live-quotes');
+      if (!resp.ok) return;
+      var d = await resp.json();
+      var quotes = d.quotes || {};
+      if (d.latest_quote_time) {
+        var st = document.getElementById('deriv-live-stamp');
+        if (st) st.textContent = d.latest_quote_time;
+      }
+      var cnt = document.getElementById('deriv-live-cnt');
+      if (cnt && d.count != null) cnt.textContent = String(d.count);
+      document.querySelectorAll('[data-live-sym]').forEach(function (el) {
+        var sym = el.dataset.liveSym;
+        var q = quotes[sym] || quotes[String(sym || '').toUpperCase()];
+        if (!q || q.last == null) return;
+        var dec = (q.kind === 'cffex' && /^(T|TL|TF|TS)\d/.test(q.symbol)) ? 3 : (q.kind === 'commodity' ? 1 : 2);
+        el.textContent = Number(q.last).toFixed(dec);
+      });
+      document.querySelectorAll('[data-live-chg]').forEach(function (el) {
+        var sym = el.dataset.liveChg;
+        var q = quotes[sym] || quotes[String(sym || '').toUpperCase()];
+        if (!q || q.change_pct == null) return;
+        el.textContent = fmtPctSigned(q.change_pct);
+        el.className = 's ' + (q.change_pct >= 0 ? 'deriv-neg' : 'deriv-pos');
+      });
+    } catch (e) {}
+  }
+
+  var rBtn = document.getElementById('deriv-refresh-btn');
+  if (rBtn) {
+    rBtn.addEventListener('click', function () {
+      refreshLiveQuotes();
+      window.loadDerivKline(currentSym, currentLimit);
+    });
+  }
+  setInterval(function () {
+    var auto = document.getElementById('deriv-auto-refresh');
+    if (auto && auto.checked && !document.hidden) {
+      refreshLiveQuotes();
+    }
+  }, 15000);
 })();
 </script>
 {% endblock %}

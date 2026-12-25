@@ -216,6 +216,28 @@ svg.chart { max-width: 100%; height: auto; display: block; }
 </div>
 </div>
 {% endfor %}
+{% if pp.futures_portfolios %}
+<div class="pp-group-head" style="margin-top:16px">
+  <h2>全天候衍生品前向逐日盯市模拟账本 <span class="hint">{{ pp.futures_portfolios|length }} 个 · 300 万档标准口径</span></h2>
+  <span class="sub">独立追踪全天候多引擎的期货子账户（中金所国债期货 T + 30 品种商品 CTA 周频多空）：按真实交易所结算/收盘价逐日盯市，实扣手续费与 1-tick 滑点，并叠加盘中实时浮盈。</span>
+</div>
+<div class="pp-grid">
+  {% for fp_item in pp.futures_portfolios %}
+  <a class="kpi pick pp-card" href="{{ url('/paper', account=account, port='PORT:' ~ fp_item.scheme_id) }}#futures-paper-detail">
+    <div class="pp-card-top">
+      <div class="k">{{ fp_item.label }} · 期货腿</div>
+      <span class="pp-pill running">{{ fp_item.position_rows|length }} 合约运行中</span>
+    </div>
+    <div class="pp-result"><span>{{ fp_item.last_marked_day }} 盯市{% if fp_item.live_quote_time %} · 实时 {{ fp_item.live_quote_time[11:16] }}{% endif %}</span>
+      <strong class="{{ fp_item.live_cum_pnl_rmb|signed }}">{{ "{:+,.0f}".format(fp_item.live_cum_pnl_rmb) }} 元（占总资金 {{ "%+.2f%%"|format(fp_item.live_cum_return_on_total_pct) }}）</strong></div>
+    <div class="n">
+      {{ fp_item.start_day }} 起（{{ fp_item.observation_days }} 日） · 期货户实划 {{ "{:,.0f}".format(fp_item.opening_futures_cash) }} 元（{{ "%.0f%%"|format(fp_item.cash_carve_pct) }}）
+      <br>当前权益 {{ "{:,.0f}".format(fp_item.live_equity) }} 元 · 占用保证金 {{ "{:,.0f}".format(fp_item.live_margin_used) }} 元（安全垫 {{ "%.2f"|format(fp_item.live_safety_mult) }} 倍）
+    </div>
+  </a>
+  {% endfor %}
+</div>
+{% endif %}
 {% if pp.hk_portfolios %}
 <div class="pp-group-head" style="margin-top:16px">
   <h2>港股通原生模拟账本 <span class="hint">{{ pp.hk_portfolios|length }} 个</span></h2>
@@ -474,6 +496,68 @@ svg.chart { max-width: 100%; height: auto; display: block; }
   {% else %}
   <div class="note" style="margin-bottom: 14px;">
     观察期还没有两个收盘点，下一次结算后再显示收益曲线。
+  </div>
+  {% endif %}
+
+  {% if d.futures_paper %}
+  {% set fp_d = d.futures_paper %}
+  <div id="futures-paper-detail" class="panel" style="margin-bottom: 16px; border-left: 4px solid #059669; background: var(--page);">
+    <div style="display:flex;justify-content:space-between;align-items:baseline;flex-wrap:wrap;gap:8px;margin-bottom:8px;">
+      <h3 style="margin:0;">衍生品期货腿前向逐日盯市台账（{{ fp_d.label }}）</h3>
+      <span class="sub">建账日 {{ fp_d.start_day }} · 最近盯市 {{ fp_d.last_marked_day }}{% if fp_d.live_quote_time %} · 盘中实时 {{ fp_d.live_quote_time }}{% endif %} · <a href="{{ url('/derivatives', account=account) }}#kline-panel">去衍生品工具箱看实时 K 线</a></span>
+    </div>
+    <div class="kpis" style="margin-bottom:10px;">
+      {% if fp_d.combined_with_spot %}
+      {% set cb = fp_d.combined_with_spot %}
+      <div class="kpi lead">
+        <div class="k">现货 + 期货全口径联合净值</div>
+        <div class="v">{{ cb.combined_nav|money }} 元</div>
+        <div class="n">联合收益 <strong class="{{ cb.combined_return_pct|signed }}">{{ "%+.2f%%"|format(cb.combined_return_pct) }}</strong>（现货 {{ "%+.2f%%"|format(cb.spot_return_pct) }} + 期货折算贡献 {{ "%+.2f%%"|format(cb.futures_contrib_pct) }}）</div>
+      </div>
+      {% endif %}
+      <div class="kpi">
+        <div class="k">期货子账户实时权益（300万档）</div>
+        <div class="v">{{ "{:,.2f}".format(fp_d.live_equity) }} 元</div>
+        <div class="n">期初实划 {{ "{:,.0f}".format(fp_d.opening_futures_cash) }} 元（{{ "%.0f%%"|format(fp_d.cash_carve_pct) }}） · 累计净盈亏 <strong class="{{ fp_d.live_cum_pnl_rmb|signed }}">{{ "{:+,.2f}".format(fp_d.live_cum_pnl_rmb) }} 元</strong></div>
+      </div>
+      <div class="kpi">
+        <div class="k">盘中实时浮盈 / 累计扣费</div>
+        <div class="v {{ fp_d.intraday_pnl_rmb|signed }}">{{ "{:+,.2f}".format(fp_d.intraday_pnl_rmb) }} 元</div>
+        <div class="n">已扣开平手续费 + 1-tick 滑点 {{ "{:,.2f}".format(fp_d.total_fees) }} 元 · 观察 {{ fp_d.observation_days }} 日</div>
+      </div>
+      <div class="kpi">
+        <div class="k">保证金占用 / 实时安全垫</div>
+        <div class="v">{{ "{:,.0f}".format(fp_d.live_margin_used) }} 元</div>
+        <div class="n">占期货权益 {{ "%.1f%%"|format(fp_d.live_margin_ratio_pct) }} · 安全垫 <strong>{{ "%.2f"|format(fp_d.live_safety_mult) }} 倍</strong> · 名义 ¥{{ "{:,.0f}".format(fp_d.live_notional_sum) }}</div>
+      </div>
+    </div>
+    {% if fp_d.position_rows %}
+    <div class="tablewrap">
+      <table>
+        <thead>
+          <tr>
+            <th class="l">合约 / 品种</th><th class="l">方向</th><th>手数</th><th>建仓价</th><th>最新/实时价</th><th>今日涨跌</th><th>盘中浮盈（元）</th><th>持仓累计盈亏（元）</th><th>占用保证金（元）</th><th class="l">K线</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for pos in fp_d.position_rows %}
+          <tr>
+            <td class="l"><strong>{{ pos.contract }}</strong> · {{ pos.name }}<span class="s">{{ '中金所国债' if pos.kind == 'treasury' else pos.sector }} · {{ pos.entry_date }} 建仓</span></td>
+            <td class="l"><span class="pp-side {{ 'buy' if pos.lots > 0 else 'sell' }}">{{ pos.direction }}</span></td>
+            <td class="num"><strong>{{ pos.abs_lots }}</strong></td>
+            <td class="num">{{ "%.3f"|format(pos.entry_price) if pos.kind == 'treasury' else "%.1f"|format(pos.entry_price) }}</td>
+            <td class="num"><strong>{{ "%.3f"|format(pos.live_price) if pos.kind == 'treasury' else "%.1f"|format(pos.live_price) }}</strong>{% if pos.is_live %}<span class="s">实时</span>{% endif %}</td>
+            <td class="num {{ pos.live_change_pct|signed if pos.live_change_pct is not none else '' }}">{{ "%+.2f%%"|format(pos.live_change_pct * 100) if pos.live_change_pct is not none else '—' }}</td>
+            <td class="num {{ pos.intraday_pnl_rmb|signed }}">{{ "{:+,.0f}".format(pos.intraday_pnl_rmb) }}</td>
+            <td class="num {{ pos.total_pos_pnl_rmb|signed }}"><strong>{{ "{:+,.0f}".format(pos.total_pos_pnl_rmb) }}</strong></td>
+            <td class="num">{{ "{:,.0f}".format(pos.margin_rmb) }}</td>
+            <td class="l"><a href="{{ url('/derivatives', account=account, kline=pos.contract) }}#kline-panel">看K线</a></td>
+          </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+    {% endif %}
   </div>
   {% endif %}
 

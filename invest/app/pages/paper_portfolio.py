@@ -11,6 +11,7 @@ from fastapi.responses import RedirectResponse
 
 from invest.modules.allocation import engine as alloc_engine
 from invest.modules.screening import alpha_rules
+from invest.modules.simulation import derivatives_paper as dp
 from invest.modules.simulation import hk_paper
 from invest.modules.simulation import portfolio_paper as pp
 
@@ -134,6 +135,13 @@ def build_portfolio_context(port: str = "", msg: str = "", account: str = "") ->
     if detail:
         detail["nav_svg"] = _nav_svg(detail["observation_series"])
         detail["rebal_label"] = _rebal_label(detail["account"])
+        ref = detail["account"].get("strategy_ref") or ""
+        if ref in alloc_engine.fund_portfolios.APEX_CTA_SPECS:
+            detail["futures_paper"] = dp.get_futures_paper_summary(
+                ref,
+                spot_ending_nav=detail.get("ending_nav"),
+                spot_opening_cash=detail["account"].get("opening_cash"),
+            )
 
     running_count = sum(1 for p in portfolios if p["status"] == "RUNNING")
     total_pending = sum(p["pending_count"] for p in portfolios)
@@ -156,6 +164,7 @@ def build_portfolio_context(port: str = "", msg: str = "", account: str = "") ->
         "alloc_schemes": {key: alloc_engine.SCHEMES[key] for key in pp.ALLOCATION_POLICIES},
         "alpha_rules": alpha_rules.ALPHA_RULES,
         "hk_portfolios": hk_paper.list_hk_portfolios(),
+        "futures_portfolios": dp.list_all_futures_paper_summaries(),
     }
 
 
@@ -254,6 +263,10 @@ def paper_portfolio_step(
     account: str = Form(""),
 ):
     target_day = date.fromisoformat(day) if day.strip() else pp.latest_bar_date()
+    try:
+        dp.step_derivatives_paper_ledger()
+    except Exception:
+        pass
     if account_id == "ALL":
         results = pp.step_all_portfolios(target_day)
         if not results:
