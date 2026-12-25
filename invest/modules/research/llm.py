@@ -26,7 +26,7 @@ MAX_TIMEOUT = 600
 PRESETS = [
     {"id": "antigravity", "name": "Antigravity 官方外部执行器 (agy CLI)", "base_url": "cli://antigravity",
      "json_mode": "schema",
-     "models": ["gemini-4-neon", "gemini-4-carbon", "gemini-4-hydrogen", "gemini-helium", "claude-opus-5-5", "claude-sonnet-5-5"]},
+     "models": ["gemini-4-neon", "gemini-helium", "gemini-4-carbon", "claude-opus-5-5", "claude-sonnet-5-5"]},
     {"id": "claude_code", "name": "Claude Code 官方外部执行器 (claude CLI)", "base_url": "cli://claude-code",
      "json_mode": "schema",
      "models": ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-4-5"]},
@@ -103,7 +103,7 @@ def _default():
         api_key="",
         enabled=True,
         default_timeout=240,
-        models=["gemini-4-neon", "gemini-helium", "gemini-4-hydrogen", "gemini-4-carbon", "claude-opus-5-5", "claude-sonnet-5-5"],
+        models=["gemini-4-neon", "gemini-helium", "gemini-4-carbon", "claude-opus-5-5", "claude-sonnet-5-5"],
         model_opts={
             "gemini-4-neon": {
                 "reasoning": "high",
@@ -160,23 +160,14 @@ def _default():
         api_key="",
         enabled=True,
         default_timeout=DEFAULT_TIMEOUT,
-        # 12-03 实测：GPT-6.2 Sol 严格按 JSON 结构回答、会调工具、4 秒内出结果；兼作多模态视觉与自动备用通道。
+        # 12-25 升级：退役 gpt-6.2-sol，全局备用通道统一升级至 codex/gpt-6.3-astra。
         models=[
-            "codex/gpt-6.2-sol",
-            "codex/gpt-6.2-astra",
+            "codex/gpt-6.3-astra",
             "opencode-go/deepseek-v4.1-flash",
             "workbuddy/deepseek-v4.1-flash",
         ],
         model_opts={
-            "codex/gpt-6.2-sol": {
-                "reasoning": "medium",
-                "context": 872000,
-                "limit_output": 128000,
-                "levels": ["low", "medium", "high", "xhigh", "max"],
-                "timeout": 300,
-                "tools_enabled": True,
-            },
-            "codex/gpt-6.2-astra": {
+            "codex/gpt-6.3-astra": {
                 "reasoning": "high",
                 "context": 872000,
                 "limit_output": 128000,
@@ -204,8 +195,7 @@ def _default():
     )
     tasks = {
         task: (
-            {"provider": "antigravity", "model": "gemini-helium"} if task == "vision_import"
-            else {"provider": "antigravity", "model": "gemini-4-hydrogen"} if task == "semantic_gate"
+            {"provider": "antigravity", "model": "gemini-helium"} if task in ("vision_import", "semantic_gate")
             else {"provider": "antigravity", "model": "gemini-4-neon"}
         )
         for task in TASKS
@@ -213,7 +203,7 @@ def _default():
     return {
         "providers": [agy, magpie],
         "tasks": tasks,
-        "fallback": {"enabled": True, "provider": "magpie", "model": "codex/gpt-6.2-sol"},
+        "fallback": {"enabled": True, "provider": "magpie", "model": "codex/gpt-6.3-astra"},
     }
 
 

@@ -160,19 +160,19 @@ def score_batch_hydrogen(
     batch_size: int = 12,
     bucket_amounts: bool = True,
 ) -> dict[str, Any]:
-    """调用 `gemini-4-hydrogen`（task='semantic_gate'）对已脱敏公告批量执行 8 条硬排雷 + 3 维语义评分。
+    """调用 `gemini-helium`（task='semantic_gate'）对已脱敏公告批量执行 8 条硬排雷 + 3 维语义评分。
 
     stocks 元素格式: {"code": "600519", "name": "...", "titles": ["...", ...]}
     返回: {"ok": bool, "status": "OK"|"LLM_GATE_DEGRADED", "model": str, "grounding_rate": float, "items": {...}}
     """
     active = [s for s in stocks if s.get("titles")]
     if not active:
-        return {"ok": True, "status": "NO_ANNOUNCEMENTS", "model": "antigravity/gemini-4-hydrogen", "grounding_rate": 1.0, "items": {}}
+        return {"ok": True, "status": "NO_ANNOUNCEMENTS", "model": "antigravity/gemini-helium", "grounding_rate": 1.0, "items": {}}
 
     all_items: dict[str, dict[str, Any]] = {}
     total_grounded = 0
     total_scored = 0
-    actual_model = "antigravity/gemini-4-hydrogen"
+    actual_model = "antigravity/gemini-helium"
     total_elapsed = 0.0
     errors: list[str] = []
 
