@@ -778,9 +778,9 @@ details.deriv-fold summary {
               <td class="num">{{ cl.expiry_date }}<span class="s">{{ cl.days_to_expiry }} 天</span></td>
               <td class="num"><strong>{{ "%.4f"|format(cl.strike) }}</strong><span class="s">+{{ "%.2f%%"|format(cl.actual_otm_pct * 100) }}</span></td>
               <td class="num"><strong>{{ "%.4f"|format(cl.ref_price) }}</strong></td>
-              <td class="num">{% if cl.bid is not none and cl.ask is not none %}{{ "%.4f"|format(cl.bid) }} / {{ "%.4f"|format(cl.ask) }}{% else %}—{% endif %}</td>
+              <td class="num">{% if cl.bid is defined and cl.bid is not none and cl.ask is defined and cl.ask is not none %}{{ "%.4f"|format(cl.bid) }} / {{ "%.4f"|format(cl.ask) }}{% else %}—{% endif %}</td>
               <td class="num">{{ "{:,}".format(cl.open_interest) if cl.open_interest is defined and cl.open_interest is not none else '—' }}</td>
-              <td class="num">{% if cl.iv is not none %}{{ "%.2f%%"|format(cl.iv * 100) }}{% else %}—{% endif %} / {% if cl.delta is not none %}{{ "%+.3f"|format(cl.delta) }}{% else %}—{% endif %}</td>
+              <td class="num">{% if cl.iv is defined and cl.iv is not none %}{{ "%.2f%%"|format(cl.iv * 100) }}{% else %}—{% endif %} / {% if cl.delta is defined and cl.delta is not none %}{{ "%+.3f"|format(cl.delta) }}{% else %}—{% endif %}</td>
             </tr>
             <tr>
               <td class="l"><span class="deriv-badge live">买入认沽 Put</span></td>
@@ -791,9 +791,9 @@ details.deriv-fold summary {
               <td class="num">{{ pl.expiry_date }}<span class="s">{{ pl.days_to_expiry }} 天</span></td>
               <td class="num"><strong>{{ "%.4f"|format(pl.strike) }}</strong><span class="s">-{{ "%.2f%%"|format(pl.actual_otm_pct * 100) }}</span></td>
               <td class="num"><strong>{{ "%.4f"|format(pl.ref_price) }}</strong></td>
-              <td class="num">{% if pl.bid is not none and pl.ask is not none %}{{ "%.4f"|format(pl.bid) }} / {{ "%.4f"|format(pl.ask) }}{% else %}—{% endif %}</td>
+              <td class="num">{% if pl.bid is defined and pl.bid is not none and pl.ask is defined and pl.ask is not none %}{{ "%.4f"|format(pl.bid) }} / {{ "%.4f"|format(pl.ask) }}{% else %}—{% endif %}</td>
               <td class="num">{{ "{:,}".format(pl.open_interest) if pl.open_interest is defined and pl.open_interest is not none else '—' }}</td>
-              <td class="num">{% if pl.iv is not none %}{{ "%.2f%%"|format(pl.iv * 100) }}{% else %}—{% endif %} / {% if pl.delta is not none %}{{ "%+.3f"|format(pl.delta) }}{% else %}—{% endif %}</td>
+              <td class="num">{% if pl.iv is defined and pl.iv is not none %}{{ "%.2f%%"|format(pl.iv * 100) }}{% else %}—{% endif %} / {% if pl.delta is defined and pl.delta is not none %}{{ "%+.3f"|format(pl.delta) }}{% else %}—{% endif %}</td>
             </tr>
           </tbody>
         </table>

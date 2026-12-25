@@ -667,9 +667,30 @@ def refresh_jepa_pa_v2_snapshot(
     mcap_yi = live["mcap_yi"].astype(np.float64)
     n_cur = len(codes)
 
-    # 读取最新 Kronos + TabICLv2（若有当月 ai_stock_pool 行则对齐，否则零填充不影响纯自研路）
+    # 读取最新 Kronos 8 维特征（若历史特征库已有当期决策日行则精确按 code 对齐注入）与 TabICLv2 分数
     K8_cur = np.zeros((n_cur, 8), dtype=np.float32)
     tabicl_cur = np.zeros(n_cur, dtype=np.float32)
+    hp_path = ai_stock_roll.history_features_path()
+    dec_iso = decision_day.isoformat()
+    if hp_path.is_file():
+        try:
+            with np.load(hp_path, allow_pickle=True) as hz:
+                h_dates = hz["rebal_dates"].astype(str)
+                hm = np.where(h_dates == dec_iso)[0]
+                if len(hm) > 0:
+                    h_codes = hz["codes"][hm].astype(str)
+                    k_mat = np.column_stack([
+                        hz["K6"][hm].astype(np.float32),
+                        hz["K_p20"][hm].astype(np.float32),
+                        hz["K_p60"][hm].astype(np.float32),
+                    ])
+                    k_map = {str(c).zfill(6): k_mat[i] for i, c in enumerate(h_codes)}
+                    for i, c in enumerate(codes):
+                        vec_k = k_map.get(c)
+                        if vec_k is not None:
+                            K8_cur[i] = np.nan_to_num(vec_k, nan=0.0)
+        except Exception:
+            pass
     ai_row = ai_stock_roll.load_ai_pool_row(decision_day)
     if ai_row and ai_row.get("r108a_alpha_order"):
         rk_map = {str(it["code"]).zfill(6): float(it.get("score", 0.0)) for it in ai_row["r108a_alpha_order"]}
@@ -687,9 +708,9 @@ def refresh_jepa_pa_v2_snapshot(
     ]).astype(np.float32)
     X_cs_cur = np.nan_to_num(np.hstack([live["X38"][:, :34].astype(np.float32), new_cur]), nan=0.0)
     X74_cur = np.hstack([X_cs_cur, live["X38"][:, 34:38].astype(np.float32)])
+    # 与训练集 Xmac_tr 保持严格同分布（后 3 维训练期为 0，推理期亦置 0，杜绝 OOD 分布偏移）
     Xmac_cur = np.zeros((1, 1, 7), dtype=np.float32)
     Xmac_cur[0, 0, :4] = live["X38"][0, 34:38]
-    Xmac_cur[0, 0, 4:7] = pa_live["rmt3"]
 
     need_gpu_train = force_retrain or any(
         not (ckpt_dir / f"{arch}_s{seed}.pt").is_file()

@@ -615,10 +615,21 @@ def infer_tabicl_multiscale(
     X_te = np.nan_to_num(X_cur, nan=0.0).astype(np.float32)
     X_tr_all = np.nan_to_num(X_hist, nan=0.0).astype(np.float32)
     dev_str = "cuda" if DEVICE.type == "cuda" else "cpu"
+    bs_icl = 4
+    if dev_str == "cuda":
+        try:
+            free_b, _ = torch.cuda.mem_get_info()
+            if free_b < int(1.5 * 1024**3):
+                dev_str = "cpu"
+                bs_icl = 2
+            elif free_b < int(3.5 * 1024**3):
+                bs_icl = 1
+        except Exception:
+            pass
 
     seed_preds = []
     for sd in TABICL_SEEDS:
-        clf = TabICLClassifier(device=dev_str, n_estimators=4, batch_size=4, random_state=sd, verbose=False)
+        clf = TabICLClassifier(device=dev_str, n_estimators=4, batch_size=bs_icl, random_state=sd, verbose=False)
         probs_bag = []
         for span_m in (6, 12, 24):
             use_ms = avail[-span_m:] if len(avail) >= span_m else avail
@@ -630,6 +641,8 @@ def infer_tabicl_multiscale(
             clf.fit(X_tr_all[ix_all], y_all)
             pr = clf.predict_proba(X_te)[:, 1]
             probs_bag.append(zscore_1d(pr))
+            if dev_str == "cuda":
+                torch.cuda.empty_cache()
         seed_preds.append(zscore_1d(np.mean(probs_bag, axis=0)))
         del clf
     if DEVICE.type == "cuda":

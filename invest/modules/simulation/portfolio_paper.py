@@ -2247,6 +2247,11 @@ def _advance_one_day(
                     est_mv = sum(p["market_value"] for p in positions.values())
                     est_eq = max(cash + receivable_cash + est_mv, 0.0)
                     buying_power = cash + (active_lev - 1.0 + 0.03) * est_eq
+                elif active_lev < 1.0:
+                    est_mv = sum(p["market_value"] for p in positions.values())
+                    est_eq = max(cash + receivable_cash + est_mv, 0.0)
+                    reserved_cash = max(0.0, (1.0 - active_lev) * est_eq)
+                    buying_power = max(0.0, cash - reserved_cash)
                 else:
                     buying_power = cash
                 exec_qty = _affordable_buy_qty(code, inst_type, open_px, req_qty, buying_power)
@@ -3644,7 +3649,18 @@ def fill_pending_orders_at_morning_open(day: date | None = None) -> dict:
                         )
                         a_sells += 1
                     else:
-                        exec_qty = _affordable_buy_qty(code, inst_type, open_px, req_qty, cash)
+                        open_lev, _, _ = _boost_leverage(acct["strategy_ref"], day)
+                        if open_lev > 1.0:
+                            open_mv = sum(p["market_value"] for p in positions.values())
+                            open_eq = max(cash + receivable_cash + open_mv, 0.0)
+                            open_bp = cash + (open_lev - 1.0 + 0.03) * open_eq
+                        elif open_lev < 1.0:
+                            open_mv = sum(p["market_value"] for p in positions.values())
+                            open_eq = max(cash + receivable_cash + open_mv, 0.0)
+                            open_bp = max(0.0, cash - max(0.0, (1.0 - open_lev) * open_eq))
+                        else:
+                            open_bp = cash
+                        exec_qty = _affordable_buy_qty(code, inst_type, open_px, req_qty, open_bp)
                         if exec_qty < req_qty and (blocked_sells or unquoted_sells):
                             a_def += 1
                             if not unquoted_sells:

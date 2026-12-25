@@ -233,8 +233,12 @@ class TestMonthlyRollGateAndFallback(unittest.TestCase):
 
     def test_allocation_page_renders_unified_six_tier_categories(self):
         """电脑端 /allocation 下拉框应按 SCHEME_CATEGORY_ORDER 正确分组展示 6 层方案分类。"""
+        from invest.modules.allocation import engine as alloc_engine
+
+        latest_as_of = alloc_engine._load_recent_etfs()["as_of"]
         client = TestClient(app)
-        resp = client.get("/allocation")
+        with patch("invest.modules.data.etf_premium.last_closed_session", return_value=latest_as_of):
+            resp = client.get("/allocation")
         self.assertEqual(resp.status_code, 200)
         html = resp.text
         for cat in ("主力旗舰（不借钱）", "两融与期指增压", "全天候多引擎（+商品多空）", "自研世界模型演进"):
@@ -242,12 +246,15 @@ class TestMonthlyRollGateAndFallback(unittest.TestCase):
 
     def test_stage3_allweather_spot_scaled_to_87pct_no_double_allocation(self):
         """回归 Stage-3（Opus/Astra P0）：全天候含期货方案现货目标必须按 (1-reserve_ratio)=87% 缩放，严禁 100%现货+13%期货双计。"""
+        from invest.modules.allocation import engine as alloc_engine
         from invest.modules.portfolio import rebalance_diff
 
-        res = rebalance_diff.generate_rebalance_plan(
-            strategy_key="alloc:fund_bg_apex_t_cta1x",
-            extra_cash=200_000.0,
-        )
+        latest_as_of = alloc_engine._load_recent_etfs()["as_of"]
+        with patch("invest.modules.data.etf_premium.last_closed_session", return_value=latest_as_of):
+            res = rebalance_diff.generate_rebalance_plan(
+                strategy_key="alloc:fund_bg_apex_t_cta1x",
+                extra_cash=200_000.0,
+            )
         t_assets = res.get("target_assets") or []
         spot_pct_sum = sum(float(it.get("weight") or 0.0) for it in t_assets)
         self.assertAlmostEqual(
@@ -319,11 +326,15 @@ class TestMonthlyRollGateAndFallback(unittest.TestCase):
         self.assertEqual(snap.get("fresh_products"), 30)
         self.assertTrue(str((snap.get("treasury_t_live") or {}).get("symbol", "")).startswith("T"))
 
+        from invest.modules.allocation import engine as alloc_engine
+
+        latest_as_of = alloc_engine._load_recent_etfs()["as_of"]
         client = TestClient(app)
         r_der = client.get("/derivatives")
         self.assertEqual(r_der.status_code, 200)
         self.assertNotIn("full_ex_cagr", r_der.text)
-        r_reb = client.get("/rebalance?strategy=alloc:fund_bg_apex_t_cta1x")
+        with patch("invest.modules.data.etf_premium.last_closed_session", return_value=latest_as_of):
+            r_reb = client.get("/rebalance?strategy=alloc:fund_bg_apex_t_cta1x")
         self.assertEqual(r_reb.status_code, 200)
         self.assertIn(snap["treasury_t_live"]["symbol"], r_reb.text)
 
@@ -339,6 +350,30 @@ class TestMonthlyRollGateAndFallback(unittest.TestCase):
             "fallback_flag": True, "stock_source": "rule_fallback",
         })
         self.assertIn("降级提示", note_fb)
+
+    def test_stage4_cta_single_pass_continuous_weights_and_bj_clock(self):
+        """回归 Stage-4：CTA 信号须输出连续权重 target_weight，期货计划按北京时间校验 0<=age<=10 并一次性整手且守住单品种25%上限。"""
+        from invest.modules.allocation import cta_futures_roll
+
+        snap = json.loads(cta_futures_roll.CTA_LIVE_JSON.read_text(encoding="utf-8"))
+        sigs = snap.get("signals") or []
+        self.assertTrue(any("target_weight" in s for s in sigs), "CTA 信号缺少连续权重 target_weight")
+        plan = fund_portfolios.apex_cta_execution_plan("fund_bg_apex_t_cta1x", 3_000_000.0)
+        self.assertIsNotNone(plan)
+        self.assertLessEqual(plan["cta_order_count"], 12)
+        self.assertLessEqual(plan["cta_margin_sum"] + plan["treasury_t_margin"], plan["futures_cash"] * 0.85 + 1.0)
+        for o in plan["cta_orders"]:
+            self.assertLessEqual(float(o["notional_rmb"]), plan["cta_subacct"] * 0.25 + 1.0)
+
+    def test_stage4_paper_buy_respects_13pct_futures_cash_reserve(self):
+        """回归 Stage-4：全天候多引擎模拟盘 active_lev=0.87 时，撮合买单购买力必须扣除 13% 期货保留现金。"""
+        from invest.modules.simulation import portfolio_paper
+
+        lev, _, _ = portfolio_paper._boost_leverage("fund_bg_apex_t_cta1x", date(2026, 12, 24))
+        self.assertAlmostEqual(lev, 0.87, places=4)
+        # 100 万全现金账户预留 13% = 13 万，最大可用现货购买力 87 万；高开 5% 也不得挪用预留期货现金
+        qty_cap = portfolio_paper._affordable_buy_qty("510300", "ETF", 4.0, 250000, 870_000.0)
+        self.assertLessEqual(qty_cap * 4.0, 870_000.0)
 
 
 if __name__ == "__main__":

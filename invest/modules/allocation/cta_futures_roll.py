@@ -582,6 +582,7 @@ def generate_cta_live_signals(
             "sig_carry": 0.0 if is_stale else round(float(carry[prod].iloc[sig_idx]) if np.isfinite(carry[prod].iloc[sig_idx]) else 0.0, 3),
             "sig_bmom": 0.0 if is_stale else round(float(bmom[prod].iloc[sig_idx]) if np.isfinite(bmom[prod].iloc[sig_idx]) else 0.0, 3),
             "sig_combined": round(sig_v, 3),
+            "target_weight": 0.0 if is_stale else round(float(w_last[j]), 6),
             "direction": "缺行情暂停" if is_stale else ("做多" if sig_v > 0.15 else ("做空" if sig_v < -0.15 else "观望/中性")),
             "lots_90w": 0 if is_stale else int(lots_90w.get(prod, 0)),
             "lots_150w": 0 if is_stale else int(lots_150w.get(prod, 0)),

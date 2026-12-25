@@ -1,5 +1,5 @@
 from copy import deepcopy
-from datetime import date
+from datetime import date, datetime, timedelta, timezone
 from functools import lru_cache
 from hashlib import sha256
 from io import BytesIO
@@ -1549,11 +1549,23 @@ def apex_cta_execution_plan(
     else:
         doc = {}
 
+    bj_today = datetime.now(timezone(timedelta(hours=8))).date()
     t_lot_notional = float(t_live.get("lot_notional_rmb") or 1_100_000.0)
     treasury_t_contract = str(t_live.get("symbol") or "T主力")
     treasury_t_as_of = str(t_live.get("trading_date") or "")
+    t_stale = False
+    if treasury_t_as_of:
+        try:
+            t_age = (bj_today - date.fromisoformat(treasury_t_as_of[:10])).days
+            t_stale = not (0 <= t_age <= 10)
+        except ValueError:
+            t_stale = True
     treasury_t_notional = round(tot * treasury_t_pct, 2)
-    treasury_t_lots = int(round(treasury_t_notional / max(t_lot_notional, 100_000.0))) if treasury_t_notional >= 500_000.0 else 0
+    treasury_t_lots = (
+        int(round(treasury_t_notional / max(t_lot_notional, 100_000.0)))
+        if (not t_stale and treasury_t_notional >= 500_000.0)
+        else 0
+    )
     treasury_t_margin = round(treasury_t_lots * t_lot_notional * 0.025, 2)
     est_collateral_pct = round((spot_gross / spot_borrow) * 100.0, 1) if spot_borrow > 1.0 else None
     est_annual_interest = round(spot_borrow * borrow_rate, 2)
@@ -1565,33 +1577,48 @@ def apex_cta_execution_plan(
             cta_as_of = str(doc.get("as_of") or "")
             if cta_as_of:
                 try:
-                    cta_stale = (date.today() - date.fromisoformat(cta_as_of[:10])).days > 10
+                    cta_age = (bj_today - date.fromisoformat(cta_as_of[:10])).days
+                    cta_stale = not (0 <= cta_age <= 10)
                 except ValueError:
                     cta_stale = True
             sigs = doc.get("signals") or []
-            # 仅在信号新鲜（<=10 天）时生成参考手数，且严格按期货现金 85% 上限（扣除 T 保证金后）缩放防保证金超支
-            if not cta_stale:
-                scale = cta_subacct / 1_500_000.0 if cta_subacct > 0 else 0.0
+            # 仅在信号新鲜（北京时间 0<=年龄<=10 天）时用连续权重从真实本金一次性取整，严格守住单品种<=25%、板块<=40%、总保证金<=期货现金*85%
+            if not cta_stale and cta_subacct > 0:
+                max_cta_mgn = max(0.0, futures_cash * 0.85 - treasury_t_margin)
+                has_cont_w = any("target_weight" in it for it in sigs)
+                scale = cta_subacct / 1_500_000.0
                 for item in sigs:
                     if item.get("stale"):
                         continue
-                    base_lots = int(item.get("lots_150w") or 0)
-                    if base_lots == 0:
-                        continue
                     notional_1 = float(item.get("lot_notional_rmb") or 0.0)
                     mgn_1 = float(item.get("lot_margin_rmb") or 0.0)
-                    if cta_subacct > 0 and notional_1 > cta_subacct * 0.15:
-                        cta_skipped.append(f"{item.get('name', item.get('product'))}(单手{notional_1 / 10000:.1f}万超限)")
+                    if notional_1 <= 0 or mgn_1 <= 0:
                         continue
-                    scaled = int(round(base_lots * scale))
-                    if scaled == 0 and abs(base_lots) >= 1 and abs(float(item.get("sig_combined") or 0.0)) >= 0.35 and scale >= 0.45:
-                        scaled = 1 if base_lots > 0 else -1
+                    if notional_1 > cta_subacct * 0.25:
+                        cta_skipped.append(f"{item.get('name', item.get('product'))}(单手{notional_1 / 10000:.1f}万超25%限)")
+                        continue
+                    if has_cont_w:
+                        w_c = float(item.get("target_weight") or 0.0)
+                        if abs(w_c) < 1e-9:
+                            continue
+                        raw_lots = w_c * cta_subacct / notional_1
+                        scaled = int(round(raw_lots))
+                    else:
+                        base_lots = int(item.get("lots_150w") or 0)
+                        if base_lots == 0:
+                            continue
+                        scaled = int(round(base_lots * scale))
                     if scaled == 0:
                         continue
+                    # 整手后单品种名义不得超过子账户 25%
+                    max_lots_single = max(1, int((cta_subacct * 0.25) // notional_1))
+                    if abs(scaled) > max_lots_single:
+                        scaled = max_lots_single if scaled > 0 else -max_lots_single
                     mgn_need = round(abs(scaled) * mgn_1, 2)
                     cta_orders.append({
                         "product": str(item.get("product") or ""),
                         "name": str(item.get("name") or ""),
+                        "sector": str(item.get("sector") or ""),
                         "contract": str(item.get("dominant_contract") or ""),
                         "direction": "做多" if scaled > 0 else "做空",
                         "lots": scaled,
@@ -1604,9 +1631,8 @@ def apex_cta_execution_plan(
                         "exec_window": str(item.get("next_exec_window_bj") or "周四 20:55–21:05"),
                     })
                 cta_orders.sort(key=lambda r: abs(r["signal"]), reverse=True)
-                # 硬预算守恒：按强信号保留最多 12 个品种，并确保实测总保证金 <= 期货现金 * 85%
+                # 硬预算守恒：最多 12 个品种 + 整手后复验总保证金 <= 期货现金 * 85%
                 cta_orders = cta_orders[:12]
-                max_cta_mgn = max(0.0, futures_cash * 0.85 - treasury_t_margin)
                 raw_mgn = sum(float(r["margin_rmb"]) for r in cta_orders)
                 if raw_mgn > max_cta_mgn and raw_mgn > 0:
                     ratio = max_cta_mgn / raw_mgn
