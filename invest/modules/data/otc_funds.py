@@ -723,8 +723,47 @@ def refresh_otc_funds(max_workers: int = 4) -> dict:
     return catalog
 
 
+HITHINK_QDII_QUOTA_PATH = STD_ROOT / "hithink_fuyao" / "qdii_quota_latest.json"
+
+
+def load_hithink_qdii_quota_overlay() -> dict:
+    """读取同花顺扶摇每日归档的 QDII 场外申购限额快照（离线直读，不联网）。"""
+    if not HITHINK_QDII_QUOTA_PATH.is_file():
+        return {"as_of": "", "summary": [], "by_code": {}}
+    try:
+        doc = json.loads(HITHINK_QDII_QUOTA_PATH.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return {"as_of": "", "summary": [], "by_code": {}}
+    by_code: dict[str, dict] = {}
+    for row in doc.get("rows") or []:
+        code = str(row.get("thscode") or "").split(".")[0].strip()
+        if not code:
+            continue
+        raw_q = row.get("quota_raw")
+        q_val: float | None
+        if raw_q in (None, "", "null"):
+            q_val = None
+        else:
+            try:
+                q_val = float(raw_q)
+            except (TypeError, ValueError):
+                q_val = None
+        if code not in by_code:
+            by_code[code] = {
+                "quota_rmb": q_val,
+                "fund_name": str(row.get("fund_name") or ""),
+                "sub_tab": str(row.get("sub_tab") or ""),
+            }
+    return {
+        "as_of": str(doc.get("as_of") or ""),
+        "fetched_at_bj": str(doc.get("fetched_at_bj") or ""),
+        "summary": doc.get("summary") or [],
+        "by_code": by_code,
+    }
+
+
 def load_otc_catalog() -> dict:
-    """读取本地落盘的场外基金目录（首屏离线直读，不联网）。"""
+    """读取本地落盘的场外基金目录（首屏离线直读，不联网），并自动叠加同花顺最新 QDII 限额。"""
     if not CATALOG_PATH.exists():
         return {
             "updated_at": "",
@@ -735,7 +774,37 @@ def load_otc_catalog() -> dict:
             "categories": CATEGORIES,
             "funds": [],
         }
-    return json.loads(CATALOG_PATH.read_text(encoding="utf-8"))
+    catalog = json.loads(CATALOG_PATH.read_text(encoding="utf-8"))
+    overlay = load_hithink_qdii_quota_overlay()
+    by_code = overlay.get("by_code") or {}
+    q_as_of = overlay.get("as_of") or ""
+    if by_code and q_as_of:
+        catalog["hithink_qdii_quota_as_of"] = q_as_of
+        catalog["hithink_qdii_summary"] = overlay.get("summary") or []
+        for f in catalog.get("funds") or []:
+            code = str(f.get("code") or "").strip()
+            hit = by_code.get(code)
+            if not hit:
+                continue
+            q_val = hit["quota_rmb"]
+            f["hithink_daily_quota_rmb"] = q_val
+            f["hithink_quota_as_of"] = q_as_of
+            existing_day = str(f.get("purchase_updated_at") or catalog.get("purchase_updated_at") or "")[:10]
+            if not existing_day or q_as_of >= existing_day or f.get("daily_limit") is None:
+                if q_val is None:
+                    f["purchase_status"] = "开放申购"
+                    f["daily_limit"] = None
+                    f["daily_limit_text"] = "不限额（同花顺扶摇）"
+                elif q_val <= 0:
+                    f["purchase_status"] = "暂停申购"
+                    f["daily_limit"] = 0.0
+                    f["daily_limit_text"] = "暂停申购（同花顺扶摇）"
+                else:
+                    f["purchase_status"] = "限大额申购"
+                    f["daily_limit"] = q_val
+                    f["daily_limit_text"] = f"单日限购 {q_val:g} 元（同花顺扶摇）"
+                f["purchase_updated_at"] = overlay.get("fetched_at_bj") or q_as_of
+    return catalog
 
 
 def load_otc_fund_map() -> dict[str, dict]:

@@ -287,6 +287,17 @@ class TestOssUpgrades(unittest.TestCase):
         self.assertGreater(radar["ar_pearson_pct"], 0.0)
         self.assertGreater(radar["ar_gerber_pct"], 0.0)
 
+    def test_hithink_qdii_quota_overlay_in_otc_catalog(self):
+        from invest.modules.data import otc_funds
+
+        ov = otc_funds.load_hithink_qdii_quota_overlay()
+        if ov["by_code"]:
+            cat = otc_funds.load_otc_catalog()
+            matched = [f for f in cat.get("funds") or [] if f.get("hithink_quota_as_of")]
+            self.assertGreater(len(matched), 0)
+            for f in matched:
+                self.assertIn("同花顺扶摇", str(f.get("daily_limit_text") or ""))
+
 
 if __name__ == "__main__":
     unittest.main()
