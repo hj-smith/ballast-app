@@ -1546,11 +1546,14 @@ def _collect_watermarks(expected_day: date, job: dict | None, bars: pd.DataFrame
         insufficient=bool(other_bad),
         note="；".join(other_bad) if other_bad else "3 类新资产日线全部齐备")
 
-    # 5. 场外公募基金净值（36 只：区分 T+0 29 只与欧美跨境 QDII T+1 7 只）
+    # 5. 场外公募基金净值（区分国内及港亚 T+0 与欧美/海外商品 QDII T+1）
     otc_path = STD_ROOT / "otc_funds" / "nav_history.parquet"
     t1_qdii_etfs = {"513100", "513500", "513030"}  # 纳指 / 标普500 / 德国DAX 欧美T+1
+    t1_qdii_codes = {"160216"}  # 国泰大宗商品(QDII-LOF) 投海外大宗商品ETF，属海外T+1净值
     def _is_t1_qdii(item: dict) -> bool:
-        return any((item.get(k) or "") in t1_qdii_etfs for k in ("index_substitute_etf", "contract_etf", "etf_code"))
+        return (item.get("code") or "") in t1_qdii_codes or any(
+            (item.get(k) or "") in t1_qdii_etfs for k in ("index_substitute_etf", "contract_etf", "etf_code")
+        )
     t0_codes = [x["code"] for x in OTC_UNIVERSE if not _is_t1_qdii(x)]
     t1_codes = [x["code"] for x in OTC_UNIVERSE if _is_t1_qdii(x)]
     otc_mx = {}
@@ -1566,13 +1569,13 @@ def _collect_watermarks(expected_day: date, job: dict | None, bars: pd.DataFrame
         expected_day, "跨资产配置（场外模式）",
         coverage=f"{len(t0_ok)} / {len(t0_codes)} 只",
         insufficient=bool(t0_lag),
-        note=f"缺或滞后：{','.join(t0_lag[:5])}" if t0_lag else "29 只 T+0 基金已更新")
-    add("场外基金净值（欧美 QDII T+1）",
+        note=f"缺或滞后：{','.join(t0_lag[:5])}" if t0_lag else f"{len(t0_codes)} 只 T+0 基金已更新")
+    add("场外基金净值（欧美及海外商品 QDII T+1）",
         min((otc_mx[c] for c in t1_ok), default=None) if t1_ok and not t1_lag else max((otc_mx.get(c) for c in t1_codes if otc_mx.get(c)), default=None),
         prev_trading_day, "跨资产配置（场外模式）",
         coverage=f"{len(t1_ok)} / {len(t1_codes)} 只",
         insufficient=bool(t1_lag),
-        note=f"缺或滞后：{','.join(t1_lag[:5])}" if t1_lag else "7 只欧美 QDII 均已更新至 T-1 净值")
+        note=f"缺或滞后：{','.join(t1_lag[:5])}" if t1_lag else f"{len(t1_codes)} 只欧美及海外商品 QDII 均已更新至 T-1 净值")
 
     # 6. 每日规则扫描 & 模拟盘推进
     conn = kit.sqlite_conn(BUSINESS_DB)
@@ -1715,19 +1718,22 @@ def _data_status():
             p for p in sorted(runlog.glob("daily_*.json"))
             if re.fullmatch(r"daily_\d{4}-\d{2}-\d{2}\.json", p.name)
         ]
-        job_path = official_daily[-1] if official_daily else None
         job = None
-        if job_path:
+        job_path = None
+        for cand_p in reversed(official_daily):
             try:
-                raw_job = job_path.read_text(encoding="utf-8").strip()
-                job = json.loads(raw_job) if raw_job else None
+                raw_job = cand_p.read_text(encoding="utf-8").strip()
+                parsed = json.loads(raw_job) if raw_job else None
             except Exception:
-                job = None
-        if job is None and len(official_daily) >= 2:
-            try:
-                job = json.loads(official_daily[-2].read_text(encoding="utf-8"))
-            except Exception:
-                job = None
+                continue
+            if not isinstance(parsed, dict):
+                continue
+            # 跳过周末/节假日 non_trading_day 空壳回执，始终对齐最近实际交易日的正式全量采集回执
+            if parsed.get("status") == "non_trading_day" and not parsed.get("jobs"):
+                continue
+            job = parsed
+            job_path = cand_p
+            break
 
         night = sorted(runlog.glob("夜间回补_*.log"))
         night_tail = night[-1].read_text(encoding="utf-8").strip().splitlines()[-3:] if night else []
@@ -1742,7 +1748,16 @@ def _data_status():
             fin_ids.update(_fin_year_unique_ids(path))
         actions = pd.read_parquet(STD_ROOT / "corporate_actions" / "corporate_actions.parquet", columns=["security_id", "announce_date"])
         research_files = sorted(runlog.glob("research_*.json"))
-        research = json.loads(research_files[-1].read_text(encoding="utf-8")) if research_files else None
+        research = None
+        for cand_r in reversed(research_files):
+            try:
+                parsed_r = json.loads(cand_r.read_text(encoding="utf-8"))
+            except Exception:
+                continue
+            if isinstance(parsed_r, dict) and parsed_r.get("status") == "non_trading_day" and not parsed_r.get("steps"):
+                continue
+            research = parsed_r
+            break
 
         expected_day = _expected_market_day()
         watermarks, health_alerts = _collect_watermarks(expected_day, job, bars, actions)
