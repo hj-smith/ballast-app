@@ -866,7 +866,7 @@ def build_etf_flow_radar() -> dict:
         "regime_label": regime,
         "level": level,
         "rows": rows,
-        "policy_note": "基于 AlphaPilot 严格次日可用（available <= 今日）交易所 ETF 每日总份额，跟踪 6 只主力宽基与红利 ETF 的近 5 日 / 20 日净申赎资金流，仅作机构筹码风向观察，不改动封存主方案。",
+        "policy_note": "12 年 2,791 日严格次日 PIT 实证定案（2015–2026）：6 大宽基 ETF 净申赎流对沪深 300 未来 20/60 日 RankIC 为 -0.01 至 -0.08 且两头非单调，不能作机械择时门控，定位于机构筹码温度雷达，不改动封存主方案。",
     }
 
 
@@ -922,7 +922,7 @@ def build_earnings_reschedule_radar(picks: list[dict] | None = None) -> dict:
         "delayed_alert_count": len(delayed_alerts),
         "delayed_alerts": delayed_alerts,
         "upcoming": upcoming[:12],
-        "policy_note": "学术与实盘法证信号：财报预约披露日被临时推迟（rescheduled > scheduled）往往伴随审计分歧或业绩不及预期，现作选股持仓法证预警雷达。",
+        "policy_note": "12 年 18 万条财报预约严格 PIT 实证定案（2015–2026）：推迟 ≥5 日后 20 日超额仅 -0.08%（t=-0.46）、逾期未披露 +0.03%（t=+0.19），不构成显著选股扣分项，定位于持仓审计异常人工复核雷达，不改动封存权重。",
     }
 
 
