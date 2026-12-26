@@ -215,17 +215,29 @@ def refresh_qvix():
     now = datetime.now(BJ)
     if through == now.date() and now.hour < 20:
         raise ValueError("当日 QVIX 等待晚间归档")
-    raw, modified = fetch("optbbs", "qvix_daily", QVIX_URL)
     original = pd.read_parquet(QVIX_PATH)
-    addition = qvix_increment(raw, original, through)
+    max_by_code = original.groupby("underlying_code").trading_date.max().to_dict()
+    need_fetch = any(max_by_code.get(code) is None or max_by_code[code] < through for code in ETF_COLUMNS)
+
+    modified = None
+    optbbs_error = None
+    addition = pd.DataFrame(columns=original.columns)
     updated = original
-    if not addition.empty:
-        updated = pd.concat([original, addition], ignore_index=True).sort_values(["underlying_code", "trading_date"])
+    if need_fetch:
+        try:
+            raw, modified = fetch("optbbs", "qvix_daily", QVIX_URL)
+            addition = qvix_increment(raw, original, through)
+            if not addition.empty:
+                updated = pd.concat([original, addition], ignore_index=True).sort_values(["underlying_code", "trading_date"])
+        except Exception as exc:
+            optbbs_error = f"{type(exc).__name__}: {exc}"
+
     sse_addition = sse_iv_increment(updated, through)
     if not sse_addition.empty:
         updated = pd.concat([updated, sse_addition], ignore_index=True).sort_values(["underlying_code", "trading_date"])
     if not addition.empty or not sse_addition.empty:
         write_parquet(updated, QVIX_PATH)
+
     curve, _ = build_pit_vol_vrp_curve(save=False)
     keys = ["underlying_code", "trading_date"]
     previous = pd.read_parquet(VRP_PARQUET)
@@ -234,8 +246,11 @@ def refresh_qvix():
     if not curve.equals(previous):
         write_parquet(curve, VRP_PARQUET)
     actual = curve[curve.real_qvix_iv.notna()].groupby("underlying_code").trading_date.max().to_dict()
+    stale = [code for code in ETF_COLUMNS if actual.get(code) != through]
+    if stale and optbbs_error and sse_addition.empty:
+        raise RuntimeError(f"1.optbbs.com 失败（{optbbs_error}）且上交所官方隐波未补齐 {through}（缺失：{','.join(stale)}）")
     return {"added": len(addition), "sse_added": len(sse_addition), "modified": modified, "expected": through,
-            "actual": actual, "stale": [code for code in ETF_COLUMNS if actual.get(code) != through],
+            "actual": actual, "stale": stale, "optbbs_error": optbbs_error,
             "duplicate_keys": int(updated.duplicated(keys).sum())}
 
 
