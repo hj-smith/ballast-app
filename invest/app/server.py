@@ -8,6 +8,7 @@
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 import re
@@ -73,7 +74,55 @@ class CachedStaticFiles(StaticFiles):
                 response.headers["Content-Disposition"] = "inline"
             elif path == "app.css":
                 response.headers["Cache-Control"] = "public, max-age=3600"
+            elif path == "auto-refresh.js":
+                response.headers["Cache-Control"] = "no-cache"
+                response.headers["Content-Disposition"] = "inline"
         return response
+
+
+def _compute_build_id() -> str:
+    """无子进程快速计算当前代码与静态资源版本标记，用于网页 <meta name="build"> 自动换新版。"""
+    git_short = "nogit"
+    try:
+        git_dir = PROJECT_ROOT / "系统" / ".git"
+        if not git_dir.exists():
+            git_dir = HERE.parents[1] / ".git"
+        head = (git_dir / "HEAD").read_text(encoding="utf-8").strip()
+        if head.startswith("ref:"):
+            ref_path = git_dir / head.split(":", 1)[1].strip()
+            if ref_path.is_file():
+                git_short = ref_path.read_text(encoding="utf-8").strip()[:7]
+            else:
+                packed = git_dir / "packed-refs"
+                ref_name = head.split(":", 1)[1].strip()
+                if packed.is_file():
+                    for line in packed.read_text(encoding="utf-8").splitlines():
+                        if not line.startswith("#") and line.endswith(" " + ref_name):
+                            git_short = line.split()[0][:7]
+                            break
+        elif head:
+            git_short = head[:7]
+    except OSError:
+        pass
+    h = hashlib.sha1()
+    for base in (HERE / "templates", HERE / "static", HERE / "pages"):
+        if base.is_dir():
+            for p in sorted(base.rglob("*")):
+                if p.is_file():
+                    try:
+                        st = p.stat()
+                        h.update(f"{p.relative_to(HERE)}:{st.st_mtime_ns}:{st.st_size}\n".encode("utf-8"))
+                    except OSError:
+                        pass
+    try:
+        st = (HERE / "server.py").stat()
+        h.update(f"server.py:{st.st_mtime_ns}:{st.st_size}\n".encode("utf-8"))
+    except OSError:
+        pass
+    return f"{git_short}-{h.hexdigest()[:8]}"
+
+
+BUILD_ID = _compute_build_id()
 
 
 def _warm_startup(stop: threading.Event, jobs):
@@ -137,6 +186,7 @@ async def signal_unavailable(request: Request, error: SignalUnavailable):
 app.add_middleware(GZipMiddleware, minimum_size=512, compresslevel=5)
 app.mount("/static", CachedStaticFiles(directory=HERE / "static"), name="static")
 templates = Jinja2Templates(directory=HERE / "templates")
+templates.env.globals["build_id"] = BUILD_ID
 
 REFRESH: dict[str, dict] = {}   # 账户 → 后台补价状态
 VAL_REFRESH: dict[str, dict] = {}   # 账户 → 后台估值状态
@@ -466,6 +516,15 @@ def favicon():
                     '</svg>', media_type="image/svg+xml")
 
 
+@app.get("/auto-refresh.js", include_in_schema=False)
+def auto_refresh_js():
+    return FileResponse(
+        HERE / "static" / "auto-refresh.js",
+        media_type="application/javascript",
+        headers={"Cache-Control": "no-cache", "Content-Disposition": "inline"},
+    )
+
+
 @app.head("/", include_in_schema=False)
 def home_head():
     return Response(status_code=200)
@@ -478,7 +537,7 @@ def health(detail: int = 0):
     from invest.modules.data.polymarket_macro import POLY_LATEST_JSON
     from invest.modules.data.live_risk_radars import SFC_PARQUET, VRP_PARQUET
 
-    res: dict = {"status": "ok", "app": "ballast"}
+    res: dict = {"status": "ok", "app": "ballast", "build_id": BUILD_ID}
     if detail:
         def _mtime_iso(p: Path) -> str | None:
             try:

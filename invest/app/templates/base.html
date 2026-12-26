@@ -6,9 +6,11 @@
 {# 外网入口（NAS 分享平台）给每个页面加 Referrer-Policy: no-referrer，浏览器的表单提交会因此带 Origin: null，被网关当成跨站请求拒掉。
    页面自己声明同源可带来源，表单提交才带真实 Origin。 #}
 <meta name="referrer" content="same-origin">
+<meta name="build" content="{{ build_id }}">
 <title>{% block title %}Ballast{% endblock %}</title>
 <link rel="stylesheet" href="/static/app.css">
 <link rel="icon" type="image/svg+xml" href="/favicon.ico">
+<script src="/auto-refresh.js" defer></script>
 {% block headextra %}{% endblock %}
 </head>
 <body>
@@ -95,6 +97,9 @@
 {% block main %}{% endblock %}
 </main>
 <script>
+if (typeof window.__busy !== 'function') {
+  window.__busy = function () { return !!document.querySelector('[data-running]'); };
+}
 if (document.querySelector('[data-running]')) setTimeout(function () { location.reload(); }, 3000);
 </script>
 <script>
