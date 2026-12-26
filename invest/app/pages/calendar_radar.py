@@ -46,7 +46,7 @@ def _snapshot(account, day) -> dict:
     if not account:
         return _empty_snapshot(None, day)
     if account == "ALL_REAL":
-        real_accts = [a["account_id"] for a in store.accounts() if a.get("account_type") == "REAL"]
+        real_accts = [a["account_id"] for a in kit.accounts() if a.get("account_type") == "REAL"]
         if not real_accts:
             return _empty_snapshot("ALL_REAL", day)
         merged_h: dict[str, dict] = {}

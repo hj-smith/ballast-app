@@ -11,7 +11,7 @@ from invest.modules.data import get_security
 from invest.modules.data.index_bars import load_index_daily
 from invest.modules.data.bars import LISTED_FUND_DAILY
 from invest.modules.data.multi_asset_nav import _last_market_day, _price_frame
-from invest.modules.data.qdii_estimate import estimate_qdii_batch
+from invest.modules.data.qdii_estimate import classify_qdii_proxy, estimate_qdii_batch, fetch_market_snapshot
 from invest.modules.ledger import load_state
 from invest.modules.portfolio import advanced
 from invest.platform import calendar
@@ -501,6 +501,7 @@ def calculate(states, start, sessions, securities, quotes, bench, names, period=
             qdii_est_map = {}
     qdii_est_daily_sum = 0.0
     qdii_estimated_count = 0
+    fx_series = None
     for r in rows:
         if r["kind"] == "OTC_FUND" and r["delayed"] and r["qty"] > 0 and r["price_day"] is not None:
             est = qdii_est_map.get((r["code"], r["price_day"]))
@@ -513,6 +514,34 @@ def calculate(states, start, sessions, securities, quotes, bench, names, period=
                 r["est_basis"] = est.basis_text
                 qdii_est_daily_sum += est_daily_pnl
                 qdii_estimated_count += 1
+            else:
+                spec = classify_qdii_proxy(r["code"], r["name"])
+                if spec is not None and r["price"] is not None:
+                    # 海外休市日（如圣诞/感恩节）：海外指数无新收盘，仅按汇率变动或休市持平给出明确参考估算
+                    fx_ret = 0.0
+                    if spec.fx_symbol:
+                        if fx_series is None:
+                            try:
+                                fx_series = fetch_market_snapshot({spec.fx_symbol}).get(spec.fx_symbol, {})
+                            except Exception:
+                                fx_series = {}
+                        fx_prev = fx_series.get(r["price_day"])
+                        fx_end = fx_series.get(end)
+                        if fx_prev and fx_end and fx_prev > 0:
+                            fx_ret = (fx_end / fx_prev - 1.0) * (-1.0 if spec.fx_invert else 1.0)
+                    est_daily_pnl = round(float(r["price"]) * float(r["qty"]) * fx_ret, 2)
+                    r["daily"] = est_daily_pnl
+                    r["daily_estimated"] = True
+                    r["est_nav"] = round(float(r["price"]) * (1.0 + fx_ret), 4)
+                    mmdd = end.strftime("%m-%d")
+                    if abs(fx_ret) > 1e-6:
+                        r["est_tag"] = f"估 {mmdd} · 海外休市/仅计汇率"
+                        r["est_basis"] = f"{mmdd} 海外股市休市，仅按人民币汇率变动（{fx_ret:+.2%}）参考估算"
+                    else:
+                        r["est_tag"] = f"{mmdd} 海外休市 · 净值持平"
+                        r["est_basis"] = f"{mmdd} 海外股市休市，沿用 {r['price_day']} 净值"
+                    qdii_est_daily_sum += est_daily_pnl
+                    qdii_estimated_count += 1
     qdii_est_daily_sum = round(qdii_est_daily_sum, 2)
     base_daily = path[-1]["profit"]
     daily_with_est = round(float(base_daily or 0.0) + qdii_est_daily_sum, 2) if qdii_estimated_count else base_daily
