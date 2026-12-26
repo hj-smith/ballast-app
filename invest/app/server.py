@@ -732,23 +732,25 @@ def _scan_candidates(day=None, sort="rating", rating=""):
 
 
 def _paper_summary() -> dict:
-    """读取 18 套组合模拟盘、早期策略模拟盘及明日待执行委托摘要。"""
+    """读取全部组合模拟盘、早期策略模拟盘及明日待执行委托摘要（排除过期旧 PARTIAL 残留）。"""
     def load():
         conn = kit.sqlite_conn(BUSINESS_DB)
         paper_count = conn.execute("SELECT COUNT(*) FROM port_paper_account").fetchone()[0]
         sim_rows = conn.execute(
             "SELECT account_id, name, current_day, status FROM strategy_account ORDER BY rowid"
         ).fetchall()
+        latest_nav_day = conn.execute("SELECT MAX(trading_date) FROM port_paper_nav").fetchone()[0] or _today().isoformat()
         order_rows = conn.execute(
             "SELECT exec_day, side, COUNT(*) "
-            "FROM port_paper_order WHERE status IN ('PENDING', 'PARTIAL') "
-            "GROUP BY exec_day, side ORDER BY exec_day"
+            "FROM port_paper_order WHERE status = 'PENDING' AND exec_day >= ? "
+            "GROUP BY exec_day, side ORDER BY exec_day",
+            (latest_nav_day,),
         ).fetchall()
         next_day = order_rows[0][0] if order_rows else None
         pending_accts = conn.execute(
             "SELECT COUNT(DISTINCT account_id) FROM port_paper_order "
-            "WHERE status IN ('PENDING', 'PARTIAL') AND exec_day=?", (next_day,)
-        ).fetchone()[0]
+            "WHERE status = 'PENDING' AND exec_day=?", (next_day,)
+        ).fetchone()[0] if next_day else 0
         conn.close()
         pending_buy = sum(cnt for d, side, cnt in order_rows if d == next_day and side == "BUY")
         pending_sell = sum(cnt for d, side, cnt in order_rows if d == next_day and side == "SELL")
@@ -1592,7 +1594,7 @@ def _collect_watermarks(expected_day: date, job: dict | None, bars: pd.DataFrame
     conn.close()
     add("每日选股规则扫描", scan_last, expected_day, "总览、今日候选、实证选股、模拟盘调仓",
         coverage=f"{alpha_scanned} / 9 条主力实证规则（在用）", insufficient=alpha_scanned < 9)
-    add("18 套模拟盘每日净值", paper_last, expected_day, "模拟交易、组合分析、复盘与日记",
+    add(f"{paper_total} 套模拟盘每日净值", paper_last, expected_day, "模拟交易、组合分析、复盘与日记",
         coverage=f"{paper_cnt} / {paper_total} 户", insufficient=bool(paper_total and paper_cnt < paper_total))
 
     # 7. 采集子模块实际落盘覆盖（严禁仅凭采样或日志状态标正常）
@@ -1775,16 +1777,25 @@ def _data_status():
             }
             for j in (job.get("jobs") or [])
         ] if job else []
-        research_steps = [
-            {
+        def _step_row(st: dict) -> dict:
+            summ = _format_research_detail(st)
+            raw_st = st.get("status")
+            is_err = raw_st in ("失败", "failed")
+            warn_markers = ("采集存在异常", "净值 None", "AI 评级 0 条", "失败 1", "失败 2", "候选池 0 只")
+            is_warn = (not is_err) and any(m in summ for m in warn_markers)
+            lbl = JOB_STATUS_LABELS.get(raw_st, raw_st or "状态未记录")
+            if is_warn:
+                lbl = "部分异常/空产出"
+            return {
                 "name": st.get("名称", ""),
-                "status_label": JOB_STATUS_LABELS.get(st.get("status"), st.get("status") or "状态未记录"),
-                "is_error": st.get("status") in ("失败", "failed"),
+                "status_label": lbl,
+                "is_error": is_err,
+                "is_warn": is_warn,
                 "seconds": st.get("seconds") or 0,
-                "summary": _format_research_detail(st),
+                "summary": summ,
             }
-            for st in (research.get("steps") or [])
-        ] if research else []
+
+        research_steps = [_step_row(st) for st in (research.get("steps") or [])] if research else []
         has_failed = any(int(r["failed"] or 0) > 0 for r in job_rows)
         job_status = job.get("status") if job else None
         job_status_label = "无正式全量记录"
@@ -1799,9 +1810,10 @@ def _data_status():
             "bars_last": bars_last, "scan_last": scan_last,
             "expected_day": str(expected_day),
             "watermarks": watermarks, "health_alerts": health_alerts,
+            "data_lake": dl_status,
             "fin_count": len(fin_ids), "actions_count": actions.security_id.nunique(),
         }
-    return kit.cached_sig("data_status_v4", _data_status_sig(), build)
+    return kit.cached_sig("data_status_v5", _data_status_sig(), build)
 
 
 BACKTEST_JSON = DATA_ROOT / "报告缓存" / "规则回测.json"

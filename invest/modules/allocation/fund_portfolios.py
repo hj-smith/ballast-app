@@ -407,7 +407,7 @@ R124_OBS = {
     JEPA_PA_V5: (
         "进攻门控 · 自研JEPA-PA v5双池锐矛 · 观察",
         "自研JEPA-PA v5双池",
-        "自研世界模型 v5 双池进攻旗舰方案（已修复重叠慢股挤占仓位并解除多余避险降仓）。由稳健底座 v4.5 与全新 4 架构跨股票自注意力连续右尾神经引擎各自挑出前 8 只尖子股合并 12 股，在最终 12 股内平等起步、按公募重仓与近 21 日趋势龙头加权并辅以轻量重叠与防守认可（单股封顶 12%），大类仓位与现役默认同等全速进攻。100 万/300 万 5% 溢价门禁内生年化 +20.50%/+20.47%（实价 +20.72%/+20.53%）、最大回撤 −14.60%/−14.54%、夏普 1.44/1.46、双倍摩擦 +19.86%/+19.53%、近 3 年年化 +30.11%/+30.38%（2024 +45.1%、2025 +28.3%、2026 +16.8%/+18.0%）、3 年滚动相对默认双资金胜率 93/103（全系统历史新高）。",
+        "自研世界模型 v5 前向观察方案（暂不替换现役默认）。用自研 v4.5 稳健底座与跨股神经网络各挑前 8 只尖子股，合并去重后最多持 12 只（部分月份两池重叠或经单股上限/整手取整后实际落地约 9～12 只，单股封顶 12%），大类仓位与现役默认一致。100 万/300 万 11.5 年年化 +20.50%/+20.47%、最大回撤 −14.60%/−14.54%、夏普 1.44/1.46；但近 3 年年化 +30.11% 低于现役默认（+35.58%），目前放前向模拟盘观察，待实盘持续跑赢后再评估升级。",
         "#c2410c",
     ),
     VANGUARD_ADAP15: (
@@ -996,7 +996,7 @@ def schemes():
     wdro_schemes = {"fund_main_towdro", "fund_main_synergy"} | (set(V2_FAMILY_OBS) - {"fund_v2_mm63"})
     return {key: dict(short=name, name=name, category=scheme_category(key), style="月度调仓 · 场内基金与个股",
                       period_label="2017 年起" if key in LEARNED else "2008–2026 拼接",
-                      desc=(description if key.endswith("_reference") or key in ROTATIONS
+                      desc=(description if key.endswith("_reference") or key in ROTATIONS or key in R124_OBS
                             else (wdro_stock_rule + description if key in wdro_schemes else stock_rule + description)),
                       raw_note=basis(key),
                       metrics_11y=dict(cagr=None, sharpe=None, calmar=None, max_dd=None,
@@ -1285,11 +1285,30 @@ def choose_funds(funds, quotes, session, held=()):
         chosen = choices[0]
         is_iopv = chosen.get("premium_basis") == "same_date_iopv"
         if not chosen["ready"]:
-            otc_tip = (
-                "；建议改走 0% 溢价场外纳指 100 纯指数联接多只并排日定投（如 000834/008971/017091 等，满 7 天免惩罚费）"
-                if anchor == "513100"
-                else ("；建议改走 0% 溢价场外标普 500 纯指数联接分批申购（如 017641/050025 等，满 7 天免惩罚费）" if anchor == "513500" else "")
-            )
+            otc_tip = ""
+            if anchor in ("513100", "513500"):
+                try:
+                    from invest.modules.data import otc_funds as _otc_mod
+                    _omap = _otc_mod.load_otc_fund_map()
+                    _cands = ("000834", "008971", "017091", "270042", "040046") if anchor == "513100" else ("050025", "017641", "019305", "006075")
+                    _open_list = []
+                    for _oc in _cands:
+                        _info = _omap.get(_oc) or {}
+                        _st = str(_info.get("purchase_status") or "")
+                        _lim = _info.get("daily_limit")
+                        if ("暂停" in _st) or (_lim is not None and float(_lim) <= 0):
+                            continue
+                        if _lim is not None and float(_lim) > 0:
+                            _open_list.append(f"{_oc}(限额{int(float(_lim))}元/日)")
+                        else:
+                            _open_list.append(_oc)
+                    if _open_list:
+                        _lbl = "纳指 100" if anchor == "513100" else "标普 500"
+                        otc_tip = f"；当前可申购的 0% 溢价场外{_lbl}联接：{'、'.join(_open_list[:3])}（已过滤暂停申购品种，满 7 天免惩罚费）"
+                    else:
+                        otc_tip = "；当前主流场外联接多处于暂停或极低限额状态，预算先留现金/货基等待溢价回落至 5% 以内"
+                except Exception:
+                    otc_tip = "；可改走当前开放申购的 0% 溢价场外指数联接，或先留现金/货基等待溢价回落"
             if is_iopv:
                 reason = f"按 {session} 交易所 IOPV 估算溢价 {chosen['premium']:+.2%}（超过 5%，暂停新增买入，列出目标差额{otc_tip}）"
             else:
@@ -1453,9 +1472,10 @@ def vanguard_boost_status(
                     # 空表、首段断档、中间断档或尾段停更超 10 自然日均强制退回 1.00 倍无杠杆防守
                     active_lev = 1.0 if stale_or_gapped else cur_l
                 else:
-                    active_lev = 1.0 if stale_or_gapped else target_lev
+                    # 常驻 1.5 倍两融与期指免息 1.5 倍不依赖回撤切换开关，恒按目标倍率运行
+                    active_lev = target_lev
     except Exception:
-        active_lev = 1.0
+        active_lev = 1.0 if mode == "low_churn_adaptive" else target_lev
 
     target_gross = round(own_equity * active_lev, 2)
     borrow_amount = round(max(target_gross - own_equity, 0.0), 2)
@@ -1515,9 +1535,11 @@ def vanguard_boost_status(
         "regime_label": regime_label,
         "tone": tone,
         "action_note": action_note,
+        "reason": action_note,
         "base_dd_pct": round(base_dd * 100.0, 2),
         "base_vol20_pct": round(base_vol20 * 100.0, 1),
         "annual_borrow_rate_pct": round(borrow_rate * 100.0, 2),
+        "capital": round(own_equity, 2),
         "own_equity": round(own_equity, 2),
         "target_gross": target_gross,
         "borrow_amount": borrow_amount,

@@ -3434,6 +3434,33 @@ def settlement_summary(plan: dict) -> dict:
     }
 
 
+def _eligible_buy_accounts(order: dict, accounts: list[dict]) -> list[str]:
+    """按资产类型筛选真实可买账户：积存金仅派发积存金/理财平台，场内股/ETF/转债仅派发证券户，场外基金优先代销/原持仓户。"""
+    itype = str(order.get("instrument_type") or "STOCK").upper()
+    code = str(order.get("code") or "")
+    all_ids = [a["account_id"] for a in accounts]
+    if not all_ids:
+        return []
+    if itype == "GOLD_ACCUM":
+        holders = [a["account_id"] for a in accounts if code in (a.get("holdings") or {})]
+        if holders:
+            return holders
+        non_broker = [a["account_id"] for a in accounts if not _is_brokerage_account(a["account_id"])]
+        return non_broker or all_ids
+    if itype in ("STOCK", "ETF", "CB"):
+        brokers = [a["account_id"] for a in accounts if _is_brokerage_account(a["account_id"])]
+        return brokers or all_ids
+    if itype == "OTC_FUND":
+        holders = [a["account_id"] for a in accounts if code in (a.get("holdings") or {})]
+        non_broker = [a["account_id"] for a in accounts if not _is_brokerage_account(a["account_id"])]
+        ordered = []
+        for aid in holders + non_broker + all_ids:
+            if aid not in ordered:
+                ordered.append(aid)
+        return ordered
+    return all_ids
+
+
 def mark_buy_funding(plan: dict, accounts: list[dict]) -> None:
     settlement = settlement_summary(plan)
     available = {item["account_id"]: round(float(item["cash"]), 2) for item in accounts}
@@ -3445,14 +3472,24 @@ def mark_buy_funding(plan: dict, accounts: list[dict]) -> None:
         account = order["account_id"]
         cost = round(order["trade_amount"] + order["fee"], 2)
         if plan.get("pooled_accounts"):
-            account = max(available, key=available.get)
+            elig = _eligible_buy_accounts(order, accounts)
+            account = max(elig, key=lambda aid: available.get(aid, -1e18)) if elig else max(available, key=available.get)
+            order["account_id"] = account
         funded = cost <= available.get(account, 0) and (not protected or cost <= spendable)
         if order.get("pending_quote"):
             order.update(cash_covered=funded, funding_status="待核价，份额仅预览", pending_funding=True)
             pending += 1
             continue
         if not funded:
-            status = "待确认跨户划转及到账后重算" if plan.get("pooled_accounts") else "待确认到账后重算"
+            if plan.get("auto_margin_borrow", 0.0) > 0 and _is_brokerage_account(account):
+                status = "两融融资额度覆盖（请于券商信用户执行融资买入）"
+                funded = True
+            else:
+                status = (
+                    f"请划转资金至「{account}」或待卖出到账后买入"
+                    if plan.get("pooled_accounts")
+                    else "待确认到账后重算"
+                )
         else:
             status = "账面现款覆盖，请核对交易权限"
             order["account_id"] = account
@@ -4165,9 +4202,30 @@ def generate_rebalance_plan(
 
     boost_ref = strategy_key.removeprefix("alloc:")
     apex_spec_pre = alloc_engine.fund_portfolios.APEX_CTA_SPECS.get(boost_ref)
+    vanguard_spec_pre = alloc_engine.fund_portfolios.VANGUARD_BOOST_SPECS.get(boost_ref)
+    auto_margin_borrow = 0.0
+    effective_extra_cash = float(extra_cash or 0.0)
+    if vanguard_spec_pre and vanguard_spec_pre.get("mode") != "futures_basis" and abs(effective_extra_cash) < 1e-6:
+        own_eq_pre = max(0.0, float(est_mv + est_cash))
+        vb_pre = alloc_engine.fund_portfolios.vanguard_boost_status(boost_ref, capital=own_eq_pre)
+        if vb_pre and float(vb_pre.get("borrow_amount") or 0.0) > 100.0:
+            auto_margin_borrow = round(float(vb_pre["borrow_amount"]), 2)
+            effective_extra_cash = auto_margin_borrow
+    elif apex_spec_pre and float(apex_spec_pre.get("spot_lev") or 1.0) > 1.01 and float(apex_spec_pre.get("annual_borrow_rate") or 0.0) > 0 and abs(effective_extra_cash) < 1e-6:
+        own_eq_pre = max(0.0, float(est_mv + est_cash)) * (1.0 - reserve_ratio)
+        auto_margin_borrow = round(own_eq_pre * float(apex_spec_pre["spot_pct"]) * (float(apex_spec_pre["spot_lev"]) - 1.0), 2)
+        effective_extra_cash = auto_margin_borrow
+
     spot_alloc_ratio = float(apex_spec_pre["spot_pct"]) if apex_spec_pre else 1.0
-    effective_spot_scale = max(0.0, (1.0 - reserve_ratio) * spot_alloc_ratio)
-    total_cash_reserve_ratio = round(max(0.0, 1.0 - effective_spot_scale), 8)
+    if apex_spec_pre and auto_margin_borrow > 0:
+        # 含两融增压的全天候方案：target_capital 已包含 auto_margin_borrow，期货现金按自有资金占比扣留
+        own_tot_pre = max(1.0, float(est_mv + est_cash))
+        futures_ratio_eff = round((1.0 - reserve_ratio) * float(apex_spec_pre["cash_carve_pct"]) * own_tot_pre / (own_tot_pre + auto_margin_borrow), 8)
+        effective_spot_scale = max(0.0, 1.0 - reserve_ratio - futures_ratio_eff)
+        total_cash_reserve_ratio = round(max(0.0, 1.0 - effective_spot_scale), 8)
+    else:
+        effective_spot_scale = max(0.0, (1.0 - reserve_ratio) * spot_alloc_ratio)
+        total_cash_reserve_ratio = round(max(0.0, 1.0 - effective_spot_scale), 8)
     if effective_spot_scale < 0.999999:
         targets = {code: dict(asset, weight=asset["weight"] * effective_spot_scale)
                    for code, asset in target_pack["targets"].items()}
@@ -4205,7 +4263,7 @@ def generate_rebalance_plan(
         accounts=accounts_list,
         separate_accounts=separate_accounts,
         target_items=target_pack["targets"],
-        extra_cash=extra_cash,
+        extra_cash=effective_extra_cash,
         incremental_only=incremental_only,
         min_trade_pct=min_trade_pct,
         cash_policy=resolved_cash_policy,
@@ -4247,7 +4305,7 @@ def generate_rebalance_plan(
                 keep_cap=keep_cap if rotate_stocks else 0.0, max_stocks=max_stocks if rotate_stocks else 0,
                 cb_sleeve_mode=resolved_cb_mode, cb_sleeve=cb_sleeve_info,
                 intraday_clock=dict(INTRADAY_CLOCK_GUIDE), us_parking_guide=us_parking_guide,
-                vanguard_boost=None, apex_cta_plan=None)
+                vanguard_boost=None, apex_cta_plan=None, auto_margin_borrow=auto_margin_borrow)
     boost_ref = strategy_key.removeprefix("alloc:")
     if boost_ref in alloc_engine.fund_portfolios.VANGUARD_BOOST_SPECS:
         own_eq = max(0.0, float(est_mv + est_cash))

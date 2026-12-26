@@ -221,7 +221,7 @@
   {% for d in dv.holdings %}
   <tr>
     <td class="l">{{ d.code|stock(d.name) }}</td>
-    <td class="num">{% if d.ttm_cash_per_share is not none %}{{ '%.4f'|format(d.ttm_cash_per_share) }}{% else %}—<span class="s">{{ d.ttm_reason }}</span>{% endif %}</td>
+    <td class="num">{% if d.ttm_cash_per_share is not none %}{{ '%.4f'|format(d.ttm_cash_per_share) }}{% if d.ttm_reason %}<span class="s">{{ d.ttm_reason }}</span>{% endif %}{% else %}—<span class="s">{{ d.ttm_reason }}</span>{% endif %}</td>
     <td class="num">{{ d.dividend_yield|pct }}</td>
     <td class="num">{{ d.annual_dividend|money }}</td>
     <td class="num">{{ d.received_cash|money }}</td>

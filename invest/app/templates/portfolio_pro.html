@@ -93,7 +93,35 @@
   <form id="portfolio-comparison-form" method="get" action="/portfolio/backtest">
     <input type="hidden" name="account" value="{{ selected }}">
     <div class="port-compare-controls">
-      <label>对比方案 <select name="target_scheme">{% for key, item in schemes.items() %}<option value="{{ key }}" {% if key == default_scheme %}selected{% endif %}>{{ item.short }}</option>{% endfor %}</select></label>
+      <label>对比方案 <select name="target_scheme">
+        {% set _cat_order = ['主力旗舰（不借钱）','两融与期指增压','全天候多引擎（+商品多空）','自研世界模型演进','进攻门控与海外对照','经典底盘与历史研究'] %}
+        {% set _seen = [] %}
+        {% for _cat in _cat_order %}
+          {% set _grp = [] %}
+          {% for key, item in schemes.items() if item.get('category') == _cat %}
+            {% if _grp.append((key, item)) %}{% endif %}
+            {% if _seen.append(key) %}{% endif %}
+          {% endfor %}
+          {% if _grp %}
+          <optgroup label="{{ _cat }}（{{ _grp|length }} 套）">
+            {% for key, item in _grp %}
+            <option value="{{ key }}" {% if key == default_scheme %}selected{% endif %}>{{ item.short }}</option>
+            {% endfor %}
+          </optgroup>
+          {% endif %}
+        {% endfor %}
+        {% set _rest = [] %}
+        {% for key, item in schemes.items() if key not in _seen %}
+          {% if _rest.append((key, item)) %}{% endif %}
+        {% endfor %}
+        {% if _rest %}
+        <optgroup label="其他历史与规则方案（{{ _rest|length }} 套）">
+          {% for key, item in _rest %}
+          <option value="{{ key }}" {% if key == default_scheme %}selected{% endif %}>{{ item.short }}</option>
+          {% endfor %}
+        </optgroup>
+        {% endif %}
+      </select></label>
       <label>加载历史长度 <select name="years"><option value="21" selected>全部可用历史</option><option value="11">近 11 年</option><option value="10">10 年</option><option value="5">5 年</option><option value="3">3 年</option><option value="1">1 年</option></select></label>
       <label>推演年数 <select name="mc_years"><option value="5" selected>5 年</option><option value="10">10 年</option></select></label>
       <label>每月定投（元） <input name="monthly_dca" type="number" min="0" step=".01" value="0" required></label>

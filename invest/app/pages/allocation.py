@@ -49,6 +49,63 @@ def _norm_share_class(share_class: str) -> str:
     return 'C' if str(share_class).upper() == 'C' else 'A'
 
 
+def _rescale_spot_allocation(
+    data: dict,
+    total_capital: float,
+    spot_cap: float,
+    *,
+    futures_cash: float = 0.0,
+    borrow_amount: float = 0.0,
+) -> dict:
+    """将按现货腿资金 `spot_cap` 算出的配置清单对齐到总自有本金 `total_capital` 口径。
+
+    确保：
+    - 全天候不借钱（87%/88% 现货 + 13%/12% 期货现金）：ETF 权重 + 个股权重 + 期货现金权重严格等于 100.0%；
+    - 猛将增压 1.5 倍两融（150% 现货 = 100% 自有 + 50% 融资）：ETF + 个股合计 150.0%，明确区分自有与融资；
+    - 整手股数与参考金额均基于真实的 `spot_cap` 计算，杜绝上下账自相矛盾。
+    """
+    if total_capital <= 0:
+        return data
+    scale = spot_cap / total_capital
+    out = dict(data)
+    out["capital"] = round(total_capital, 2)
+    out["spot_capital"] = round(spot_cap, 2)
+    out["spot_scale"] = round(scale, 6)
+    out["futures_cash"] = round(futures_cash, 2)
+    out["borrow_amount"] = round(borrow_amount, 2)
+    out["stock_weight"] = float(data.get("stock_weight") or 0.0) * scale
+
+    new_rows = []
+    for r in data.get("rows") or []:
+        nr = dict(r)
+        nr["weight"] = float(r.get("weight") or 0.0) * scale
+        new_rows.append(nr)
+    out["rows"] = new_rows
+    out["etf_rows"] = [r for r in new_rows if not r.get("is_stock_sleeve")]
+
+    new_picks = []
+    for p in data.get("stock_picks") or []:
+        npk = dict(p)
+        npk["total_weight"] = float(p.get("total_weight") or 0.0) * scale
+        new_picks.append(npk)
+    out["stock_picks"] = new_picks
+
+    es = dict(data.get("execution_summary") or {})
+    spot_residual = float(es.get("cash_residual") or 0.0)
+    es["total_capital"] = round(total_capital, 2)
+    es["spot_capital"] = round(spot_cap, 2)
+    es["spot_cash_residual"] = round(spot_residual, 2)
+    es["futures_cash"] = round(futures_cash, 2)
+    es["borrow_amount"] = round(borrow_amount, 2)
+    if futures_cash > 0 and borrow_amount <= 0:
+        es["cash_residual"] = round(futures_cash + spot_residual, 2)
+        es["strategic_cash"] = round(futures_cash, 2)
+    else:
+        es["cash_residual"] = round(spot_residual, 2)
+    out["execution_summary"] = es
+    return out
+
+
 def _allocation(scheme: str, capital: float | str, sources: tuple | None = None, account="") -> dict:
     if scheme not in alloc.SCHEMES:
         raise HTTPException(422, f"未知配置方案：{scheme}")
@@ -64,15 +121,41 @@ def _allocation(scheme: str, capital: float | str, sources: tuple | None = None,
         from invest.modules.simulation import derivatives_paper as dp
 
         held = load_account_holdings("real", account or "ALL")["holdings"]
-        data = alloc.compute_live_allocation(scheme, capital=amount, held_codes=set(held))
         entries = alloc.fund_portfolios.cash_entries(scheme, amount, with_details=True)
         extra: dict = {'cash_entries': entries}
+        spot_cap = amount
+        futures_cash = 0.0
+        borrow_amount = 0.0
         if scheme in alloc.fund_portfolios.APEX_CTA_SPECS:
             raw_plan = alloc.fund_portfolios.apex_cta_execution_plan(scheme, capital=amount)
-            extra['apex_cta_plan'] = dl.enrich_apex_plan_with_live_quotes(raw_plan)
+            ap = dl.enrich_apex_plan_with_live_quotes(raw_plan)
+            extra['apex_cta_plan'] = ap
             extra['futures_paper'] = dp.get_futures_paper_summary(scheme)
+            if ap:
+                futures_cash = float(ap.get("futures_cash") or 0.0)
+                if scheme == alloc.fund_portfolios.APEX_FUT15:
+                    # 期指免息版：现货自有 85%，额外 0.5x 通过股指期货合约承载，不借两融
+                    spot_cap = float(ap.get("spot_own") or amount * 0.85)
+                    borrow_amount = 0.0
+                else:
+                    spot_cap = float(ap.get("spot_gross") or ap.get("spot_own") or amount)
+                    borrow_amount = float(ap.get("spot_borrow") or 0.0)
         elif scheme in alloc.fund_portfolios.VANGUARD_BOOST_SPECS:
-            extra['vanguard_boost'] = alloc.fund_portfolios.vanguard_boost_status(scheme, capital=amount)
+            vb = alloc.fund_portfolios.vanguard_boost_status(scheme, capital=amount)
+            extra['vanguard_boost'] = vb
+            if vb:
+                if vb.get("mode") == "futures_basis":
+                    # 期指免息 1.5 倍：现货满配 1.0x 自有，额外 0.5x 由股指期货合约承载
+                    spot_cap = amount
+                    borrow_amount = 0.0
+                else:
+                    spot_cap = float(vb.get("target_gross") or amount)
+                    borrow_amount = float(vb.get("borrow_amount") or 0.0)
+        data = alloc.compute_live_allocation(scheme, capital=spot_cap, held_codes=set(held))
+        if abs(spot_cap - amount) > 1e-6 or futures_cash > 0 or borrow_amount > 0:
+            data = _rescale_spot_allocation(
+                data, amount, spot_cap, futures_cash=futures_cash, borrow_amount=borrow_amount
+            )
         return {**data, **extra}
     if scheme != 'core_band_rebal':
         return alloc.compute_live_allocation(scheme, capital=amount)

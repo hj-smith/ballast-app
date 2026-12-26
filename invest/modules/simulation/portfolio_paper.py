@@ -1977,10 +1977,12 @@ def _monthly_due(account, day, conn=None):
         return False
     if (account["last_rebal_day"] or account["start_day"])[:7] < day.isoformat()[:7]:
         return True
-    # 猛将低频顺风增压：每周首个交易日检查当前杠杆与目标挡位是否发生切换（1.5x <-> 1.0x）
-    if account["strategy_ref"] == alloc_engine.fund_portfolios.VANGUARD_ADAP15 and conn is not None:
+    # 杠杆/全天候多引擎方案：每周首个交易日或当前杠杆与目标挡位偏差 >= 0.25 时自动调齐（避免长期卡在 1.0x）
+    fp = alloc_engine.fund_portfolios
+    if (account["strategy_ref"] in fp.VANGUARD_BOOST_SPECS or account["strategy_ref"] in fp.APEX_CTA_SPECS) and conn is not None:
         prev_day_s = str(account["current_day"] or account["start_day"])
-        if pd.Timestamp(day).to_period("W") != pd.Timestamp(prev_day_s).to_period("W"):
+        is_new_week = pd.Timestamp(day).to_period("W") != pd.Timestamp(prev_day_s).to_period("W")
+        if is_new_week or account["strategy_ref"] != fp.VANGUARD_ADAP15:
             active_lev, _, _ = _boost_leverage(account["strategy_ref"], day)
             row = conn.execute(
                 "SELECT nav, market_value FROM port_paper_nav WHERE account_id=? ORDER BY trading_date DESC LIMIT 1",

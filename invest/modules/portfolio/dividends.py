@@ -21,10 +21,39 @@ from decimal import Decimal, ROUND_HALF_UP
 
 from invest.modules.data import get_security, latest_asset_price, load_corporate_actions, load_daily
 from invest.modules.ledger import load_seed, load_state, merge_actions, total_qty
-from invest.platform.runtime.paths import ACCOUNTS_DB, SEED_ROOT
+from invest.platform.runtime.paths import ACCOUNTS_DB, BUSINESS_DB, SEED_ROOT, STD_ROOT
 
 ZERO = Decimal("0")
 TTM_DAYS = 365
+_REINVEST_INDEX_ETFS: dict[str, str] = {
+    "512890": "红利低波指数分红再投型 ETF（股息已并入净值，参考前十大成分股股息率约 4.2%）",
+    "513110": "纳指100分红再投型 QDII ETF（底层美股股息已并入净值，不单独现金派息）",
+    "513100": "纳指100分红再投型 QDII ETF（底层美股股息已并入净值，不单独现金派息）",
+    "513650": "标普500分红再投型 QDII ETF（底层美股股息已并入净值，不单独现金派息）",
+    "513500": "标普500分红再投型 QDII ETF（底层美股股息已并入净值，不单独现金派息）",
+    "518880": "黄金现货 ETF（无股息分红）",
+    "518800": "黄金现货 ETF（无股息分红）",
+    "159934": "黄金现货 ETF（无股息分红）",
+}
+
+
+def _etf_ttm_cash_div(code: str, on_date: date) -> Decimal | None:
+    """从 std/etf_actions/actions.parquet 读取 ETF 近 12 个月现金派息合计。"""
+    ea_path = STD_ROOT / "etf_actions" / "actions.parquet"
+    if not ea_path.exists():
+        return None
+    try:
+        import pandas as pd
+        ea = pd.read_parquet(ea_path)
+        sub = ea[(ea["code"].astype(str) == str(code)) & (ea["event_type"] == "DIVIDEND") & ea["cash_div"].notna()].copy()
+        if sub.empty:
+            return None
+        start, end = _window(on_date)
+        sub["ex_date"] = pd.to_datetime(sub["ex_date"]).dt.date
+        sub = sub[(sub["ex_date"] > start) & (sub["ex_date"] <= end)]
+        return sum((Decimal(str(v)) for v in sub["cash_div"].tolist()), ZERO)
+    except Exception:
+        return None
 
 
 def _q(value: Decimal | None, places: int) -> Decimal | None:
@@ -127,7 +156,14 @@ def _holding_row(state, security_id: str, on_date: date) -> dict:
         ttm, ttm_reason = ZERO, "场外基金分红默认红利再投资，收益已体现在净值里，这里不单列"
     elif not actions:
         if security["instrument_type"] == "ETF":
-            ttm, ttm_reason = ZERO, "该 ETF 近一年无现金分红"
+            etf_div = _etf_ttm_cash_div(security["code"], on_date)
+            if etf_div is not None and etf_div > ZERO:
+                ttm, ttm_reason = etf_div, None
+            else:
+                ttm = ZERO
+                ttm_reason = _REINVEST_INDEX_ETFS.get(
+                    security["code"], "分红再投型或近一年无现金派息 ETF（收益体现于净值）"
+                )
         else:
             ttm, ttm_reason = None, "公司行动表里没有这只证券的记录，TTM 每股分红未知"
     else:

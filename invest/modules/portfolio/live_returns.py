@@ -11,10 +11,11 @@ from invest.modules.data import get_security
 from invest.modules.data.index_bars import load_index_daily
 from invest.modules.data.bars import LISTED_FUND_DAILY
 from invest.modules.data.multi_asset_nav import _last_market_day, _price_frame
+from invest.modules.data.qdii_estimate import estimate_qdii_batch
 from invest.modules.ledger import load_state
 from invest.modules.portfolio import advanced
 from invest.platform import calendar
-from invest.platform.runtime.paths import ACCOUNTS_DB
+from invest.platform.runtime.paths import ACCOUNTS_DB, BUSINESS_DB
 
 
 ZERO = Decimal(0)
@@ -482,8 +483,40 @@ def calculate(states, start, sessions, securities, quotes, bench, names, period=
                          kind=sec["instrument_type"], qty=float(quantities[key]), price=float(price) if price else None,
                          price_day=stamp, proxy=proxy, delayed=key in stale, value=money(value), cost=money(cost),
                          floating=money(floating), floating_rate=float(floating/cost) if floating is not None and cost>0 else None,
-                         daily=money(daily.get(key)), contribution=money(contribution[key]) if observed and not missing
+                         daily=money(daily.get(key)), daily_estimated=False, est_nav=None, est_tag=None, est_basis=None,
+                         contribution=money(contribution[key]) if observed and not missing
                          and (not quantities[key] or stamp > first or contribution[key]) else None))
+
+    # 对净值滞后的场外海外 QDII 基金叠加隔夜指数+汇率估算，补齐“最近一日”参考盈亏（避免整列空白 —）
+    qdii_inputs = [
+        (r["code"], r["name"], r["price"], r["price_day"])
+        for r in rows
+        if r["kind"] == "OTC_FUND" and r["delayed"] and r["qty"] > 0 and r["price"] is not None and r["price_day"] is not None
+    ]
+    qdii_est_map = {}
+    if qdii_inputs:
+        try:
+            qdii_est_map = estimate_qdii_batch(qdii_inputs)
+        except Exception:
+            qdii_est_map = {}
+    qdii_est_daily_sum = 0.0
+    qdii_estimated_count = 0
+    for r in rows:
+        if r["kind"] == "OTC_FUND" and r["delayed"] and r["qty"] > 0 and r["price_day"] is not None:
+            est = qdii_est_map.get((r["code"], r["price_day"]))
+            if est is not None:
+                est_daily_pnl = round(float(est.est_nav - est.prev_nav) * r["qty"], 2)
+                r["daily"] = est_daily_pnl
+                r["daily_estimated"] = True
+                r["est_nav"] = round(float(est.est_nav), 4)
+                r["est_tag"] = est.short_tag
+                r["est_basis"] = est.basis_text
+                qdii_est_daily_sum += est_daily_pnl
+                qdii_estimated_count += 1
+    qdii_est_daily_sum = round(qdii_est_daily_sum, 2)
+    base_daily = path[-1]["profit"]
+    daily_with_est = round(float(base_daily or 0.0) + qdii_est_daily_sum, 2) if qdii_estimated_count else base_daily
+
     rows.sort(key=lambda item: -abs(item["contribution"] or item["floating"] or 0))
     basis = total(costs[key] for key in keys if quantities[key])
     floating = market - basis if market is not None and basis is not None else None
@@ -495,7 +528,11 @@ def calculate(states, start, sessions, securities, quotes, bench, names, period=
     return dict(start=first, end=end, since=initial, snapshot=snapshot, period=period, history=path,
                 opening=money(opening), equity=money(equity), market=money(market), cash=money(cash), due=money(due),
                 cost=money(basis), floating=money(floating), floating_rate=float(floating/basis) if floating is not None and basis>0 else None,
-                daily=path[-1]["profit"], daily_rate=path[-1]["rate"], profit=money(cumulative) if has_observation else None,
+                daily=path[-1]["profit"], daily_rate=path[-1]["rate"],
+                qdii_estimated_count=qdii_estimated_count,
+                qdii_est_daily_sum=qdii_est_daily_sum if qdii_estimated_count else None,
+                daily_with_est=daily_with_est,
+                profit=money(cumulative) if has_observation else None,
                 twr=path[-1]["twr"] if has_observation else None, benchmark=path[-1]["benchmark"] if observed else None,
                 drawdown=drawdown if has_observation and unit is not None else None, flows=money(total_flow),
                 realized=money(interval(realized)) if observed else None, sales=int(interval(sales)), fees=money(interval(charges)),
@@ -504,6 +541,90 @@ def calculate(states, start, sessions, securities, quotes, bench, names, period=
                 other=money(cumulative-sum(contribution.values(), ZERO)) if has_observation else None,
                 partial=any(point["delayed"] for point in path),
                 pending_today_trades=int(pending_today_trades))
+
+
+def _build_gap_attribution(res: dict) -> dict | None:
+    """对比实盘与现役默认主力模拟盘（PORT:fund_bg_pub12_iv20）的重叠期收益，拆解差距来源。"""
+    history = res.get("history") or []
+    rows = res.get("rows") or []
+    if not history or not BUSINESS_DB.exists():
+        return None
+    try:
+        with closing(sqlite3.connect(f"{BUSINESS_DB.as_uri()}?mode=ro", uri=True)) as conn:
+            p_rows = conn.execute(
+                "SELECT trading_date, nav FROM port_paper_nav "
+                "WHERE account_id='PORT:fund_bg_pub12_iv20' ORDER BY trading_date"
+            ).fetchall()
+    except Exception:
+        return None
+    if len(p_rows) < 2:
+        return None
+
+    paper_map = {str(d): float(v) for d, v in p_rows if v and float(v) > 0}
+    real_map = {str(pt["day"]): pt.get("twr") for pt in history if pt.get("twr") is not None}
+    overlap_days = sorted(d for d in real_map if d in paper_map)
+    overlap_start = overlap_days[0] if len(overlap_days) >= 2 else None
+    overlap_end = overlap_days[-1] if len(overlap_days) >= 2 else None
+    paper_ret = None
+    real_ret = None
+    gap_pp = None
+    if overlap_start and overlap_end:
+        p0, p1 = paper_map[overlap_start], paper_map[overlap_end]
+        r0, r1 = real_map[overlap_start], real_map[overlap_end]
+        if p0 > 0 and r0 is not None and r1 is not None and (1.0 + r0) > 0:
+            paper_ret = p1 / p0 - 1.0
+            real_ret = (1.0 + r1) / (1.0 + r0) - 1.0
+            gap_pp = round((real_ret - paper_ret) * 100.0, 2)
+
+    equity = float(res.get("equity") or 0.0)
+    cash = float(res.get("cash") or 0.0)
+    cash_pct = round(cash / equity * 100.0, 1) if equity > 0 else 0.0
+    otc_mv = sum(float(r.get("value") or 0.0) for r in rows if r.get("kind") == "OTC_FUND" and r.get("qty"))
+    gold_mv = sum(float(r.get("value") or 0.0) for r in rows if r.get("kind") == "GOLD_ACCUM" and r.get("qty"))
+    etf_stock_mv = sum(float(r.get("value") or 0.0) for r in rows if r.get("kind") in ("STOCK", "ETF") and r.get("qty"))
+
+    # 成本拖累 Top 3（建账前已形成的持仓浮亏，与区间净收益分开说明）
+    cost_drags = sorted(
+        [r for r in rows if r.get("floating") is not None and float(r["floating"]) < 0 and r.get("qty")],
+        key=lambda x: float(x["floating"]),
+    )[:3]
+    top_pos = sorted(
+        [r for r in rows if r.get("contribution") is not None and float(r["contribution"]) > 0],
+        key=lambda x: -float(x["contribution"]),
+    )[:3]
+    top_neg = sorted(
+        [r for r in rows if r.get("contribution") is not None and float(r["contribution"]) < 0],
+        key=lambda x: float(x["contribution"]),
+    )[:3]
+
+    reasons: list[str] = []
+    if equity > 0 and otc_mv / equity >= 0.15:
+        reasons.append(f"场外基金占总资产 {otc_mv / equity * 100:.1f}%（净值普遍晚 1～2 天，且含未对齐目标方案的主动/海外基金）")
+    if equity > 0 and cash_pct >= 12.0:
+        reasons.append(f"现金占比 {cash_pct:.1f}%（含美股高溢价暂缓买入的待配资金，牛市阶段会拉低仓位弹性）")
+    if cost_drags:
+        drag_txt = "、".join(f"{r['name']}（浮亏 {r['floating']:+,.0f} 元）" for r in cost_drags[:2])
+        reasons.append(f"历史持仓成本拖累集中在 {drag_txt}，该部分为建账前浮亏，不代表近期调仓跑输")
+    if not reasons:
+        reasons.append("当前实盘持仓与主力方案结构接近，短期差额主要来自盘中滑点与未对齐个股波动")
+
+    return {
+        "paper_name": "默认主力模拟盘（进攻门控 · 隐波20精选12）",
+        "overlap_start": overlap_start,
+        "overlap_end": overlap_end,
+        "overlap_days": len(overlap_days),
+        "paper_ret": paper_ret,
+        "real_ret": real_ret,
+        "gap_pp": gap_pp,
+        "cash_pct": cash_pct,
+        "otc_pct": round(otc_mv / equity * 100.0, 1) if equity > 0 else 0.0,
+        "gold_pct": round(gold_mv / equity * 100.0, 1) if equity > 0 else 0.0,
+        "stock_etf_pct": round(etf_stock_mv / equity * 100.0, 1) if equity > 0 else 0.0,
+        "cost_drags": [{"code": r["code"], "name": r["name"], "floating": r["floating"], "floating_rate": r["floating_rate"]} for r in cost_drags],
+        "top_pos": [{"code": r["code"], "name": r["name"], "contribution": r["contribution"]} for r in top_pos],
+        "top_neg": [{"code": r["code"], "name": r["name"], "contribution": r["contribution"]} for r in top_neg],
+        "reasons": reasons,
+    }
 
 
 def report(account, period):
@@ -522,7 +643,10 @@ def report(account, period):
     signature = (kit.db_sig(ACCOUNTS_DB), selected, end, int(now.timestamp()//60))
     inputs = kit.cached_sig(("live-returns-v3", scope), signature, lambda: _read(selected, end))
     states, start, sessions, securities, quotes, bench, acct_starts, snapshot_timeline = inputs
-    return dict(options=options, account=scope, **calculate(
+    res = calculate(
         states, start, sessions, securities, quotes, bench, accounts, period,
         acct_starts=acct_starts, snapshot_timeline=snapshot_timeline,
-    ))
+    )
+    if "reason" not in res:
+        res["gap_attribution"] = _build_gap_attribution(res)
+    return dict(options=options, account=scope, **res)

@@ -36,7 +36,9 @@ GROUP_ORDER = (
 )
 
 _GROUP_CATEGORY_MAP: dict[str, set[str]] = {
-    "20.8年双审新方案": {"20.8年双审主力", "20.8年双审旗舰", "低利率破局增强"},
+    "主力旗舰（不借钱）": {"主力旗舰（不借钱）", "当前预填"},
+    "自研世界模型演进": {"自研世界模型演进", "自研世界模型前向"},
+    "20.8年双审新方案": {"20.8年双审主力", "20.8年双审旗舰", "低利率破局增强", "20.6年选股融合", "20.6年双审选股", "16年AI前向验证", "19年AI平行前向", "进攻复利旗舰"},
     "时代自适应与AI": {"时代自适应旗舰", "前向对照", "AI 前向实盘", "实验对照"},
 }
 
@@ -106,6 +108,9 @@ def build_portfolio_context(port: str = "", msg: str = "", account: str = "") ->
     for key, title, desc in GROUP_ORDER:
         cats = _GROUP_CATEGORY_MAP.get(key) or {key}
         items = [p for p in default_items if p["category"] in cats and p["account_id"] not in seen_default_ids]
+        if key == "主力旗舰（不借钱）":
+            _flag_order = {"PORT:fund_bg_pub12_iv20": 0, "PORT:fund_bg_dual_core_1x": 1, "PORT:fund_bg_jepa_pa_v5": 2}
+            items.sort(key=lambda x: (_flag_order.get(x["account_id"], 99), x["account_id"]))
         for item in items:
             seen_default_ids.add(item["account_id"])
             item["rebal_label"] = _rebal_label(item)

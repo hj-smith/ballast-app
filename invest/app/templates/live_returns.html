@@ -37,8 +37,14 @@
 .earn .details {margin-top:12px;max-height:390px;overflow:auto}
 .earn .details th {position:sticky;top:0;background:var(--head)}
 .earn .late {color:#89531b}
+.earn-gap-grid {display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:12px;margin:12px 0}
+.earn-gap-box {background:var(--page);border:1px solid var(--line-soft);border-radius:8px;padding:11px 13px}
+.earn-gap-box .k {font-size:12px;color:var(--ink-2)}
+.earn-gap-box .v {font-size:19px;font-weight:700;margin:3px 0}
+.earn-gap-list {margin:8px 0 0;padding-left:18px;font-size:13px;line-height:1.65;color:var(--ink-2)}
+.earn-scroll-hint {display:none;font-size:12px;color:var(--clay-deep);margin-top:4px}
 @media(max-width:1050px){.earn-grid{grid-template-columns:1fr 1fr}.earn-pair{grid-template-columns:1fr}}
-@media(max-width:620px){.earn section{padding:14px}.earn-grid{gap:14px 8px}.earn-grid b,.earn-grid>div:first-child b{font-size:17px;overflow-wrap:anywhere}.earn-switch a{padding:7px 8px}.earn-switch{gap:2px}.earn select{max-width:100%}.earn th,.earn td{padding:9px 7px}.earn svg{height:155px}.earn .meta,.earn small{font-size:12px}}
+@media(max-width:620px){.earn section{padding:14px}.earn-grid{gap:14px 8px}.earn-grid b,.earn-grid>div:first-child b{font-size:17px;overflow-wrap:anywhere}.earn-switch a{padding:7px 8px}.earn-switch{gap:2px}.earn select{max-width:100%}.earn .tablewrap{overflow-x:auto;-webkit-overflow-scrolling:touch;max-width:100%}.earn th,.earn td{padding:8px 6px;font-size:12.5px}.earn #earn-items th:first-child,.earn #earn-items td:first-child{position:sticky;left:0;background:var(--paper);z-index:1;max-width:132px;white-space:normal;word-break:break-word;box-shadow:2px 0 6px rgba(0,0,0,.04)}.earn #earn-items thead th:first-child{background:var(--head);z-index:2}.earn-scroll-hint{display:block}.earn svg{height:155px}.earn .meta,.earn small{font-size:12px}}
 </style>
 {% endblock %}
 {% macro amount(value) -%}
@@ -72,7 +78,7 @@
   <section>
     <div class="earn-grid">
       <div><small>{{ '暂估' if data.partial else '' }}区间净收益</small><b>{{ amount(data.profit) }}</b><small>{{ rate(data.twr) }} · 时间加权收益率</small></div>
-      <div><small>最近交易日{{ '暂估' if data.partial else '' }}盈亏</small><b>{{ amount(data.daily) }}</b><small>{{ rate(data.daily_rate) }} · {{ data.end }}</small></div>
+      <div><small>最近交易日{{ '暂估' if data.partial else '' }}盈亏</small><b>{{ amount(data.daily_with_est if data.qdii_estimated_count else data.daily) }}</b><small>{{ rate(data.daily_rate) }} · {{ data.end }}{% if data.qdii_estimated_count %} · 含 {{ data.qdii_estimated_count }} 只海外 QDII 隔夜参考估算（{{ amount(data.qdii_est_daily_sum) }}，约 ±0.5% 误差）{% endif %}</small></div>
       <div><small>持有浮盈</small><b>{{ amount(data.floating) }}</b><small>{{ rate(data.floating_rate) }} · 相对持仓成本</small></div>
       <div><small>期末总资产</small><b>{{ data.equity|money }}</b><small>{{ data.count }} 项持仓 · 含现金及应收</small></div>
     </div>
@@ -109,17 +115,49 @@
       <p class="meta">按已入账记录核算。送转证券按移动平均成本摊薄，其他按账载卖出成本计算。未入账的分红、拆分可能影响收益。{% if data.estimated %}部分费用为估算。{% endif %}</p>
     </div>
   </section>
+  {% if data.gap_attribution %}
+  {% set ga = data.gap_attribution %}
+  <section id="real-vs-paper-gap">
+    <div class="earn-title">
+      <h2>实盘 vs 默认主力模拟盘差距拆解</h2>
+      <span class="meta">对照基准：{{ ga.paper_name }}{% if ga.overlap_start %} · 同区间 {{ ga.overlap_start }} ～ {{ ga.overlap_end }}（{{ ga.overlap_days }} 个交易日）{% endif %}</span>
+    </div>
+    <div class="earn-gap-grid">
+      <div class="earn-gap-box">
+        <div class="k">同区间实盘收益率</div>
+        <div class="v">{{ rate(ga.real_ret) if ga.real_ret is not none else '—' }}</div>
+        <small>时间加权（已剔除出入金）</small>
+      </div>
+      <div class="earn-gap-box">
+        <div class="k">同区间默认主力模拟盘</div>
+        <div class="v">{{ rate(ga.paper_ret) if ga.paper_ret is not none else '—' }}</div>
+        <small><a href="/paper?port=PORT:fund_bg_pub12_iv20">查看模拟盘持仓明细 →</a></small>
+      </div>
+      <div class="earn-gap-box">
+        <div class="k">实盘相对模拟盘超额 / 落后</div>
+        <div class="v">{% if ga.gap_pp is not none %}<span class="{{ ga.gap_pp|signed }}">{{ '%+.2f'|format(ga.gap_pp) }} 个百分点</span>{% else %}—{% endif %}</div>
+        <small>持仓结构：股/ETF {{ ga.stock_etf_pct }}% · 场外 {{ ga.otc_pct }}% · 黄金 {{ ga.gold_pct }}% · 现金 {{ ga.cash_pct }}%</small>
+      </div>
+    </div>
+    <ul class="earn-gap-list">
+      {% for r in ga.reasons %}<li>{{ r }}</li>{% endfor %}
+      {% if ga.top_pos %}<li><strong>近期正贡献前 3</strong>：{% for item in ga.top_pos %}{{ item.name }}（{{ amount(item.contribution) }}）{% if not loop.last %}、{% endif %}{% endfor %}</li>{% endif %}
+      {% if ga.top_neg %}<li><strong>近期负贡献前 3</strong>：{% for item in ga.top_neg %}{{ item.name }}（{{ amount(item.contribution) }}）{% if not loop.last %}、{% endif %}{% endfor %}</li>{% endif %}
+    </ul>
+  </section>
+  {% endif %}
   <section>
     <div class="earn-title"><h2>持仓收益贡献</h2><span class="meta">点列名排序 · 点名称查行情</span></div>
+    <div class="earn-scroll-hint">← 手机端左侧已固定名称，向右滑动查看完整收益与成本列 →</div>
     <div class="tablewrap"><table id="earn-items">
       <thead><tr><th>资产 / 账户</th>{% for key,label in [('contribution','区间贡献'),('daily','最近一日'),('floating','持有浮盈'),('floating_rate','持有收益率'),('value','市值'),('cost','成本')] %}<th><button type="button" data-by="{{ key }}">{{ label }}</button></th>{% endfor %}<th>单价 / 日期</th></tr></thead>
       <tbody>{% for row in data.rows %}<tr>
         <td>{{ row.code|stock(row.name,row.kind) }}<small>{{ row.account }}{% if not row.qty %} · 已清仓{% endif %}</small></td>
-        {% for key in ['contribution','daily','floating','floating_rate','value','cost'] %}<td data-number="{{ row[key] if row[key] is not none else '' }}">{{ rate(row[key]) if key=='floating_rate' else (row[key]|money if key in ['value','cost'] else amount(row[key])) }}</td>{% endfor %}
-        <td>{{ row.price if row.price is not none else '—' }}<small class="{{ 'late' if row.delayed }}">{{ row.price_day or '缺价' }}{{ ' · 估值' if row.proxy else (' · 待更新' if row.delayed else '') }}</small></td>
+        {% for key in ['contribution','daily','floating','floating_rate','value','cost'] %}<td data-number="{{ row[key] if row[key] is not none else '' }}">{{ rate(row[key]) if key=='floating_rate' else (row[key]|money if key in ['value','cost'] else amount(row[key])) }}{% if key=='daily' and row.daily_estimated %}<small class="late" title="{{ row.est_basis or '' }}">{{ row.est_tag or '隔夜参考估算' }}</small>{% endif %}</td>{% endfor %}
+        <td>{{ row.price if row.price is not none else '—' }}<small class="{{ 'late' if row.delayed }}">{{ row.price_day or '缺价' }}{{ ' · 估值' if row.proxy else (' · 估 ' ~ row.est_nav if row.est_nav else (' · 待更新' if row.delayed else '')) }}</small></td>
       </tr>{% else %}<tr><td colspan="8">区间内暂无持仓</td></tr>{% endfor %}</tbody>
     </table></div>
-    <p class="meta">区间贡献含持仓市值变动、买卖净额和已匹配的分红。{% if data.other %}未分配至单项的净变动 {{ amount(data.other) }} 元。{% endif %}“—”表示数据不足或当日尚未更新。</p>
+    <p class="meta">区间贡献含持仓市值变动、买卖净额和已匹配的分红。{% if data.other %}未分配至单项的净变动 {{ amount(data.other) }} 元。{% endif %}净值晚 1～2 天的场外海外 QDII 基金已在「最近一日」叠加隔夜指数+汇率参考估算（误差约 ±0.5%），正式净值公布后自动替换为实算值。</p>
   </section>
   <section>
     <h2>每日盈亏</h2>

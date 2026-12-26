@@ -186,44 +186,62 @@
       {% endif %}
       · 全页夏普统一按 <strong>rf = 2.0%</strong>
     </p>
-    {% if data.default_reason %}
-    <p class="sub">{{ data.default_reason }}</p>
-    <p class="sub">{{ data.equity_note }} <a href="{{ url('/backtest', account=account, focus=data.scheme_id, capital=data.capital) }}#bt-main-chart">与原双轨同区间比较</a></p>
+    {% if data.default_reason or data.equity_note or data.gate_note %}
+    <details style="margin:6px 0 8px;font-size:12.5px;color:var(--ink-2);background:var(--page);border:1px solid var(--line-soft);border-radius:6px;padding:6px 10px;">
+      <summary style="cursor:pointer;font-weight:600;color:var(--ink);">查看方案说明与口径备注（{{ data.scheme.short }}）</summary>
+      {% if data.default_reason %}<p class="sub" style="margin:6px 0 4px;">{{ data.default_reason }}</p>{% endif %}
+      {% if data.equity_note %}<p class="sub" style="margin:4px 0;">{{ data.equity_note }} <a href="{{ url('/backtest', account=account, focus=data.scheme_id, capital=data.capital) }}#bt-main-chart">对比区间收益与回撤</a></p>{% endif %}
+      {% if mode != 'otc' and (data.scheme_id in fund_catalog_ids or data.scheme.category == '双轨与风险预算') %}
+      <p class="sub" style="margin:4px 0;">{{ data.scheme.desc }}</p>
+      {% endif %}
+      {% if mode != 'otc' and data.gate_note %}<p class="sub" style="margin:4px 0;">当前预览{{ data.gate_note.rstrip('。') }}。模拟盘按信号日北京时间 15:00 截止，盘后公告不计入当日收盘信号。</p>{% endif %}
+    </details>
     {% endif %}
-    {% if data.rotation_choices %}
-    <nav aria-label="美股与黄金隐波观察" style="display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin:10px 0">
-      <strong>美股与黄金 · 观察</strong>
-      {% for option in data.rotation_choices %}
-      <a class="alloc-pill{% if option.id == data.scheme_id %} on{% endif %}" {% if option.id == data.scheme_id %}aria-current="page"{% endif %}
-         href="{{ allocation_link(scheme=option.id) }}">{{ option.label }}</a>
+    <nav aria-label="核心方案快捷切换" style="display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin:8px 0;">
+      <strong style="font-size:12.5px;">主力旗舰</strong>
+      {% for sid, lbl in (('fund_bg_pub12_iv20','现役默认 · 隐波20精选12'),('fund_bg_dual_core_1x','双核纯现货1.0x'),('fund_bg_jepa_pa_v5','自研JEPA-PA v5')) %}
+      <a class="alloc-pill{% if sid == data.scheme_id %} on{% endif %}" href="{{ allocation_link(scheme=sid) }}">{{ lbl }}</a>
+      {% endfor %}
+      <strong style="font-size:12.5px;margin-left:6px;">两融/期指 1.5x</strong>
+      {% for sid, lbl in (('fund_bg_vanguard_adap15','猛将顺风1.5x'),('fund_bg_vanguard_fix15','猛将常驻1.5x'),('fund_bg_vanguard_fut15','猛将期指1.5x')) %}
+      <a class="alloc-pill{% if sid == data.scheme_id %} on{% endif %}" href="{{ allocation_link(scheme=sid) }}">{{ lbl }}</a>
+      {% endfor %}
+      <strong style="font-size:12.5px;margin-left:6px;">全天候多引擎</strong>
+      {% for sid, lbl in (('fund_bg_apex_t_cta1x','纯净六引擎1.0x'),('fund_bg_apex_cta1x','五引擎不借钱'),('fund_bg_apex_cta15','五引擎两融1.5x'),('fund_bg_apex_fut15','六引擎期指1.5x')) %}
+      <a class="alloc-pill{% if sid == data.scheme_id %} on{% endif %}" href="{{ allocation_link(scheme=sid) }}">{{ lbl }}</a>
       {% endfor %}
     </nav>
-    {% endif %}
-    {% if data.mainline_choices %}
-    <nav aria-label="主线前沿研究观察" style="display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin:6px 0 10px">
-      <strong>主线前沿 · 观察</strong>
-      {% for option in data.mainline_choices %}
-      <a class="alloc-pill{% if option.id == data.scheme_id %} on{% endif %}" {% if option.id == data.scheme_id %}aria-current="page"{% endif %}
-         href="{{ allocation_link(scheme=option.id) }}">{{ option.label }}</a>
-      {% endfor %}
-    </nav>
-    {% endif %}
-    {% if data.v2_family_choices %}
-    <nav aria-label="全家族 2.0 研究观察" style="display:flex;flex-wrap:wrap;align-items:center;gap:6px;margin:6px 0 10px">
-      <strong>全家族 2.0 · 观察</strong>
-      {% for option in data.v2_family_choices %}
-      <a class="alloc-pill{% if option.id == data.scheme_id %} on{% endif %}" {% if option.id == data.scheme_id %}aria-current="page"{% endif %}
-         href="{{ allocation_link(scheme=option.id) }}">{{ option.label }}</a>
-      {% endfor %}
-    </nav>
+    {% if data.rotation_choices or data.mainline_choices or data.v2_family_choices %}
+    <details style="margin:4px 0 8px;font-size:12px;">
+      <summary style="cursor:pointer;color:var(--ink-2);">展开其余研究观察对照方案（隐波点数 / 主线前沿 / 全家族 2.0）</summary>
+      {% if data.rotation_choices %}
+      <nav aria-label="进攻门控与海外隐波对照" style="display:flex;flex-wrap:wrap;align-items:center;gap:5px;margin:6px 0">
+        <strong>隐波与观察</strong>
+        {% for option in data.rotation_choices if option.id not in ('fund_bg_pub12_iv20','fund_bg_dual_core_1x','fund_bg_jepa_pa_v5','fund_bg_vanguard_adap15','fund_bg_vanguard_fix15','fund_bg_vanguard_fut15','fund_bg_apex_t_cta1x','fund_bg_apex_cta1x','fund_bg_apex_cta15','fund_bg_apex_fut15') %}
+        <a class="alloc-pill{% if option.id == data.scheme_id %} on{% endif %}" href="{{ allocation_link(scheme=option.id) }}">{{ option.label }}</a>
+        {% endfor %}
+      </nav>
+      {% endif %}
+      {% if data.mainline_choices %}
+      <nav aria-label="主线前沿研究观察" style="display:flex;flex-wrap:wrap;align-items:center;gap:5px;margin:6px 0">
+        <strong>主线前沿</strong>
+        {% for option in data.mainline_choices %}
+        <a class="alloc-pill{% if option.id == data.scheme_id %} on{% endif %}" href="{{ allocation_link(scheme=option.id) }}">{{ option.label }}</a>
+        {% endfor %}
+      </nav>
+      {% endif %}
+      {% if data.v2_family_choices %}
+      <nav aria-label="全家族 2.0 研究观察" style="display:flex;flex-wrap:wrap;align-items:center;gap:5px;margin:6px 0">
+        <strong>全家族 2.0</strong>
+        {% for option in data.v2_family_choices %}
+        <a class="alloc-pill{% if option.id == data.scheme_id %} on{% endif %}" href="{{ allocation_link(scheme=option.id) }}">{{ option.label }}</a>
+        {% endfor %}
+      </nav>
+      {% endif %}
+    </details>
     {% endif %}
     {% if mode == 'otc' %}
     <p class="sub">{{ otc_plan.description }}</p>
-    {% if (data.rotation_choices or data.mainline_choices or data.v2_family_choices) and data.scheme_id != 'fund_public_core' %}<p class="sub">{{ data.gate_note }}</p>{% endif %}
-    {% elif data.equity_note and not data.default_reason %}
-    <p class="sub">{{ data.equity_note }} {{ data.scheme.desc }}
-      <a href="{{ url('/backtest', account=account, focus=data.scheme_id, capital=data.capital) }}#bt-main-chart">对比双轨与风险预算的收益和回撤</a>
-    </p>
     {% endif %}
     <p><a href="{{ url('/backtest', account=account, focus=data.scheme_id, capital=data.capital) }}#bt-main-chart">区间曲线</a> ·
       <a href="{{ url('/holdings-backtest', account=account, target_scheme=data.scheme_id) }}">原方案持仓回测</a> ·
@@ -234,7 +252,6 @@
       <a href="{{ url('/rebalance', account=account, strategy='alloc:' ~ data.scheme_id) }}">原方案调仓建议</a>
       {% endif %}</p>
     {% if mode != 'otc' and (data.scheme_id in fund_catalog_ids or data.scheme.category == '双轨与风险预算') %}
-    <p class="sub">{{ data.scheme.desc }}</p>
     {% for item in data.fund_choices if item.choices|length > 1 %}
       <details><summary>{{ item.exposure }} · {{ item.code }} · {{ item.reason }}</summary>
       {% for choice in item.choices %}<p class="sub">{{ choice.code }} · 近 20 日日均成交 {{ "%.0f"|format(choice.amount/10000) }} 万元
@@ -242,7 +259,6 @@
       </details>
     {% endfor %}
     {% endif %}
-    {% if mode != 'otc' and data.gate_note %}<p class="sub">当前预览{{ data.gate_note.rstrip('。') }}。模拟盘按信号日北京时间 15:00 截止，盘后公告不计入当日收盘信号。</p>{% endif %}
   </div>
   <div class="actions">
     {% if data.scheme_id != default_scheme %}
@@ -720,10 +736,15 @@
     <div class="kpi">
       {% if data.apex_cta_plan %}
       {% set ap = data.apex_cta_plan %}
-      {% set spot_unalloc = [es.cash_residual - ap.futures_cash, 0]|max %}
+      {% set spot_unalloc = es.spot_cash_residual if es.spot_cash_residual is defined else [es.cash_residual - ap.futures_cash, 0]|max %}
       <div class="k">期货账户实划保证金现金（非闲置）</div>
       <div class="v" style="color:#059669;">{{ "{:,.2f}".format(ap.futures_cash) }} 元</div>
-      <div class="n">占总本金 <strong>{{ "%.1f%%"|format(ap.cash_carve_pct) }}</strong>（国债期货 + 商品 CTA 保证金与 {{ "%.1f"|format(ap.margin_safe_mult) }} 倍安全垫） · 证券户取整/待核余款 {{ "{:,.2f}".format(spot_unalloc) }} 元</div>
+      <div class="n">占总本金 <strong>{{ "%.1f%%"|format(ap.cash_carve_pct) }}</strong>（与上方现货合计{% if ap.spot_borrow > 0 %}自有 100% + 增压 {{ "%.0f%%"|format(ap.spot_borrow / ap.total_capital * 100) }}{% else %}严格等于 100.0%{% endif %}） · 证券户取整/门禁余款 {{ "{:,.2f}".format(spot_unalloc) }} 元</div>
+      {% elif data.vanguard_boost and data.vanguard_boost.borrow_amount > 0 %}
+      {% set vb = data.vanguard_boost %}
+      <div class="k">{{ '期指免息增压敞口（0.5x）' if vb.mode == 'futures_basis' else '两融融资买入额' }}</div>
+      <div class="v" style="color:#2563eb;">{{ "{:,.2f}".format(vb.borrow_amount) }} 元</div>
+      <div class="n">自有 <strong>{{ "{:,.0f}".format(vb.own_equity) }} 元</strong> → 目标总持仓 <strong>{{ "{:,.0f}".format(vb.target_gross) }} 元</strong>（{{ "%.2fx"|format(vb.active_leverage) }}） · 整手/门禁余款 {{ "{:,.2f}".format(es.cash_residual) }} 元</div>
       {% else %}
       <div class="k">配置后未分配金额</div>
       <div class="v">{{ "{:,.2f}".format(es.cash_residual) }} 元</div>
@@ -735,13 +756,14 @@
   </div>
   {% if data.vanguard_boost %}
   {% set vb = data.vanguard_boost %}
-  <div style="margin-bottom:14px;padding:11px 14px;border-radius:8px;background:var(--page);border:1px solid var(--line-soft);border-left:4px solid {{ '#16a34a' if vb.tone == 'ok' else '#2563eb' }};">
+  <div style="margin-bottom:14px;padding:11px 14px;border-radius:8px;background:var(--page);border:1px solid var(--line-soft);border-left:4px solid {{ '#16a34a' if vb.tone == 'ok' else ('#d97706' if vb.tone == 'warn' else '#2563eb') }};">
     <div style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:6px;margin-bottom:4px;">
-      <strong style="font-size:13.5px;">{{ vb.label }} · 增压杠杆与两融配平状态</strong>
-      <span class="sub">当前生效倍率 <strong>{{ "%.2fx"|format(vb.active_leverage) }}</strong> · 融资年化 {{ "%.1f%%"|format(vb.annual_borrow_rate_pct) }}</span>
+      <strong style="font-size:13.5px;">{{ vb.label }} · {{ vb.regime_label }}</strong>
+      <span class="sub">当前生效倍率 <strong>{{ "%.2fx"|format(vb.active_leverage) }}</strong> · {% if vb.annual_borrow_rate_pct > 0 %}两融年息 {{ "%.1f%%"|format(vb.annual_borrow_rate_pct) }}（约 {{ "{:,.0f}".format(vb.est_daily_interest) }} 元/日）{% else %}股指期货免息{% endif %}</span>
     </div>
     <div style="font-size:12.5px;color:var(--ink-2);line-height:1.55;">
-      {{ vb.reason }} 自有本金 <strong>{{ "{:,.0f}".format(vb.capital) }} 元</strong> → 目标总持仓 <strong>{{ "{:,.0f}".format(vb.target_gross) }} 元</strong>（融资 <strong>{{ "{:,.0f}".format(vb.borrow_amount) }} 元</strong>{% if vb.est_collateral_pct %}，预计维持担保比例 <strong>{{ "%.0f%%"|format(vb.est_collateral_pct) }}</strong>{% endif %}）。
+      {{ vb.action_note }} 自有本金 <strong>{{ "{:,.0f}".format(vb.own_equity) }} 元</strong> → 目标总持仓 <strong>{{ "{:,.0f}".format(vb.target_gross) }} 元</strong>（{% if vb.mode == 'futures_basis' %}现货满配 1.0x，额外 <strong>{{ "{:,.0f}".format(vb.borrow_amount) }} 元</strong>由股指期货承载{% else %}融资 <strong>{{ "{:,.0f}".format(vb.borrow_amount) }} 元</strong>{% if vb.est_collateral_pct %}，预计维持担保比例 <strong>{{ "%.0f%%"|format(vb.est_collateral_pct) }}</strong>{% endif %}{% endif %}）。
+      <div style="margin-top:4px;color:var(--ink-3);">{{ vb.futures_summary }}</div>
     </div>
   </div>
   {% endif %}

@@ -32,7 +32,7 @@
 
 .deriv-badge {
   display: inline-block; font-size: 11.5px; font-weight: 600; padding: 2px 9px;
-  border-radius: 999px; border: 1px solid var(--line); white-space: nowrap; max-width: 100%;
+  border-radius: 999px; border: 1px solid var(--line); white-space: normal; overflow-wrap: anywhere; max-width: 100%;
 }
 .deriv-badge.ok { background: var(--ok-soft); border-color: #c5d2b3; color: var(--ok); }
 .deriv-badge.warn { background: var(--clay-soft); border-color: #e2c3b4; color: var(--clay-deep); }
@@ -180,13 +180,17 @@ details.deriv-fold summary {
   .deriv-calc-layout { grid-template-columns: minmax(0, 1fr); }
 }
 @media (max-width: 640px) {
+  .deriv-card, .deriv-guardrail { overflow-x: clip; max-width: 100%; box-sizing: border-box; }
   .deriv-guardrail-head .deriv-badge { white-space: normal; overflow-wrap: anywhere; }
-  .deriv-card { padding: 13px 12px; }
+  .deriv-card { padding: 12px 11px; }
   .deriv-mini-grid { grid-template-columns: minmax(0, 1fr); }
   .deriv-res-kpis { grid-template-columns: minmax(0, 1fr); }
   .deriv-under-grid { grid-template-columns: minmax(0, 1fr); }
   .deriv-fut-hero .val { font-size: 19px; }
   .deriv-res-kpi .v { font-size: 17px; }
+  .deriv-card .tablewrap { max-width: 100%; overflow-x: auto; -webkit-overflow-scrolling: touch; }
+  .deriv-card table { font-size: 12px; width: max-content; min-width: 100%; }
+  .deriv-card th, .deriv-card td { padding: 6px 6px; white-space: nowrap; }
 }
 </style>
 {% endblock %}
@@ -206,6 +210,7 @@ details.deriv-fold summary {
       <input type="checkbox" id="deriv-auto-refresh" checked> 15秒自动刷新
     </label>
     <a href="#kline-panel">交互 K 线</a>
+    <a href="#margin-drill-box">两融与模拟试做</a>
     <a href="#futures-paper-box">衍生品模拟盘</a>
     <a href="#futures-basis">股指期货贴水</a>
     <a href="#cxsjc-shield">510300 熊市盾</a>
@@ -214,13 +219,12 @@ details.deriv-fold summary {
   </div>
 </div>
 
-<!-- ==================== 顶部权限与人工底线提示条 ==================== -->
-<section class="deriv-guardrail" aria-label="投资者适当性门槛与人工确认下单底线">
-  <div class="deriv-guardrail-head">
-    <span>准入门槛与人工复核底线（50 万元验资 · 非自动下单）</span>
-    <span class="deriv-badge alert">本页仅作客观基差监控与合约测算 · 所有下单须在券商端人工确认</span>
-  </div>
-  <p class="sub" style="margin:0;color:var(--ink);">
+<!-- ==================== 顶部权限与人工底线（默认折叠为一行，不占首屏） ==================== -->
+<details class="deriv-guardrail" aria-label="投资者适当性门槛与人工确认下单底线">
+  <summary style="cursor:pointer;font-size:13px;font-weight:600;color:var(--clay-deep);">
+    准入门槛与人工复核底线（50 万验资 · 非自动下单，点击展开细则）
+  </summary>
+  <p class="sub" style="margin:8px 0 0;color:var(--ink);">
     国内股指期货与 ETF 期权均需 <strong>50 万元验资</strong>及券商专项权限（期权备兑开仓需一级、买认沽需二级、领口组合保证金需三级权限）；所有贴水替代与期权策略严禁放大杠杆，须在券商交易端人工核对合约代码与限价后确认下单。
   </p>
   <div class="deriv-guardrail-grid">
@@ -237,7 +241,7 @@ details.deriv-fold summary {
       {{ eligibility.etf_options.gold_option_note }}
     </div>
   </div>
-</section>
+</details>
 
 <!-- ==================== 交互式期货实时 K 线与盘口面板 ==================== -->
 <section class="deriv-card" id="kline-panel" aria-label="衍生品实时价格与交互式 K 线图">
@@ -292,6 +296,118 @@ details.deriv-fold summary {
       <span id="kl-hover-bar" style="margin-left:auto;font-variant-numeric:tabular-nums;">移动鼠标查看逐日 OHLC / 成交量 / 贴水明细</span>
     </div>
   </div>
+</section>
+
+<!-- ==================== 两融杠杆测算与衍生品模拟试做演练 ==================== -->
+<section class="deriv-card" id="margin-drill-box" aria-label="两融杠杆测算与衍生品模拟试做演练">
+  <h2>两融增压测算与衍生品模拟试做
+    <span class="hint">实时计算两融维持担保比例、强平缓冲与年息成本；也可自选合约和手数做一笔模拟演练</span>
+  </h2>
+  <div class="deriv-fut-grid">
+    <article class="deriv-fut-card tone-live">
+      <div class="deriv-fut-top">
+        <div class="deriv-fut-title">两融 1.5 倍增压与担保比例测算器<small>对照「猛将常驻 / 顺风 1.5x」两融成本、警戒线与期指免息省息额</small></div>
+        <a class="deriv-badge live" style="text-decoration:none;" href="{{ url('/allocation', account=account, scheme='fund_bg_vanguard_fix15') }}">打开猛将 1.5x 配置 →</a>
+      </div>
+      <div class="deriv-mini-grid">
+        <label class="deriv-mini" style="display:block;">
+          <span class="k">自有本金（万元）</span>
+          <input type="number" id="mr-own" value="150" min="10" step="10" style="width:100%;margin-top:4px;" oninput="calcMarginDrill()">
+        </label>
+        <label class="deriv-mini" style="display:block;">
+          <span class="k">目标总杠杆（倍）</span>
+          <input type="number" id="mr-lev" value="1.5" min="1.0" max="2.0" step="0.1" style="width:100%;margin-top:4px;" oninput="calcMarginDrill()">
+        </label>
+        <label class="deriv-mini" style="display:block;">
+          <span class="k">券商融资年利率（%）</span>
+          <input type="number" id="mr-rate" value="6.0" min="3.0" max="9.0" step="0.2" style="width:100%;margin-top:4px;" oninput="calcMarginDrill()">
+        </label>
+        <div class="deriv-mini">
+          <div class="k">预计维持担保比例</div>
+          <div class="v num" id="mr-collat">300%</div>
+          <div class="n" id="mr-buf">距 140% 警戒线可抗跌 53.3%</div>
+        </div>
+      </div>
+      <div class="deriv-verdict" id="mr-summary">
+        自有 150 万 → 总持仓 225 万（融资 75 万），预计年息 45,000 元（约 123 元/日）；若达 300 万改用 IC/IM 股指期货免息替代，每年可省息约 4.5 万元。
+      </div>
+    </article>
+
+    <article class="deriv-fut-card tone-ok">
+      <div class="deriv-fut-top">
+        <div class="deriv-fut-title">衍生品模拟试做演练（自定义合约与手数）<small>挑品种、方向和手数，即时估算保证金占用、安全垫倍数与情景盈亏</small></div>
+        <a class="deriv-badge ok" style="text-decoration:none;" href="{{ url('/paper', account=account, port='PORT:fund_bg_apex_t_cta1x') }}">查看真实联合模拟盘 →</a>
+      </div>
+      <div class="deriv-mini-grid">
+        <label class="deriv-mini" style="display:block;">
+          <span class="k">试做合约</span>
+          <select id="dr-sym" style="width:100%;margin-top:4px;" onchange="calcPaperDrill()">
+            <option value="T|1080000|0.025">10年期国债期货 T（约108万/手 · 保证金2.5%）</option>
+            <option value="IC|1200000|0.15">中证500股指 IC（约120万/手 · 保证金15%）</option>
+            <option value="IM|1200000|0.15">中证1000股指 IM（约120万/手 · 保证金15%）</option>
+            <option value="IF|1200000|0.14">沪深300股指 IF（约120万/手 · 保证金14%）</option>
+            <option value="AU|620000|0.12">沪金期货 AU（约62万/手 · 保证金12%）</option>
+            <option value="MA|26000|0.12">甲醇期货 MA（约2.6万/手 · 保证金12%）</option>
+            <option value="RB|33000|0.12">螺纹钢期货 RB（约3.3万/手 · 保证金12%）</option>
+          </select>
+        </label>
+        <label class="deriv-mini" style="display:block;">
+          <span class="k">方向与手数</span>
+          <div style="display:flex;gap:6px;margin-top:4px;">
+            <select id="dr-side" style="flex:1;" onchange="calcPaperDrill()"><option value="1">做多</option><option value="-1">做空</option></select>
+            <input type="number" id="dr-lots" value="1" min="1" max="50" style="width:68px;" oninput="calcPaperDrill()">
+          </div>
+        </label>
+        <label class="deriv-mini" style="display:block;">
+          <span class="k">期货户划入现金（万元）</span>
+          <input type="number" id="dr-cash" value="39" min="5" step="5" style="width:100%;margin-top:4px;" oninput="calcPaperDrill()">
+        </label>
+        <div class="deriv-mini">
+          <div class="k">保证金占用 / 安全垫</div>
+          <div class="v num" id="dr-mgn">¥27,000 · 14.4x</div>
+          <div class="n" id="dr-notional">名义市值 ¥1,080,000</div>
+        </div>
+      </div>
+      <div class="deriv-verdict" id="dr-summary">
+        做多 1 手：标的涨 2% 盈利 +21,600 元，跌 2% 亏损 -21,600 元；跌 5% 亏损 -54,000 元（占期货户现金 13.8%）。
+      </div>
+    </article>
+  </div>
+  <script>
+  function calcMarginDrill() {
+    const own = Math.max(1, Number(document.getElementById('mr-own')?.value || 150)) * 10000;
+    const lev = Math.max(1.0, Math.min(2.5, Number(document.getElementById('mr-lev')?.value || 1.5)));
+    const rate = Math.max(0, Number(document.getElementById('mr-rate')?.value || 6.0)) / 100;
+    const gross = own * lev;
+    const borrow = Math.max(0, gross - own);
+    const collat = borrow > 1 ? (gross / borrow * 100) : 999;
+    const dropWarn = borrow > 1 ? Math.max(0, (1 - (1.40 * borrow) / gross) * 100) : 100;
+    const dropForce = borrow > 1 ? Math.max(0, (1 - (1.30 * borrow) / gross) * 100) : 100;
+    const yrInt = borrow * rate;
+    const dayInt = yrInt / 365;
+    document.getElementById('mr-collat').textContent = borrow > 1 ? `${collat.toFixed(0)}%` : '无融资';
+    document.getElementById('mr-buf').textContent = borrow > 1 ? `距 140% 警戒线可抗跌 ${dropWarn.toFixed(1)}% · 距 130% 平仓线 ${dropForce.toFixed(1)}%` : '当前 1.0x 零杠杆无强平风险';
+    document.getElementById('mr-summary').textContent = borrow > 1
+      ? `自有 ${(own/10000).toFixed(0)} 万 → 总持仓 ${(gross/10000).toFixed(1)} 万（融资 ${(borrow/10000).toFixed(1)} 万），年息约 ${Math.round(yrInt).toLocaleString()} 元（${Math.round(dayInt).toLocaleString()} 元/日）；若自有达 300 万改用 IC/IM 股指期货替代，每年可省这部分融资息。`
+      : `当前 1.0x 纯自有资金 ${(own/10000).toFixed(0)} 万，无融资利息。`;
+  }
+  function calcPaperDrill() {
+    const [sym, not1s, mgnRs] = String(document.getElementById('dr-sym')?.value || 'T|1080000|0.025').split('|');
+    const side = Number(document.getElementById('dr-side')?.value || 1);
+    const lots = Math.max(1, Number(document.getElementById('dr-lots')?.value || 1));
+    const cash = Math.max(1, Number(document.getElementById('dr-cash')?.value || 39)) * 10000;
+    const notional = Number(not1s) * lots;
+    const mgn = notional * Number(mgnRs);
+    const safe = cash / Math.max(mgn, 1);
+    const pnl2 = notional * 0.02 * side;
+    const pnl5 = notional * 0.05 * side;
+    document.getElementById('dr-mgn').textContent = `¥${Math.round(mgn).toLocaleString()} · ${safe.toFixed(1)}x`;
+    document.getElementById('dr-notional').textContent = `名义市值 ¥${Math.round(notional).toLocaleString()}（保证金占比 ${(mgn/cash*100).toFixed(1)}%）`;
+    const dirTxt = side > 0 ? '做多' : '做空';
+    document.getElementById('dr-summary').textContent = `${dirTxt} ${lots} 手 ${sym}：标的涨 2% 盈亏 ${pnl2>=0?'+':''}${Math.round(pnl2).toLocaleString()} 元，跌 2% 盈亏 ${-pnl2>=0?'+':''}${Math.round(-pnl2).toLocaleString()} 元；反向波动 5% 预计浮亏 -${Math.round(Math.abs(pnl5)).toLocaleString()} 元（占期货现金 ${(Math.abs(pnl5)/cash*100).toFixed(1)}%）。${safe < 2.0 ? ' ⚠️ 安全垫低于 2 倍，建议减手或增加保证金。' : ''}`;
+  }
+  document.addEventListener('DOMContentLoaded', () => { calcMarginDrill(); calcPaperDrill(); });
+  </script>
 </section>
 
 <!-- ==================== 全天候多引擎衍生品前向模拟盘实证台账 ==================== -->

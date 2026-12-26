@@ -404,7 +404,8 @@ table form { margin: 0; display: inline; }
     <div class="tablewrap" style="max-height:300px;overflow:auto">
       <table><thead><tr><th class="l">证券</th><th class="l">结论</th><th class="l">改主意条件</th><th class="l">建议阈值</th></tr></thead>
       <tbody>{% for row in llm.rows %}
-        <tr><td class="l">{% if row.security_id == '组合' %}组合{% else %}{{ row.security_id|stock }}{% endif %}</td>
+        {% set info = names.get(row.security_id, {}) %}
+        <tr><td class="l">{% if row.security_id == '组合' %}组合{% else %}{{ info.get('code', row.security_id)|stock(info.get('name')) }}{% endif %}</td>
           <td class="l wrap">{{ row.verdict }}</td>
           <td class="l wrap">{{ row.change_mind or '—' }}</td>
           <td class="l wrap">{% for item in row.thresholds %}<div>{{ item }}</div>{% else %}—{% endfor %}</td></tr>

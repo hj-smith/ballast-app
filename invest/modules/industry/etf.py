@@ -21,13 +21,107 @@ from invest.modules.data.etf_premium import closing_premium, etf_quote, last_clo
 from invest.modules.industry import analytics, store
 
 BJ = timezone(timedelta(hours=8))
-INDEX_NAMES = {"000300": "沪深300", "000905": "中证500", "000852": "中证1000", "399006": "创业板指"}
-INDEX_OF_ETF = {"510300": "000300", "159919": "000300", "510500": "000905",
-                "159915": "399006", "510050": None, "512890": None, "588000": None}
+INDEX_NAMES = {
+    "000300": "沪深300",
+    "000016": "上证50",
+    "000905": "中证500",
+    "000852": "中证1000",
+    "399006": "创业板指",
+}
+INDEX_OF_ETF = {
+    "510300": "000300",
+    "159919": "000300",
+    "510050": "000016",
+    "510500": "000905",
+    "159915": "399006",
+    "512890": None,
+    "588000": None,
+}
 ETF_UNIVERSE = ["510300", "510500", "512890", "510050", "159915", "588000", "159919"]
 NAV_URL = "https://api.fund.eastmoney.com/f10/lsjz"
 HOLDING_URL = "https://fundmobapi.eastmoney.com/FundMNewApi/FundMNInverstPosition"
 UA = {"User-Agent": "Mozilla/5.0", "Referer": "https://fundf10.eastmoney.com/"}
+
+
+def _constituent_pe_snapshot(end: date) -> dict[str, dict]:
+    """用本地最新日线 + 财报 EPS 为缺少官方 pe_ttm 序列的宽基/主题 ETF 计算成分股调和市盈率。"""
+    def build():
+        import sqlite3
+        from contextlib import closing
+        import duckdb
+        from invest.platform.runtime.paths import BUSINESS_DB, STD_ROOT
+
+        out: dict[str, dict] = {}
+        bars_file = STD_ROOT / "daily_bars" / f"year={end.year}" / "part-000.parquet"
+        if not bars_file.exists():
+            bars_files = sorted((STD_ROOT / "daily_bars").glob("year=*/*.parquet"))
+            bars_file = bars_files[-1] if bars_files else None
+        fin_files = [str(p) for p in sorted((STD_ROOT / "financials").glob("year=*/*.parquet"))[-3:]]
+        sec_file = STD_ROOT / "securities" / "securities.parquet"
+        if not bars_file or not fin_files or not sec_file.exists():
+            return out
+        try:
+            with closing(duckdb.connect(config={"threads": 4})) as db:
+                lb = db.execute(
+                    "SELECT security_id, arg_max(close, trading_date) AS close, arg_max(amount, trading_date) AS amt "
+                    "FROM read_parquet(?) GROUP BY security_id",
+                    [str(bars_file)],
+                ).df()
+                eps_df = db.execute(
+                    "SELECT security_id, report_date, arg_max(value, version_seen_at) AS eps "
+                    "FROM read_parquet(?, hive_partitioning=false) "
+                    "WHERE std_item = 'eps_basic' AND value IS NOT NULL "
+                    "GROUP BY security_id, report_date",
+                    [fin_files],
+                ).df()
+        except Exception:
+            return out
+        sec = pd.read_parquet(sec_file)
+        sec_stocks = sec[sec["instrument_type"] == "STOCK"][["security_id", "code"]].drop_duplicates("code")
+        eps_df["m"] = pd.to_datetime(eps_df["report_date"]).dt.month
+        latest_eps: dict[str, float] = {}
+        for sid, grp in eps_df.sort_values("report_date").groupby("security_id"):
+            ann = grp[grp["m"] == 12]
+            if not ann.empty:
+                latest_eps[sid] = float(ann.iloc[-1]["eps"])
+            else:
+                r = grp.iloc[-1]
+                latest_eps[sid] = float(r["eps"]) * (12.0 / max(1, int(r["m"])))
+        lb = lb.merge(sec_stocks, on="security_id")
+        lb["eps"] = lb["security_id"].map(latest_eps)
+        lb["pe"] = np.where((lb["eps"] > 0) & (lb["close"] > 0), lb["close"] / lb["eps"], np.nan)
+
+        # 1) 512890 红利低波ETF：前十大重仓加权调和 PE
+        if BUSINESS_DB.exists():
+            try:
+                with closing(sqlite3.connect(f"{BUSINESS_DB.as_uri()}?mode=ro", uri=True)) as conn:
+                    h_rows = conn.execute(
+                        "SELECT holding_code, weight FROM etf_holding_snapshot "
+                        "WHERE code='512890' AND as_of=(SELECT max(as_of) FROM etf_holding_snapshot WHERE code='512890')"
+                    ).fetchall()
+                if h_rows:
+                    hdf = pd.DataFrame(h_rows, columns=["code", "weight"]).merge(lb, on="code")
+                    pos = hdf[hdf["pe"].between(1, 300)]
+                    if not pos.empty and (pos["weight"] / pos["pe"]).sum() > 0:
+                        pe_val = float(pos["weight"].sum() / (pos["weight"] / pos["pe"]).sum())
+                        out["512890"] = {"pe": round(pe_val, 2), "label": "中证红利低波（前十大重仓加权）"}
+            except Exception:
+                pass
+
+        # 2) 399006 创业板指：创业板成交额前 50 龙头调和 PE
+        cn = lb[lb["code"].str.startswith("300")].nlargest(50, "amt")
+        cn_pos = cn[cn["pe"].between(1, 500)]
+        if len(cn_pos) >= 15:
+            out["399006"] = {"pe": round(float(len(cn_pos) / (1.0 / cn_pos["pe"]).sum()), 2), "label": "创业板前50龙头估算"}
+
+        # 3) 588000 科创50ETF：科创板成交额前 50 龙头调和 PE
+        st = lb[lb["code"].str.startswith("688")].nlargest(50, "amt")
+        st_pos = st[st["pe"].between(1, 500)]
+        if len(st_pos) >= 15:
+            out["588000"] = {"pe": round(float(len(st_pos) / (1.0 / st_pos["pe"]).sum()), 2), "label": "科创50龙头估算"}
+        return out
+
+    return _cached(f"etf_const_pe_{end}", 3600, build, versioned=False)
 
 
 def _cached(key: str, seconds: float, fn, versioned: bool = True):
@@ -39,6 +133,7 @@ def valuation_temperature() -> dict:
     def build():
         from invest.app import kit
         end = datetime.now(BJ).date()
+        const_pe = _constituent_pe_snapshot(end)
         indices = []
         for code, name in INDEX_NAMES.items():
             frame = analytics._read_index([code], date(end.year - 3, 1, 1), end)
@@ -59,13 +154,24 @@ def valuation_temperature() -> dict:
             pe = frame["pe_ttm"].dropna()
             pe_part = window(3 * 365)["pe_ttm"].dropna()
             pe_pct = (float((pe_part <= float(pe.iloc[-1])).mean()) if len(pe_part) > 20 and len(pe) else None)
+            pos3 = pos(3 * 365)
+            est_info = const_pe.get(code)
+            pe_val = float(pe.iloc[-1]) if len(pe) else (est_info["pe"] if est_info else None)
+            temp_val = (round(pe_pct * 100, 1) if pe_pct is not None
+                        else (round(pos3 * 100, 1) if pos3 is not None else None))
+            gap_list = []
+            if not len(pe):
+                gap_list.append(
+                    f"PE 按{est_info['label']}测算；温度按近 3 年价格分位替代" if est_info
+                    else "该指数暂无官方 pe_ttm，温度按近 3 年价格分位替代"
+                )
             indices.append({"code": code, "name": name, "date": str(frame["trading_date"].iloc[-1]),
-                            "close": last, "pos_1y": pos(365), "pos_3y": pos(3 * 365),
+                            "close": last, "pos_1y": pos(365), "pos_3y": pos3,
                             "vol_1y": vol(365), "vol_3y": vol(3 * 365),
-                            "pe": float(pe.iloc[-1]) if len(pe) else None,
+                            "pe": pe_val,
                             "pe_pct_3y": pe_pct,
-                            "temperature": None if pe_pct is None else round(pe_pct * 100, 1),
-                            "gaps": [] if len(pe) else ["该指数没有 pe_ttm，估值温度记缺口"]})
+                            "temperature": temp_val,
+                            "gaps": gap_list})
         etfs = []
         for code in ETF_UNIVERSE:
             sec = kit.find_security(code)
@@ -84,17 +190,31 @@ def valuation_temperature() -> dict:
             def vol(days):
                 part = window(days)["close"].pct_change().dropna()
                 return float(part.std() * np.sqrt(252)) if len(part) > 20 else None
+            pos3 = pos(3 * 365)
             index_code = INDEX_OF_ETF.get(code)
             index_row = next((item for item in indices if item["code"] == index_code), None) if index_code else None
+            est_info = const_pe.get(code) or (const_pe.get(index_code) if index_code else None)
+            pe_val = (index_row.get("pe") if index_row and index_row.get("pe") is not None
+                      else (est_info["pe"] if est_info else None))
+            temp_val = (index_row.get("temperature") if index_row and index_row.get("temperature") is not None
+                        else (round(pos3 * 100, 1) if pos3 is not None else None))
+            idx_name = (INDEX_NAMES.get(index_code) if index_code
+                        else (est_info["label"] if est_info else None))
+            etf_gaps = []
+            if index_row is not None and index_row.get("pe_pct_3y") is not None:
+                etf_gaps = []
+            elif est_info:
+                etf_gaps = [f"PE 按{est_info['label']}测算；温度按近 3 年价格分位"]
+            else:
+                etf_gaps = ["无官方指数 PE，温度按近 3 年价格分位"]
             etfs.append({"code": code, "name": sec["name"], "date": str(bars["trading_date"].iloc[-1]),
-                         "close": last, "pos_1y": pos(365), "pos_3y": pos(3 * 365),
+                         "close": last, "pos_1y": pos(365), "pos_3y": pos3,
                          "vol_1y": vol(365), "vol_3y": vol(3 * 365),
                          "index_code": index_code,
-                         "index_name": INDEX_NAMES.get(index_code) if index_code else None,
-                         "temperature": None if index_row is None else index_row.get("temperature"),
-                         "pe": None if index_row is None else index_row.get("pe"),
-                         "gaps": [] if index_row is not None and index_row.get("temperature") is not None
-                         else ["跟踪指数没有 pe_ttm，估值温度记缺口"]})
+                         "index_name": idx_name,
+                         "temperature": temp_val,
+                         "pe": pe_val,
+                         "gaps": etf_gaps})
         # 趋势图：沪深300 近 3 年收盘 + PE（月度抽样）
         trend = []
         base = analytics._read_index(["000300"], date(end.year - 3, 1, 1), end)

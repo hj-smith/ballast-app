@@ -219,6 +219,55 @@ def historical(sec, rows, shares):
             np.searchsorted(ex, dates - np.timedelta64(365, "D"), side="right")]
         valid = (dates >= ex[0] + np.timedelta64(365, "D")) & (closes > 0)
         np.divide(dividend * 100, closes, out=history[:, 3], where=valid)
+    elif sec.get("instrument_type") == "ETF":
+        # 场内 ETF 现金分红存储在 std/etf_actions/actions.parquet，不再因 corporate_actions 仅收个股而空白
+        ea_path = STD_ROOT / "etf_actions" / "actions.parquet"
+        etf_div_filled = False
+        if ea_path.exists():
+            try:
+                ea = pd.read_parquet(ea_path)
+                sub = ea[(ea["code"].astype(str) == str(sec["code"])) & (ea["event_type"] == "DIVIDEND") & ea["cash_div"].notna()].copy()
+                if len(sub):
+                    sub["ex_date"] = pd.to_datetime(sub["ex_date"]).dt.date
+                    sub = sub.dropna(subset=["ex_date"]).sort_values("ex_date")
+                    ex = np.array(sub["ex_date"].tolist(), dtype="datetime64[D]")
+                    sums = np.r_[0.0, sub["cash_div"].to_numpy(dtype=float).cumsum()]
+                    dividend = sums[np.searchsorted(ex, dates, side="right")] - sums[
+                        np.searchsorted(ex, dates - np.timedelta64(365, "D"), side="right")]
+                    valid = (dates >= ex[0] + np.timedelta64(365, "D")) & (closes > 0)
+                    np.divide(dividend * 100, closes, out=history[:, 3], where=valid)
+                    etf_div_filled = True
+            except Exception:
+                etf_div_filled = False
+        if not etf_div_filled and BUSINESS_DB.exists():
+            # 分红再投型 ETF（如 512890 红利低波）：若有前十大成分股快照，计算成分股加权 TTM 股息率作最新参考
+            try:
+                with closing(sqlite3.connect(f"{BUSINESS_DB.as_uri()}?mode=ro", uri=True)) as conn:
+                    h_rows = conn.execute(
+                        "SELECT holding_code, weight FROM etf_holding_snapshot "
+                        "WHERE code=? AND as_of=(SELECT max(as_of) FROM etf_holding_snapshot WHERE code=?)",
+                        (str(sec["code"]), str(sec["code"])),
+                    ).fetchall()
+                if h_rows:
+                    w_tot, dy_acc = 0.0, 0.0
+                    for h_code, wt in h_rows:
+                        h_sec = kit.find_security(h_code)
+                        if not h_sec:
+                            continue
+                        h_bars = recent_bars(h_sec["security_id"], 2)
+                        h_cash = implemented_cash(h_sec["security_id"])
+                        if h_bars.empty or h_cash.empty:
+                            continue
+                        h_close = float(h_bars.close.iloc[-1])
+                        cutoff_d = last_day - pd.Timedelta(days=365)
+                        h_div = float(h_cash[h_cash["ex_date"] > cutoff_d.date()]["cash_per_share"].sum())
+                        if h_close > 0:
+                            w_tot += float(wt)
+                            dy_acc += float(wt) * (h_div / h_close * 100.0)
+                    if w_tot > 0:
+                        history[-1, 3] = round(dy_acc / w_tot, 3)
+            except Exception:
+                pass
     metrics, series = [], []
     months = pd.Series(pd.to_datetime(days)).dt.to_period("M")
     month_ends = np.flatnonzero(~months.duplicated(keep="last"))

@@ -35,6 +35,8 @@ def _empty_snapshot(account, day) -> dict:
 
 
 def _calendar_account(account: str = ""):
+    if str(account or "").strip() in ("ALL", "ALL_REAL"):
+        return "ALL_REAL"
     return kit.cached_sig(
         "calendar-account", (account, kit.db_sig(ACCOUNTS_DB)), lambda: store.pick_account(account or None),
     )
@@ -43,6 +45,35 @@ def _calendar_account(account: str = ""):
 def _snapshot(account, day) -> dict:
     if not account:
         return _empty_snapshot(None, day)
+    if account == "ALL_REAL":
+        real_accts = [a["account_id"] for a in store.accounts() if a.get("account_type") == "REAL"]
+        if not real_accts:
+            return _empty_snapshot("ALL_REAL", day)
+        merged_h: dict[str, dict] = {}
+        total_cash = ZERO
+        total_mv = ZERO
+        for aid in real_accts:
+            snap = _snapshot(aid, day)
+            total_cash += snap.get("cash") or ZERO
+            if snap.get("market_value") is not None:
+                total_mv += snap["market_value"]
+            for item in snap.get("holdings") or []:
+                sid = item["security_id"]
+                if sid not in merged_h:
+                    merged_h[sid] = dict(item)
+                else:
+                    merged_h[sid]["qty"] = (merged_h[sid].get("qty") or ZERO) + (item.get("qty") or ZERO)
+                    if item.get("market_value") is not None:
+                        merged_h[sid]["market_value"] = (merged_h[sid].get("market_value") or ZERO) + item["market_value"]
+        return {
+            "account_id": "ALL_REAL",
+            "day": day,
+            "cash": total_cash,
+            "holdings": list(merged_h.values()),
+            "market_value": total_mv,
+            "unpriced": [],
+            "nav": total_cash + total_mv,
+        }
     files = kit.daily_partitions(day - timedelta(days=PRICE_LOOKBACK_DAYS), day)
     sig = (account, day, kit.db_sig(ACCOUNTS_DB), kit.file_sig(kit.STD_SECURITIES_PATH),
            kit.file_sig(SEED_ROOT / "A股交易规则种子.csv"), kit.files_sig(files))

@@ -91,7 +91,7 @@ def _card_records(account="", limit=None):
         sql += " LIMIT ?"
         params.append(limit)
     store.ensure_tables()
-    with closing(store.connect()) as conn:
+    with store.connect() as conn:
         return conn.execute(sql, params).fetchall()
 
 
@@ -108,7 +108,7 @@ def export_page(request: Request, account: str = ""):
     scan_day, groups = _candidates()
     names = store.names(day)
     cards = store.review_cards(1)
-    with closing(store.connect()) as conn:
+    with store.connect() as conn:
         card_count = conn.execute("SELECT COUNT(*) FROM daily_review_card").fetchone()[0]
         memo_count = conn.execute("SELECT COUNT(*) FROM research_memo").fetchone()[0]
     tags = store.setup_stats(account) if account else []

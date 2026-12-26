@@ -9,7 +9,57 @@
 {% macro num(x, p=4) %}{{ ('%.*f'|format(p,x)) if x is not none else '—' }}{% endmacro %}
 {% macro stat(s) %}<td>{{ num(s.mean) }}</td><td>{{ num(s.ir) }}</td><td>{{ num(s.t,2) }}</td><td>{{ s.n }}</td>{% endmacro %}
 {% block main %}
-<h1>量化实验室</h1>
+<h1>量化实验室与自研模型进展</h1>
+{% if jepa_board %}
+<section class="card" id="jepa-progress-board" style="margin-bottom:16px;border-left:4px solid var(--clay);">
+  <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:baseline;gap:8px;margin-bottom:8px;">
+    <h2 style="margin:0;">自研模型（JEPA-PA）大白话进展看板</h2>
+    <span class="muted" style="font-size:12px;">更新至 {{ jepa_board.updated_day }} · <a href="{{ url('/allocation', account=account, scheme='fund_bg_jepa_pa_v5') }}">查看 v5 本月配置</a> · <a href="{{ url('/paper', account=account, port='PORT:fund_bg_jepa_pa_v5') }}">看 v5 模拟盘</a></span>
+  </div>
+  <div class="ql-grid" style="margin-bottom:12px;">
+    <div style="background:var(--page);border:1px solid var(--line-soft);border-radius:8px;padding:10px 12px;">
+      <div class="muted" style="font-size:12px;">1. 最近训到哪一版</div>
+      <strong style="display:block;margin:4px 0;font-size:14px;">{{ jepa_board.latest_version }}</strong>
+      <div class="muted" style="font-size:12px;line-height:1.5;">{{ jepa_board.retrain_note }}</div>
+    </div>
+    <div style="background:var(--page);border:1px solid var(--line-soft);border-radius:8px;padding:10px 12px;">
+      <div class="muted" style="font-size:12px;">2. 有没有表征坍塌</div>
+      <strong style="display:block;margin:4px 0;font-size:14px;color:#1f643e;">{{ jepa_board.collapse_check.headline }}</strong>
+      <div class="muted" style="font-size:12px;line-height:1.5;">{{ jepa_board.collapse_check.detail }}</div>
+    </div>
+    <div style="background:var(--page);border:1px solid var(--line-soft);border-radius:8px;padding:10px 12px;">
+      <div class="muted" style="font-size:12px;">3. 加新数据后准度变化</div>
+      <strong style="display:block;margin:4px 0;font-size:14px;">{{ jepa_board.data_gain.headline }}</strong>
+      <div class="muted" style="font-size:12px;line-height:1.5;">{{ jepa_board.data_gain.detail }}</div>
+    </div>
+    <div style="background:var(--page);border:1px solid var(--line-soft);border-radius:8px;padding:10px 12px;">
+      <div class="muted" style="font-size:12px;">4. 现在能不能替换现役默认</div>
+      <strong style="display:block;margin:4px 0;font-size:14px;color:var(--clay-deep);">{{ jepa_board.upgrade_verdict.headline }}</strong>
+      <ul style="margin:4px 0 0;padding-left:16px;font-size:12px;line-height:1.5;color:var(--ink-2);">
+        {% for g in jepa_board.upgrade_verdict.gaps %}<li>{{ g }}</li>{% endfor %}
+      </ul>
+    </div>
+  </div>
+  {% if jepa_board.paper_rows %}
+  <div class="tablewrap">
+    <table>
+      <thead><tr><th class="l">前向模拟盘对照（实时同口径）</th><th>已观察天数</th><th>最新日期</th><th>前向累计收益</th><th>当前净值（100万起）</th></tr></thead>
+      <tbody>
+        {% for pr in jepa_board.paper_rows %}
+        <tr>
+          <td class="l"><a href="{{ url('/paper', account=account, port=pr.account_id) }}">{{ pr.label }}</a></td>
+          <td class="num">{{ pr.days }} 天</td>
+          <td class="num">{{ pr.as_of }}</td>
+          <td class="num {{ 'up' if pr.ret_pct > 0 else 'down' if pr.ret_pct < 0 else '' }}"><strong>{{ '%+.2f%%'|format(pr.ret_pct) }}</strong></td>
+          <td class="num">{{ '{:,.2f}'.format(pr.nav) }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% endif %}
+</section>
+{% endif %}
 <p class="muted">选股信号使用调仓日收盘数据，回测按下一交易日开盘换仓。缺少期初或期末开盘价的样本不计入该期收益。组合收益未计手续费。</p>
 <div class="ql-grid">
 <section class="card"><h2>单因子检验</h2><form method="post" class="ql-form"><input type="hidden" name="action" value="factor">{{ sample() }}

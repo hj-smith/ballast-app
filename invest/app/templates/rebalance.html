@@ -63,7 +63,19 @@
 
 @media (max-width: 780px) {
   .rb-manual-box { grid-template-columns: 1fr; }
+  .rb-card { padding: 12px 11px; }
+  .rb-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+  .rb-card .tablewrap { max-width: 100%; overflow-x: auto; -webkit-overflow-scrolling: touch; }
+  .rb-card table { font-size: 12px; min-width: 560px; }
+  .rb-card th, .rb-card td { padding: 6px 5px; white-space: nowrap; }
+  .rb-card td.wrap { white-space: normal; min-width: 130px; }
 }
+.rb-warn-fold { background: #fdf4ef; border: 1px solid #e4c4b6; border-left: 4px solid var(--clay); border-radius: 8px; padding: 9px 13px; margin-bottom: 12px; font-size: 12.5px; }
+.rb-warn-fold summary { cursor: pointer; font-weight: 700; color: var(--clay-deep); }
+.rb-warn-fold ul { margin: 8px 0 2px; padding-left: 18px; line-height: 1.55; color: var(--ink-2); }
+.rb-cash-planner { margin-top: 10px; padding: 10px 12px; border-radius: 8px; background: var(--page); border: 1px solid var(--line-soft); }
+.rb-cash-planner summary { cursor: pointer; font-size: 12.5px; font-weight: 600; color: var(--clay-deep); }
+.rb-cp-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 8px; margin-top: 8px; }
 
 @media print {
   .rail, .rb-no-print, #busybar { display: none !important; }
@@ -104,6 +116,7 @@
     </p>
   </div>
   <div class="actions rb-no-print" id="rb-output-actions">
+    <a class="btn" href="#rb-orders-anchor">直达买卖清单 ↓</a>
     <a class="btn" download href="{{ export_csv_url }}">{{ '下载分期调仓 CSV' if staged else '导出指令单 CSV' }}</a>
     <button type="button" class="primary" onclick="window.print()">{{ '打印分期调仓' if staged else '打印调仓计划' }}</button>
   </div>
@@ -121,10 +134,15 @@
 </div>
 {% endif %}
 
-{% if not staged %}
-{% for w in plan.warnings %}
-<div class="note err">{{ w }}</div>
-{% endfor %}
+{% if not staged and plan.warnings %}
+<details class="rb-warn-fold">
+  <summary>执行与风控提醒（共 {{ plan.warnings|length }} 条 · 点击展开明细）</summary>
+  <ul>
+  {% for w in plan.warnings %}
+    <li>{{ w }}</li>
+  {% endfor %}
+  </ul>
+</details>
 {% endif %}
 
 <section class="rb-card rb-no-print" aria-label="调仓参数与持仓来源配置">
@@ -229,13 +247,30 @@
       <label class="f" data-rb-single {% if staged %}hidden{% endif %}>
         额外现金（元，提取填负数）
         <input type="number" name="extra_cash" id="rb-extra-cash" step="any" value="{{ s.extra_cash }}">
-        <span class="hint">提现从可用现金最多的一户预留。切换账户会清空临时出入金。</span>
+        <span class="hint">提现从可用现金最多的一户预留。{% if plan.auto_margin_borrow %}当前已自动计入两融增压 <strong>+{{ '{:,.0f}'.format(plan.auto_margin_borrow) }} 元</strong>。{% endif %}</span>
         <div class="rb-quick-cash">
           {% for amt, lbl in quick_extra_cash %}
           <button type="button" class="rb-pill" onclick="document.getElementById('rb-extra-cash').value='{{ amt }}'; rbMarkChanged()">{{ lbl }}</button>
           {% endfor %}
         </div>
       </label>
+
+      <details class="rb-cash-planner" style="grid-column: 1 / -1;" data-rb-single {% if staged %}hidden{% endif %}>
+        <summary>资金变动规划（拟借款 / 每月新增 / 到期应还款）与「何时换组合」判断标准</summary>
+        <div class="rb-cp-grid">
+          <label class="f">本次拟借款/融资（元）<input type="number" id="rb-cp-loan" value="{{ plan.auto_margin_borrow|round(0)|int if plan.auto_margin_borrow else 0 }}" step="10000"></label>
+          <label class="f">每月新增定投（元）<input type="number" id="rb-cp-monthly" value="0" step="1000"></label>
+          <label class="f">近期到期应还款（元）<input type="number" id="rb-cp-repay" value="0" step="10000"></label>
+          <label class="f">预计持有月数<input type="number" id="rb-cp-months" value="12" min="1" max="60"></label>
+        </div>
+        <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:8px;font-size:12.5px;color:var(--ink-2);">
+          <button type="button" class="rb-pill" onclick="rbApplyCashPlan()">按「拟借款 − 待还款」一键填入额外现金并重算</button>
+          <span id="rb-cp-out"></span>
+        </div>
+        <div style="margin-top:6px;font-size:12px;color:var(--ink-3);line-height:1.5;">
+          <strong>何时该换组合：</strong>① 账户净资产稳定跨过 300 万且已开期货户时，可由现役默认切至「全天候纯净六引擎（不借钱）」降波增厚；② 现役默认连续 6 个月跑输某自研前向观察盘超 5 个百分点且双长老复审放行时再考虑切换；③ 近期有大额刚性还款需求前 1～2 个月，先降回 1.0 倍无杠杆方案并填好「待还款」留出现金。
+        </div>
+      </details>
 
       <label class="f" data-rb-single {% if staged %}hidden{% endif %}>
         现有现金配置策略
@@ -465,7 +500,7 @@
 {% endif %}
 
 {% if staged %}
-<section class="rb-card" aria-label="分期调仓计划">
+<section class="rb-card" id="rb-orders-anchor" aria-label="分期调仓计划">
   <div class="rb-order-head">
     <h2>分期调仓计划 · {{ sm.name }}</h2>
     <a class="btn rb-no-print" download href="{{ export_csv_url }}">下载 CSV</a>
@@ -550,7 +585,7 @@
 </section>
 {% else %}
 
-<div class="rb-sheet-banner">
+<div class="rb-sheet-banner" id="rb-orders-anchor">
   <div>
     <h2>调仓计划 · {{ sm.name }}</h2>
     <div class="meta">
@@ -592,7 +627,7 @@
   <div class="kpi">
     <div class="k">调仓后预计市值 / 留存现金</div>
     <div class="v">{{ "{:,.2f}".format(s.ending_market_value) }} 元</div>
-    <div class="n">留存现金 <strong>{{ "{:,.2f}".format(s.ending_cash) }} 元</strong>（占比 {{ "%.2f%%"|format(s.ending_cash / s.ending_total_assets * 100 if s.ending_total_assets > 0 else 0) }}）</div>
+    <div class="n">留存现金 <strong>{{ "{:,.2f}".format(s.ending_cash) }} 元</strong>（占比 {{ "%.2f%%"|format(s.ending_cash / s.ending_total_assets * 100 if s.ending_total_assets > 0 else 0) }}）{% if plan.futures_cash_reserve %}<br><span style="color:#1b4f72;font-weight:600;">含期货账户实划保证金现金 {{ "{:,.0f}".format(plan.futures_cash_reserve) }} 元（转入期货户配置国债/CTA合约，非闲置现金）</span>{% endif %}</div>
   </div>
   <div class="kpi">
     <div class="k">单边换手率 / 双口径预计费用</div>
@@ -1039,6 +1074,20 @@ function rbApplyBoostCash(amount) {
     form.elements.extra_cash.value = String(amount || 0);
   }
   form.requestSubmit ? form.requestSubmit() : form.submit();
+}
+
+function rbApplyCashPlan() {
+  const loan = Number(document.getElementById('rb-cp-loan')?.value || 0);
+  const monthly = Number(document.getElementById('rb-cp-monthly')?.value || 0);
+  const repay = Number(document.getElementById('rb-cp-repay')?.value || 0);
+  const months = Math.max(1, Number(document.getElementById('rb-cp-months')?.value || 12));
+  const netNow = Math.round(loan - repay);
+  const proj = Math.round(netNow + monthly * months);
+  const out = document.getElementById('rb-cp-out');
+  if (out) {
+    out.textContent = `本期净变动 ${netNow >= 0 ? '+' : ''}${netNow.toLocaleString()} 元 · ${months} 个月含定投累计净变动 ${proj >= 0 ? '+' : ''}${proj.toLocaleString()} 元`;
+  }
+  rbApplyBoostCash(netNow);
 }
 
 function rbPlanMode(staged) {

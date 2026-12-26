@@ -272,24 +272,29 @@ const __btDataPromise = fetchCurves(fundCapital).then(data => ({ data }), error 
     <div class="bt-row">
       <div class="bt-filter-bar" id="bt-presets" role="group" aria-label="策略对比预设">
         <span class="sub" style="margin-right:4px">快捷组合：</span>
+        <button type="button" data-preset="flagships">主力旗舰</button>
+        <button type="button" data-preset="vanguard">两融/期指 1.5x</button>
+        <button type="button" data-preset="apex">全天候多引擎</button>
+        <button type="button" data-preset="jepa">自研世界模型</button>
         <button type="button" data-preset="featured" class="on">20 年双审主力</button>
         <button type="button" data-preset="long_20y">仅 20 年方案</button>
         <button type="button" data-preset="cross_asset">全部跨资产</button>
-        <button type="button" data-preset="fund">双轨与风险预算</button>
         <button type="button" data-preset="alpha_all">实证选股</button>
-        <button type="button" data-preset="classic_vs_alpha">经典短线 vs 基本面</button>
         <button type="button" data-preset="all">全部 ({{ mm.strategy_count }})</button>
       </div>
       <span class="sub" id="bt-sel-hint">拖动下方时间轴或切换窗口，所有指标实时重算</span>
     </div>
 
-    <div class="bt-pills" id="bt-pills">
-      {% for st in my.strategies %}
-      <button type="button" class="bt-pill{{ ' on' if st.default_visible else '' }}" data-id="{{ st.id }}" data-group="{{ st.group }}" title="{{ st.desc }}">
-        <span class="bt-dot" style="background:{{ st.color }}"></span>{{ st.short }}
-      </button>
-      {% endfor %}
-    </div>
+    <details style="margin-top:2px;">
+      <summary style="cursor:pointer;font-size:12.5px;font-weight:600;color:var(--ink-2);padding:4px 0;">按单条策略自由勾选（共 {{ mm.strategy_count }} 条，默认收起以免挡住主图）</summary>
+      <div class="bt-pills" id="bt-pills">
+        {% for st in my.strategies %}
+        <button type="button" class="bt-pill{{ ' on' if st.default_visible else '' }}" data-id="{{ st.id }}" data-group="{{ st.group }}" title="{{ st.desc }}">
+          <span class="bt-dot" style="background:{{ st.color }}"></span>{{ st.short }}
+        </button>
+        {% endfor %}
+      </div>
+    </details>
   </section>
 
   <!-- 2. 区间动态 KPI 摘要 -->
@@ -1370,7 +1375,23 @@ document.addEventListener('DOMContentLoaded', async () => {
       btn.classList.add('on');
       const p = btn.dataset.preset;
       visible.clear();
-      if (p === 'featured') {
+      if (p === 'flagships') {
+        ['fund_bg_pub12_iv20', 'fund_bg_dual_core_1x', 'fund_bg_jepa_pa_v5', 'fund_bg_apex_t_cta1x', BENCH_ID].forEach(id => {
+          if (BY_ID[id]) visible.add(id);
+        });
+      } else if (p === 'vanguard') {
+        ['fund_bg_vanguard_adap15', 'fund_bg_vanguard_fix15', 'fund_bg_vanguard_fut15', 'fund_bg_pub12_iv20', BENCH_ID].forEach(id => {
+          if (BY_ID[id]) visible.add(id);
+        });
+      } else if (p === 'apex') {
+        ['fund_bg_apex_t_cta1x', 'fund_bg_apex_cta1x', 'fund_bg_apex_cta15', 'fund_bg_apex_fut15', 'fund_bg_pub12_iv20', BENCH_ID].forEach(id => {
+          if (BY_ID[id]) visible.add(id);
+        });
+      } else if (p === 'jepa') {
+        ['fund_bg_jepa_pa_v5', 'fund_bg_jepa_pa_v45', 'fund_bg_jepa_pa_v2', 'fund_bg_pub12_datalake_r3', 'fund_bg_pub12_iv20', BENCH_ID].forEach(id => {
+          if (BY_ID[id]) visible.add(id);
+        });
+      } else if (p === 'featured') {
         STRATEGIES.forEach(s => { if (s.default_visible) visible.add(s.id); });
       } else if (p === 'long_20y') {
         STRATEGIES.forEach(s => { if (s.group === 'long_20y' || s.id === BENCH_ID) visible.add(s.id); });
