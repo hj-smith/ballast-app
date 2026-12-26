@@ -1335,6 +1335,17 @@ def mobile_radar(device: dict = Depends(device_from_request)):
     b1 = (mr._model_json("phase2_b1_cb_strategy.json").get("live_scan") or {})
     status = server._data_status()
 
+    from invest.modules.data import live_risk_radars as lr
+    from invest.modules.research import ai_prediction_ledger as apl
+
+    held_picks = [{"code": c, "name": n} for c, n in sorted(held_codes.items())]
+    live_radars = kit.cached(
+        ("mobile-live-radars", tuple(sorted(held_codes.keys()))),
+        120,
+        lambda: lr.build_all_live_radars(picks=held_picks or None),
+    )
+    ai_ledger = kit.cached("mobile-ai-ledger", 120, apl.summarize_ai_ledger)
+
     return _plain({
         "as_of": str(today),
         "holding_count": len(held_codes),
@@ -1345,6 +1356,8 @@ def mobile_radar(device: dict = Depends(device_from_request)):
             "total": shield.get("total_active_a_shares"),
         },
         "cb_redeem_alerts": (b1.get("redeem_red_alerts") or [])[:10],
+        "live_radars": live_radars,
+        "ai_ledger": ai_ledger,
         "data_health": {
             "bars_last": status.get("bars_last"),
             "scan_last": status.get("scan_last"),

@@ -1879,13 +1879,28 @@ def compute_live_allocation(scheme_id: str, capital: float = 1_000_000.0, as_of_
         catalog = {**SCHEMES, **_fund_schemes(capital)}
     scheme = catalog[scheme_id]
     if scheme_id in fund_portfolios.CATALOG:
-        session = as_of_day.isoformat() if as_of_day is not None else last_closed_session()
+        expected_session = as_of_day.isoformat() if as_of_day is not None else last_closed_session()
+        session = expected_session
+        post_close_notice = ""
         if not session or session != market["as_of"]:
-            raise SignalUnavailable(f"基金行情截至 {market['as_of']}，缺少 {session} 的完整收盘价。")
+            can_fallback = False
+            if as_of_day is None and session and market.get("as_of") and session > market["as_of"]:
+                try:
+                    from invest.platform.calendar import trading_days_between
+                    span = trading_days_between("SSE", date.fromisoformat(market["as_of"]), date.fromisoformat(session))
+                    if len(span) == 2:
+                        can_fallback = True
+                except Exception:
+                    pass
+            if can_fallback:
+                session = str(market["as_of"])
+                post_close_notice = f"【{expected_session} 收盘行情入库中，当前展示上一完整收盘日（{session}）配置与调仓参考】"
+            else:
+                raise SignalUnavailable(f"基金行情截至 {market['as_of']}，缺少 {session} 的完整收盘价。")
         plan = fund_portfolios.target(scheme_id, session, capital)
         if plan["carried"] and as_of_day is not None:
             raise SignalUnavailable(f"当月尚无新目标，最近一期为 {plan['date']}。")
-        gate_note = _monthly_target_note(plan, session)
+        gate_note = post_close_notice + _monthly_target_note(plan, session)
         gate_note += fund_portfolios.rotation_note(plan)
         gate_note += fund_portfolios.mainline_note(scheme_id, plan)
         if "160216" in plan["funds"]:
