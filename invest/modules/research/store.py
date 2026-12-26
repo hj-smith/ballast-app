@@ -137,6 +137,10 @@ def ensure_candidate_review_table():
             input_tokens INTEGER, output_tokens INTEGER, elapsed_seconds REAL,
             created_at TEXT
         )""")
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS idx_llm_candidate_review_day "
+            "ON llm_candidate_review (day, candidate_id, id)"
+        )
 
 
 def save_candidate_review(record):

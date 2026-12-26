@@ -1292,21 +1292,28 @@ def choose_funds(funds, quotes, session, held=()):
                     _omap = _otc_mod.load_otc_fund_map()
                     _cands = ("000834", "008971", "017091", "270042", "040046") if anchor == "513100" else ("050025", "017641", "019305", "006075")
                     _open_list = []
+                    _all_tiny_cap = True
                     for _oc in _cands:
-                        _info = _omap.get(_oc) or {}
+                        _info = _omap.get(_oc)
+                        if not _info:
+                            continue
                         _st = str(_info.get("purchase_status") or "")
                         _lim = _info.get("daily_limit")
                         if ("暂停" in _st) or (_lim is not None and float(_lim) <= 0):
                             continue
                         if _lim is not None and float(_lim) > 0:
+                            if float(_lim) > 100:
+                                _all_tiny_cap = False
                             _open_list.append(f"{_oc}(限额{int(float(_lim))}元/日)")
                         else:
+                            _all_tiny_cap = False
                             _open_list.append(_oc)
                     if _open_list:
                         _lbl = "纳指 100" if anchor == "513100" else "标普 500"
-                        otc_tip = f"；当前可申购的 0% 溢价场外{_lbl}联接：{'、'.join(_open_list[:3])}（已过滤暂停申购品种，满 7 天免惩罚费）"
+                        _cap_note = "；均属极小额限购，大额预算建议先留现金/短债等场内溢价回落至 5% 以内" if _all_tiny_cap else "，满 7 天免惩罚费"
+                        otc_tip = f"；当前可申购的 0% 溢价场外{_lbl}联接：{'、'.join(_open_list[:3])}（已剔除暂停申购品种{_cap_note}）"
                     else:
-                        otc_tip = "；当前主流场外联接多处于暂停或极低限额状态，预算先留现金/货基等待溢价回落至 5% 以内"
+                        otc_tip = "；当前主流场外联接均处于暂停申购状态，预算先留现金/短债等待场内溢价回落至 5% 以内"
                 except Exception:
                     otc_tip = "；可改走当前开放申购的 0% 溢价场外指数联接，或先留现金/货基等待溢价回落"
             if is_iopv:
