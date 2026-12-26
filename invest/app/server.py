@@ -515,6 +515,14 @@ def api_ai_prediction_ledger(limit: int = 30, settle: int = 0):
     return summary
 
 
+@app.get("/api/system/data-lake-status", include_in_schema=False)
+def api_data_lake_status(update_auto_heal: int = 0):
+    from invest.modules.jobs.data_lake_monitor import inspect_data_lake_workers
+    if update_auto_heal:
+        return inspect_data_lake_workers(update_auto_heal=True)
+    return kit.cached("system-data-lake-status", 60, inspect_data_lake_workers)
+
+
 def _path_sig(path: Path) -> tuple[str, int, int]:
     try:
         st = path.stat()
@@ -1680,7 +1688,9 @@ def _data_status():
         expected_day = _expected_market_day()
         watermarks, health_alerts = _collect_watermarks(expected_day, job, bars, actions)
         from invest.modules.jobs import auto_heal
-        health_alerts = [*auto_heal.health_alert_lines(), *health_alerts]
+        from invest.modules.jobs.data_lake_monitor import inspect_data_lake_workers
+        dl_status = kit.cached("system-data-lake-status", 60, inspect_data_lake_workers)
+        health_alerts = [*auto_heal.health_alert_lines(), *(dl_status.get("alerts") or []), *health_alerts]
         job_rows = [
             {
                 "name": JOB_NAME_LABELS.get(j.get("job", ""), j.get("job", "")),

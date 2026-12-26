@@ -655,6 +655,12 @@ def step_public_feeds(day, options):
         res["public_fund_holdings"] = public_fund_holdings.refresh_public_fund_holdings_pit(day)
     except Exception as exc:
         res["public_fund_holdings"] = {"error": f"{type(exc).__name__}: {exc}"}
+    # 同步核查后台数据湖长跑线（venvoo v2 Colab / BaoStock 5m / 115 备份）进度并将停滞/异常上报 auto_heal
+    try:
+        from invest.modules.jobs.data_lake_monitor import inspect_data_lake_workers
+        res["data_lake_workers"] = inspect_data_lake_workers(update_auto_heal=True)
+    except Exception as exc:
+        res["data_lake_workers"] = {"error": f"{type(exc).__name__}: {exc}"}
     if res["ok_channels"] == 0:
         raise StepFailed(f"全部公开多渠道采集失败：{res['errors']}", res)
     return STATUS_OK, res

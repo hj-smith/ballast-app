@@ -151,3 +151,25 @@ def test_derivatives_and_allocation_and_paper_endpoints() -> None:
     assert r_cal.status_code == 200
     assert "全球宏观概率、宽基机构资金与 AI 观点验真" in r_cal.text
     assert "AI 观点到期验真台账" in r_cal.text
+
+    r_dl = client.get("/api/system/data-lake-status")
+    assert r_dl.status_code == 200
+    dl_j = r_dl.json()
+    assert "venvoo_v2_colab" in dl_j and "baostock_5m" in dl_j and "backup_115" in dl_j
+
+
+def test_data_lake_monitor_stall_and_unexpected_stop_alerts() -> None:
+    from invest.modules.jobs import data_lake_monitor as dlm
+
+    with patch.object(dlm, "_scheduled_task_states", return_value={
+        "BallastVenvooV2Colab": "Running",
+        "BallastBaostock5mBackfill": "Ready",
+        "BallastBackup115Sync": "Ready",
+        "BallastDataLakeDaily": "Ready",
+    }), patch.object(dlm, "_file_age_minutes", return_value=45.0):
+        res = dlm.inspect_data_lake_workers(update_auto_heal=False)
+        assert res["ok"] is False
+        assert res["venvoo_v2_colab"]["status"] == "stalled"
+        assert res["baostock_5m"]["status"] == "stopped_unexpected"
+        assert any("BallastVenvooV2Colab" in a for a in res["alerts"])
+        assert any("BallastBaostock5mBackfill" in a for a in res["alerts"])
