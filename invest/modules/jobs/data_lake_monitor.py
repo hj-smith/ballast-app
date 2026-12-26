@@ -25,6 +25,7 @@ LOGS_DIR = DATA_ROOT.parent / "scratch" / "data_lake" / "logs"
 COLAB_LOG = LOGS_DIR / "colab_venvoo.log"
 BAOSTOCK_LOG = LOGS_DIR / "baostock_5m.log"
 BACKUP_115_LOG = LOGS_DIR / "backup_115.log"
+BACKUP_115_JSON = DATA_ROOT / "runlog" / "backup_115_latest.json"
 DAILY_JSON = DATA_ROOT / "runlog" / "data_lake_daily_latest.json"
 BAOSTOCK_ROOT = DATA_ROOT / "raw" / "baostock_5m"
 VENVOO_V2_DAILY = STD_ROOT / "l2_daily_microstructure_v2"
@@ -130,6 +131,25 @@ def inspect_data_lake_workers(
             v_has_error = ln[-140:]
     local_v2_days = len(list(VENVOO_V2_DAILY.rglob("*.parquet"))) if VENVOO_V2_DAILY.is_dir() else 0
 
+    # 读取 backup_115_latest.json 实时进度：块间 115 同步子进程可能跑 60+ 分钟，期间主日志静默属正常
+    b115_live: dict[str, Any] = {}
+    b115_live_age_min = _file_age_minutes(BACKUP_115_JSON, now_bj)
+    if BACKUP_115_JSON.is_file():
+        try:
+            b115_live = json.loads(BACKUP_115_JSON.read_text(encoding="utf-8"))
+        except Exception:
+            b115_live = {}
+    in_post_chunk_115_sync = any(
+        ("115/NAS SYNC" in ln or "Running backup_to_115.py" in ln) for ln in v_lines[-5:]
+    )
+    if in_post_chunk_115_sync and b115_live_age_min is not None and b115_live_age_min <= 15.0:
+        v_age_min = min(v_age_min, b115_live_age_min) if v_age_min is not None else b115_live_age_min
+        v_last_stage = (
+            f"块后 115 同步中（{b115_live.get('progress', '?')}，"
+            f"已传 {b115_live.get('uploaded', 0)} 个 / {float(b115_live.get('uploaded_gb') or 0.0):.2f} GB，"
+            f"err={b115_live.get('err', 0)}）"
+        )
+
     v_status = "running" if v_state == "Running" else ("done" if v_finished else "stopped")
     if v_state == "Running" and v_age_min is not None and v_age_min > 25.0:
         v_status = "stalled"
@@ -227,6 +247,8 @@ def inspect_data_lake_workers(
         "backup_115": {
             "task_state": states.get("BallastBackup115Sync", "unknown"),
             "log_age_hours": b115_age_h,
+            "live_age_min": b115_live_age_min,
+            "live_progress": b115_live,
             "last_done": b115_summary,
         },
         "daily_data_lake": {
