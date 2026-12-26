@@ -133,22 +133,32 @@ def inspect_data_lake_workers(
 
     # 读取 backup_115_latest.json 实时进度：块间 115 同步子进程可能跑 60+ 分钟，期间主日志静默属正常
     b115_live: dict[str, Any] = {}
+    b115_live_error: str | None = None
     b115_live_age_min = _file_age_minutes(BACKUP_115_JSON, now_bj)
     if BACKUP_115_JSON.is_file():
         try:
-            b115_live = json.loads(BACKUP_115_JSON.read_text(encoding="utf-8"))
-        except Exception:
-            b115_live = {}
+            parsed_b115 = json.loads(BACKUP_115_JSON.read_text(encoding="utf-8"))
+            if isinstance(parsed_b115, dict):
+                b115_live = parsed_b115
+            else:
+                b115_live_error = "backup_115_latest.json 结构非 JSON 对象"
+                alerts.append(f"115 实时进度回执损坏：{b115_live_error}")
+        except Exception as exc:
+            b115_live_error = f"{type(exc).__name__}: {exc}"
+            alerts.append(f"115 实时进度回执损坏（无法解析 backup_115_latest.json）：{b115_live_error}")
     in_post_chunk_115_sync = any(
         ("115/NAS SYNC" in ln or "Running backup_to_115.py" in ln) for ln in v_lines[-5:]
     )
-    if in_post_chunk_115_sync and b115_live_age_min is not None and b115_live_age_min <= 15.0:
+    if in_post_chunk_115_sync and b115_live_error is None and b115_live and b115_live_age_min is not None and b115_live_age_min <= 15.0:
         v_age_min = min(v_age_min, b115_live_age_min) if v_age_min is not None else b115_live_age_min
-        v_last_stage = (
-            f"块后 115 同步中（{b115_live.get('progress', '?')}，"
-            f"已传 {b115_live.get('uploaded', 0)} 个 / {float(b115_live.get('uploaded_gb') or 0.0):.2f} GB，"
-            f"err={b115_live.get('err', 0)}）"
-        )
+        _prog = b115_live.get("progress") or "—"
+        _up = b115_live.get("uploaded")
+        _up_gb = b115_live.get("uploaded_gb")
+        _err = b115_live.get("err")
+        _up_txt = f"{_up} 个" if _up is not None else "—"
+        _gb_txt = f"{float(_up_gb):.2f} GB" if _up_gb is not None else "—"
+        _err_txt = str(_err) if _err is not None else "—"
+        v_last_stage = f"块后 115 同步中（{_prog}，已传 {_up_txt} / {_gb_txt}，err={_err_txt}）"
 
     v_status = "running" if v_state == "Running" else ("done" if v_finished else "stopped")
     if v_state == "Running" and v_age_min is not None and v_age_min > 25.0:
@@ -202,25 +212,33 @@ def inspect_data_lake_workers(
         if m_115:
             try:
                 b115_summary = json.loads(m_115.group(1))
-            except Exception:
-                pass
+            except Exception as exc:
+                b115_summary = {"parse_error": f"{type(exc).__name__}: {exc}"}
+                alerts.append(f"115 网盘完成摘要解析失败：{type(exc).__name__}: {exc}")
             break
     b115_age_h = round((_file_age_minutes(BACKUP_115_LOG, now_bj) or 0.0) / 60.0, 1) if BACKUP_115_LOG.is_file() else None
-    if b115_summary and not b115_summary.get("ok"):
+    if b115_summary and not b115_summary.get("parse_error") and not b115_summary.get("ok"):
         alerts.append(f"115 网盘最近一次备份存在异常（err={b115_summary.get('err')}）")
+    if b115_live and b115_live.get("err") is not None and int(b115_live.get("err")) > 0:
+        alerts.append(f"115 网盘当前同步存在失败项（err={b115_live.get('err')}）")
 
     # 4. 每日数据湖例行任务
     daily_meta: dict[str, Any] = {}
     if DAILY_JSON.is_file():
         try:
             d_doc = json.loads(DAILY_JSON.read_text(encoding="utf-8"))
-            daily_meta = {
-                "ran_at_bj": d_doc.get("ran_at_bj") or "",
-                "ok": d_doc.get("ok"),
-                "steps": list((d_doc.get("steps") or {}).keys()),
-            }
-        except Exception:
-            pass
+            if isinstance(d_doc, dict):
+                daily_meta = {
+                    "ran_at_bj": d_doc.get("ran_at_bj") or "",
+                    "ok": d_doc.get("ok"),
+                    "steps": list((d_doc.get("steps") or {}).keys()),
+                }
+            else:
+                daily_meta = {"parse_error": "data_lake_daily_latest.json 结构非 JSON 对象"}
+                alerts.append("每日数据湖回执损坏：data_lake_daily_latest.json 结构非 JSON 对象")
+        except Exception as exc:
+            daily_meta = {"parse_error": f"{type(exc).__name__}: {exc}"}
+            alerts.append(f"每日数据湖回执损坏（无法解析 data_lake_daily_latest.json）：{type(exc).__name__}: {exc}")
 
     result = {
         "checked_at_bj": now_bj.strftime("%Y-%m-%d %H:%M:%S"),
@@ -249,6 +267,7 @@ def inspect_data_lake_workers(
             "log_age_hours": b115_age_h,
             "live_age_min": b115_live_age_min,
             "live_progress": b115_live,
+            "parse_error": b115_live_error,
             "last_done": b115_summary,
         },
         "daily_data_lake": {

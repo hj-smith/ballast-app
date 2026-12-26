@@ -1722,13 +1722,19 @@ def _data_status():
         ]
         job = None
         job_path = None
+        corrupt_daily: list[str] = []
         for cand_p in reversed(official_daily):
             try:
                 raw_job = cand_p.read_text(encoding="utf-8").strip()
-                parsed = json.loads(raw_job) if raw_job else None
-            except Exception:
+                if not raw_job:
+                    corrupt_daily.append(f"{cand_p.name}（空文件）")
+                    continue
+                parsed = json.loads(raw_job)
+            except Exception as exc:
+                corrupt_daily.append(f"{cand_p.name}（{type(exc).__name__}）")
                 continue
             if not isinstance(parsed, dict):
+                corrupt_daily.append(f"{cand_p.name}（结构非对象）")
                 continue
             # 跳过周末/节假日 non_trading_day 空壳回执，始终对齐最近实际交易日的正式全量采集回执
             if parsed.get("status") == "non_trading_day" and not parsed.get("jobs"):
@@ -1751,28 +1757,46 @@ def _data_status():
         actions = pd.read_parquet(STD_ROOT / "corporate_actions" / "corporate_actions.parquet", columns=["security_id", "announce_date"])
         research_files = sorted(runlog.glob("research_*.json"))
         research = None
+        corrupt_research: list[str] = []
         for cand_r in reversed(research_files):
             try:
-                parsed_r = json.loads(cand_r.read_text(encoding="utf-8"))
-            except Exception:
+                raw_r = cand_r.read_text(encoding="utf-8").strip()
+                if not raw_r:
+                    corrupt_research.append(f"{cand_r.name}（空文件）")
+                    continue
+                parsed_r = json.loads(raw_r)
+            except Exception as exc:
+                corrupt_research.append(f"{cand_r.name}（{type(exc).__name__}）")
                 continue
-            if isinstance(parsed_r, dict) and parsed_r.get("status") == "non_trading_day" and not parsed_r.get("steps"):
+            if not isinstance(parsed_r, dict):
+                corrupt_research.append(f"{cand_r.name}（结构非对象）")
+                continue
+            if parsed_r.get("status") == "non_trading_day" and not parsed_r.get("steps"):
                 continue
             research = parsed_r
             break
 
         expected_day = _expected_market_day()
         watermarks, health_alerts = _collect_watermarks(expected_day, job, bars, actions)
+        corrupt_alerts: list[str] = []
+        if corrupt_daily:
+            corrupt_alerts.append(
+                f"最新采集回执损坏无法读取：{'、'.join(corrupt_daily[:3])}（下方仅展示更早有效回执，非最新结果）"
+            )
+        if corrupt_research:
+            corrupt_alerts.append(
+                f"最新研究回执损坏无法读取：{'、'.join(corrupt_research[:3])}（下方仅展示更早有效回执，非最新结果）"
+            )
         from invest.modules.jobs import auto_heal
         from invest.modules.jobs.data_lake_monitor import inspect_data_lake_workers
         dl_status = kit.cached("system-data-lake-status", 60, inspect_data_lake_workers)
-        health_alerts = [*auto_heal.health_alert_lines(), *(dl_status.get("alerts") or []), *health_alerts]
+        health_alerts = [*corrupt_alerts, *auto_heal.health_alert_lines(), *(dl_status.get("alerts") or []), *health_alerts]
         job_rows = [
             {
                 "name": JOB_NAME_LABELS.get(j.get("job", ""), j.get("job", "")),
-                "ok": j.get("ok", 0),
-                "failed": j.get("failed", 0),
-                "seconds": j.get("seconds") or 0,
+                "ok": j.get("ok"),
+                "failed": j.get("failed"),
+                "seconds": j.get("seconds"),
                 "summary": _summarize_job_error(j),
             }
             for j in (job.get("jobs") or [])

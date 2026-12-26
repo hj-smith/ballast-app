@@ -33,12 +33,15 @@
 <div class="kpis">
   <div class="kpi">
     <div class="k">115 网盘增量冷备</div>
-    {% if b115.live_progress and b115.live_progress.progress %}
-    <div class="v" style="font-size:18px;color:#059669;">{{ b115.live_progress.progress }}</div>
-    <div class="n">同步于 {{ b115.live_progress.updated_bj }} · 新传 {{ b115.live_progress.uploaded }} 个（{{ '%.2f'|format(b115.live_progress.uploaded_gb or 0) }} GB）· 错 {{ b115.live_progress.err or 0 }}</div>
+    {% if b115.parse_error %}
+    <div class="v" style="font-size:16px;color:#b23a2a;">回执损坏</div>
+    <div class="n">{{ b115.parse_error }}</div>
+    {% elif b115.live_progress and b115.live_progress.progress %}
+    <div class="v" style="font-size:18px;color:{{ '#b23a2a' if b115.live_progress.err else '#059669' }};">{{ b115.live_progress.progress }}</div>
+    <div class="n">同步于 {{ b115.live_progress.updated_bj or '—' }} · 新传 {{ b115.live_progress.uploaded if b115.live_progress.uploaded is not none else '—' }} 个（{{ '%.2f'|format(b115.live_progress.uploaded_gb) if b115.live_progress.uploaded_gb is not none else '—' }} GB）· 错 {{ b115.live_progress.err if b115.live_progress.err is not none else '—' }}</div>
     {% elif b115.last_done %}
     <div class="v" style="font-size:18px;color:{{ '#059669' if b115.last_done.ok else '#b23a2a' }};">{{ '已同步' if b115.last_done.ok else '有报错' }}</div>
-    <div class="n">距今 {{ b115.log_age_hours }} 小时 · 新传 {{ b115.last_done.uploaded }} / 跳过 {{ b115.last_done.skipped }} · 错 {{ b115.last_done.err }}</div>
+    <div class="n">{% if b115.last_done.parse_error %}{{ b115.last_done.parse_error }}{% else %}距今 {{ b115.log_age_hours if b115.log_age_hours is not none else '—' }} 小时 · 新传 {{ b115.last_done.uploaded if b115.last_done.uploaded is not none else '—' }} / 跳过 {{ b115.last_done.skipped if b115.last_done.skipped is not none else '—' }} · 错 {{ b115.last_done.err if b115.last_done.err is not none else '—' }}{% endif %}</div>
     {% else %}
     <div class="v" style="font-size:18px;">待运行</div>
     <div class="n">每日 22:10 BJ 自动增量同步</div>
@@ -46,18 +49,23 @@
   </div>
   <div class="kpi">
     <div class="k">30TB Google Drive + 10年 L2 v2</div>
-    <div class="v" style="font-size:18px;color:{{ '#059669' if vc.status in ('running','done') else '#b23a2a' }};">{{ '运行中' if vc.status == 'running' else ('已完工' if vc.status == 'done' else vc.status) }} · {{ vc.local_v2_daily_files or 0 }} 日</div>
+    <div class="v" style="font-size:18px;color:{{ '#059669' if vc.status in ('running','done') else '#b23a2a' }};">{{ '运行中' if vc.status == 'running' else ('已完工' if vc.status == 'done' else vc.status) }} · {{ vc.local_v2_daily_files if vc.local_v2_daily_files is not none else '—' }} 日</div>
     <div class="n">{{ vc.last_stage or ('最近完成 ' ~ ((vc.last_done or {}).last_day or '—')) }}</div>
   </div>
   <div class="kpi">
     <div class="k">BaoStock 5 分钟线补采</div>
-    <div class="v" style="font-size:18px;color:{{ '#059669' if bao.status in ('running','done') else '#b23a2a' }};">{{ (bao.progress or {}).idx or 0 }} / {{ (bao.progress or {}).total or 9031 }}</div>
-    <div class="n">本地已落盘 {{ bao.local_parquet_files or 0 }} 个 parquet · 错 {{ (bao.progress or {}).err or 0 }}</div>
+    <div class="v" style="font-size:18px;color:{{ '#059669' if bao.status in ('running','done') else '#b23a2a' }};">{{ (bao.progress or {}).idx if (bao.progress or {}).idx is not none else '—' }} / {{ (bao.progress or {}).total if (bao.progress or {}).total is not none else '—' }}</div>
+    <div class="n">本地已落盘 {{ bao.local_parquet_files if bao.local_parquet_files is not none else '—' }} 个 parquet · 错 {{ (bao.progress or {}).err if (bao.progress or {}).err is not none else '—' }}</div>
   </div>
   <div class="kpi">
     <div class="k">每日数据湖与 NAS 备份</div>
-    <div class="v" style="font-size:18px;">{{ ddaily.ran_at_bj or '待首次运行' }}</div>
-    <div class="n">计划任务：{{ (dl.daily_data_lake or {}).task_state or 'Ready' }} · 每日 22:10 BJ 同步至 Z:\BallastDataLake 与 115</div>
+    {% if ddaily.parse_error %}
+    <div class="v" style="font-size:16px;color:#b23a2a;">回执损坏</div>
+    <div class="n">{{ ddaily.parse_error }}</div>
+    {% else %}
+    <div class="v" style="font-size:18px;color:{{ '#b23a2a' if ddaily.ok is sameas false else 'inherit' }};">{{ ddaily.ran_at_bj or '未取到' }}</div>
+    <div class="n">计划任务：{{ (dl.daily_data_lake or {}).task_state or '—' }} · 每日 22:10 BJ 同步至 Z:\BallastDataLake 与 115</div>
+    {% endif %}
   </div>
 </div>
 {% endif %}
@@ -93,9 +101,9 @@
   {% for j in s.job_rows %}
   <tr>
     <td class="l">{{ j.name }}</td>
-    <td class="num">{{ j.ok }}</td>
-    <td class="num {{ 'up' if j.failed else '' }}">{{ j.failed }}</td>
-    <td class="num">{{ '%.0f'|format(j.seconds or 0) }} 秒</td>
+    <td class="num">{{ j.ok if j.ok is not none else '—' }}</td>
+    <td class="num {{ 'up' if j.failed else '' }}">{{ j.failed if j.failed is not none else '—' }}</td>
+    <td class="num">{{ '%.0f 秒'|format(j.seconds) if j.seconds is not none else '—' }}</td>
     <td class="l wrap"><span class="s">{{ j.summary }}</span></td>
   </tr>
   {% endfor %}
