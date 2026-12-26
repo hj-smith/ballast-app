@@ -157,6 +157,13 @@ def test_derivatives_and_allocation_and_paper_endpoints() -> None:
     dl_j = r_dl.json()
     assert "venvoo_v2_colab" in dl_j and "baostock_5m" in dl_j and "backup_115" in dl_j
 
+    r_ov = client.post("/api/derivatives/option-overlay", json={
+        "underlying_code": "510300", "position_value": 500000, "otm_call_pct": 0.05, "otm_put_pct": 0.08, "days": 30,
+    })
+    assert r_ov.status_code == 200
+    assert r_ov.json()["recommended_contracts"] >= 1
+    assert client.post("/api/m/derivatives/option-overlay", json={}).status_code == 401
+
 
 def test_data_lake_monitor_stall_and_unexpected_stop_alerts() -> None:
     from invest.modules.jobs import data_lake_monitor as dlm

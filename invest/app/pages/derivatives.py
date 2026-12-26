@@ -733,6 +733,7 @@ def derivatives_treasury_futures_summary_api():
 
 
 @router.post("/api/derivatives/option-overlay")
+@router.post("/api/m/derivatives/option-overlay", dependencies=[Depends(device_from_request)])
 def derivatives_option_overlay_api(req: OptionOverlayRequest):
     if req.days <= 0:
         raise HTTPException(422, "期限须大于零天")
