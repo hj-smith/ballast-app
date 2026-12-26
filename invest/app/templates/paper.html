@@ -569,6 +569,37 @@ svg.chart { max-width: 100%; height: auto; display: block; }
       </table>
     </div>
     {% endif %}
+    {% if fp_d.trades %}
+    <details style="margin-top:10px;">
+      <summary style="cursor:pointer;font-size:13px;font-weight:600;color:var(--ink-2);">
+        近期调仓 / 移仓成交流水（共 {{ fp_d.trades|length }} 笔，累计扣费 {{ "{:,.0f}".format(fp_d.total_fees) }} 元，已结转盈亏 {{ "{:+,.0f}".format(fp_d.realized_pnl) }} 元）
+      </summary>
+      <div class="tablewrap" style="margin-top:8px;max-height:260px;overflow:auto;">
+        <table>
+          <thead>
+            <tr>
+              <th class="l">日期</th><th class="l">合约 / 品种</th><th class="l">动作</th><th>成交价</th><th>调后持仓</th><th>扣费（滑点+手续费）</th><th>平仓盈亏（元）</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for tr in fp_d.trades|reverse %}
+            {% if loop.index <= 40 %}
+            <tr>
+              <td class="l">{{ tr.date }}</td>
+              <td class="l"><strong>{{ tr.contract }}</strong> · {{ tr.name }}</td>
+              <td class="l"><span class="pp-side {{ 'buy' if tr.delta_lots > 0 else 'sell' }}">{{ '买入' if tr.delta_lots > 0 else '卖出' }} {{ tr.delta_lots|abs }} 手</span></td>
+              <td class="num">{{ "%.3f"|format(tr.exec_price) if tr.product in ('T','TL','TF','TS') else "%.1f"|format(tr.exec_price) }}</td>
+              <td class="num">{{ ('多 ' ~ tr.new_lots ~ ' 手') if tr.new_lots > 0 else (('空 ' ~ (tr.new_lots|abs) ~ ' 手') if tr.new_lots < 0 else '已平仓') }}</td>
+              <td class="num">{{ "{:,.1f}".format(tr.cost_rmb) }}</td>
+              <td class="num {{ tr.realized_pnl_rmb|signed if tr.realized_pnl_rmb else '' }}">{{ "{:+,.0f}".format(tr.realized_pnl_rmb) if tr.realized_pnl_rmb else '—' }}</td>
+            </tr>
+            {% endif %}
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </details>
+    {% endif %}
   </div>
   {% endif %}
 
