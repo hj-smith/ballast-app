@@ -195,10 +195,13 @@ def refresh_cffex_treasury_futures(target_day: date, *, parquet_path: Path | Non
 
 def _fetch_one_commodity_contract(prod: str, yy: int, mm: int) -> pd.DataFrame | None:
     sym = f"{prod}{yy:02d}{mm:02d}"
-    for attempt in range(2):
+    for attempt in range(4):
         try:
             df = ak.futures_zh_daily_sina(symbol=sym)
             if df is None or len(df) < 5:
+                if attempt < 3:
+                    time.sleep(0.5 * (attempt + 1))
+                    continue
                 return None
             out = pd.DataFrame({
                 "trading_date": pd.to_datetime(df["date"]).dt.normalize(),
@@ -218,7 +221,7 @@ def _fetch_one_commodity_contract(prod: str, yy: int, mm: int) -> pd.DataFrame |
             out = out[out["settle"] > 0]
             return out if not out.empty else None
         except Exception:
-            time.sleep(0.25 * (attempt + 1))
+            time.sleep(0.5 * (attempt + 1))
     return None
 
 
@@ -242,19 +245,38 @@ def refresh_commodity_contracts(
     target_day: date,
     *,
     parquet_path: Path | None = None,
-    max_workers: int = 6,
+    max_workers: int = 4,
 ) -> dict[str, Any]:
-    """增量刷新 30 品种国内商品现役活跃合约日线至 `target_day`。"""
+    """增量刷新 30 品种国内商品现役活跃合约日线至 `target_day`（并自动补采最新日缺失的主力合约/品种）。"""
     pq = parquet_path or CTA_PARQUET
     if not pq.is_file():
         return {"updated": False, "error": f"缺少商品期货合约库：{pq}"}
     existing = pd.read_parquet(pq)
     existing["trading_date"] = pd.to_datetime(existing["trading_date"]).dt.normalize()
-    old_max = str(existing["trading_date"].max().date())
-    if date.fromisoformat(old_max) >= target_day:
-        return {"updated": False, "old_max": old_max, "max_date": old_max, "rows_added": 0}
+    old_max_ts = existing["trading_date"].max()
+    old_max = str(old_max_ts.date())
 
-    tasks = _active_contracts_for_day(target_day)
+    all_tasks = _active_contracts_for_day(target_day)
+    if date.fromisoformat(old_max) >= target_day:
+        # 即使表尾已到 target_day，也核查是否存在因瞬断漏抓的品种或近10日高持仓主力/次主力合约（如 MA2705 / P2705 / RU）
+        on_max = set(existing.loc[existing["trading_date"] == old_max_ts, "contract"].astype(str).str.upper())
+        recent = existing[existing["trading_date"] >= old_max_ts - pd.Timedelta(days=10)]
+        top_contracts = (
+            recent.groupby(["product", "contract"], as_index=False)["oi"].max()
+            .sort_values(["product", "oi"], ascending=[True, False])
+            .groupby("product", as_index=False)
+            .head(2)
+        )
+        missing_syms = {str(c).upper() for c in top_contracts["contract"].tolist()} - on_max
+        missing_prods = set(UNIVERSE_30.keys()) - set(existing.loc[existing["trading_date"] == old_max_ts, "product"].astype(str).str.upper())
+        tasks = [
+            (p, yy, mm) for (p, yy, mm) in all_tasks
+            if p in missing_prods or f"{p}{yy:02d}{mm:02d}" in missing_syms
+        ]
+        if not tasks:
+            return {"updated": False, "old_max": old_max, "max_date": old_max, "rows_added": 0}
+    else:
+        tasks = all_tasks
     chunks: list[pd.DataFrame] = []
     ok_cnt = 0
     with ThreadPoolExecutor(max_workers=max_workers) as ex:
