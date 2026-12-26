@@ -36,6 +36,103 @@ CTA_LIVE_JSON = DATA_ROOT / "回测" / "cta_full30_live_signals.json"
 
 _HEADERS = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/131.0.0.0"}
 _CFFEX_RE = re.compile(r"^(T|TL|TF|TS)(\d{4})$")
+_CONTRACT_YM_RE = re.compile(r"^([A-Za-z]+)(\d{3,4})$")
+_INDEX_PRODS = frozenset({"IF", "IC", "IM", "IH"})
+_TREASURY_PRODS = frozenset({"T", "TL", "TF", "TS"})
+
+
+def _prev_month_date(year: int, month: int, day_of_month: int) -> date:
+    if month == 1:
+        py, pm = year - 1, 12
+    else:
+        py, pm = year, month - 1
+    # 保证 2 月等小月不会越界
+    for d in range(day_of_month, 27, -1):
+        try:
+            return date(py, pm, d)
+        except ValueError:
+            continue
+    return date(py, pm, min(day_of_month, 28))
+
+
+def _third_friday(year: int, month: int) -> date:
+    first = date(year, month, 1)
+    offset = (4 - first.weekday()) % 7
+    return first + timedelta(days=offset + 14)
+
+
+def contract_roll_status(
+    contract: str,
+    as_of: date | str | None = None,
+    kind: str = "",
+) -> dict[str, Any]:
+    """解析国内期货合约代码 YYMM，计算距自然人禁入交割月安全换月红线的剩余天数与三级告警状态。"""
+    sym = str(contract or "").strip().upper()
+    ref_day = date.fromisoformat(str(as_of)[:10]) if isinstance(as_of, str) and len(as_of) >= 10 else (
+        as_of if isinstance(as_of, date) else datetime.now(BJ).date()
+    )
+    m = _CONTRACT_YM_RE.match(sym)
+    if not m:
+        return {
+            "contract": sym,
+            "delivery_ym": "",
+            "roll_deadline": "",
+            "days_to_roll": None,
+            "status": "unknown",
+            "need_roll": False,
+            "label": "",
+        }
+    prod = m.group(1).upper()
+    digits = m.group(2)
+    if len(digits) == 4:
+        yr = 2000 + int(digits[:2])
+        mo = int(digits[2:])
+    else:
+        # 郑商所 3 位年月码（如 705 -> 2027-05），按最接近 ref_day 的十年对齐
+        mo = int(digits[1:])
+        y_digit = int(digits[0])
+        decade = (ref_day.year // 10) * 10
+        cand = [decade + y_digit, decade + 10 + y_digit, decade - 10 + y_digit]
+        yr = min(cand, key=lambda y: abs((y * 12 + mo) - (ref_day.year * 12 + ref_day.month)))
+    if not (1 <= mo <= 12):
+        return {
+            "contract": sym,
+            "delivery_ym": "",
+            "roll_deadline": "",
+            "days_to_roll": None,
+            "status": "unknown",
+            "need_roll": False,
+            "label": "",
+        }
+
+    if kind == "index" or prod in _INDEX_PRODS:
+        deadline = _third_friday(yr, mo) - timedelta(days=5)
+    elif kind == "treasury" or prod in _TREASURY_PRODS:
+        # 中金所国债期货：自然人不得进入交割月，提前至交割月前一个月 20 日切换至下季主力
+        deadline = _prev_month_date(yr, mo, 20)
+    else:
+        # 商品期货（上期/大商/郑商/能源）：统一在交割月前一个月 15 日前完成移仓，严防自然人月底强平
+        deadline = _prev_month_date(yr, mo, 15)
+
+    days_left = (deadline - ref_day).days
+    if days_left <= 0:
+        status, need_roll, label = "urgent", True, "须立即换月"
+    elif days_left <= 12:
+        status, need_roll, label = "urgent", True, f"临近换月({days_left}天)"
+    elif days_left <= 30:
+        status, need_roll, label = "roll_soon", False, f"即将换月({days_left}天)"
+    else:
+        status, need_roll, label = "safe", False, f"距换月{days_left}天"
+
+    return {
+        "contract": sym,
+        "delivery_ym": f"{yr:04d}-{mo:02d}",
+        "roll_deadline": deadline.isoformat(),
+        "days_to_roll": int(days_left),
+        "status": status,
+        "need_roll": need_roll,
+        "label": label,
+    }
 
 # 30 Liquid Chinese commodities (<15W/lot typical; excludes oversized SC/AU/CU/NI/SN/J)
 # prod: (multiplier, margin_rate, tick_size, active_months, sector, has_night, cn_name)
@@ -680,26 +777,30 @@ def generate_cta_live_signals(
     }
 
 
+def _has_urgent_roll_in_live_doc(doc: dict[str, Any], target_day: date) -> bool:
+    """检查现役 CTA / 国债期货目标合约是否存在已进入自然人换月红线（<=12天）的合约。"""
+    t_live = doc.get("treasury_t_live") or {}
+    t_sym = str(t_live.get("symbol") or "").strip().upper()
+    if t_sym and contract_roll_status(t_sym, target_day, kind="treasury").get("need_roll"):
+        return True
+    for s in doc.get("signals") or []:
+        if int(s.get("lots_90w") or 0) != 0 or int(s.get("lots_150w") or 0) != 0:
+            dom = str(s.get("dominant_contract") or "").strip().upper()
+            if dom and contract_roll_status(dom, target_day, kind="commodity").get("need_roll"):
+                return True
+    return False
+
+
 def refresh_derivatives_and_cta_signals(
     target_day: date,
     *,
     force: bool = False,
 ) -> dict[str, Any]:
-    """统一入口：周四/周五或本地信号落后超过 4 天时，增量刷新国债期货+商品期货并重建每周 CTA 信号。"""
-    need_refresh = force or (target_day.weekday() in (3, 4))
-    if not need_refresh and CTA_LIVE_JSON.is_file():
-        try:
-            old_as_of = str(json.loads(CTA_LIVE_JSON.read_text(encoding="utf-8")).get("as_of") or "")
-            if not old_as_of or (target_day - date.fromisoformat(old_as_of)).days >= 4:
-                need_refresh = True
-        except Exception:
-            need_refresh = True
-    elif not CTA_LIVE_JSON.is_file():
-        need_refresh = True
-
-    if not need_refresh:
-        return {"skipped": True, "reason": "信号在 4 天新鲜度窗口内且非周四/周五"}
-
+    """统一入口：
+    1. 每个交易日盘后无条件增量刷新国债期货日线与 30 品种商品期货合约日线；
+    2. 周四/周五、信号落后 >=4 天、或持仓合约触发自然人换月红线时重建每周 CTA 信号；
+    3. 每个交易日无条件推进 4 套衍生品前向模拟账本逐日盯市落盘。
+    """
     out: dict[str, Any] = {"target_day": target_day.isoformat()}
     try:
         out["cffex_treasury"] = refresh_cffex_treasury_futures(target_day)
@@ -709,8 +810,44 @@ def refresh_derivatives_and_cta_signals(
         out["commodity_30"] = refresh_commodity_contracts(target_day)
     except Exception as exc:
         out["commodity_30"] = {"error": f"{type(exc).__name__}: {exc}"}
+
+    need_cta_rebuild = force or (target_day.weekday() in (3, 4))
+    rebuild_reason = "force" if force else ("weekly_thu_fri" if target_day.weekday() in (3, 4) else "")
+    if not need_cta_rebuild and CTA_LIVE_JSON.is_file():
+        try:
+            old_doc = json.loads(CTA_LIVE_JSON.read_text(encoding="utf-8"))
+            old_as_of = str(old_doc.get("as_of") or "")
+            if not old_as_of or (target_day - date.fromisoformat(old_as_of)).days >= 4:
+                need_cta_rebuild = True
+                rebuild_reason = "stale_gt_4d"
+            elif _has_urgent_roll_in_live_doc(old_doc, target_day):
+                need_cta_rebuild = True
+                rebuild_reason = "urgent_contract_roll"
+        except Exception:
+            need_cta_rebuild = True
+            rebuild_reason = "corrupt_json"
+    elif not CTA_LIVE_JSON.is_file():
+        need_cta_rebuild = True
+        rebuild_reason = "missing_json"
+
+    if need_cta_rebuild:
+        try:
+            sig_res = generate_cta_live_signals()
+            sig_res["trigger_reason"] = rebuild_reason
+            out["cta_signals"] = sig_res
+        except Exception as exc:
+            out["cta_signals"] = {"error": f"{type(exc).__name__}: {exc}"}
+    else:
+        out["cta_signals"] = {
+            "skipped": True,
+            "reason": "非周四/周五且信号在4天窗口内、无换月红线（已刷新每日行情与模拟盘盯市）",
+        }
+
+    # 每日盘后同步推进 4 套衍生品前向逐日盯市模拟账本，消除「仅点网页才日结」的盲区
     try:
-        out["cta_signals"] = generate_cta_live_signals()
+        from invest.modules.simulation import derivatives_paper as dp
+        out["derivatives_paper"] = dp.step_derivatives_paper_ledger()
     except Exception as exc:
-        out["cta_signals"] = {"error": f"{type(exc).__name__}: {exc}"}
+        out["derivatives_paper"] = {"error": f"{type(exc).__name__}: {exc}"}
+
     return out

@@ -322,10 +322,22 @@ details.deriv-fold summary {
           <div class="n">安全垫 <strong>{{ "%.2f"|format(fp_item.live_safety_mult) }} 倍</strong> · 在持 {{ fp_item.position_rows|length }} 合约 · 盘中 {{ "{:+,.0f}".format(fp_item.intraday_pnl_rmb) }} 元</div>
         </div>
       </div>
+      {% if fp_item.roll_alerts %}
+      <div style="margin:6px 0;padding:6px 10px;border-radius:5px;font-size:12px;background:{{ '#fef2f2' if fp_item.urgent_roll_count else '#fffbeb' }};border:1px solid {{ '#fecaca' if fp_item.urgent_roll_count else '#fde68a' }};color:{{ '#991b1b' if fp_item.urgent_roll_count else '#92400e' }};">
+        <strong>移仓换月守卫：</strong>
+        {% for ra in fp_item.roll_alerts[:4] %}{{ ra.contract }}（{{ ra.name }} {{ ra.direction }}{{ ra.abs_lots }}手 · {{ ra.roll_label }}，红线 {{ ra.roll_deadline }}）{% if not loop.last %}；{% endif %}{% endfor %}
+      </div>
+      {% endif %}
+      {% if fp_item.risk_gate_summary %}
+      {% set rg = fp_item.risk_gate_summary %}
+      <div class="muted" style="font-size:11.5px;margin:4px 0 6px;">
+        盘前风控硬闸机：<strong>{{ rg.state or 'ACTIVE' }}</strong> · 累计校验 {{ rg.checked or 0 }} 笔（通过 {{ rg.allowed or 0 }} / 拦截 {{ rg.rejected or 0 }}）· 每日盘后自动逐日盯市日结
+      </div>
+      {% endif %}
       <div style="display:flex;flex-wrap:wrap;gap:5px;">
         {% for pos in fp_item.position_rows[:8] %}
-        <button type="button" class="deriv-chip-btn" style="padding:2px 7px;font-size:11.5px;" onclick="loadDerivKline('{{ pos.contract }}')">
-          {{ pos.contract }} <strong style="color:{{ '#1f643e' if pos.lots > 0 else '#b83a2d' }};">{{ pos.direction }}{{ pos.abs_lots }}手</strong> · <span class="num" data-live-sym="{{ pos.contract }}">{{ "%.3f"|format(pos.live_price) if pos.kind == 'treasury' else "%.1f"|format(pos.live_price) }}</span>
+        <button type="button" class="deriv-chip-btn" style="padding:2px 7px;font-size:11.5px;{% if pos.roll_status == 'urgent' %}border-color:#dc2626;{% elif pos.roll_status == 'roll_soon' %}border-color:#d97706;{% endif %}" onclick="loadDerivKline('{{ pos.contract }}')">
+          {{ pos.contract }} <strong style="color:{{ '#1f643e' if pos.lots > 0 else '#b83a2d' }};">{{ pos.direction }}{{ pos.abs_lots }}手</strong> · <span class="num" data-live-sym="{{ pos.contract }}">{{ "%.3f"|format(pos.live_price) if pos.kind == 'treasury' else "%.1f"|format(pos.live_price) }}</span>{% if pos.roll_label %}<span style="margin-left:4px;font-size:10.5px;color:{{ '#dc2626' if pos.roll_status == 'urgent' else ('#b45309' if pos.roll_status == 'roll_soon' else 'var(--ink-3)') }};">{{ pos.roll_label }}</span>{% endif %}
         </button>
         {% endfor %}
         {% if fp_item.position_rows|length > 8 %}<span class="muted" style="font-size:11.5px;align-self:center;">…共 {{ fp_item.position_rows|length }} 合约</span>{% endif %}

@@ -473,9 +473,12 @@ def step_derivatives_paper_ledger(total_capital: float = DEFAULT_PAPER_CAPITAL) 
         pending_days = [d for d in all_dates if d > last_marked]
         for d in pending_days:
             _mark_to_market_day(acct, d, px_map)
-        # 若已有新的一期信号，则在最新交易日执行周频换仓并重新核算保证金
-        if targets and sig_as_of and sig_as_of > str(acct.get("last_signal_as_of") or ""):
-            _rebalance_account(acct, latest_day, sig_as_of, targets, px_map, latest_map)
+        # 若已有新的一期信号，或国债期货主力发生换月（如 T2703 -> T2706），则在最新交易日执行换仓/移仓并重新核算保证金
+        held_t = {s for s, p in (acct.get("positions") or {}).items() if p.get("kind") == "treasury"}
+        tgt_t = {s for s, p in targets.items() if p.get("kind") == "treasury"}
+        treasury_rolled = bool(tgt_t and held_t and held_t != tgt_t)
+        if targets and ((sig_as_of and sig_as_of > str(acct.get("last_signal_as_of") or "")) or treasury_rolled):
+            _rebalance_account(acct, latest_day, sig_as_of or latest_day, targets, px_map, latest_map)
             _mark_to_market_day(acct, latest_day, px_map)
 
     ledger["updated_at_bj"] = datetime.now(BJ).strftime("%Y-%m-%d %H:%M:%S")
@@ -537,6 +540,7 @@ def get_futures_paper_summary(
         live_margin_used += margin
         if q and qtime and f"{qdate} {qtime}" > latest_qt:
             latest_qt = f"{qdate} {qtime}"
+        roll_info = cfr.contract_roll_status(sym, out.get("last_marked_day") or None, kind=str(p.get("kind") or ""))
         pos_list.append({
             **p,
             "direction": "做多" if lots > 0 else "做空",
@@ -548,9 +552,33 @@ def get_futures_paper_summary(
             "notional_rmb": notional,
             "margin_rmb": margin,
             "is_live": bool(q),
+            "delivery_ym": roll_info["delivery_ym"],
+            "roll_deadline": roll_info["roll_deadline"],
+            "days_to_roll": roll_info["days_to_roll"],
+            "roll_status": roll_info["status"],
+            "roll_need": roll_info["need_roll"],
+            "roll_label": roll_info["label"],
         })
     pos_list.sort(key=lambda r: (0 if r["kind"] == "treasury" else 1, -r["margin_rmb"]))
+    roll_alerts = [
+        {
+            "contract": r["contract"],
+            "name": r["name"],
+            "direction": r["direction"],
+            "abs_lots": r["abs_lots"],
+            "days_to_roll": r["days_to_roll"],
+            "roll_deadline": r["roll_deadline"],
+            "roll_status": r["roll_status"],
+            "roll_label": r["roll_label"],
+        }
+        for r in pos_list
+        if r.get("roll_status") in ("urgent", "roll_soon")
+    ]
+    roll_alerts.sort(key=lambda x: (0 if x["roll_status"] == "urgent" else 1, x["days_to_roll"] if x["days_to_roll"] is not None else 999))
     out["position_rows"] = pos_list
+    out["roll_alerts"] = roll_alerts
+    out["urgent_roll_count"] = sum(1 for x in roll_alerts if x["roll_status"] == "urgent")
+    out["roll_soon_count"] = sum(1 for x in roll_alerts if x["roll_status"] == "roll_soon")
     out["intraday_pnl_rmb"] = round(intraday_pnl, 2)
     out["live_equity"] = round(float(out["equity"]) + intraday_pnl, 2)
     out["live_cum_pnl_rmb"] = round(out["live_equity"] - float(out["opening_futures_cash"]), 2)

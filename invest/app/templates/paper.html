@@ -531,12 +531,22 @@ svg.chart { max-width: 100%; height: auto; display: block; }
         <div class="n">占期货权益 {{ "%.1f%%"|format(fp_d.live_margin_ratio_pct) }} · 安全垫 <strong>{{ "%.2f"|format(fp_d.live_safety_mult) }} 倍</strong> · 名义 ¥{{ "{:,.0f}".format(fp_d.live_notional_sum) }}</div>
       </div>
     </div>
+    {% if fp_d.roll_alerts %}
+    <div style="margin:0 0 10px;padding:8px 12px;border-radius:6px;font-size:12.5px;background:{{ '#fef2f2' if fp_d.urgent_roll_count else '#fffbeb' }};border:1px solid {{ '#fecaca' if fp_d.urgent_roll_count else '#fde68a' }};color:{{ '#991b1b' if fp_d.urgent_roll_count else '#92400e' }};">
+      <strong>自然人移仓换月守卫：</strong>
+      {% for ra in fp_d.roll_alerts %}{{ ra.contract }}（{{ ra.name }} {{ ra.direction }}{{ ra.abs_lots }}手 · {{ ra.roll_label }}，换月红线 {{ ra.roll_deadline }}）{% if not loop.last %}；{% endif %}{% endfor %}
+    </div>
+    {% endif %}
+    {% if fp_d.risk_gate_summary %}
+    {% set rg = fp_d.risk_gate_summary %}
+    <p class="sub" style="margin:0 0 8px;">盘前风控硬闸机：<strong>{{ rg.state or 'ACTIVE' }}</strong> · 校验 {{ rg.checked or 0 }} 笔（通过 {{ rg.allowed or 0 }} / 拦截 {{ rg.rejected or 0 }}）· 每日盘后自动逐日盯市日结</p>
+    {% endif %}
     {% if fp_d.position_rows %}
     <div class="tablewrap">
       <table>
         <thead>
           <tr>
-            <th class="l">合约 / 品种</th><th class="l">方向</th><th>手数</th><th>建仓价</th><th>最新/实时价</th><th>今日涨跌</th><th>盘中浮盈（元）</th><th>持仓累计盈亏（元）</th><th>占用保证金（元）</th><th class="l">K线</th>
+            <th class="l">合约 / 品种</th><th class="l">方向</th><th>手数</th><th>建仓价</th><th>最新/实时价</th><th>今日涨跌</th><th>盘中浮盈（元）</th><th>持仓累计盈亏（元）</th><th>占用保证金（元）</th><th class="l">换月守卫</th><th class="l">K线</th>
           </tr>
         </thead>
         <tbody>
@@ -551,6 +561,7 @@ svg.chart { max-width: 100%; height: auto; display: block; }
             <td class="num {{ pos.intraday_pnl_rmb|signed }}">{{ "{:+,.0f}".format(pos.intraday_pnl_rmb) }}</td>
             <td class="num {{ pos.total_pos_pnl_rmb|signed }}"><strong>{{ "{:+,.0f}".format(pos.total_pos_pnl_rmb) }}</strong></td>
             <td class="num">{{ "{:,.0f}".format(pos.margin_rmb) }}</td>
+            <td class="l">{% if pos.roll_status == 'urgent' %}<span class="lt lt-red">{{ pos.roll_label }}</span>{% elif pos.roll_status == 'roll_soon' %}<span class="lt lt-yellow">{{ pos.roll_label }}</span>{% else %}<span class="muted">{{ pos.roll_label or '—' }}</span>{% endif %}{% if pos.roll_deadline %}<span class="s">红线 {{ pos.roll_deadline }}</span>{% endif %}</td>
             <td class="l"><a href="{{ url('/derivatives', account=account, kline=pos.contract) }}#kline-panel">看K线</a></td>
           </tr>
           {% endfor %}

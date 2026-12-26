@@ -628,11 +628,27 @@ def step_public_feeds(day, options):
     from invest.modules.data import public_feeds
 
     res = public_feeds.refresh_all_public_feeds(day, include_consensus=True)
-    # 同步触发国债期货/30品种商品期货与每周 CTA 信号刷新（非周四/五且信号未超 4 天自动跳过，单渠道隔离容错）
+    # 每个交易日同步刷新国债期货/30品种商品期货日线与4套衍生品前向模拟账本逐日盯市（周四/五或触及换月红线重建CTA信号），失败上报 auto_heal
     try:
-        res["derivatives_cta"] = cta_futures_roll.refresh_derivatives_and_cta_signals(day)
+        from invest.modules.jobs import auto_heal
+        d_res = cta_futures_roll.refresh_derivatives_and_cta_signals(day)
+        res["derivatives_cta"] = d_res
+        d_fails: list[str] = []
+        for sub_k in ("cffex_treasury", "commodity_30", "cta_signals", "derivatives_paper"):
+            sub_v = d_res.get(sub_k) if isinstance(d_res, dict) else None
+            if isinstance(sub_v, dict) and (sub_v.get("error") or sub_v.get("ok") is False):
+                d_fails.append(f"{sub_k}: {sub_v.get('error') or sub_v.get('reason') or 'failed'}")
+        if d_fails:
+            auto_heal.record_failure("derivatives_daily", day, d_fails, None)
+        else:
+            auto_heal.resolve_source("derivatives_daily", day)
     except Exception as exc:
         res["derivatives_cta"] = {"error": f"{type(exc).__name__}: {exc}"}
+        try:
+            from invest.modules.jobs import auto_heal
+            auto_heal.record_failure("derivatives_daily", day, [f"exception: {type(exc).__name__}: {exc}"], None)
+        except Exception:
+            pass
     # Q4（1/15–2/15）与 Q1（4/15–5/15）季报披露窗自动增量刷新 PIT 公募前十重仓股（其余时段秒级跳过）
     try:
         from invest.modules.data import public_fund_holdings

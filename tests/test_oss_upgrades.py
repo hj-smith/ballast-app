@@ -295,8 +295,12 @@ class TestOssUpgrades(unittest.TestCase):
             cat = otc_funds.load_otc_catalog()
             matched = [f for f in cat.get("funds") or [] if f.get("hithink_quota_as_of")]
             self.assertGreater(len(matched), 0)
+            q_as_of = str(ov.get("as_of") or "")
             for f in matched:
-                self.assertIn("同花顺扶摇", str(f.get("daily_limit_text") or ""))
+                self.assertIn("hithink_daily_quota_rmb", f)
+                existing_day = str(f.get("purchase_updated_at") or "")[:10]
+                if not existing_day or q_as_of >= existing_day:
+                    self.assertIn("同花顺扶摇", str(f.get("daily_limit_text") or ""))
 
     def test_alphapilot_etf_flow_and_earnings_reschedule_radars(self):
         from invest.modules.data import live_risk_radars as lr

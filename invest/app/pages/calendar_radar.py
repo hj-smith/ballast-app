@@ -13,6 +13,7 @@ from fastapi.responses import HTMLResponse, RedirectResponse
 
 from invest.app import kit
 from invest.modules.data import live_risk_radars
+from invest.modules.research import ai_prediction_ledger as apl
 from invest.modules.reporting import calendar_radar as radar
 from invest.modules.reporting import open_tools, store
 from invest.modules.portfolio.checkup import PRICE_LOOKBACK_DAYS
@@ -167,6 +168,12 @@ def calendar_page(request: Request, account: str = "", month: str = "", done: st
             seen_codes.add(code)
             radar_picks.append({"code": code, "name": str(info.get("name") or "")})
     quant_radars = _live_quant_radars(radar_picks)
+    live_radars = kit.cached(
+        f"calendar-live-radars:{tuple(sorted(p['code'] for p in radar_picks))}",
+        120,
+        lambda: live_risk_radars.build_all_live_radars(picks=radar_picks),
+    )
+    ai_ledger = kit.cached("calendar-ai-ledger", 120, apl.summarize_ai_ledger)
 
     # 证伪条件与红线
     rules = store.kill_switch_rules(account) if account else []
@@ -194,7 +201,7 @@ def calendar_page(request: Request, account: str = "", month: str = "", done: st
                     default_keywords=radar.DEFAULT_KEYWORDS,
                     disclosure_days=found["covered"], disclosure_total=found["total"],
                     disclosure_securities=found["securities"],
-                    quant_radars=quant_radars, checks=checks,
+                    quant_radars=quant_radars, live_radars=live_radars, ai_ledger=ai_ledger, checks=checks,
                     status=status, series=series, KILL_FIELDS=store.KILL_FIELDS, KILL_OPS=store.KILL_OPS,
                     KILL_STATES=radar.KILL_STATES, EVENT_TYPES=store.EVENT_TYPES, LIGHTS=radar.LIGHTS,
                     llm=radar.llm_conditions(account) if account else {"day": None, "rows": []},

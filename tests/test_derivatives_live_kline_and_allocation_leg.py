@@ -1,9 +1,13 @@
 """衍生品实时行情、交互 K 线、前向逐日模拟账本与跨资产配置衍生品腿一致性测试。"""
 from __future__ import annotations
 
+from datetime import date
+from unittest.mock import patch
+
 from fastapi.testclient import TestClient
 
 from invest.app.server import app
+from invest.modules.allocation import cta_futures_roll as cfr
 from invest.modules.data import derivatives_live as dl
 from invest.modules.simulation import derivatives_paper as dp
 
@@ -63,6 +67,48 @@ def test_futures_paper_ledger_and_combined_nav() -> None:
     assert summary["live_safety_mult"] > 1.0
     assert len(summary["position_rows"]) >= 1
     assert summary["combined_with_spot"]["combined_nav"] is not None
+    assert isinstance(summary["roll_alerts"], list)
+    for pos in summary["position_rows"]:
+        assert pos["roll_status"] in ("safe", "roll_soon", "urgent")
+        assert isinstance(pos["days_to_roll"], int)
+
+
+def test_contract_roll_status_and_daily_mtm_schedule() -> None:
+    # 1. 商品 4 位合约：RU2701 交割月 2027-01，红线 2026-12-15
+    u1 = cfr.contract_roll_status("RU2701", date(2026, 12, 10), kind="commodity")
+    assert u1["roll_deadline"] == "2026-12-15"
+    assert u1["status"] == "urgent" and u1["need_roll"] is True and u1["days_to_roll"] == 5
+
+    # 2. 商品 3 位郑商所写法：MA705 -> 2027-05，红线 2027-04-15
+    u2 = cfr.contract_roll_status("MA705", date(2027, 3, 25), kind="commodity")
+    assert u2["delivery_ym"] == "2027-05"
+    assert u2["roll_deadline"] == "2027-04-15"
+    assert u2["status"] == "roll_soon" and u2["need_roll"] is False
+
+    # 3. 中金所国债 T2703：红线 2027-02-20
+    u3 = cfr.contract_roll_status("T2703", date(2026, 12, 26), kind="treasury")
+    assert u3["roll_deadline"] == "2027-02-20"
+    assert u3["status"] == "safe" and u3["days_to_roll"] == 56
+
+    # 4. 周一（非周四/五）：每日行情与模拟盘逐日盯市照跑，周频 CTA 保持不乱换仓
+    mon = date(2026, 12, 28)
+    with patch.object(cfr, "refresh_cffex_treasury_futures", return_value={"updated": True}) as m_t, \
+         patch.object(cfr, "refresh_commodity_contracts", return_value={"updated": True}) as m_c, \
+         patch.object(cfr, "generate_cta_live_signals", return_value={"as_of": "2026-12-28"}) as m_g, \
+         patch.object(dp, "step_derivatives_paper_ledger", return_value={"ok": True, "account_count": 4}) as m_p:
+        res = cfr.refresh_derivatives_and_cta_signals(mon)
+        assert m_t.called and m_c.called and m_p.called
+        assert res["derivatives_paper"]["ok"] is True
+        if cfr.CTA_LIVE_JSON.is_file():
+            # 12-25 到 12-28 相差 3 天 (<4) 且当前合约均距交割月充裕，CTA 信号不应在周一误重算
+            assert not m_g.called
+            assert res["cta_signals"].get("skipped") is True
+
+    # 5. 持仓触发临近交割换月红线时，即使在周一也主动重建 CTA 信号
+    assert cfr._has_urgent_roll_in_live_doc(
+        {"treasury_t_live": {"symbol": "T2701"}, "signals": []},
+        date(2026, 12, 15),
+    ) is True
 
 
 def test_derivatives_and_allocation_and_paper_endpoints() -> None:
@@ -98,3 +144,10 @@ def test_derivatives_and_allocation_and_paper_endpoints() -> None:
     assert r_paper.status_code == 200
     assert "futures-paper-detail" in r_paper.text
     assert "现货 + 期货全口径联合净值" in r_paper.text
+    assert "换月守卫" in r_paper.text
+    assert "盘前风控硬闸机" in r_paper.text
+
+    r_cal = client.get("/calendar")
+    assert r_cal.status_code == 200
+    assert "全球宏观概率、宽基机构资金与 AI 观点验真" in r_cal.text
+    assert "AI 观点到期验真台账" in r_cal.text
