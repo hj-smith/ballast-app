@@ -60,10 +60,11 @@ def _contract_meta(product: str, kind: str) -> tuple[float, float, float, float,
 
 
 def _load_price_tables() -> tuple[dict[tuple[str, str], float], dict[str, tuple[str, float]], list[str]]:
-    """加载国债 + 30品种商品日线价格查找表：(date, contract) -> price，以及各合约最新(date, price)与交易日序。"""
+    """加载国债 + 30品种商品日线价格查找表：(date, contract) -> price，以及各合约最新(date, price)与共同交易日序。"""
     px_map: dict[tuple[str, str], float] = {}
     latest_map: dict[str, tuple[str, float]] = {}
-    all_dates: set[str] = set()
+    t_dates: set[str] = set()
+    c_dates: set[str] = set()
 
     t_path = STD_ROOT / "derivatives" / "cffex_treasury_futures_daily.parquet"
     if t_path.is_file():
@@ -81,7 +82,7 @@ def _load_price_tables() -> tuple[dict[tuple[str, str], float], dict[str, tuple[
             d = str(r.d)
             px_map[(d, sym)] = p
             latest_map[sym] = (d, p)
-            all_dates.add(d)
+            t_dates.add(d)
 
     c_path = STD_ROOT / "derivatives" / "cn_commodity_full30_contracts_daily.parquet"
     if c_path.is_file():
@@ -98,9 +99,16 @@ def _load_price_tables() -> tuple[dict[tuple[str, str], float], dict[str, tuple[
             d = str(r.d)
             px_map[(d, sym)] = p
             latest_map[sym] = (d, p)
-            all_dates.add(d)
+            c_dates.add(d)
 
-    return px_map, latest_map, sorted(all_dates)
+    # 严格截齐至国债与商品共同最新已结算日，杜绝把滞后1日的商品昨收误记为次日建仓成本
+    if t_dates and c_dates:
+        common_max = min(max(t_dates), max(c_dates))
+        all_dates = sorted(d for d in (t_dates | c_dates) if d <= common_max)
+    else:
+        all_dates = sorted(t_dates | c_dates)
+
+    return px_map, latest_map, all_dates
 
 
 def _target_positions_for_scheme(
@@ -228,7 +236,14 @@ def _rebalance_account(
         tick = float(meta["tick_size"])
         comm = float(meta["commission_per_lot"])
         mgn_rate = float(meta["margin_rate"])
-        px = px_map.get((day_iso, sym)) or latest_map.get(sym, ("", 0.0))[1] or float(meta.get("ref_price") or meta.get("last_price") or 0.0)
+        exact_px = px_map.get((day_iso, sym))
+        if exact_px is not None and exact_px > 0:
+            px = exact_px
+            px_date = day_iso
+        else:
+            lat_d, lat_p = latest_map.get(sym, ("", 0.0))
+            px = lat_p or float(meta.get("ref_price") or meta.get("last_price") or 0.0)
+            px_date = lat_d or day_iso
         if px <= 0:
             continue
 
@@ -345,10 +360,10 @@ def _rebalance_account(
                 "margin_rate": float(meta["margin_rate"]),
                 "tick_size": tick,
                 "commission_per_lot": comm,
-                "entry_date": old["entry_date"] if (old and old_lots * new_lots > 0) else day_iso,
+                "entry_date": old["entry_date"] if (old and old_lots * new_lots > 0) else px_date,
                 "entry_price": round(entry_px, 4),
                 "last_price": round(px, 4),
-                "last_date": day_iso,
+                "last_date": px_date,
                 "cum_pnl_rmb": float(old.get("cum_pnl_rmb") or 0.0) if (old and old_lots * new_lots > 0) else 0.0,
             }
     acct["last_signal_as_of"] = signal_as_of
@@ -512,8 +527,9 @@ def get_futures_paper_summary(
         cur_px = float(q["last"]) if (q and q.get("last")) else last_close
         qdate = str(q.get("quote_date") or "")[:10] if q else ""
         qtime = str(q.get("quote_time") or "") if q else ""
-        # 仅当盘中日期晚于或等于最后盯市日且有实时价时计算盘中实时差价
-        day_delta = round((cur_px - last_close) * mult * lots, 2) if (q and qdate >= str(p.get("last_date") or "")) else 0.0
+        eff_qdate, _ = dl._effective_trade_date_for_quote(str(p.get("kind") or ""), qdate, qtime) if q else ("", False)
+        # 仅当盘口有效交易日晚于最后盯市日时计算盘中实时差价（避免同日收盘价重复计盈或混入建仓前涨跌）
+        day_delta = round((cur_px - last_close) * mult * lots, 2) if (q and eff_qdate > str(p.get("last_date") or "")) else 0.0
         intraday_pnl += day_delta
         notional = round(abs(lots) * mult * cur_px, 0)
         margin = round(notional * float(p["margin_rate"]), 0)

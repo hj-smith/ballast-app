@@ -313,6 +313,31 @@ def _compute_ma(values: list[float | None], window: int) -> list[float | None]:
     return out
 
 
+def _effective_trade_date_for_quote(kind: str, qdate: str, qtime: str) -> tuple[str, bool]:
+    """判定实时盘口所属交易日及是否属于夜盘。
+    国内商品期货 20:55–次日 03:00 夜盘属于下一交易日，绝不可覆盖当日日盘 K 线。
+    """
+    if kind != "commodity" or not qdate:
+        return qdate, False
+    t_str = (qtime or "").strip()
+    try:
+        d_obj = datetime.strptime(qdate[:10], "%Y-%m-%d").date()
+    except ValueError:
+        return qdate, False
+    is_evening = t_str >= "20:55:00"
+    is_early_am = bool(t_str) and t_str < "08:55:00"
+    is_weekend = d_obj.weekday() >= 5
+    if not (is_evening or is_early_am or is_weekend):
+        return qdate[:10], False
+    if is_evening:
+        nxt = d_obj + timedelta(days=1)
+    else:
+        nxt = d_obj
+    while nxt.weekday() >= 5:
+        nxt += timedelta(days=1)
+    return nxt.isoformat(), True
+
+
 def load_derivatives_kline(
     symbol: str,
     kind: str = "auto",
@@ -468,9 +493,11 @@ def load_derivatives_kline(
         if live_quote and live_quote.get("name") and k == "commodity":
             display_name = f"{active_contract} · {live_quote['name']}"
         if live_quote and live_quote.get("quote_date"):
-            qdate = str(live_quote["quote_date"])[:10]
+            raw_qdate = str(live_quote["quote_date"])[:10]
+            raw_qtime = str(live_quote.get("quote_time") or "")
+            eff_qdate, is_night = _effective_trade_date_for_quote(k, raw_qdate, raw_qtime)
             live_bar: dict[str, Any] = {
-                "date": qdate,
+                "date": eff_qdate,
                 "contract": active_contract,
                 "open": round(float(live_quote["open"]), 3 if k == "treasury" else 2),
                 "high": round(float(live_quote["high"]), 3 if k == "treasury" else 2),
@@ -480,6 +507,9 @@ def load_derivatives_kline(
                 "volume": int(live_quote.get("volume") or 0),
                 "oi": int(live_quote.get("oi") or 0),
                 "is_live": True,
+                "is_night_session": is_night,
+                "session_label": "夜盘" if is_night else "日盘",
+                "quote_time": f"{raw_qdate} {raw_qtime}".strip(),
             }
             if k == "cffex" and live_spot and live_spot.get("last"):
                 sp = float(live_spot["last"])
@@ -488,13 +518,13 @@ def load_derivatives_kline(
                 live_bar["basis_points"] = round(bp, 2)
                 if expiry_date:
                     try:
-                        dte = max((datetime.strptime(expiry_date, "%Y-%m-%d").date() - datetime.strptime(qdate, "%Y-%m-%d").date()).days, 1)
+                        dte = max((datetime.strptime(expiry_date, "%Y-%m-%d").date() - datetime.strptime(raw_qdate, "%Y-%m-%d").date()).days, 1)
                         live_bar["ann_basis_pct"] = round((bp / sp) * (365.0 / dte), 6)
                     except ValueError:
                         pass
-            if bars and bars[-1]["date"] == qdate:
+            if bars and bars[-1]["date"] == eff_qdate and not is_night:
                 bars[-1].update(live_bar)
-            elif not bars or qdate > bars[-1]["date"]:
+            elif not bars or eff_qdate > bars[-1]["date"]:
                 bars.append(live_bar)
                 if len(bars) > lim:
                     bars = bars[-lim:]

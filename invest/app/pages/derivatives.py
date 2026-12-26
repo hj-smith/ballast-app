@@ -395,6 +395,19 @@ def _collect_live_quotes_for_page(
         syms.append(str(t_sym))
     if apex_allocator and apex_allocator.get("treasury_t_contract"):
         syms.append(str(apex_allocator["treasury_t_contract"]))
+    # 补全中金所四大国债期货（T/TL/TF/TS）主力合约实时报价
+    if dl.TREASURY_PATH.is_file():
+        try:
+            import pandas as pd
+            t_df = pd.read_parquet(dl.TREASURY_PATH, columns=["trading_date", "variety", "symbol", "open_interest"])
+            t_max = t_df["trading_date"].max()
+            t_lat = t_df[t_df["trading_date"] == t_max].sort_values("open_interest", ascending=False)
+            for prod in ("T", "TL", "TF", "TS"):
+                sub_p = t_lat[t_lat["variety"] == prod]
+                if len(sub_p) > 0:
+                    syms.append(str(sub_p.iloc[0]["symbol"]))
+        except Exception:
+            pass
     for item in (cta_live or {}).get("signals") or []:
         if item.get("dominant_contract"):
             syms.append(str(item["dominant_contract"]))

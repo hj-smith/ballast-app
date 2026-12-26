@@ -1375,7 +1375,14 @@ def compute_live_derivatives_dashboard(as_of_day: date | datetime | str | None =
         far_ab = far_row["ann_basis_pct"] if far_row["ann_basis_pct"] is not None else 0.0
         far_net_carry = far_row["div_adj_net_carry_est"] if far_row["div_adj_net_carry_est"] is not None else 0.0
 
-        if far_ab <= -0.06 and far_net_carry >= 0.05:
+        if var == "IH":
+            action = "不推荐替代现货（高分红/净贴水微薄）"
+            regime = "not_recommended"
+            advice = (
+                f"IH 现货滚动分红率 {roll_div*100:.2f}%，远季 {far_row['symbol']} 年化基差 {far_ab*100:+.2f}%，"
+                f"11 年实证扣分红后净贴水红利微薄且盯市摩擦偏高，明确不推荐替代现货 ETF（{meta_v['etf_code']}）。"
+            )
+        elif far_ab <= -0.06 and far_net_carry >= 0.05:
             action = "深度贴水 · 优先远季期指替代现货"
             regime = "deep_discount"
             advice = (
