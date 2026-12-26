@@ -46,7 +46,8 @@ def _snapshot(account, day) -> dict:
     if not account:
         return _empty_snapshot(None, day)
     if account == "ALL_REAL":
-        real_accts = [a["account_id"] for a in kit.accounts() if a.get("account_type") == "REAL"]
+        from invest.modules.portfolio import advanced as _adv
+        real_accts = [aid for aid, kind, _, _ in _adv.list_accounts()[0] if kind == "REAL"]
         if not real_accts:
             return _empty_snapshot("ALL_REAL", day)
         merged_h: dict[str, dict] = {}
