@@ -147,7 +147,7 @@ research-panel{display:block}research-panel .rp-grid{display:grid;grid-template-
   <form action="{{ path }}" onsubmit="stockResearch(this,event);return false"><label>添加比较代码<input name="extra" value="{{ extra }}" placeholder="多个代码以空格或逗号分隔"></label><button type="submit">更新比较</button><output></output></form>
   {% if missing %}<p class="sub">未找到 {{ missing|join('、') }}</p>{% endif %}
   <div class="rp-scroll"><table><thead><tr><th>证券</th><th>类别</th><th>口径日期</th><th>PE</th><th>PB</th><th>普通股 ROE</th><th>股息率</th><th>等价市值（亿元）</th></tr></thead><tbody>
-  {% for row in comps %}<tr><td>{{ row.sec.code|stock(row.sec.name) }}</td><td>{{ row.category }}</td><td>{{ row.date or '—' }}</td><td>{{ num(row.pe) }}</td><td>{{ num(row.pb) }}</td><td>{{ pct(row.roe) }}</td><td>{{ pct(row['yield']) }}</td><td>{{ num(row.cap/100000000 if row.cap is not none else none) }}</td></tr>{% endfor %}</tbody></table></div>
+  {% for row in comps %}<tr><td>{{ row.sec.code|stock(row.sec.name) }}</td><td>{{ row.category }}</td><td>{{ row.date or '—' }}</td><td>{{ num(row.pe) }}</td><td>{{ num(row.pb) }}</td><td>{{ pct(row.roe) }}</td><td>{% if row['yield'] is not none %}{{ pct(row['yield']) }}{% if row.yield_note %} <small class="sub">({{ row.yield_note }})</small>{% endif %}{% elif row.yield_note %}<span class="sub">{{ row.yield_note }}</span>{% else %}—{% endif %}</td><td>{{ num(row.cap/100000000 if row.cap is not none else none) }}</td></tr>{% endfor %}</tbody></table></div>
 </section>
 <section class="card"><h3>{{ category }} · 估值主锚与反向估值</h3>
   {% if run.asset_class in ('BANK','INSURER') %}<p class="sub">PB–ROE、剩余收益与 DDM。显式期每股盈利按设定增长，派息后滚动普通股账面权益。终期派息率为 1−永续增长率÷终期 ROE。</p>

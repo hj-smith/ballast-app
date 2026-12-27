@@ -4,7 +4,7 @@ from __future__ import annotations
 import re
 import sqlite3
 from contextlib import closing
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from decimal import Decimal
 
 import duckdb
@@ -250,8 +250,9 @@ def historical(sec, rows, shares):
                     ).fetchall()
                 if h_rows:
                     w_tot, dy_acc = 0.0, 0.0
+                    cutoff_d = last_day - timedelta(days=365)
                     for h_code, wt in h_rows:
-                        h_sec = kit.find_security(h_code)
+                        h_sec = kit.find_security(str(h_code).zfill(6))
                         if not h_sec:
                             continue
                         h_bars = recent_bars(h_sec["security_id"], 2)
@@ -259,8 +260,8 @@ def historical(sec, rows, shares):
                         if h_bars.empty or h_cash.empty:
                             continue
                         h_close = float(h_bars.close.iloc[-1])
-                        cutoff_d = last_day - pd.Timedelta(days=365)
-                        h_div = float(h_cash[h_cash["ex_date"] > cutoff_d.date()]["cash_per_share"].sum())
+                        ex_dates = pd.to_datetime(h_cash["ex_date"]).dt.date
+                        h_div = float(h_cash[ex_dates > cutoff_d]["cash_per_share"].sum())
                         if h_close > 0:
                             w_tot += float(wt)
                             dy_acc += float(wt) * (h_div / h_close * 100.0)

@@ -40,7 +40,7 @@ def _build_jepa_progress_board() -> dict:
                             "account_id": aid,
                             "label": label,
                             "as_of": r[0],
-                            "days": int(cnt),
+                            "days": max(0, int(cnt) - 1),
                             "ret_pct": round((float(r[1]) - 1.0) * 100.0, 2),
                             "nav": round(float(r[2]), 2),
                         })
@@ -87,7 +87,7 @@ def _build_jepa_progress_board() -> dict:
             "retrain_note": retrain_note,
             "paper_rows": paper_rows,
         }
-    return kit.cached_sig("quant-jepa-board-v1", (kit.today(), kit.db_sig(BUSINESS_DB)), load)
+    return kit.cached_sig("quant-jepa-board-v2", (kit.today(), kit.db_sig(BUSINESS_DB)), load)
 
 
 @router.get("/quant-lab", include_in_schema=False)

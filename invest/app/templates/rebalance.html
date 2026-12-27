@@ -421,18 +421,23 @@
       <p style="margin:5px 0 4px;font-size:12.5px;line-height:1.55;color:var(--ink-2);">
         {{ vanguard_boost.action_note }}<br>
         {% if vanguard_boost.mode == 'futures_basis' %}
-        <strong>实盘资金拆解（期指免息版，无两融借款）</strong>：自有净资产 <strong>{{ '{:,.0f}'.format(vanguard_boost.own_equity) }} 元</strong> → 证券现货底仓 <strong>{{ '{:,.0f}'.format(vanguard_boost.spot_own) }} 元（90%）</strong> + 期货账户实划保证金现金 <strong>{{ '{:,.0f}'.format(vanguard_boost.futures_cash) }} 元（10%）</strong>；额外 0.5x 敞口（约 {{ '{:,.0f}'.format(vanguard_boost.borrow_amount) }} 元）由股指期货承载{% if vanguard_boost.futures_lots_est > 0 %}：<strong>做多 {{ vanguard_boost.futures_lots_est }} 手 {{ vanguard_boost.futures_contract }}</strong>（保证金约 {{ '{:,.0f}'.format(vanguard_boost.futures_margin_est) }} 元，免 6% 融资息）{% else %}（当前自有资金低于 240～300 万 1 手 {{ vanguard_boost.futures_contract }} 门槛，暂不开期指）{% endif %}。<br>
+        {% if vanguard_boost.futures_ready %}
+        <strong>实盘资金拆解（期指免息版，无两融借款）</strong>：自有净资产 <strong>{{ '{:,.0f}'.format(vanguard_boost.own_equity) }} 元</strong> → 证券现货底仓 <strong>{{ '{:,.0f}'.format(vanguard_boost.spot_own) }} 元（90%）</strong> + 期货账户实划保证金现金 <strong>{{ '{:,.0f}'.format(vanguard_boost.futures_cash) }} 元（10%）</strong>；期货户开仓 <strong>做多 {{ vanguard_boost.futures_lots_est }} 手 {{ vanguard_boost.futures_contract }}</strong>（名义约 {{ '{:,.0f}'.format(vanguard_boost.borrow_amount) }} 元，保证金约 {{ '{:,.0f}'.format(vanguard_boost.futures_margin_est) }} 元，实际全口径敞口约 <strong>{{ '%.2f'|format(vanguard_boost.active_leverage) }} 倍</strong>，免 6% 融资息）。<br>
         <strong>期货腿执行说明</strong>：{{ vanguard_boost.futures_summary }}
         {% else %}
-        <strong>实盘资金拆解</strong>：自有净资产 <strong>{{ '{:,.0f}'.format(vanguard_boost.own_equity) }} 元</strong> → 目标总持仓 <strong>{{ '{:,.0f}'.format(vanguard_boost.target_gross) }} 元</strong>（{{ '%.2f'|format(vanguard_boost.active_leverage) }} 倍），需两融增压 <strong>{{ '{:,.0f}'.format(vanguard_boost.borrow_amount) }} 元</strong>{% if vanguard_boost.est_collateral_pct %}（预计维持担保比例 <strong>{{ '%.0f%%'|format(vanguard_boost.est_collateral_pct) }}</strong>，6% 年息约 <strong>{{ '{:,.0f}'.format(vanguard_boost.est_daily_interest) }} 元/日</strong>）{% endif %}。<br>
-        <strong>300 万+ 期指免息对照</strong>：{{ vanguard_boost.futures_summary }}
+        <strong>未达 1 手期指门槛（不下期货单）</strong>：当前自有净资产 <strong>{{ '{:,.0f}'.format(vanguard_boost.own_equity) }} 元</strong> 不足 1 手 {{ vanguard_boost.futures_contract }} 门槛（1 手名义约 {{ '{:,.0f}'.format(vanguard_boost.futures_contract_notional) }} 元、15% 保证金约 {{ '{:,.0f}'.format(vanguard_boost.futures_contract_notional * 0.15) }} 元，若强开 1 手总敞口会飙升且 10% 期货现金不够保证金）。本次<strong>不下期货单</strong>，全部按 <strong>1.00 倍纯现货</strong>（{{ '{:,.0f}'.format(vanguard_boost.spot_own) }} 元）执行；如需在当前资金量实现 1.5 倍增压，请切换「猛将增压 · 两融版」。
+        {% endif %}
+        {% else %}
+        <strong>实盘资金拆解</strong>：自有净资产 <strong>{{ '{:,.0f}'.format(vanguard_boost.own_equity) }} 元</strong> → 目标总持仓 <strong>{{ '{:,.0f}'.format(vanguard_boost.target_gross) }} 元</strong>（{{ '%.2f'|format(vanguard_boost.active_leverage) }} 倍），需两融增压 <strong>{{ '{:,.0f}'.format(vanguard_boost.borrow_amount) }} 元</strong>{% if vanguard_boost.est_collateral_pct %}（预计维持担保比例 <strong>{{ '%.0f%%'|format(vanguard_boost.est_collateral_pct) }}</strong>，6% 年息约 <strong>{{ '{:,.0f}'.format(vanguard_boost.est_daily_interest) }} 元/日</strong>）{% endif %}。
         {% endif %}
       </p>
       {% if vanguard_boost.mode == 'futures_basis' %}
       <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin-top:6px;">
-        <span class="rb-pill" style="border-color:#059669;color:#059669;">已自动按 90% 现货 + 10% 期货保证金现金算单</span>
-        {% if vanguard_boost.futures_lots_est > 0 %}
+        {% if vanguard_boost.futures_ready %}
+        <span class="rb-pill" style="border-color:#059669;color:#059669;">已按 90% 现货 + 10% 期货保证金现金算单（实际 {{ '%.2f'|format(vanguard_boost.active_leverage) }} 倍）</span>
         <span class="rb-pill" style="border-color:#2563eb;color:#1d4ed8;">期货户开仓：{{ vanguard_boost.futures_contract }} 做多 {{ vanguard_boost.futures_lots_est }} 手</span>
+        {% else %}
+        <span class="rb-pill" style="border-color:#d97706;color:#92400e;">不够开 1 手，不下期货单 · 当前按 1.00 倍纯现货执行</span>
         {% endif %}
         <a href="{{ url('/derivatives', account=account) }}#index-basis" style="font-size:12px;margin-left:auto;">去衍生品工具箱看 IC/IM 实时贴水与合约 →</a>
       </div>

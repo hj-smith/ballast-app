@@ -66,11 +66,32 @@ def _peer_values():
 def _comparison_row(sec, values, as_of, category, stats=None):
     price = values.get("price")
     shares = values.get("shares")
+    dy = stats[3]["value"] / 100 if stats and stats[3]["value"] is not None else p.ratio(values.get("dividend_ttm"), price)
+    dy_note = ""
+    if category == "ETF" and (dy is None or dy <= 0):
+        # 优先用成分股快照或 ETF 分红库补齐真实参考股息率（如 512890 红利低波）；海外/黄金再投型标注说明
+        if stats is None:
+            try:
+                mkt = p.historical(sec, None, {"total": None})
+                v = (mkt.get("metrics") or [None] * 4)[3]
+                if isinstance(v, dict) and v.get("value") is not None and float(v["value"]) > 0:
+                    dy = float(v["value"]) / 100.0
+                    dy_note = "底层成分股参考"
+            except Exception:
+                pass
+        if dy is None or dy <= 0:
+            nm = str(sec.get("name") or "")
+            if any(k in nm for k in ("纳指", "标普", "日经", "德国", "法国", "道琼斯", "黄金", "红利", "恒生")):
+                dy = None
+                dy_note = "分红再投型"
+            elif dy == 0:
+                dy = None
+                dy_note = "近一年无现金派息"
     return {"sec": sec, "category": p.CATEGORIES.get(category, category), "date": as_of,
             "pe": stats[0]["value"] if stats else p.ratio(price, values.get("eps")),
             "pb": stats[1]["value"] if stats else p.ratio(price, values.get("bvps")),
-            "roe": values.get("roe_ttm"), "yield": stats[3]["value"] / 100 if stats and stats[3]["value"] is not None
-            else p.ratio(values.get("dividend_ttm"), price), "cap": price * shares if price is not None and shares else None}
+            "roe": values.get("roe_ttm"), "yield": dy, "yield_note": dy_note,
+            "cap": price * shares if price is not None and shares else None}
 
 
 def _comparisons(sec, run, values, market, shares, extra):

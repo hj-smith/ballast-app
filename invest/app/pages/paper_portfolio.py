@@ -100,6 +100,26 @@ def _rebal_label(acct: dict) -> str:
 def build_portfolio_context(port: str = "", msg: str = "", account: str = "") -> dict:
     """构建 `/paper` 顶部全量新模拟盘上下文，供模板同步直出与片段接口共用。"""
     portfolios = pp.list_portfolios()
+    # 对含真实期货腿的模拟盘（APEX 全天候系列 + 猛将增压期指版），把期货腿盈亏并入列表卡片全口径净值与收益率
+    _fut_refs = set(alloc_engine.fund_portfolios.APEX_CTA_SPECS) | {alloc_engine.fund_portfolios.VANGUARD_FUT15}
+    for _p in portfolios:
+        if _p.get("strategy_ref") in _fut_refs and _p.get("ending_nav") and _p.get("opening_cash"):
+            _fp = dp.get_futures_paper_summary(
+                _p["strategy_ref"],
+                include_live=False,
+                spot_ending_nav=_p["ending_nav"],
+                spot_opening_cash=_p["opening_cash"],
+            )
+            _cb = (_fp or {}).get("combined_with_spot")
+            if _cb:
+                _p["spot_ending_nav"] = _p["ending_nav"]
+                _p["ending_nav"] = _cb["combined_nav"]
+                _p["total_pnl"] = round(_cb["combined_nav"] - float(_p["opening_cash"]), 2)
+                _p["total_return"] = round(_cb["combined_return_pct"] / 100.0, 6)
+                if _p.get("observation_return") is not None and _p.get("observation_days"):
+                    _p["observation_pnl"] = round(float(_p.get("observation_pnl") or 0.0) + float(_cb["futures_pnl_scaled_rmb"]), 2)
+                    _p["observation_return"] = round(_p["observation_pnl"] / max(float(_p["opening_cash"]), 1.0), 6)
+                _p["futures_pnl_rmb"] = _cb["futures_pnl_scaled_rmb"]
     groups = []
     default_items = [p for p in portfolios if p["is_default"]]
     custom_items = [p for p in portfolios if not p["is_default"]]

@@ -480,8 +480,10 @@ def default_portfolios() -> tuple[dict, ...]:
         else:
             category = "跨资产配置"
         period = 0 if ref in MONTHLY_ALLOCATIONS else 20
+        fp_mod = alloc_engine.fund_portfolios
+        open_cash = 3_000_000.0 if ref in (fp_mod.VANGUARD_FUT15, fp_mod.APEX_FUT15) else DEFAULT_OPENING_CASH
         additions.append(dict(account_id=f"PORT:{ref}", name=scheme["short"], category=category,
-                              strategy_kind="allocation", strategy_ref=ref, opening_cash=DEFAULT_OPENING_CASH,
+                              strategy_kind="allocation", strategy_ref=ref, opening_cash=open_cash,
                               rebalance_days=period, band_threshold=0.05 if ref == "erp_gravity_balanced" else None))
     return tuple(sorted((*_ESTABLISHED_PORTFOLIOS, *additions),
                         key=lambda item: item["strategy_ref"] != alloc_engine.DEFAULT_SCHEME))

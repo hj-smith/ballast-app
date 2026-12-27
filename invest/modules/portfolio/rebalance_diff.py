@@ -4217,10 +4217,15 @@ def generate_rebalance_plan(
         auto_margin_borrow = round(own_eq_pre * float(apex_spec_pre["spot_pct"]) * (float(apex_spec_pre["spot_lev"]) - 1.0), 2)
         effective_extra_cash = auto_margin_borrow
 
+    vb_fut_ready_pre = False
+    if vanguard_spec_pre and vanguard_spec_pre.get("mode") == "futures_basis":
+        own_eq_fut = max(0.0, float(est_mv + est_cash))
+        vb_fut_pre = alloc_engine.fund_portfolios.vanguard_boost_status(boost_ref, capital=own_eq_fut)
+        vb_fut_ready_pre = bool(vb_fut_pre and vb_fut_pre.get("futures_ready"))
     spot_alloc_ratio = (
         float(apex_spec_pre["spot_pct"])
         if apex_spec_pre
-        else (0.90 if (vanguard_spec_pre and vanguard_spec_pre.get("mode") == "futures_basis") else 1.0)
+        else (0.90 if vb_fut_ready_pre else 1.0)
     )
     if apex_spec_pre and auto_margin_borrow > 0:
         # 含两融增压的全天候方案：target_capital 已包含 auto_margin_borrow，期货现金按自有资金占比扣留

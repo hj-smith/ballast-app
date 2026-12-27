@@ -2072,8 +2072,22 @@ def _implied(run, summary):
     if summary.get("implied_growth") is not None:
         return {"growth": summary["implied_growth"]}
     if summary.get("asset_class") == "ETF":
-        found = [r["result"]["value"] for r in run["results"] if r["method"] == "DIVIDEND_YIELD"]
-        return {"yield": found[0]} if found else None
+        found = [r["result"]["value"] for r in run["results"] if r["method"] == "DIVIDEND_YIELD" and r["result"].get("value") is not None]
+        if found:
+            return {"yield": found[0]}
+        # 无单独现金分红的 ETF：优先尝试用前十大成分股快照估算底层股息率，海外再投型则明确标出
+        sid = run.get("security_id") or ""
+        sec = get_security(sid, _today()) if sid else None
+        if sec and sec.get("instrument_type") == "ETF":
+            from invest.modules.valuation import panels as _val_panels
+            mkt = _val_panels.historical(sec, None, {"total": None})
+            dy_val = (mkt.get("metrics") or [None]*4)[3]
+            if isinstance(dy_val, dict) and dy_val.get("value") is not None:
+                return {"yield": dy_val["value"] / 100.0, "yield_note": "底层成分股参考（分红再投型）"}
+            name_s = str(sec.get("name") or "")
+            if any(k in name_s for k in ("纳指", "标普", "日经", "德国", "法国", "道琼斯", "黄金", "红利")):
+                return {"reinvest_note": "分红再投型（收益并入净值，不单独现金派息）"}
+        return {"reinvest_note": "暂无近 12 个月现金分红记录"}
     return None
 
 

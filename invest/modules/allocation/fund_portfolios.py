@@ -1531,24 +1531,35 @@ def vanguard_boost_status(
                     contract_notional = round(px_ic * 200.0, 2)
     except Exception:
         pass
-    ic_lots = int(round(borrow_amount / contract_notional)) if borrow_amount >= contract_notional * 0.5 else 0
+    futures_ready = (mode == "futures_basis") and (own_equity >= 2_400_000.0) and (borrow_amount >= contract_notional * 0.80)
+    ic_lots = int(round(borrow_amount / contract_notional)) if futures_ready else 0
     futures_margin_est = round(ic_lots * contract_notional * 0.15, 2)
-    futures_cash_carve_pct = 10.0 if mode == "futures_basis" else 0.0
-    futures_cash = round(own_equity * 0.10, 2) if mode == "futures_basis" else 0.0
-    spot_own = round(own_equity - futures_cash, 2)
-    saved_interest_yr = round(borrow_amount * 0.060, 2)
-    futures_ready = own_equity >= 2_400_000.0 and ic_lots >= 1
-    if futures_ready:
+    if mode == "futures_basis":
+        futures_cash_carve_pct = 10.0 if futures_ready else 0.0
+        futures_cash = round(own_equity * 0.10, 2) if futures_ready else 0.0
+        spot_own = round(own_equity - futures_cash, 2)
+        active_lev = round((spot_own + ic_lots * contract_notional) / max(own_equity, 1.0), 2) if futures_ready else 1.0
+        target_gross = round(spot_own + ic_lots * contract_notional, 2) if futures_ready else round(own_equity, 2)
+        borrow_amount = round(ic_lots * contract_notional, 2) if futures_ready else 0.0
+    else:
+        futures_cash_carve_pct = 0.0
+        futures_cash = 0.0
+        spot_own = round(own_equity, 2)
+    saved_interest_yr = round((own_equity * max(target_lev - 1.0, 0.0)) * 0.060, 2)
+    if mode != "futures_basis":
+        futures_summary = ""
+    elif futures_ready:
         futures_summary = (
             f"当前自有资金 {own_equity / 10000:.1f} 万：证券底仓 {spot_own / 10000:.1f} 万（{100 - futures_cash_carve_pct:.0f}%）+ "
             f"期货户实划 {futures_cash / 10000:.1f} 万（{futures_cash_carve_pct:.0f}%），开多 {ic_lots} 手 {futures_contract}"
-            f"（单手名义约 {contract_notional / 10000:.1f} 万，占用保证金约 {futures_margin_est / 10000:.1f} 万，安全垫 {futures_cash / max(futures_margin_est, 1.0):.2f} 倍），"
+            f"（单手名义约 {contract_notional / 10000:.1f} 万，占用保证金约 {futures_margin_est / 10000:.1f} 万，安全垫 {futures_cash / max(futures_margin_est, 1.0):.2f} 倍，实际全口径敞口约 {active_lev:.2f} 倍），"
             f"每年省下约 {saved_interest_yr / 10000:.2f} 万元两融利息。"
         )
     else:
         futures_summary = (
-            f"1 手 {futures_contract} 名义市值约 {contract_notional / 10000:.1f} 万元（15% 保证金约 {contract_notional * 0.15 / 10000:.1f} 万），"
-            f"建议自有资金达到 240～300 万元以上再实盘开仓期指；当前资金规模建议改用两融 1.5 倍（年息约 {saved_interest_yr:,.0f} 元）或 1.0 倍默认主力盘。"
+            f"当前自有资金 {own_equity / 10000:.1f} 万未达 1 手 {futures_contract} 门槛"
+            f"（1 手名义约 {contract_notional / 10000:.1f} 万、15% 保证金约 {contract_notional * 0.15 / 10000:.1f} 万，需约 240～300 万元以上才够按 0.5x 敞口与 1.5 倍以上安全垫开仓）。"
+            f"本次不下期货单，全部按 1.00 倍纯现货执行；如需在当前资金档实现 1.5 倍增压，请切换「猛将增压 · 两融版」。"
         )
 
     return {

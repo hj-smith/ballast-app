@@ -192,7 +192,7 @@
     <td class="num">{{ s.price|price }}<span class="s">{{ s.price_date }}</span></td>
     <td class="num">{% if s.value_low is not none %}{{ s.value_low|money }}{% if s.value_high != s.value_low %} — {{ s.value_high|money }}{% endif %}{% else %}—{% endif %}</td>
     <td class="l"><span class="verdict {{ v.verdict.kind }}">{{ v.verdict.text }}</span></td>
-    <td class="l wrap">{% set im = v.implied %}{% if im and im.roe is defined %}长期 ROE {{ im.roe|pct }}<span class="s">现在 {{ im.roe_now|pct }}{% if im.coe is not none %} · ROE 不变则隐含股权成本 {{ im.coe|pct }}{% endif %}</span>{% elif im and im.growth is defined %}未来 5 年增长 {{ im.growth|pct }} / 年{% elif im and im.yield is defined %}近 12 个月股息率 {{ im.yield|pct }}{% else %}—{% endif %}</td>
+    <td class="l wrap">{% set im = v.implied %}{% if im and im.roe is defined %}长期 ROE {{ im.roe|pct }}<span class="s">现在 {{ im.roe_now|pct }}{% if im.coe is not none %} · ROE 不变则隐含股权成本 {{ im.coe|pct }}{% endif %}</span>{% elif im and im.growth is defined %}未来 5 年增长 {{ im.growth|pct }} / 年{% elif im and im.yield is defined %}近 12 个月股息率 {{ im.yield|pct }}{% if im.yield_note %}<span class="s">{{ im.yield_note }}</span>{% endif %}{% elif im and im.reinvest_note is defined %}<span class="s">{{ im.reinvest_note }}</span>{% else %}—{% endif %}</td>
     <td class="l"><a href="{{ url('/valuation', account=account, security=h.security_id) }}">方法表</a><span class="s">{{ v.run.created_at|bj }}</span></td>
     {% endif %}
   </tr>

@@ -411,36 +411,55 @@ svg.chart { max-width: 100%; height: auto; display: block; }
   {% endif %}
   {% if d.intraday_day %}<div class="note warn">截至 {{ d.intraday_day }}，已成交待结算 {{ d.unsettled_count }} 笔。<b>盘中现金 {{ a.cash|money }} 元</b>，已扣这批成交的费用 {{ d.unsettled_fees|money }} 元。持仓明细已更新。{% if d.valuation_day %}资产和收益仍截至 {{ d.valuation_day }} 收盘。{% endif %}</div>{% endif %}
   {% if d.valuation_day %}
+  {% set cb_top = (d.futures_paper.combined_with_spot if (d.futures_paper and d.futures_paper.combined_with_spot) else none) %}
   <div class="kpis" style="margin-bottom: 14px;">
     <div class="kpi">
       <div class="k">{{ d.valuation_day }} {{ ('实时涨跌 ' ~ d.live_quote_time[:5]) if d.is_live_quote else '账面涨跌' }}</div>
       <div class="v {{ d.daily_return|signed }}">{{ d.daily_return|pct }}</div>
-      <div class="n">{% if d.previous_day %}较 {{ d.previous_day }} 收盘 {{ d.daily_pnl|money }} 元{% else %}待首次结算{% endif %}</div>
+      <div class="n">{% if d.previous_day %}现货腿较 {{ d.previous_day }} 收盘 {{ d.daily_pnl|money }} 元{% else %}待首次结算{% endif %}</div>
     </div>
     <div class="kpi">
       <div class="k">观察期收益 · {{ d.observation_days }} 个交易日</div>
+      {% if cb_top %}
+      {% set obs_comb_pnl = (d.observation_pnl or 0) + cb_top.futures_pnl_scaled_rmb %}
+      {% set obs_comb_ret = obs_comb_pnl / a.opening_cash if a.opening_cash else 0 %}
+      <div class="v {{ obs_comb_ret|signed }}">{{ obs_comb_ret|pct }}</div>
+      <div class="n">全口径 {{ obs_comb_pnl|money }} 元（现货 {{ (d.observation_pnl or 0)|money }} + 期货 {{ "{:+,.2f}".format(cb_top.futures_pnl_scaled_rmb) }}）</div>
+      {% else %}
       <div class="v {{ d.observation_return|signed }}">{{ d.observation_return|pct }}</div>
       <div class="n">自 {{ d.observation_start }} 收盘起{% if d.observation_days %} {{ d.observation_pnl|money }} 元{% else %}，待下一次收盘{% endif %}</div>
+      {% endif %}
     </div>
     <div class="kpi">
-      <div class="k">总资产净值（元）</div>
+      <div class="k">{{ '全口径联合净值（含期货）' if cb_top else '总资产净值（元）' }}</div>
+      {% if cb_top %}
+      <div class="v">{{ cb_top.combined_nav|money }}</div>
+      <div class="n">单位净值 {{ "%.4f"|format(cb_top.combined_nav / a.opening_cash) }} · 现货 {{ d.ending_nav|money }} + 期货盈亏 {{ "{:+,.2f}".format(cb_top.futures_pnl_scaled_rmb) }}</div>
+      {% else %}
       <div class="v">{{ d.ending_nav|money }}</div>
       <div class="n">单位净值 {{ "%.4f"|format(d.ending_nav / a.opening_cash) }}</div>
+      {% endif %}
     </div>
     <div class="kpi">
-      <div class="k">原账累计 · 已扣费</div>
+      <div class="k">{{ '全口径累计 · 含期货已扣费' if cb_top else '原账累计 · 已扣费' }}</div>
+      {% if cb_top %}
+      {% set comb_pnl = cb_top.combined_nav - a.opening_cash %}
+      <div class="v {{ cb_top.combined_return_pct|signed }}">{{ "%+.2f%%"|format(cb_top.combined_return_pct) }}</div>
+      <div class="n">全口径盈亏 {{ "{:+,.2f}".format(comb_pnl) }} 元（现货 {{ d.total_pnl|money }} + 期货 {{ "{:+,.2f}".format(cb_top.futures_pnl_scaled_rmb) }}）</div>
+      {% else %}
       <div class="v {{ d.total_return|signed }}">{{ d.total_return|pct }}</div>
       <div class="n">盈亏 {{ d.total_pnl|money }} 元 · 已结算费用 {{ d.total_fees|money }} 元</div>
+      {% endif %}
     </div>
     <div class="kpi">
-      <div class="k">收盘持仓市值</div>
+      <div class="k">收盘持仓市值（现货腿）</div>
       <div class="v">{{ d.market_value|money }}</div>
-      <div class="n">仓位 {{ d.position_ratio|pct }}</div>
+      <div class="n">现货仓位 {{ d.position_ratio|pct }}{% if d.futures_paper %} · 期货名义 ¥{{ "{:,.0f}".format(d.futures_paper.live_notional_sum) }}{% endif %}</div>
     </div>
     <div class="kpi">
-      <div class="k">收盘现金（元）</div>
+      <div class="k">收盘现金（含期货保证金预留）</div>
       <div class="v">{{ d.cash|money }}</div>
-      <div class="n">{% if d.receivable_cash %}在途分红应收 {{ d.receivable_cash|money }} 元 · {% endif %}待执行买 {{ d.buy_pending_count }} / 卖 {{ d.sell_pending_count }} 笔</div>
+      <div class="n">{% if d.futures_paper %}期货占用保证金 {{ "{:,.0f}".format(d.futures_paper.live_margin_used) }} 元（安全垫 {{ "%.2f"|format(d.futures_paper.live_safety_mult) }} 倍）{% else %}{% if d.receivable_cash %}在途分红应收 {{ d.receivable_cash|money }} 元 · {% endif %}待执行买 {{ d.buy_pending_count }} / 卖 {{ d.sell_pending_count }} 笔{% endif %}</div>
     </div>
   </div>
 

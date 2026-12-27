@@ -545,6 +545,16 @@ def calculate(states, start, sessions, securities, quotes, bench, names, period=
     qdii_est_daily_sum = round(qdii_est_daily_sum, 2)
     base_daily = path[-1]["profit"]
     daily_with_est = round(float(base_daily or 0.0) + qdii_est_daily_sum, 2) if qdii_estimated_count else base_daily
+    daily_rate_with_est = path[-1]["rate"]
+    if qdii_estimated_count and len(path) >= 2:
+        prev_eq = float(path[-2].get("equity") or 0.0)
+        flow_today = float(path[-1].get("flow") or 0.0)
+        denom = prev_eq + max(0.0, flow_today)
+        if denom > 0 and daily_with_est is not None:
+            daily_rate_with_est = round(daily_with_est / denom, 6)
+        path[-1]["profit_with_est"] = daily_with_est
+        path[-1]["rate_with_est"] = daily_rate_with_est
+        path[-1]["qdii_est_sum"] = qdii_est_daily_sum
 
     rows.sort(key=lambda item: -abs(item["contribution"] or item["floating"] or 0))
     basis = total(costs[key] for key in keys if quantities[key])
@@ -557,7 +567,7 @@ def calculate(states, start, sessions, securities, quotes, bench, names, period=
     return dict(start=first, end=end, since=initial, snapshot=snapshot, period=period, history=path,
                 opening=money(opening), equity=money(equity), market=money(market), cash=money(cash), due=money(due),
                 cost=money(basis), floating=money(floating), floating_rate=float(floating/basis) if floating is not None and basis>0 else None,
-                daily=path[-1]["profit"], daily_rate=path[-1]["rate"],
+                daily=path[-1]["profit"], daily_rate=daily_rate_with_est if qdii_estimated_count else path[-1]["rate"],
                 qdii_estimated_count=qdii_estimated_count,
                 qdii_est_daily_sum=qdii_est_daily_sum if qdii_estimated_count else None,
                 daily_with_est=daily_with_est,
@@ -628,14 +638,13 @@ def _build_gap_attribution(res: dict) -> dict | None:
 
     reasons: list[str] = []
     if equity > 0 and otc_mv / equity >= 0.15:
-        reasons.append(f"场外基金占总资产 {otc_mv / equity * 100:.1f}%（净值普遍晚 1～2 天，且含未对齐目标方案的主动/海外基金）")
-    if equity > 0 and cash_pct >= 12.0:
-        reasons.append(f"现金占比 {cash_pct:.1f}%（含美股高溢价暂缓买入的待配资金，牛市阶段会拉低仓位弹性）")
+        reasons.append(f"场外基金占总资产 {otc_mv / equity * 100:.1f}%（净值普遍晚 1～2 天，且含 486002 / 021277 / 006373 等历史遗留主动 QDII，未按目标方案清仓换仓）")
+    if equity > 0 and cash_pct >= 10.0:
+        reasons.append(f"现金占比 {cash_pct:.1f}%（含海外美股 ETF 溢价超过 5% 门禁暂停买入的待配预算，牛市阶段相对满仓回测会拉低仓位弹性）")
     if cost_drags:
         drag_txt = "、".join(f"{r['name']}（浮亏 {r['floating']:+,.0f} 元）" for r in cost_drags[:2])
         reasons.append(f"历史持仓成本拖累集中在 {drag_txt}，该部分为建账前浮亏，不代表近期调仓跑输")
-    if not reasons:
-        reasons.append("当前实盘持仓与主力方案结构接近，短期差额主要来自盘中滑点与未对齐个股波动")
+    reasons.append("相对长期历史回测的差异主要来自三项：实盘保留既有场外老仓、海外 ETF 溢价超 5% 门禁暂缓补仓留现、以及小资金整手取整与分批调仓节奏")
 
     return {
         "paper_name": "默认主力模拟盘（进攻门控 · 隐波20精选12）",

@@ -44,7 +44,29 @@
 .earn-gap-list {margin:8px 0 0;padding-left:18px;font-size:13px;line-height:1.65;color:var(--ink-2)}
 .earn-scroll-hint {display:none;font-size:12px;color:var(--clay-deep);margin-top:4px}
 @media(max-width:1050px){.earn-grid{grid-template-columns:1fr 1fr}.earn-pair{grid-template-columns:1fr}}
-@media(max-width:620px){.earn section{padding:14px}.earn-grid{gap:14px 8px}.earn-grid b,.earn-grid>div:first-child b{font-size:17px;overflow-wrap:anywhere}.earn-switch a{padding:7px 8px}.earn-switch{gap:2px}.earn select{max-width:100%}.earn .tablewrap{overflow-x:auto;-webkit-overflow-scrolling:touch;max-width:100%}.earn th,.earn td{padding:8px 6px;font-size:12.5px}.earn #earn-items th:first-child,.earn #earn-items td:first-child{position:sticky;left:0;background:var(--paper);z-index:1;max-width:132px;white-space:normal;word-break:break-word;box-shadow:2px 0 6px rgba(0,0,0,.04)}.earn #earn-items thead th:first-child{background:var(--head);z-index:2}.earn-scroll-hint{display:block}.earn svg{height:155px}.earn .meta,.earn small{font-size:12px}}
+@media(max-width:620px){
+  .earn section{padding:14px}
+  .earn-grid{gap:14px 8px}
+  .earn-grid b,.earn-grid>div:first-child b{font-size:17px;overflow-wrap:anywhere}
+  .earn-switch a{padding:7px 8px}.earn-switch{gap:2px}.earn select{max-width:100%}
+  .earn .tablewrap{overflow-x:auto;-webkit-overflow-scrolling:touch;max-width:100%}
+  .earn th,.earn td{padding:8px 6px;font-size:12.5px}
+  .earn #earn-items{display:block;white-space:normal}
+  .earn #earn-items thead{display:block;margin-bottom:8px}
+  .earn #earn-items thead tr{display:flex;flex-wrap:wrap;gap:4px}
+  .earn #earn-items thead th{padding:2px 4px;border:0;font-size:11.5px;background:var(--page);border-radius:5px}
+  .earn #earn-items thead th:first-child,.earn #earn-items thead th:last-child{display:none}
+  .earn #earn-items tbody{display:grid;gap:9px}
+  .earn #earn-items tbody tr{display:grid;grid-template-columns:1fr 1fr;gap:6px 10px;background:var(--page);border:1px solid var(--line-soft);border-radius:8px;padding:10px 11px}
+  .earn #earn-items tbody td{display:flex;justify-content:space-between;align-items:baseline;gap:6px;padding:2px 0;border:0;text-align:right;white-space:normal;font-size:12.5px}
+  .earn #earn-items tbody td::before{content:attr(data-label);color:var(--ink-2);font-size:11.5px;text-align:left;flex-shrink:0}
+  .earn #earn-items tbody td:first-child{grid-column:1 / -1;display:block;text-align:left;padding-bottom:6px;margin-bottom:2px;border-bottom:1px solid var(--line-soft);font-weight:600;font-size:13.5px}
+  .earn #earn-items tbody td:first-child::before{display:none}
+  .earn #earn-items tbody td:last-child{grid-column:1 / -1;padding-top:4px;border-top:1px dashed var(--line-soft);font-size:12px}
+  .earn-scroll-hint{display:none}
+  .earn svg{height:155px}
+  .earn .meta,.earn small{font-size:12px}
+}
 </style>
 {% endblock %}
 {% macro amount(value) -%}
@@ -152,9 +174,9 @@
     <div class="tablewrap"><table id="earn-items">
       <thead><tr><th>资产 / 账户</th>{% for key,label in [('contribution','区间贡献'),('daily','最近一日'),('floating','持有浮盈'),('floating_rate','持有收益率'),('value','市值'),('cost','成本')] %}<th><button type="button" data-by="{{ key }}">{{ label }}</button></th>{% endfor %}<th>单价 / 日期</th></tr></thead>
       <tbody>{% for row in data.rows %}<tr>
-        <td>{{ row.code|stock(row.name,row.kind) }}<small>{{ row.account }}{% if not row.qty %} · 已清仓{% endif %}</small></td>
-        {% for key in ['contribution','daily','floating','floating_rate','value','cost'] %}<td data-number="{{ row[key] if row[key] is not none else '' }}">{{ rate(row[key]) if key=='floating_rate' else (row[key]|money if key in ['value','cost'] else amount(row[key])) }}{% if key=='daily' and row.daily_estimated %}<small class="late" title="{{ row.est_basis or '' }}">{{ row.est_tag or '隔夜参考估算' }}</small>{% endif %}</td>{% endfor %}
-        <td>{{ row.price if row.price is not none else '—' }}<small class="{{ 'late' if row.delayed }}">{{ row.price_day or '缺价' }}{{ ' · 估值' if row.proxy else (' · 估 ' ~ row.est_nav if row.est_nav else (' · 待更新' if row.delayed else '')) }}</small></td>
+        <td data-label="资产 / 账户">{{ row.code|stock(row.name,row.kind) }}<small>{{ row.account }}{% if not row.qty %} · 已清仓{% endif %}</small></td>
+        {% for key,lbl in [('contribution','区间贡献'),('daily','最近一日'),('floating','持有浮盈'),('floating_rate','收益率'),('value','市值'),('cost','成本')] %}<td data-label="{{ lbl }}" data-number="{{ row[key] if row[key] is not none else '' }}"><span>{{ rate(row[key]) if key=='floating_rate' else (row[key]|money if key in ['value','cost'] else amount(row[key])) }}{% if key=='daily' and row.daily_estimated %}<small class="late" title="{{ row.est_basis or '' }}">{{ row.est_tag or '隔夜参考估算' }}</small>{% endif %}</span></td>{% endfor %}
+        <td data-label="单价 / 日期"><span>{{ row.price if row.price is not none else '—' }}<small class="{{ 'late' if row.delayed }}">{{ row.price_day or '缺价' }}{{ ' · 估值' if row.proxy else (' · 估 ' ~ row.est_nav if row.est_nav else (' · 待更新' if row.delayed else '')) }}</small></span></td>
       </tr>{% else %}<tr><td colspan="8">区间内暂无持仓</td></tr>{% endfor %}</tbody>
     </table></div>
     <p class="meta">区间贡献含持仓市值变动、买卖净额和已匹配的分红。{% if data.other %}未分配至单项的净变动 {{ amount(data.other) }} 元。{% endif %}净值晚 1～2 天的场外海外 QDII 基金已在「最近一日」叠加隔夜指数+汇率参考估算（误差约 ±0.5%），正式净值公布后自动替换为实算值。</p>
@@ -162,7 +184,7 @@
   <section>
     <h2>每日盈亏</h2>
     <div class="tablewrap details"><table><thead><tr><th>日期</th><th>总资产</th><th>净转入</th><th>当日盈亏</th><th>当日收益率</th><th>累计盈亏</th><th>累计收益率</th><th>沪深 300</th></tr></thead>
-    <tbody>{% for point in data.history|reverse %}<tr><td>{{ point.day }}{{ ' · 期初' if loop.last else '' }}{{ ' · 暂估' if point.delayed else '' }}</td><td>{{ point.equity|money }}</td><td>{{ point.flow|money }}</td><td>{{ amount(point.profit) }}</td><td>{{ rate(point.rate) }}</td><td>{{ amount(point.cumulative) }}</td><td>{{ rate(point.twr) }}</td><td>{{ rate(point.benchmark) }}</td></tr>{% endfor %}</tbody></table></div>
+    <tbody>{% for point in data.history|reverse %}<tr><td>{{ point.day }}{{ ' · 期初' if loop.last else '' }}{{ ' · 暂估' if point.delayed else '' }}</td><td>{{ point.equity|money }}</td><td>{{ point.flow|money }}</td><td>{% if point.profit_with_est is defined %}{{ amount(point.profit_with_est) }}<small class="late">含 QDII 估 {{ amount(point.qdii_est_sum) }}</small>{% else %}{{ amount(point.profit) }}{% endif %}</td><td>{{ rate(point.rate_with_est if point.rate_with_est is defined else point.rate) }}</td><td>{{ amount(point.cumulative) }}</td><td>{{ rate(point.twr) }}</td><td>{{ rate(point.benchmark) }}</td></tr>{% endfor %}</tbody></table></div>
   </section>
   <script>
   (() => {
