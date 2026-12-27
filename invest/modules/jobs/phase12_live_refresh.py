@@ -426,9 +426,15 @@ def _refresh_b2(target_str: str, live_veto: dict[str, Any] | None) -> dict[str, 
 
 
 def _refresh_b3(target_str: str) -> dict[str, Any]:
-    """B3 轻量刷新：先增量更新全收益指数与 CFFEX 日线至 target_str，再更新 live_dashboard_snapshot。"""
+    """B3 轻量刷新：增量更新全收益指数、CFFEX/商品期货日线、CTA 信号与 5 套衍生品前向模拟账本，并更新 live_dashboard_snapshot。"""
     t0 = time.perf_counter()
     src_res = strategy_sources.update_derivatives_sources(target_str)
+    cta_paper_res: dict[str, Any] = {}
+    try:
+        from invest.modules.allocation import cta_futures_roll as cfr
+        cta_paper_res = cfr.refresh_derivatives_and_cta_signals(date.fromisoformat(target_str))
+    except Exception as exc:
+        cta_paper_res = {"error": f"{type(exc).__name__}: {exc}"}
     path = derivatives_hedging.MODEL_JSON_PATH
     payload = _load_existing_json(path)
     live_dash = derivatives_hedging.compute_live_derivatives_dashboard(as_of_day=target_str)
@@ -450,6 +456,7 @@ def _refresh_b3(target_str: str) -> dict[str, Any]:
         "json_path": str(path),
         "summary": {
             "source_update": src_res,
+            "cta_and_paper": cta_paper_res,
             "varieties": list((live_dash.get("varieties") or {}).keys()),
         },
         "error": None if current else f"期现行情截至 {as_of}，未取得 {target_str} 的快照，保留原记录",
