@@ -70,6 +70,20 @@
 .rb-m-only, .rb-m-det-btn, .rb-m-net-lbl, .rb-m-fold-sum, .rb-conserve-fold > summary, .rb-note-fold > summary { display: none; }
 .rb-conserve-fold, .rb-note-fold, .rb-sec-fold, .rb-cfg-fold { margin: 0; }
 .rb-m-title-wrap { display: inline; }
+.rb-copy-code {
+  display: inline-flex; align-items: center; margin-left: 4px; padding: 0 5px;
+  font-size: 10.5px; line-height: 1.5; border-radius: 4px;
+  border: 1px solid var(--line); background: var(--paper); color: var(--ink-2);
+  cursor: pointer; vertical-align: middle; flex-shrink: 0;
+}
+.rb-copy-code:hover { border-color: var(--clay); color: var(--clay-deep); }
+.rb-copy-code.ok { border-color: var(--ok); background: var(--ok-soft); color: #2b4520; font-weight: 600; }
+.rb-done-bar {
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px;
+  padding: 8px 12px; margin-bottom: 12px; border-radius: 8px;
+  border: 1px solid #c5d2b3; background: var(--ok-soft); color: #243b1b; font-size: 12.5px;
+}
+.rb-done-bar[hidden] { display: none !important; }
 
 @media (max-width: 780px) {
   .rb-page-flow { display: flex; flex-direction: column; gap: 10px; }
@@ -83,6 +97,7 @@
   #rb-output { display: contents; }
   #rb-output[hidden] { display: none !important; }
   .rb-m-sell-card { order: -18; margin-bottom: 0; }
+  .rb-done-bar { order: -19; margin-bottom: 0; padding: 6px 10px; font-size: 12px; }
   .rb-m-buy-card { order: -17; margin-bottom: 0; }
   .rb-m-staged-card { order: -16; margin-bottom: 0; }
   .rb-m-config-card { order: 1; margin-bottom: 0; }
@@ -307,11 +322,21 @@
   </div>
   <div class="actions rb-no-print" id="rb-output-actions">
     <button type="button" class="btn rb-m-only" onclick="rbJumpConfig()">改方案/参数</button>
+    {% if not staged %}
+    <button type="button" class="btn" id="rb-copy-all-btn" onclick="rbCopyOrderList()">复制清单</button>
+    {% endif %}
     <a class="btn rb-m-hide-btn" href="#rb-orders-anchor">直达买卖清单 ↓</a>
     <a class="btn" download href="{{ export_csv_url }}">{{ '下载分期调仓 CSV' if staged else '导出指令单 CSV' }}</a>
     <button type="button" class="primary rb-m-hide-btn" onclick="window.print()">{{ '打印分期调仓' if staged else '打印调仓计划' }}</button>
   </div>
 </div>
+
+{% if not staged %}
+<div class="rb-done-bar rb-no-print" id="rb-done-bar" hidden>
+  <span id="rb-done-text">已下单 0 笔</span>
+  <button type="button" class="rb-pill" onclick="rbClearDoneChecks()">清空勾选</button>
+</div>
+{% endif %}
 
 {% if plan.used_demo_fallback %}
 <div class="note rb-no-print rb-m-alert">
@@ -926,9 +951,9 @@
       </thead>
       <tbody>
         {% for o in plan.sell_orders %}
-        <tr>
-          <td class="rb-check-cell" data-label="已下"><input type="checkbox" aria-label="标记已下单" onchange="this.closest('tr').classList.toggle('rb-row-done', this.checked)"></td>
-          <td class="l rb-name-cell rb-m-head" data-label="标的"><span class="rb-m-title-wrap"><span class="rb-side-sell" style="margin-right:4px;">卖</span><strong>{{ o.name }}</strong><span class="s">{{ code_link(o.code, o.instrument_type) }}{% if show_acct_col %}<span class="rb-m-acct-sfx"> · {{ o.account_id }}</span>{% endif %}</span></span><button type="button" class="rb-m-det-btn" onclick="rbToggleRowDetail(this)">详情 ▾</button></td>
+        <tr data-side="卖" data-account="{{ o.account_id or '' }}" data-code="{{ o.code }}" data-name="{{ o.name }}" data-qty="{{ qty(o.trade_qty, o.instrument_type) }}" data-price="{{ price(o.price, o.instrument_type) }}" data-cash="回笼 +{{ '{:,.2f}'.format(o.cash_impact) }}元">
+          <td class="rb-check-cell" data-label="已下"><input type="checkbox" class="rb-order-chk" data-order-key="SELL|{{ o.account_id or '' }}|{{ o.code }}|{{ o.trade_qty }}" aria-label="标记已下单" onchange="rbOnOrderCheck(this)"></td>
+          <td class="l rb-name-cell rb-m-head" data-label="标的"><span class="rb-m-title-wrap"><span class="rb-side-sell" style="margin-right:4px;">卖</span><strong>{{ o.name }}</strong><span class="s">{{ code_link(o.code, o.instrument_type) }}<button type="button" class="rb-copy-code rb-no-print" data-code="{{ o.code }}" onclick="rbCopyCode(this)" title="复制代码">复制</button>{% if show_acct_col %}<span class="rb-m-acct-sfx"> · {{ o.account_id }}</span>{% endif %}</span></span><button type="button" class="rb-m-det-btn" onclick="rbToggleRowDetail(this)">详情 ▾</button></td>
           <td class="l rb-m-detail" data-label="类别"><span class="chip">{{ o.board_label }}</span>{% if show_acct_col %}<span class="rb-m-only s">{{ o.account_id }}</span>{% endif %}</td>
           <td class="num rb-m-detail" data-label="现持 / 目标">{{ qty(o.held_qty, o.instrument_type) }}<span class="s">→ {{ qty(o.target_qty, o.instrument_type) }}</span></td>
           <td class="num rb-m-qty" data-label="卖出数量"><span class="rb-qty-strong">{{ qty(o.trade_qty, o.instrument_type) }}</span></td>
@@ -1018,9 +1043,9 @@
       </thead>
       <tbody>
         {% for o in plan.buy_orders %}
-        <tr>
-          <td class="rb-check-cell" data-label="已下">{% if o.pending_quote %}待核价{% elif o.pending_funding %}待重算{% else %}<input type="checkbox" aria-label="标记已下单" onchange="this.closest('tr').classList.toggle('rb-row-done', this.checked)">{% endif %}</td>
-          <td class="l rb-name-cell rb-m-head" data-label="标的"><span class="rb-m-title-wrap"><span class="rb-side-buy" style="margin-right:4px;">{{ '待核价' if o.pending_quote else '买' }}</span><strong>{{ o.name }}</strong><span class="s">{{ code_link(o.code, o.instrument_type) }}{% if show_acct_col %}<span class="rb-m-acct-sfx"> · {{ o.account_id }}</span>{% endif %}</span></span><button type="button" class="rb-m-det-btn" onclick="rbToggleRowDetail(this)">详情 ▾</button></td>
+        <tr data-side="{{ '待核价买' if o.pending_quote else ('待重算买' if o.pending_funding else '买') }}" data-account="{{ o.account_id or '' }}" data-code="{{ o.code }}" data-name="{{ o.name }}" data-qty="{{ '{:,.2f} 元'.format(o.trade_amount) if o.instrument_type == 'OTC_FUND' else qty(o.trade_qty, o.instrument_type) }}" data-price="{{ price(o.price, o.instrument_type) }}" data-cash="实付 -{{ '{:,.2f}'.format(o.cash_impact) }}元">
+          <td class="rb-check-cell" data-label="已下">{% if o.pending_quote %}待核价{% elif o.pending_funding %}待重算{% else %}<input type="checkbox" class="rb-order-chk" data-order-key="BUY|{{ o.account_id or '' }}|{{ o.code }}|{{ o.trade_qty }}" aria-label="标记已下单" onchange="rbOnOrderCheck(this)">{% endif %}</td>
+          <td class="l rb-name-cell rb-m-head" data-label="标的"><span class="rb-m-title-wrap"><span class="rb-side-buy" style="margin-right:4px;">{{ '待核价' if o.pending_quote else '买' }}</span><strong>{{ o.name }}</strong><span class="s">{{ code_link(o.code, o.instrument_type) }}<button type="button" class="rb-copy-code rb-no-print" data-code="{{ o.code }}" onclick="rbCopyCode(this)" title="复制代码">复制</button>{% if show_acct_col %}<span class="rb-m-acct-sfx"> · {{ o.account_id }}</span>{% endif %}</span></span><button type="button" class="rb-m-det-btn" onclick="rbToggleRowDetail(this)">详情 ▾</button></td>
           <td class="l rb-m-detail" data-label="类别"><span class="chip">{{ o.board_label }}</span>{% if show_acct_col %}<span class="rb-m-only s">{{ o.account_id }}</span>{% endif %}</td>
           <td class="num rb-m-detail" data-label="现持 / 目标">{{ qty(o.held_qty, o.instrument_type) }}<span class="s">→ {{ qty(o.target_qty, o.instrument_type) }}</span></td>
           <td class="num rb-m-qty" data-label="买入数量"><span class="rb-qty-strong">{{ "{:,.2f} 元".format(o.trade_amount) if o.instrument_type == 'OTC_FUND' else qty(o.trade_qty, o.instrument_type) }}</span></td>
@@ -1248,6 +1273,127 @@
 </div>
 
 <script>
+const RB_DONE_KEY = {{ ('rb_done::' ~ (plan.as_of or '') ~ '::' ~ (plan.strategy_key or '') ~ '::' ~ (plan.resolved_source_id or ''))|tojson }};
+const RB_PLAN_HEADER = {{ ((plan.exec_day or plan.as_of or '') ~ ' 调仓清单 · ' ~ (sm.name or ''))|tojson }};
+
+function rbWriteClip(text) {
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    return navigator.clipboard.writeText(text).catch(function () { return rbFallbackClip(text); });
+  }
+  return rbFallbackClip(text);
+}
+
+function rbFallbackClip(text) {
+  const ta = document.createElement('textarea');
+  ta.value = text;
+  ta.style.position = 'fixed';
+  ta.style.opacity = '0';
+  document.body.appendChild(ta);
+  ta.select();
+  try { document.execCommand('copy'); } catch (e) {}
+  document.body.removeChild(ta);
+  return Promise.resolve();
+}
+
+function rbCopyCode(btn) {
+  const code = btn.dataset.code || '';
+  if (!code) return;
+  rbWriteClip(code).then(function () {
+    const prev = btn.textContent;
+    btn.textContent = '已复制';
+    btn.classList.add('ok');
+    setTimeout(function () { btn.textContent = prev; btn.classList.remove('ok'); }, 1400);
+  });
+}
+
+function rbCopyOrderList() {
+  const rows = Array.from(document.querySelectorAll('.rb-trade-table tbody tr[data-code]'));
+  const btn = document.getElementById('rb-copy-all-btn');
+  if (!rows.length) {
+    if (btn) { btn.textContent = '无买卖单'; setTimeout(function () { btn.textContent = '复制清单'; }, 1400); }
+    return;
+  }
+  const byAcct = new Map();
+  rows.forEach(function (tr) {
+    const acct = tr.dataset.account || '当前账户';
+    const done = tr.classList.contains('rb-row-done') ? '[已下] ' : '';
+    const line = `${done}${tr.dataset.side} ${tr.dataset.name} ${tr.dataset.code} ${tr.dataset.qty}（参考价 ${tr.dataset.price}，${tr.dataset.cash}）`;
+    if (!byAcct.has(acct)) byAcct.set(acct, []);
+    byAcct.get(acct).push(line);
+  });
+  const out = [`【${RB_PLAN_HEADER}】`];
+  byAcct.forEach(function (lines, acct) {
+    out.push(`\n[${acct}]`);
+    lines.forEach(function (l) { out.push(l); });
+  });
+  rbWriteClip(out.join('\n')).then(function () {
+    if (btn) {
+      btn.textContent = '已复制清单 ✓';
+      setTimeout(function () { btn.textContent = '复制清单'; }, 1800);
+    }
+  });
+}
+
+function rbLoadDoneMap() {
+  try { return JSON.parse(localStorage.getItem(RB_DONE_KEY) || '{}') || {}; } catch (e) { return {}; }
+}
+
+function rbSaveDoneMap(m) {
+  try { localStorage.setItem(RB_DONE_KEY, JSON.stringify(m)); } catch (e) {}
+}
+
+function rbSyncDoneBar() {
+  const boxes = Array.from(document.querySelectorAll('.rb-order-chk'));
+  const total = boxes.length;
+  const done = boxes.filter(function (b) { return b.checked; }).length;
+  const bar = document.getElementById('rb-done-bar');
+  const txt = document.getElementById('rb-done-text');
+  if (!bar || !txt) return;
+  if (done > 0 && total > 0) {
+    bar.hidden = false;
+    txt.textContent = done >= total
+      ? `全部 ${total} 笔已勾选下单（进度已本地记住）`
+      : `已下单 ${done} / ${total} 笔 · 剩余 ${total - done} 笔（切去券商 App 回来不丢）`;
+  } else {
+    bar.hidden = true;
+  }
+}
+
+function rbOnOrderCheck(chk) {
+  const tr = chk.closest('tr');
+  if (tr) tr.classList.toggle('rb-row-done', chk.checked);
+  const key = chk.dataset.orderKey;
+  if (key) {
+    const m = rbLoadDoneMap();
+    if (chk.checked) m[key] = 1; else delete m[key];
+    rbSaveDoneMap(m);
+  }
+  rbSyncDoneBar();
+}
+
+function rbClearDoneChecks() {
+  rbSaveDoneMap({});
+  document.querySelectorAll('.rb-order-chk').forEach(function (chk) {
+    chk.checked = false;
+    const tr = chk.closest('tr');
+    if (tr) tr.classList.remove('rb-row-done');
+  });
+  rbSyncDoneBar();
+}
+
+function rbRestoreDoneChecks() {
+  const m = rbLoadDoneMap();
+  document.querySelectorAll('.rb-order-chk').forEach(function (chk) {
+    const key = chk.dataset.orderKey;
+    if (key && m[key]) {
+      chk.checked = true;
+      const tr = chk.closest('tr');
+      if (tr) tr.classList.add('rb-row-done');
+    }
+  });
+  rbSyncDoneBar();
+}
+
 function rbToggleRowDetail(btn) {
   const tr = btn.closest('tr');
   if (!tr) return;
@@ -1268,6 +1414,7 @@ function rbApplyMobileCollapse() {
   }
 }
 rbApplyMobileCollapse();
+rbRestoreDoneChecks();
 function rbMarkChanged() {
   document.getElementById('rb-changed').hidden = false;
   document.getElementById('rb-output').hidden = true;
