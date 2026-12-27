@@ -611,18 +611,23 @@ def list_strategy_catalog() -> dict:
             "forward_expect": meta["forward_expect"],
         })
 
-    cat_rank = {c: i for i, c in enumerate(alloc_engine.fund_portfolios.SCHEME_CATEGORY_ORDER)}
+    canonical_cats = list(alloc_engine.fund_portfolios.SCHEME_CATEGORY_ORDER)
+    canonical_set = set(canonical_cats)
+    for item in alloc_items:
+        if item["category"] not in canonical_set:
+            item["category"] = "经典底盘与历史研究"
+
+    cat_rank = {c: i for i, c in enumerate(canonical_cats)}
     alloc_items.sort(key=lambda it: (
         cat_rank.get(it["category"], 99),
         0 if it["ref"] == alloc_engine.DEFAULT_SCHEME else 1,
+        it["name"],
     ))
     alloc_groups: list[tuple[str, list[dict]]] = []
-    for item in alloc_items:
-        grp_name = item["category"] or "其他跨资产"
-        if not alloc_groups or alloc_groups[-1][0] != grp_name:
-            alloc_groups.append((grp_name, [item]))
-        else:
-            alloc_groups[-1][1].append(item)
+    for cat in canonical_cats:
+        grp_items = [it for it in alloc_items if it["category"] == cat]
+        if grp_items:
+            alloc_groups.append((cat, grp_items))
     five_core_item = {
         "key": "five_core:equal",
         "kind": "five_core",
@@ -742,23 +747,34 @@ def list_account_sources(db_path: Path | str | None = None) -> dict:
                 ).fetchall():
                     pos_counts[str(row["account_id"])] = int(row["cnt"])
 
+            canonical_order = list(alloc_engine.fund_portfolios.SCHEME_CATEGORY_ORDER)
+            cat_rank = {c: i for i, c in enumerate(canonical_order)}
+            port_rows = []
             for row in conn.execute(
-                """SELECT account_id, name, category, cash, current_day, start_day, band_threshold
+                """SELECT account_id, name, category, strategy_ref, cash, current_day, start_day, band_threshold
                    FROM port_paper_account ORDER BY rowid"""
             ).fetchall():
                 aid = str(row["account_id"])
                 pos_cnt = pos_counts.get(aid, 0)
                 cash_val = float(row["cash"])
-                sim_accounts.append({
+                sref = str(row["strategy_ref"] or "")
+                canon_cat = (
+                    alloc_engine.fund_portfolios.scheme_category(sref)
+                    if sref in alloc_engine.fund_portfolios.CATALOG
+                    else (row["category"] if row["category"] in cat_rank else "经典底盘与历史研究")
+                )
+                port_rows.append((cat_rank.get(canon_cat, 99), {
                     "source_id": f"port:{aid}",
                     "account_id": aid,
-                    "group": f"组合模拟盘 · {row['category']}",
+                    "group": canon_cat,
                     "label": f"{row['name']}（持仓 {pos_cnt} 只 · 现金 {cash_val:,.0f} 元）",
                     "cash": cash_val,
                     "position_count": pos_cnt,
                     "as_of": str(row["current_day"] or row["start_day"] or ""),
                     "band_threshold": float(row["band_threshold"]) if row["band_threshold"] is not None else None,
-                })
+                }))
+            port_rows.sort(key=lambda x: x[0])
+            sim_accounts.extend(item for _, item in port_rows)
 
     return {
         "real_accounts": real_accounts,

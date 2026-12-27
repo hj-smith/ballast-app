@@ -169,7 +169,7 @@ document.querySelector('[data-switch-account]')?.addEventListener('change', func
 })();
 </script>
 <button type="button" class="fb-fab" id="fb-fab" title="一键反馈：问题、建议都行，会自动带上本页截图">
-  <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M2.5 3.5h11v7h-6l-3 2.5v-2.5h-2z"/></svg>反馈</button>
+  <svg viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><path d="M2.5 3.5h11v7h-6l-3 2.5v-2.5h-2z"/></svg><span class="fb-fab-txt">反馈</span></button>
 <dialog class="fb-dlg" id="fb-dlg">
   <form method="dialog" id="fb-form">
     <h3>反馈问题或建议</h3>
@@ -188,8 +188,9 @@ document.querySelector('[data-switch-account]')?.addEventListener('change', func
 .fb-fab svg { width: 15px; height: 15px; }
 .fb-fab:hover { color: #1f5f8b; border-color: #1f5f8b; }
 @media (max-width: 760px) {
-  .fb-fab { right: 10px; bottom: 10px; padding: 6px 10px; font-size: 12px; opacity: 0.9; }
-  main { padding-bottom: 64px; }
+  .fb-fab { right: 8px; bottom: 8px; width: 34px; height: 34px; padding: 0; justify-content: center; border-radius: 50%; opacity: 0.72; }
+  .fb-fab .fb-fab-txt { display: none; }
+  main { padding-bottom: 56px; }
 }
 .fb-dlg { border: 1px solid var(--line); border-radius: 10px; padding: 18px; width: min(92vw, 460px); background: var(--paper, #f5f6f8); }
 .fb-dlg::backdrop { background: rgba(0,0,0,.25); }

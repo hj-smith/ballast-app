@@ -243,26 +243,24 @@
         目标对齐策略（共 {{ catalog.alloc_items|length + catalog.rule_items|length + 1 }} 套）
         <select name="strategy">
           {% for grp, items in catalog.alloc_groups %}
-          <optgroup label="{{ grp }}（{{ items|length }} 套）">
+          <optgroup label="{{ grp }}（{{ items|length + (catalog.rule_items|length + 1 if loop.last else 0) }} 套）">
             {% for item in items %}
             <option value="{{ item.key }}" {% if item.key == plan.strategy_key %}selected{% endif %}>
               {{ item.name }}
             </option>
             {% endfor %}
-          </optgroup>
-          {% endfor %}
-          <optgroup label="五项基本面等权纯股组合（1 套）">
+            {% if loop.last %}
             <option value="{{ catalog.five_core_item.key }}" {% if catalog.five_core_item.key == plan.strategy_key %}selected{% endif %}>
-              {{ catalog.five_core_item.name }}
+              {{ catalog.five_core_item.name }}（纯股合成）
             </option>
-          </optgroup>
-          <optgroup label="实证选股单规则（9 条）">
             {% for item in catalog.rule_items %}
             <option value="{{ item.key }}" {% if item.key == plan.strategy_key %}selected{% endif %}>
               {{ item.name }}（{{ item.style }}）
             </option>
             {% endfor %}
+            {% endif %}
           </optgroup>
+          {% endfor %}
         </select>
       </label>
 
@@ -545,17 +543,17 @@
 <section class="rb-card" aria-label="现有持仓">
   <h2>现有持仓<span class="hint">现金 {{ "{:,.2f}".format(s.current_cash) }} 元 · 总资产 {{ "{:,.2f}".format(s.current_total_assets) }} 元</span></h2>
   <div class="tablewrap">
-    <table>
-      <thead><tr>{% if show_acct_col %}<th class="l">所属账户</th>{% endif %}<th class="l">代码</th><th class="l">名称</th><th class="l">大类</th><th>数量</th><th>估值单价（元）</th><th>市值（元）</th></tr></thead>
+    <table class="rb-compact-table rb-order-table">
+      <thead><tr>{% if show_acct_col %}<th class="l">所属账户</th>{% endif %}<th class="l">代码 / 名称</th><th class="l">大类</th><th>数量</th><th>估值单价（元）</th><th>市值（元）</th></tr></thead>
       <tbody>
         {% for h in plan.current_holdings %}
         <tr data-code="{{ h.code }}">
-          {% if show_acct_col %}<td class="l">{{ h.account_id }}</td>{% endif %}
-          <td class="l">{{ code_link(h.code, h.instrument_type) }}</td><td class="l"><strong>{{ h.name }}</strong></td>
-          <td class="l">{{ class_labels[h.sleeve] }}<span class="s">{{ h.board_label }}</span></td>
-          <td class="num">{{ qty(h.qty, h.instrument_type) }}</td>
-          <td class="num">{{ price(h.price, h.instrument_type) }}<span class="s">{% if h.price_date %}{{ {'OTC_FUND': '净值', 'GOLD_ACCUM': '克价'}.get(h.instrument_type, '收盘价') }} · {{ h.price_date }}{% endif %}</span></td>
-          <td class="num">{{ '待核价' if h.market_value is none else '{:,.2f}'.format(h.market_value) }}</td>
+          {% if show_acct_col %}<td class="l" data-label="账户">{{ h.account_id }}</td>{% endif %}
+          <td class="l rb-name-cell rb-m-head" data-label="标的"><strong>{{ h.name }}</strong><span class="s">{{ code_link(h.code, h.instrument_type) }}{% if show_acct_col %} · {{ h.account_id }}{% endif %}</span></td>
+          <td class="l" data-label="大类">{{ class_labels[h.sleeve] }}<span class="s">{{ h.board_label }}</span></td>
+          <td class="num" data-label="数量">{{ qty(h.qty, h.instrument_type) }}</td>
+          <td class="num" data-label="估值单价">{{ price(h.price, h.instrument_type) }}<span class="s">{% if h.price_date %}{{ {'OTC_FUND': '净值', 'GOLD_ACCUM': '克价'}.get(h.instrument_type, '收盘价') }} · {{ h.price_date }}{% endif %}</span></td>
+          <td class="num" data-label="市值">{{ '待核价' if h.market_value is none else '{:,.2f}'.format(h.market_value) }}</td>
         </tr>
         {% endfor %}
       </tbody>
@@ -759,18 +757,13 @@
       <thead>
         <tr>
           <th class="rb-check-cell">已下</th>
-          {% if show_acct_col %}<th class="l">所属账户</th>{% endif %}
-          <th class="l">方向</th>
-          <th class="l">代码</th>
-          <th class="l">名称</th>
+          <th class="l">标的 / 账户</th>
           <th class="l">类别</th>
-          <th>现持仓</th>
-          <th>目标持仓</th>
+          <th>现持 / 目标</th>
           <th>卖出数量</th>
-          <th>参考价(日期)</th>
-          <th>卖出金额(元)</th>
-          <th>免五/最低5元费</th>
-          <th>预计净回笼(元)</th>
+          <th>参考价</th>
+          <th>卖出 / 净回笼(元)</th>
+          <th>免五/5元费</th>
           <th class="l">调仓原因与风控</th>
         </tr>
       </thead>
@@ -778,18 +771,13 @@
         {% for o in plan.sell_orders %}
         <tr>
           <td class="rb-check-cell" data-label="已下"><input type="checkbox" aria-label="标记已下单" onchange="this.closest('tr').classList.toggle('rb-row-done', this.checked)"></td>
-          {% if show_acct_col %}<td class="l" data-label="账户">{{ o.account_id }}</td>{% endif %}
-          <td class="l" data-label="方向"><span class="rb-side-sell">卖出</span></td>
-          <td class="l" data-label="代码">{{ code_link(o.code, o.instrument_type) }}</td>
-          <td class="l rb-name-cell rb-m-head" data-label="名称"><span class="rb-side-sell" style="margin-right:4px;">卖</span><strong>{{ o.name }}</strong> <span class="muted">{{ o.code }}{% if show_acct_col %} · {{ o.account_id }}{% endif %}</span></td>
+          <td class="l rb-name-cell rb-m-head" data-label="标的"><span class="rb-side-sell" style="margin-right:4px;">卖</span><strong>{{ o.name }}</strong><span class="s">{{ code_link(o.code, o.instrument_type) }}{% if show_acct_col %} · {{ o.account_id }}{% endif %}</span></td>
           <td class="l" data-label="类别"><span class="chip">{{ o.board_label }}</span></td>
-          <td class="num" data-label="现持仓">{{ qty(o.held_qty, o.instrument_type) }}</td>
-          <td class="num" data-label="目标持仓">{{ qty(o.target_qty, o.instrument_type) }}</td>
+          <td class="num" data-label="现持 / 目标">{{ qty(o.held_qty, o.instrument_type) }}<span class="s">→ {{ qty(o.target_qty, o.instrument_type) }}</span></td>
           <td class="num" data-label="卖出数量"><span class="rb-qty-strong">{{ qty(o.trade_qty, o.instrument_type) }}</span></td>
           <td class="num" data-label="参考价">{{ price(o.price, o.instrument_type) }}<span class="s">{{ o.price_date or '—' }}</span></td>
-          <td class="num" data-label="卖出金额">{{ "{:,.2f}".format(o.trade_amount) }} 元</td>
+          <td class="num" data-label="卖出 / 净回笼">{{ "{:,.2f}".format(o.trade_amount) }}<span class="s"><strong>+{{ "{:,.2f}".format(o.cash_impact) }} 元</strong></span></td>
           <td class="num" data-label="费用">{{ "{:,.2f}".format(o.fee) }} / {{ "{:,.2f}".format(o.fee_min5) }}<span class="s">税 {{ "{:,.2f}".format(o.stamp_duty) }}</span></td>
-          <td class="num" data-label="净回笼"><strong>+{{ "{:,.2f}".format(o.cash_impact) }} 元</strong></td>
           <td class="l wrap sub rb-m-reason" data-label="原因与风控">
             {{ o.reason }}
             {% for rt in o.risk_tags %}
@@ -799,11 +787,10 @@
         </tr>
         {% endfor %}
         <tr class="rb-foot-row">
-          <td class="l" colspan="{{ 10 if show_acct_col else 9 }}">第一步卖出合计（{{ s.sell_count }} 笔）</td>
-          <td class="num">{{ "{:,.2f}".format(s.sell_gross) }}</td>
+          <td class="l" colspan="6">第一步卖出合计（{{ s.sell_count }} 笔）</td>
+          <td class="num">{{ "{:,.2f}".format(s.sell_gross) }}<span class="s">回笼 +{{ "{:,.2f}".format(s.sell_net_proceeds) }}</span></td>
           <td class="num">{{ "{:,.2f}".format(s.sell_fee) }} / {{ "{:,.2f}".format(s.sell_fee_min5) }}</td>
-          <td class="num">+{{ "{:,.2f}".format(s.sell_net_proceeds) }}</td>
-          <td class="l">免五口径：股票卖 0.08%（含 0.05% 印花税），ETF 卖 0.02% 免税；另并列单笔最低 5 元佣金对照</td>
+          <td class="l wrap">免五口径：股卖0.08%(含印花税0.05%)、ETF 0.02%免税，并列最低5元对照</td>
         </tr>
       </tbody>
     </table>
@@ -954,18 +941,15 @@
     <span class="rb-step-badge warn">共 {{ plan.unexecutable_items|length }} 项不可交易</span>
   </div>
   <div class="tablewrap">
-    <table>
+    <table class="rb-compact-table rb-order-table">
       <thead>
         <tr>
-          {% if show_acct_col %}<th class="l">所属账户</th>{% endif %}
+          <th class="l">标的 / 账户</th>
           <th class="l">状态</th>
-          <th class="l">代码</th>
-          <th class="l">名称</th>
           <th class="l">类别</th>
-          <th>总持仓</th>
-          <th>可卖数量</th>
+          <th>总持 / 可卖</th>
           <th>受限数量</th>
-          <th>参考价(日期)</th>
+          <th>参考价</th>
           <th>参考市值(元)</th>
           <th class="l">不可执行原因</th>
         </tr>
@@ -973,17 +957,14 @@
       <tbody>
         {% for u in plan.unexecutable_items %}
         <tr>
-          {% if show_acct_col %}<td class="l">{{ u.account_id }}</td>{% endif %}
-          <td class="l"><span class="rb-side-freeze">{{ u.status }}</span></td>
-          <td class="l">{{ code_link(u.code, u.instrument_type) }}</td>
-          <td class="l"><strong>{{ u.name }}</strong></td>
-          <td class="l">{{ u.board_label }}</td>
-          <td class="num">{{ qty(u.held_qty, u.instrument_type) }}</td>
-          <td class="num">{{ qty(u.sellable_qty, u.instrument_type) }}</td>
-          <td class="num"><strong>{{ qty(u.restricted_qty, u.instrument_type) }}</strong></td>
-          <td class="num">{{ price(u.price, u.instrument_type) }}<span class="s">{{ u.price_date or '—' }}</span></td>
-          <td class="num">{{ "待核价" if u.market_value is none else "{:,.2f}".format(u.market_value) }}</td>
-          <td class="l wrap sub">{{ u.reason }}</td>
+          <td class="l rb-name-cell rb-m-head" data-label="标的"><span class="rb-side-freeze" style="margin-right:4px;">{{ u.status }}</span><strong>{{ u.name }}</strong><span class="s">{{ code_link(u.code, u.instrument_type) }}{% if show_acct_col %} · {{ u.account_id }}{% endif %}</span></td>
+          <td class="l" data-label="状态"><span class="rb-side-freeze">{{ u.status }}</span></td>
+          <td class="l" data-label="类别">{{ u.board_label }}</td>
+          <td class="num" data-label="总持 / 可卖">{{ qty(u.held_qty, u.instrument_type) }}<span class="s">可卖 {{ qty(u.sellable_qty, u.instrument_type) }}</span></td>
+          <td class="num" data-label="受限数量"><strong>{{ qty(u.restricted_qty, u.instrument_type) }}</strong></td>
+          <td class="num" data-label="参考价">{{ price(u.price, u.instrument_type) }}<span class="s">{{ u.price_date or '—' }}</span></td>
+          <td class="num" data-label="参考市值">{{ "待核价" if u.market_value is none else "{:,.2f}".format(u.market_value) }}</td>
+          <td class="l wrap sub rb-m-reason" data-label="不可执行原因">{{ u.reason }}</td>
         </tr>
         {% endfor %}
       </tbody>

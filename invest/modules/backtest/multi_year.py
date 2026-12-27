@@ -3802,6 +3802,21 @@ def _stitch_live_paper_tails(data: dict) -> None:
         st["status_note"] = note
 
 
+def _normalize_canonical_group_labels(data: dict) -> None:
+    """全站一级分类收口：非基准策略统一归入 6 大标准分类，清除历史同义碎片标签。"""
+    canonical = set(fund_portfolios.SCHEME_CATEGORY_ORDER)
+    bench_id = (data.get("meta") or {}).get("benchmark_id")
+    for st in data.get("strategies") or []:
+        if st.get("id") == bench_id or st.get("group") == "benchmark":
+            st["group_label"] = "市场基准"
+        elif st.get("group_label") in canonical:
+            continue
+        elif st.get("id") in fund_portfolios.CATALOG:
+            st["group_label"] = fund_portfolios.scheme_category(st["id"])
+        else:
+            st["group_label"] = "经典底盘与历史研究"
+
+
 def for_capital(data, capital):
     if fund_portfolios.tier(capital) == 1000000:
         return data
@@ -3809,6 +3824,7 @@ def for_capital(data, capital):
         row for row in data["strategies"] if row["id"] not in fund_portfolios.CATALOG])
     _attach_fund_portfolios(expanded, capital)
     _stitch_live_paper_tails(expanded)
+    _normalize_canonical_group_labels(expanded)
     return expanded
 
 
@@ -3843,6 +3859,7 @@ def load_multi_year_data(rebuild_if_missing: bool = True) -> dict:
         _restore_nn4_history(data)
         _attach_fund_portfolios(data)
         _stitch_live_paper_tails(data)
+        _normalize_canonical_group_labels(data)
         _CACHE["mtime"] = sig
         _CACHE["payload"] = data
         return data
@@ -3851,6 +3868,7 @@ def load_multi_year_data(rebuild_if_missing: bool = True) -> dict:
         _restore_nn4_history(data)
         _attach_fund_portfolios(data)
         _stitch_live_paper_tails(data)
+        _normalize_canonical_group_labels(data)
         return data
     raise FileNotFoundError(f"多年度回测数据尚未生成：{CURVES_JSON_PATH}")
 
@@ -3910,6 +3928,7 @@ def query_multi_year(
     bench_nav = bench["nav"] if bench else None
     is_full_range = (not insufficient_sample) and (lo == 0 and hi == n - 1)
 
+    canonical_cats = set(fund_portfolios.SCHEME_CATEGORY_ORDER)
     items = []
     for st in data["strategies"]:
         if group and group != "all" and st["group"] != group and st["id"] != data["meta"]["benchmark_id"]:
@@ -3918,12 +3937,21 @@ def query_multi_year(
             dates, st["nav"], bench_nav, lo, hi, rf=RF_ANNUAL
         )
         metrics = {**metrics, "insufficient_sample": metrics["trading_days"] < 2}
+        raw_gl = st["group_label"]
+        if st["id"] == data["meta"]["benchmark_id"] or st["group"] == "benchmark":
+            canon_gl = "市场基准"
+        elif raw_gl in canonical_cats:
+            canon_gl = raw_gl
+        elif st["id"] in fund_portfolios.CATALOG:
+            canon_gl = fund_portfolios.scheme_category(st["id"])
+        else:
+            canon_gl = "经典底盘与历史研究"
         entry = {
             "id": st["id"],
             "name": st["name"],
             "short": st["short"],
             "group": st["group"],
-            "group_label": st["group_label"],
+            "group_label": canon_gl,
             "color": st["color"],
             "default_visible": st["default_visible"],
             "is_external_research": bool(st.get("is_external_research", False)),

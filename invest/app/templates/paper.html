@@ -85,20 +85,28 @@ svg.chart { max-width: 100%; height: auto; display: block; }
     <input type="hidden" name="account" value="{{ account or '' }}">
     <label class="f" style="flex: 2; min-width: 260px;">选择策略
       <select name="strategy" required>
-        <optgroup label="跨资产配置方案（{{ pp.alloc_schemes|length }} 套）">
-          {% for sid, s in pp.alloc_schemes.items() %}
-          <option value="allocation:{{ sid }}">{{ s.short }}（{{ s.category }}）</option>
+        {% set _pp_cats = ['主力旗舰（不借钱）','两融与期指增压','全天候多引擎（+商品多空）','自研世界模型演进','进攻门控与海外对照','经典底盘与历史研究'] %}
+        {% for _cat in _pp_cats %}
+          {% set _grp = [] %}
+          {% set _is_last = loop.last %}
+          {% for sid, s in pp.alloc_schemes.items() if s.category == _cat or (_is_last and s.category not in _pp_cats) %}
+            {% if _grp.append((sid, s)) %}{% endif %}
           {% endfor %}
-        </optgroup>
-        <optgroup label="实证选股规则（{{ pp.alpha_rules|length }} 条）">
-          {% for rid, r in pp.alpha_rules.items() %}
-          <option value="alpha_rule:{{ rid }}">{{ r.name }}（{{ r.source }}）</option>
-          {% endfor %}
-        </optgroup>
-        <optgroup label="核心合成与影子盘（2 套）">
-          <option value="five_core:five_core_equity">五项基本面等权纯股组合</option>
-          <option value="nn_shadow:nn4_all">三小神经网络12个月影子盘（Top 25）</option>
-        </optgroup>
+          {% if _grp or _is_last %}
+          <optgroup label="{{ _cat }}（{{ _grp|length + (pp.alpha_rules|length + 2 if _is_last else 0) }} 套）">
+            {% for sid, s in _grp %}
+            <option value="allocation:{{ sid }}">{{ s.short }}</option>
+            {% endfor %}
+            {% if _is_last %}
+            <option value="five_core:five_core_equity">五项基本面等权纯股组合</option>
+            <option value="nn_shadow:nn4_all">三小神经网络12个月影子盘（Top 25）</option>
+            {% for rid, r in pp.alpha_rules.items() %}
+            <option value="alpha_rule:{{ rid }}">{{ r.name }}（实证选股）</option>
+            {% endfor %}
+            {% endif %}
+          </optgroup>
+          {% endif %}
+        {% endfor %}
       </select>
     </label>
     <label class="f" style="width: 170px;">初始资金（元）
@@ -690,7 +698,7 @@ svg.chart { max-width: 100%; height: auto; display: block; }
     {% endif %}
   </div>
 
-  <div class="grid2">
+  <div style="display:grid;grid-template-columns:minmax(0,1fr);gap:18px;">
     <div>
       <h3 style="margin: 0 0 8px;">当前持仓明细 <span class="hint">{{ d.holdings|length }} 只</span></h3>
       {% if d.holdings %}

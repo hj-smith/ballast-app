@@ -177,6 +177,9 @@
 .deriv-legs-tbl { width: 100%; font-size: 12.5px; }
 .deriv-legs-tbl th, .deriv-legs-tbl td { padding: 7px 6px; white-space: nowrap; }
 .deriv-legs-tbl .deriv-badge { white-space: nowrap; }
+.deriv-fit-tbl { width: 100%; table-layout: fixed; font-size: 11.5px; }
+.deriv-fit-tbl th, .deriv-fit-tbl td { padding: 5px 4px; white-space: normal; word-break: break-word; vertical-align: middle; }
+.deriv-fit-tbl .num { white-space: nowrap; }
 .deriv-scroll-tip { display: none; font-size: 11.5px; color: var(--clay-deep); margin: 4px 0 3px; }
 details.deriv-fold { margin-top: 12px; }
 details.deriv-fold summary {
@@ -216,25 +219,28 @@ details.deriv-fold summary {
   .deriv-card .tablewrap { max-width: 100%; overflow-x: auto; -webkit-overflow-scrolling: touch; }
   .deriv-card table { font-size: 12px; width: max-content; min-width: 100%; }
   .deriv-card th, .deriv-card td { padding: 6px 6px; white-space: nowrap; }
-  .deriv-cta-tbl { table-layout: auto; min-width: 720px; }
-  .deriv-legs-tbl, #sh-legs-table { display: block; width: 100% !important; min-width: 0 !important; }
-  .deriv-legs-tbl thead, #sh-legs-table thead { display: none; }
-  .deriv-legs-tbl tbody, #sh-legs-table tbody { display: grid; gap: 8px; }
-  .deriv-legs-tbl tbody tr, #sh-legs-table tbody tr {
-    display: grid; grid-template-columns: 1fr 1fr; gap: 4px 8px;
+  .deriv-cta-tbl, .deriv-fit-tbl { table-layout: auto; min-width: 720px; }
+  .deriv-legs-tbl, #sh-legs-table, #sl-legs-table { display: block; width: 100% !important; min-width: 0 !important; }
+  .deriv-legs-tbl thead, #sh-legs-table thead, #sl-legs-table thead { display: none; }
+  .deriv-legs-tbl tbody, #sh-legs-table tbody, #sl-legs-table tbody { display: grid; gap: 8px; }
+  .deriv-legs-tbl tbody tr, #sh-legs-table tbody tr, #sl-legs-table tbody tr {
+    display: grid; grid-template-columns: 1fr 1fr; gap: 5px 8px;
     background: var(--page); border: 1px solid var(--line-soft); border-radius: 7px; padding: 8px 10px;
   }
-  .deriv-legs-tbl tbody td, #sh-legs-table tbody td {
-    display: flex; justify-content: space-between; gap: 6px; padding: 2px 0; border: 0;
-    text-align: right; white-space: normal !important; font-size: 11.5px;
+  .deriv-legs-tbl tbody td, #sh-legs-table tbody td, #sl-legs-table tbody td {
+    display: flex; justify-content: space-between; align-items: baseline; gap: 6px; padding: 2px 0; border: 0;
+    text-align: right; white-space: normal !important; font-size: 11.5px; min-width: 0;
   }
-  .deriv-legs-tbl tbody td::before, #sh-legs-table tbody td::before {
+  .deriv-legs-tbl tbody td::before, #sh-legs-table tbody td::before, #sl-legs-table tbody td::before {
     content: attr(data-label); color: var(--ink-2); font-size: 11px; text-align: left; flex-shrink: 0;
   }
-  .deriv-legs-tbl tbody td:first-child, #sh-legs-table tbody td:first-child {
+  .deriv-legs-tbl tbody td:first-child, #sh-legs-table tbody td:first-child, #sl-legs-table tbody td:first-child {
     grid-column: 1 / -1; justify-content: flex-start; border-bottom: 1px solid var(--line-soft); padding-bottom: 5px; margin-bottom: 2px;
   }
-  .deriv-legs-tbl tbody td:first-child::before, #sh-legs-table tbody td:first-child::before { display: none; }
+  .deriv-legs-tbl tbody td:first-child::before, #sh-legs-table tbody td:first-child::before, #sl-legs-table tbody td:first-child::before { display: none; }
+  .deriv-legs-tbl tbody td:nth-child(2), #sh-legs-table tbody td:nth-child(2), #sl-legs-table tbody td:nth-child(2) {
+    grid-column: 1 / -1; justify-content: space-between; flex-wrap: wrap; text-align: left;
+  }
 }
 </style>
 {% endblock %}
@@ -662,18 +668,17 @@ details.deriv-fold summary {
         </div>
       </div>
 
-      <div class="deriv-scroll-tip">← 左右滑动查看行权价 / 盘口价 / 张数 →</div>
       <div class="tablewrap">
         <table style="width:100%;font-size:12px;border-collapse:collapse;" id="sh-legs-table">
           <thead><tr style="border-bottom:1px solid var(--line);color:var(--ink-2);text-align:left;"><th style="padding:4px 6px;">角色</th><th style="padding:4px 6px;">合约</th><th style="padding:4px 6px;">行权价</th><th style="padding:4px 6px;">盘口价</th><th style="padding:4px 6px;">张数</th></tr></thead>
           <tbody>
             {% for lg in (sh.legs or []) %}
             <tr style="border-bottom:1px solid var(--line-soft);">
-              <td style="padding:4px 6px;">{{ lg.role }}</td>
-              <td style="padding:4px 6px;font-weight:600;">{{ lg.contract_name }}</td>
-              <td style="padding:4px 6px;">{{ "%.3f"|format(lg.strike) }}</td>
-              <td style="padding:4px 6px;">{{ "%.4f"|format(lg.price) }}</td>
-              <td style="padding:4px 6px;">{{ lg.lots }}</td>
+              <td data-label="角色" style="padding:4px 6px;">{{ lg.role }}</td>
+              <td data-label="合约" style="padding:4px 6px;font-weight:600;">{{ lg.contract_name }}</td>
+              <td data-label="行权价" style="padding:4px 6px;">{{ "%.3f"|format(lg.strike) }}</td>
+              <td data-label="盘口价" style="padding:4px 6px;">{{ "%.4f"|format(lg.price) }}</td>
+              <td data-label="张数" style="padding:4px 6px;">{{ lg.lots }} 张</td>
             </tr>
             {% endfor %}
           </tbody>
@@ -744,11 +749,11 @@ details.deriv-fold summary {
           <tbody>
             {% for lg in (sl.legs or []) %}
             <tr style="border-bottom:1px solid var(--line-soft);">
-              <td style="padding:4px 6px;">{{ lg.role }}</td>
-              <td style="padding:4px 6px;font-weight:600;">{{ lg.contract_name }}</td>
-              <td style="padding:4px 6px;">{{ "%.3f"|format(lg.strike) }}</td>
-              <td style="padding:4px 6px;">{{ "%.4f"|format(lg.price) }}</td>
-              <td style="padding:4px 6px;">{{ lg.lots }}</td>
+              <td data-label="角色" style="padding:4px 6px;">{{ lg.role }}</td>
+              <td data-label="合约" style="padding:4px 6px;font-weight:600;">{{ lg.contract_name }}</td>
+              <td data-label="行权价" style="padding:4px 6px;">{{ "%.3f"|format(lg.strike) }}</td>
+              <td data-label="盘口价" style="padding:4px 6px;">{{ "%.4f"|format(lg.price) }}</td>
+              <td data-label="张数" style="padding:4px 6px;">{{ lg.lots }} 张</td>
             </tr>
             {% endfor %}
           </tbody>
@@ -890,7 +895,10 @@ details.deriv-fold summary {
       <span class="sub">严格单合约逐日盯市（零拼接跳空） · 1× 单边 {{ b3_1_assumptions.futures_oneway_cost_1x_bps }} bps / 2× {{ b3_1_assumptions.futures_oneway_cost_2x_bps }} bps · 80% 闲置短债 {{ "%.1f%%"|format((b3_1_assumptions.idle_cash_annual_yield or 0.02) * 100) }}</span>
     </div>
   <div class="tablewrap">
-    <table>
+    <table class="deriv-fit-tbl">
+      <colgroup>
+        <col style="width:13%"><col style="width:12%"><col style="width:8%"><col style="width:9%"><col style="width:9%"><col style="width:9%"><col style="width:7%"><col style="width:8%"><col style="width:10%"><col style="width:15%">
+      </colgroup>
       <thead>
         <tr>
           <th class="l">品种与实证窗口</th>
@@ -1165,35 +1173,40 @@ details.deriv-fold summary {
     </table>
   </div>
 
-  <!-- 2015–2026 备兑与零成本领口实证对照表 -->
-  <div class="deriv-subhead" id="option-backtest">
-    <h3>2015–2026 备兑开仓与零成本领口 11 年全周期实证对照</h3>
-    <span class="sub">逐日 BSM 盯市仿真 + 2020–2026 真实 QVIX 交叉核对</span>
-  </div>
-  <div class="deriv-decl-bar">
-    <span class="deriv-badge live">数据口径严格区分</span>
-    <span>{{ b3_2_decl }}</span>
-  </div>
-  <div class="deriv-warn-box alert" style="margin-bottom:12px;">
-    <strong>趋势标的机械卖近虚值备兑踏空警示</strong>：对于长期单边趋势标的（如 11 年年化 <strong>+9.72%</strong> 的黄金 ETF <code>518880</code>），常年机械卖出 5% 近虚值备兑认购会导致年化收益降至 <strong>+7.82%（净拖累 -1.90%/年）</strong>——年化牛市踏空成本 <strong>5.56%</strong> 远超实收净权利金 <strong>3.40%</strong>。备兑与领口更适用于<strong>震荡/高波宽基（300ETF/500ETF）</strong>或在极端风险窗口按需开启领口保护。
-  </div>
+  <!-- 2015–2026 备兑与零成本领口实证对照表（默认折叠以控制页面长度，展开 1440px 全宽不裁列） -->
+  <details class="deriv-fold" id="option-backtest">
+    <summary>展开 / 收起：2015–2026 备兑开仓、零成本领口 11 年全周期实证与四大黑天鹅压力测试</summary>
+    <div class="deriv-subhead" style="margin-top:8px;">
+      <h3>2015–2026 备兑开仓与零成本领口 11 年全周期实证对照</h3>
+      <span class="sub">逐日 BSM 盯市仿真 + 2020–2026 真实 QVIX 交叉核对</span>
+    </div>
+    <div class="deriv-decl-bar">
+      <span class="deriv-badge live">数据口径严格区分</span>
+      <span>{{ b3_2_decl }}</span>
+    </div>
+    <div class="deriv-warn-box alert" style="margin-bottom:12px;">
+      <strong>趋势标的机械卖近虚值备兑踏空警示</strong>：对于长期单边趋势标的（如 11 年年化 <strong>+9.72%</strong> 的黄金 ETF <code>518880</code>），常年机械卖出 5% 近虚值备兑认购会导致年化收益降至 <strong>+7.82%（净拖累 -1.90%/年）</strong>——年化牛市踏空成本 <strong>5.56%</strong> 远超实收净权利金 <strong>3.40%</strong>。备兑与领口更适用于<strong>震荡/高波宽基（300ETF/500ETF）</strong>或在极端风险窗口按需开启领口保护。
+    </div>
 
-  <div class="tablewrap">
-    <table>
-      <thead>
-        <tr>
-          <th class="l">底层 ETF</th>
-          <th class="l">期权叠层策略</th>
-          <th>11 年年化</th>
-          <th>相对持有超额</th>
-          <th>夏普(rf=2%)</th>
-          <th>最大回撤</th>
-          <th>样本外(21–26)</th>
-          <th>年化净权利金</th>
-          <th>年化踏空成本</th>
-          <th>认购行权率</th>
-        </tr>
-      </thead>
+    <div class="tablewrap">
+      <table class="deriv-fit-tbl">
+        <colgroup>
+          <col style="width:16%"><col style="width:16%"><col style="width:8%"><col style="width:9%"><col style="width:8%"><col style="width:9%"><col style="width:9%"><col style="width:9%"><col style="width:8%"><col style="width:8%">
+        </colgroup>
+        <thead>
+          <tr>
+            <th class="l">底层 ETF</th>
+            <th class="l">期权叠层策略</th>
+            <th>11年年化</th>
+            <th>相对超额</th>
+            <th>夏普(2%)</th>
+            <th>最大回撤</th>
+            <th>样本外</th>
+            <th>净权利金</th>
+            <th>踏空成本</th>
+            <th>行权率</th>
+          </tr>
+        </thead>
       <tbody>
         {% for r in option_bt_rows %}
         <tr class="{{ 'deriv-row-bh' if r.is_bh else 'deriv-row-warn' if r.is_trend_warn else '' }}">
@@ -1228,18 +1241,21 @@ details.deriv-fold summary {
     <span class="sub">突出验证：2015 股灾 -45.4%/-53.4% → -15.8%/-17.9% · 2026 黄金深调 -39.8% → -24.1%</span>
   </div>
   <div class="tablewrap">
-    <table>
+    <table class="deriv-fit-tbl">
+      <colgroup>
+        <col style="width:16%"><col style="width:13%"><col style="width:10%"><col style="width:9%"><col style="width:9%"><col style="width:11%"><col style="width:11%"><col style="width:10%"><col style="width:11%">
+      </colgroup>
       <thead>
         <tr>
           <th class="l">极端压力窗口</th>
           <th class="l">标的 ETF</th>
-          <th>现货买入持有回撤</th>
-          <th>备兑 5% 回撤</th>
-          <th>备兑 8% 回撤</th>
-          <th>零成本领口 5% 回撤</th>
-          <th>零成本领口 8% 回撤</th>
-          <th>对称领口 8%/8% 回撤</th>
-          <th>5% 领口减震幅度</th>
+          <th>现货回撤</th>
+          <th>备兑5%</th>
+          <th>备兑8%</th>
+          <th>零成本领口5%</th>
+          <th>零成本领口8%</th>
+          <th>对称领口8%</th>
+          <th>5%减震幅度</th>
         </tr>
       </thead>
       <tbody>
@@ -1261,6 +1277,7 @@ details.deriv-fold summary {
       </tbody>
     </table>
   </div>
+  </details>
 </section>
 
 <!-- ==================== 模块三：引擎 3 · 全市场 30 品种商品期货 CTA 周频信号与实盘风控台 ==================== -->
@@ -1724,7 +1741,7 @@ details.deriv-fold summary {
       var t1 = document.querySelector('#sh-legs-table tbody');
       if (t1 && sh.legs) {
         t1.innerHTML = sh.legs.map(function (lg) {
-          return '<tr style="border-bottom:1px solid var(--line-soft);"><td style="padding:4px 6px;">' + lg.role + '</td><td style="padding:4px 6px;font-weight:600;">' + lg.contract_name + '</td><td style="padding:4px 6px;">' + Number(lg.strike).toFixed(3) + '</td><td style="padding:4px 6px;">' + Number(lg.price).toFixed(4) + '</td><td style="padding:4px 6px;">' + lg.lots + '</td></tr>';
+          return '<tr style="border-bottom:1px solid var(--line-soft);"><td data-label="角色" style="padding:4px 6px;">' + lg.role + '</td><td data-label="合约" style="padding:4px 6px;font-weight:600;">' + lg.contract_name + '</td><td data-label="行权价" style="padding:4px 6px;">' + Number(lg.strike).toFixed(3) + '</td><td data-label="盘口价" style="padding:4px 6px;">' + Number(lg.price).toFixed(4) + '</td><td data-label="张数" style="padding:4px 6px;">' + lg.lots + ' 张</td></tr>';
         }).join('');
       }
       var k2 = document.getElementById('sl-kpis');
@@ -1738,7 +1755,7 @@ details.deriv-fold summary {
       var t2 = document.querySelector('#sl-legs-table tbody');
       if (t2 && sl.legs) {
         t2.innerHTML = sl.legs.map(function (lg) {
-          return '<tr style="border-bottom:1px solid var(--line-soft);"><td style="padding:4px 6px;">' + lg.role + '</td><td style="padding:4px 6px;font-weight:600;">' + lg.contract_name + '</td><td style="padding:4px 6px;">' + Number(lg.strike).toFixed(3) + '</td><td style="padding:4px 6px;">' + Number(lg.price).toFixed(4) + '</td><td style="padding:4px 6px;">' + lg.lots + '</td></tr>';
+          return '<tr style="border-bottom:1px solid var(--line-soft);"><td data-label="角色" style="padding:4px 6px;">' + lg.role + '</td><td data-label="合约" style="padding:4px 6px;font-weight:600;">' + lg.contract_name + '</td><td data-label="行权价" style="padding:4px 6px;">' + Number(lg.strike).toFixed(3) + '</td><td data-label="盘口价" style="padding:4px 6px;">' + Number(lg.price).toFixed(4) + '</td><td data-label="张数" style="padding:4px 6px;">' + lg.lots + ' 张</td></tr>';
         }).join('');
       }
       if (st) st.textContent = '已按 ¥' + fmtInt(d.total_assets_rmb) + ' 实时重算';

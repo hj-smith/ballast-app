@@ -1410,9 +1410,19 @@ def _format_research_detail(step: dict) -> str:
         parts = "、".join(f"{code} +{cnt}" for code, cnt in per.items())
         return f"新增 {total} 条（{parts}）"
     if key == "scan":
+        alpha_scan = detail.get("实证规则扫描") if isinstance(detail.get("实证规则扫描"), dict) else None
+        if alpha_scan and alpha_scan.get("hit_count") is not None:
+            rcnt = alpha_scan.get("rule_count", 0)
+            hcnt = alpha_scan.get("hit_count", 0)
+            return f"实证规则扫描 · 启用 {rcnt} 条规则 · 命中 {hcnt} 只候选 · 异常 {detail.get('出错', 0)}"
         mode = "全市场范围扫描" if detail.get("运行模式") == "RANGE" else str(detail.get("运行模式") or "标准扫描")
         return f"{mode} · 候选池 {detail.get('池子', 0)} 只 · 评估 {detail.get('评估', 0)} 只 · 命中 {detail.get('命中', 0)} 次 · 异常 {detail.get('出错', 0)}"
     if key == "paper":
+        port_cnt = detail.get("组合模拟盘数")
+        port_states = detail.get("组合盘状态计数") if isinstance(detail.get("组合盘状态计数"), dict) else {}
+        if port_cnt:
+            st_txt = " / ".join(f"{k} {v}" for k, v in port_states.items())
+            return f"推进 {port_cnt} 个在役组合模拟盘（{st_txt or '全部正常'}）"
         accounts = detail.get("每账户") or []
         parts = []
         for item in accounts[:4]:
@@ -1426,8 +1436,13 @@ def _format_research_detail(step: dict) -> str:
     if key in ("valuation", "daily_view"):
         return str(detail.get("说明") or f"已处理 {detail.get('账户', 0)} 个账户")
     if key == "candidate_review":
-        return (f"AI 评级 {detail.get('评级条数', 0)} 条 · "
-                f"模型用量 入 {detail.get('输入token', 0):,} / 出 {detail.get('输出token', 0):,}")
+        ok_cnt = detail.get("成功数") if detail.get("成功数") is not None else (detail.get("本次条数") if detail.get("本次条数") is not None else detail.get("评级条数", 0))
+        fail_cnt = detail.get("失败数", 0)
+        tot_cnt = detail.get("候选总数", ok_cnt)
+        tok_in = detail.get("输入token")
+        tok_out = detail.get("输出token")
+        tok_str = f" · 模型用量 入 {tok_in:,} / 出 {tok_out:,}" if (tok_in or tok_out) else ""
+        return f"AI 候选评级 {ok_cnt} / {tot_cnt} 条成功（失败 {fail_cnt} 条）{tok_str}"
     return " · ".join(f"{k} {v}" for k, v in detail.items() if not isinstance(v, (dict, list)))[:180]
 
 
@@ -1825,9 +1840,9 @@ def _data_status():
                     "REITs 与商品期货日线（失败 1）",
                     "REITs 与商品期货日线（16:10 首次检测失败 1，随后补采已恢复为成功 3 / 失败 0）",
                 )
-            warn_markers = ("采集存在异常", "净值 None", "AI 评级 0 条", "失败 1", "失败 2", "候选池 0 只")
+            warn_markers = ("采集存在异常", "净值 None", "失败 1", "失败 2")
             is_warn = (not is_err) and any(m in summ for m in warn_markers)
-            if is_warn and "随后补采已恢复" in summ and not any(m in summ for m in ("净值 None", "AI 评级 0 条", "候选池 0 只", "失败 2")):
+            if is_warn and "随后补采已恢复" in summ and not any(m in summ for m in ("净值 None", "失败 2")):
                 is_warn = False
             lbl = JOB_STATUS_LABELS.get(raw_st, raw_st or "状态未记录")
             if is_warn:
