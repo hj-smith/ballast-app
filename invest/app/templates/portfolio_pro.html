@@ -179,13 +179,13 @@
   </div>
   <div class="port-plot" data-choice-chart="history" role="img" aria-label="现有持仓、目标方案与沪深 300 的历史净值"></div>
   <div class="tablewrap"><table class="port-table" aria-label="回测绩效对比"><thead><tr><th scope="col">绩效指标</th>{% for key, label in comparison_series %}<th scope="col">{{ label }}</th>{% endfor %}</tr></thead><tbody>
-  {% for field, label in [('cagr', '年化收益'), ('total_return', '累计收益'), ('max_dd', '最大回撤'), ('volatility', '年化波动率'), ('sharpe', '夏普比率'), ('calmar', '卡玛比率'), ('win_years', '正收益年份 / 样本年份')] %}
-  <tr><th scope="row">{{ label }}</th>{% for key, name in comparison_series %}{% set value = comparison.metrics[key][field] %}
-    <td data-metric="{{ field }}" data-series="{{ key }}" data-value="{{ value if value is not none else '' }}">{{ value if field == 'win_years' else (num(value, 3) if field in ['sharpe', 'calmar'] else pct(value)) }}</td>
+  {% for field, label in [('cagr', '年化收益'), ('total_return', '累计收益'), ('max_dd', '最大回撤'), ('volatility', '年化波动率'), ('sharpe', '夏普比率'), ('calmar', '卡玛比率'), ('win_years', '正收益年份 / 样本年份'), ('psr', '概率夏普比率 (PSR)'), ('dsr', '去噪夏普比率 (DSR · 扣108候选)'), ('lo_t_stat', '自相关校正 t 值 (Lo-t)'), ('longest_underwater_days', '最长水下期（交易日）')] %}
+  <tr><th scope="row">{{ label }}</th>{% for key, name in comparison_series %}{% set value = comparison.metrics[key].get(field) %}
+    <td data-metric="{{ field }}" data-series="{{ key }}" data-value="{{ value if value is not none else '' }}">{% if value is none %}—{% elif field == 'win_years' %}{{ value }}{% elif field == 'longest_underwater_days' %}{{ value }} 天{% elif field in ['sharpe', 'calmar'] %}{{ num(value, 3) }}{% elif field == 'lo_t_stat' %}{{ num(value, 2) }}{% else %}{{ pct(value) }}{% endif %}</td>
   {% endfor %}</tr>
   {% endfor %}
   </tbody></table></div>
-  <p class="port-note">按当前市值分配回测本金，账本现金不计息。目标方案沿用原有策略。夏普按 2% 无风险利率计算，首尾不足一年的区间也计入样本年份。</p>
+  <p class="port-note">按当前市值分配回测本金，账本现金不计息。目标方案沿用原有策略。夏普按 2% 无风险利率计算，首尾不足一年的区间也计入样本年份；DSR 按全库 108 条去重候选扣减多重试错运气（基于纯噪声离散度从严估算），Lo-t 校正序列自相关。</p>
   {% if comparison.all_schemes_compare %}
   <h4>现有持仓 vs 全部 {{ comparison.all_schemes_compare|length - 2 }} 套 Ballast 方案（同窗横向排行，按夏普排序 · <span id="bt-rank-range">{{ first }} ~ {{ last }}</span>）</h4>
   <div class="tablewrap"><table class="port-table" id="bt-all-schemes-table" aria-label="全方案同窗横向排行"><thead><tr><th scope="col" class="l">组合 / 方案</th><th scope="col">年化收益</th><th scope="col">累计收益</th><th scope="col">最大回撤</th><th scope="col">夏普比率</th><th scope="col">正收益年</th><th scope="col">操作</th></tr></thead><tbody>
@@ -350,6 +350,19 @@
   {% for s in stresses %}<tr><td>{{ s.name }}</td><td>{{ pct(s.shock) }}</td><td>{{ num(s.loss) }}</td><td>{{ pct(s.drawdown) }}</td></tr>{% endfor %}
   </tbody></table></div>
   <p class="port-note">用每只证券的近一年日收益 Beta 乘指数冲击，单一证券跌幅上限为 100%。组合损失为负表示模型下净值上升。{% if stress_missing %} 以下证券缺有效价格或 Beta：{{ stress_missing|join('、') }}。{% endif %}</p>
+  {% if model.risk.vine_stress and model.risk.vine_stress.rows %}
+  {% set vs = model.risk.vine_stress %}
+  <h3 style="margin-top:16px;">跨资产联动尾部压力测试（VineCopula 条件抽样 · 两日累计）</h3>
+  <div class="tablewrap"><table class="port-table" id="vine-stress-table" aria-label="跨资产联动尾部压力测试"><thead><tr><th class="l">联合冲击情景（两日累计）</th><th>通常变动（中位）</th><th>最差 5% 尾部均值</th><th>最差 1% 极端尾部</th></tr></thead><tbody>
+  {% for row in vs.rows %}<tr>
+    <td class="l">{{ row.name }}</td>
+    <td>{{ pct(row.median_ret) }}<br><small>{{ "{:+,.0f}".format(row.median_rmb) }} 元</small></td>
+    <td>{{ pct(row.cvar5_ret) }}<br><small>{{ "{:+,.0f}".format(row.cvar5_rmb) }} 元</small></td>
+    <td>{{ pct(row.cvar1_ret) }}<br><small>{{ "{:+,.0f}".format(row.cvar1_rmb) }} 元</small></td>
+  </tr>{% endfor %}
+  </tbody></table></div>
+  <p class="port-note">按当前持仓与沪深 300、黄金、纳指 {{ vs.start_date }} 至 {{ vs.end_date }}（{{ vs.sample_days }} 个两日窗口）的非正态联合分布条件抽样 6,000 次估算，弥补单因子线性 Beta 漏估多资产同步下杀尾部的短板；极端情景含模型外推。</p>
+  {% endif %}
   <div class="tablewrap"><table class="port-table"><thead><tr><th>持有期</th><th>置信度</th><th>历史样本数</th><th>历史 VaR</th><th>历史 CVaR</th><th>参数 VaR</th><th>参数 CVaR</th></tr></thead><tbody>
   {% for v in model.risk.var %}<tr><td>{{ v.horizon }} 日</td><td>{{ pct(v.confidence, 0) }}</td><td>{{ v.count }}</td>{% for rate in v.rates %}<td>{{ pct(rate) }}{% if rate is not none %}<br><small>{{ num(v.amounts[loop.index0]) }} 元</small>{% endif %}</td>{% endfor %}</tr>{% endfor %}
   </tbody></table></div>

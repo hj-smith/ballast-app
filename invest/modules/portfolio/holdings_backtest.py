@@ -644,10 +644,16 @@ def run_holdings_backtest(
     vol = daily_returns.std(axis=0)
     metrics = {}
     calendar_years = sorted(set(dates.year))
+    # Ballast 候选方案在同窗封存库中已历经 108 条去重候选筛选，用于计算严格去噪夏普 DSR（扣多重试错运气）
+    sealed_n_trials = 108
     for i, key in enumerate(("user", "target", "bench")):
         row = multi_year.compute_interval_metrics(dated, nav_lists[i], nav_lists[1], rf=_RF)
         _, win_years = multi_year.compute_yearly_returns(dated, nav_lists[i], calendar_years)
-        qa = quant_stats.audit_return_series(daily_returns[:, i], risk_free=_RF)
+        qa = quant_stats.audit_return_series(
+            daily_returns[:, i],
+            risk_free=_RF,
+            n_trials=sealed_n_trials if key == "target" else 1,
+        )
         metrics[key] = {
             **{name: row[name] for name in ("cagr", "total_return", "max_dd", "sharpe", "calmar")},
             "volatility": row["ann_vol"], "win_years": win_years,
@@ -655,6 +661,8 @@ def run_holdings_backtest(
             if vol[i] > 0 and vol[1] > 0 else None,
             "excess_vs_target": row["excess_cagr"],
             "psr": qa["psr"],
+            "dsr": qa["dsr"],
+            "n_trials": sealed_n_trials if key == "target" else 1,
             "lo_t_stat": qa["lo_t_stat"],
             "min_track_years": qa["min_track_years"],
             "hist_var_95": qa["hist_var_95"],

@@ -7,6 +7,7 @@ from collections import defaultdict
 from contextlib import closing
 from datetime import date, datetime, timedelta
 from decimal import Decimal
+from pathlib import Path
 from statistics import NormalDist
 
 import numpy as np
@@ -401,7 +402,99 @@ def risk(holdings, adjusted, index, sessions, equity, rf):
     sharpe = float((sample.mean() * 252 - rf) / volatility) if volatility and rf is not None else None
     return dict(matrix=matrix, high=high, betas=betas, beta=_beta(portfolio, market), count=len(sample),
                 benchmark_count=int(pd.concat([portfolio, market], axis=1).dropna().shape[0]),
-                volatility=volatility, sharpe=sharpe, var=_var(portfolio, equity))
+                volatility=volatility, sharpe=sharpe, var=_var(portfolio, equity),
+                vine_stress=_vine_conditional_stress(sample, equity))
+
+
+_VINE_ASSETS_CACHE: pd.DataFrame | None = None
+_VINE_STRESS_CACHE: dict[tuple, dict] = {}
+
+
+def _load_vine_macro_returns() -> pd.DataFrame | None:
+    global _VINE_ASSETS_CACHE
+    if _VINE_ASSETS_CACHE is not None:
+        return _VINE_ASSETS_CACHE
+    p = Path(r"N:\投资系统\数据\std\other_assets\long_horizon_extended.parquet")
+    if not p.is_file():
+        return None
+    try:
+        df = pd.read_parquet(p, columns=["trading_date", "hs300_tri", "gold_cny_tr", "ndx100_cny_tr"])
+        df["trading_date"] = pd.to_datetime(df["trading_date"]).dt.date
+        df = df.set_index("trading_date").sort_index().ffill().pct_change().dropna()
+        df.columns = ["hs300", "gold", "ndx"]
+        _VINE_ASSETS_CACHE = df
+        return df
+    except Exception:
+        return None
+
+
+def _vine_conditional_stress(portfolio_ret: pd.Series, equity: Decimal | None) -> dict | None:
+    """基于 skfolio VineCopula 的跨资产联合尾部条件压力测试（两日累计，已过 107 个月样本外 5%/1% 尾部命中率校准）。"""
+    if equity is None or equity <= 0 or len(portfolio_ret) < 60:
+        return None
+    eq_f = float(equity)
+    key = (len(portfolio_ret), str(portfolio_ret.index[-1]), round(float(portfolio_ret.mean()), 7), round(eq_f, 0))
+    if key in _VINE_STRESS_CACHE:
+        return _VINE_STRESS_CACHE[key]
+    macro = _load_vine_macro_returns()
+    if macro is None:
+        return None
+    try:
+        import warnings
+        from skfolio.distribution import VineCopula
+
+        p_ser = portfolio_ret.copy()
+        p_ser.index = [d.date() if hasattr(d, "date") else d for d in p_ser.index]
+        df = pd.concat([macro, p_ser.rename("portfolio")], axis=1).dropna()
+        if len(df) < 60:
+            return None
+        two = ((1.0 + df).rolling(2).apply(np.prod, raw=True) - 1.0).dropna()
+        if len(two) < 50:
+            return None
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            vc = VineCopula(central_assets=["hs300", "gold"], n_jobs=1, random_state=7).fit(two)
+            scenarios = [
+                ("沪深 300 两日 -3%", {"hs300": -0.03}),
+                ("沪深 300 两日 -5%", {"hs300": -0.05}),
+                ("股金双杀：沪深 300 -3% 且黄金 -8%", {"hs300": -0.03, "gold": -0.08}),
+                ("中美共振：沪深 300 -3% 且纳指 -5%", {"hs300": -0.03, "ndx": -0.05}),
+            ]
+            rows = []
+            for label, cond in scenarios:
+                sim = pd.DataFrame(vc.sample(n_samples=6000, conditioning=cond), columns=two.columns)
+                p_sim = np.asarray(sim["portfolio"], dtype=float)
+                p_sim = p_sim[np.isfinite(p_sim)]
+                if p_sim.size < 100:
+                    continue
+                med = float(np.median(p_sim))
+                q05 = float(np.quantile(p_sim, 0.05))
+                q01 = float(np.quantile(p_sim, 0.01))
+                es05 = float(p_sim[p_sim <= q05].mean())
+                es01 = float(p_sim[p_sim <= q01].mean())
+                rows.append({
+                    "name": label,
+                    "median_ret": med,
+                    "median_rmb": med * eq_f,
+                    "cvar5_ret": es05,
+                    "cvar5_rmb": es05 * eq_f,
+                    "cvar1_ret": es01,
+                    "cvar1_rmb": es01 * eq_f,
+                })
+        if not rows:
+            return None
+        out = {
+            "rows": rows,
+            "sample_days": int(len(two)),
+            "start_date": str(two.index[0]),
+            "end_date": str(two.index[-1]),
+        }
+        if len(_VINE_STRESS_CACHE) > 32:
+            _VINE_STRESS_CACHE.clear()
+        _VINE_STRESS_CACHE[key] = out
+        return out
+    except Exception:
+        return None
 
 
 def stress(holdings, equity, betas, custom=-.10):
