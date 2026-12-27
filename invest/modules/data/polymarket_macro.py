@@ -160,9 +160,82 @@ def _fetch_gamma_events(
     return [ev for ev in data if isinstance(ev, dict)] if isinstance(data, list) else []
 
 
+def _search_gamma_events(
+    query: str,
+    *,
+    guard: FeedCooldownGuard | None = None,
+) -> list[dict[str, Any]]:
+    data = fetch_json_with_guard(
+        "polymarket_gamma",
+        f"{GAMMA_BASE_URL}/public-search",
+        params={"q": query},
+        timeout=15.0,
+        max_retries=2,
+        guard=guard,
+    )
+    evs = data.get("events") if isinstance(data, dict) else []
+    return [ev for ev in (evs or []) if isinstance(ev, dict) and not ev.get("closed")]
+
+
+_MONTH_MAP = {
+    "january": 1, "february": 2, "march": 3, "april": 4, "may": 5, "june": 6,
+    "july": 7, "august": 8, "september": 9, "october": 10, "november": 11, "december": 12,
+}
+_EN_DATE_RE = re.compile(
+    r"\b(January|February|March|April|May|June|July|August|September|October|November|December)\s+(\d{1,2}),\s*(\d{4})\b",
+    re.I,
+)
+
+
+def _label_end_date(label: str) -> date | None:
+    m = _EN_DATE_RE.search(label or "")
+    if not m:
+        return None
+    try:
+        return date(int(m.group(3)), _MONTH_MAP[m.group(1).lower()], int(m.group(2)))
+    except ValueError:
+        return None
+
+
+def _zh_label(label: str) -> str:
+    s = (label or "").strip()
+    lo = s.lower()
+    if lo == "no change":
+        return "维持利率不变"
+    m_bp = re.match(r"^(\d+\+?)\s*bps\s*(increase|decrease)$", lo)
+    if m_bp:
+        verb = "加息" if m_bp.group(2) == "increase" else "降息"
+        return f"{verb} {m_bp.group(1)}bp"
+    d_lbl = _label_end_date(s)
+    if d_lbl is not None and _EN_DATE_RE.fullmatch(s):
+        return f"{d_lbl.year}年{d_lbl.month}月{d_lbl.day}日前"
+    m_rec = re.search(r"us recession by end of (\d{4})", lo)
+    if m_rec:
+        return f"{m_rec.group(1)}年底前美国经济衰退"
+    return s
+
+
+def _zh_title(title: str, end_d: date | None = None) -> str:
+    s = (title or "").strip()
+    lo = s.lower()
+    m_fed = re.match(r"^fed decision in ([a-z]+)\??$", lo)
+    if m_fed and m_fed.group(1) in _MONTH_MAP:
+        mo = _MONTH_MAP[m_fed.group(1)]
+        yr = f"{end_d.year}年" if end_d else ""
+        return f"{yr}{mo}月美联储议息决议"
+    m_rec = re.search(r"u\.?s\.?\s*recession by end of (\d{4})", lo)
+    if m_rec:
+        return f"{m_rec.group(1)}年底前美国经济衰退"
+    m_cuts = re.search(r"how many fed rate cuts in (\d{4})", lo)
+    if m_cuts:
+        return f"{m_cuts.group(1)}年美联储累计降息次数"
+    return s
+
+
 def _parse_event_buckets(
     ev: dict[str, Any],
     *,
+    today: date | None = None,
     verify_top_clob: bool = True,
     guard: FeedCooldownGuard | None = None,
 ) -> list[dict[str, Any]]:
@@ -172,13 +245,18 @@ def _parse_event_buckets(
             continue
         if m.get("closed") or (m.get("active") is False):
             continue
+        label = str(m.get("groupItemTitle") or m.get("question") or m.get("slug") or "").strip()
+        if today is not None:
+            m_end = _parse_end_date(m.get("endDate")) or _label_end_date(label)
+            if m_end is not None and m_end <= today:
+                continue
         prob, tok = _extract_yes_prob_and_token(m)
         if prob is None:
             continue
-        label = str(m.get("groupItemTitle") or m.get("question") or m.get("slug") or "").strip()
         rows.append({
             "market_slug": str(m.get("slug") or ""),
             "label": label,
+            "label_zh": _zh_label(label),
             "prob": prob,
             "prob_pct": round(prob * 100.0, 2),
             "token_id": tok,
@@ -249,12 +327,13 @@ def refresh_polymarket_macro(
     fed_events = _fetch_gamma_events("fed", order="volume24hr", limit=30, guard=fg)
     econ_vol = _fetch_gamma_events("economy", order="volume24hr", limit=35, guard=fg)
     econ_liq = _fetch_gamma_events("economy", order="liquidity", limit=40, guard=fg)
+    rec_search = _search_gamma_events("recession", guard=fg)
     geo_events = _fetch_gamma_events("geopolitics", order="volume24hr", limit=25, guard=fg)
 
     # 去重合并
     seen_slugs: set[str] = set()
     all_econ: list[dict[str, Any]] = []
-    for ev in econ_vol + econ_liq:
+    for ev in econ_vol + econ_liq + rec_search:
         sl = str(ev.get("slug") or "")
         if sl and sl not in seen_slugs:
             seen_slugs.add(sl)
@@ -320,12 +399,13 @@ def refresh_polymarket_macro(
     def _pack_event(cat: str, ev: dict[str, Any] | None, *, top_k: int = 5) -> dict[str, Any] | None:
         if not ev:
             return None
-        buckets = _parse_event_buckets(ev, verify_top_clob=verify_clob, guard=fg)
+        buckets = _parse_event_buckets(ev, today=today_bj, verify_top_clob=verify_clob, guard=fg)
         if not buckets:
             return None
         slug = str(ev.get("slug") or "")
         title = str(ev.get("title") or slug)
         end_d = _parse_end_date(ev.get("endDate"))
+        title_zh = _zh_title(title, end_d)
         liq = round(float(ev.get("liquidity") or 0.0), 1)
         vol24 = round(float(ev.get("volume24hr") or 0.0), 1)
         for b in buckets[:top_k]:
@@ -346,10 +426,12 @@ def refresh_polymarket_macro(
         return {
             "slug": slug,
             "title": title,
+            "title_zh": title_zh,
             "end_date": end_d.isoformat() if end_d else None,
             "liquidity_usd": liq,
             "volume24h_usd": vol24,
             "top_outcome": buckets[0]["label"],
+            "top_outcome_zh": buckets[0]["label_zh"],
             "top_prob_pct": buckets[0]["prob_pct"],
             "buckets": buckets[:top_k],
         }

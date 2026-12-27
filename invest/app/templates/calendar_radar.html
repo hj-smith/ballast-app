@@ -303,33 +303,33 @@ table form { margin: 0; display: inline; }
 {% set ef = live_radars.etf_flow if live_radars else {} %}
 {% set er = live_radars.earnings_reschedule if live_radars else {} %}
 {% set cc = live_radars.covariance_calibration if live_radars else {} %}
-<h2>全球宏观概率、宽基机构资金与 AI 观点验真 <span class="hint">与手机端 0.3.95 全景风险雷达同源 · 仅作宏观/资金预警与事前验真</span></h2>
+<h2>全球宏观概率、宽基机构资金与 AI 观点验真 <span class="hint">与手机端全景风险雷达同源 · 仅作宏观/资金预警与事前验真</span></h2>
 <div class="grid2">
   <div class="panel">
     <h3>全球宏观事件隐含概率（Polymarket）{% if pm.available %}<span class="lt lt-{{ 'red' if pm.level == 'alert' else ('yellow' if pm.level == 'warn' else 'green') }}" style="margin-left:6px">{{ pm.regime_label }}</span>{% endif %}</h3>
     {% if pm.available %}
     <div class="kpis" style="margin-bottom:10px">
       {% if pm.fed_next_meeting and pm.fed_next_meeting.buckets %}
-      <div class="kpi"><div class="k">{{ pm.fed_next_meeting.title }}</div>
+      <div class="kpi"><div class="k">{{ pm.fed_next_meeting.title_zh or pm.fed_next_meeting.title }}</div>
         <div class="v">{{ "%.1f%%"|format(pm.fed_next_meeting.buckets[0].prob_pct) }}</div>
-        <div class="n">{{ pm.fed_next_meeting.buckets[0].label }}</div></div>
+        <div class="n">{{ pm.fed_next_meeting.buckets[0].label_zh or pm.fed_next_meeting.buckets[0].label }}</div></div>
       {% endif %}
       {% if pm.us_recession %}
       <div class="kpi"><div class="k">美国衰退概率</div>
         <div class="v">{{ "%.1f%%"|format(pm.us_recession.top_prob_pct) }}</div>
-        <div class="n">{{ pm.us_recession.title }}</div></div>
+        <div class="n">{{ pm.us_recession.title_zh or pm.us_recession.title }}</div></div>
       {% endif %}
       {% if pm.expected_annual_cuts is not none %}
-      <div class="kpi"><div class="k">年内隐含降息期望</div>
+      <div class="kpi"><div class="k">2027 隐含降息期望</div>
         <div class="v">{{ "%.2f 次"|format(pm.expected_annual_cuts) }}</div>
         <div class="n">更新 {{ pm.fetched_at_bj or pm.as_of }}</div></div>
       {% endif %}
     </div>
     {% if pm.fed_next_meeting and pm.fed_next_meeting.buckets %}
-    <p class="muted" style="margin:0 0 6px;">议息分布：{% for b in pm.fed_next_meeting.buckets[:4] %}{{ b.label }} <strong>{{ "%.1f%%"|format(b.prob_pct) }}</strong>{% if not loop.last %} / {% endif %}{% endfor %}</p>
+    <p class="muted" style="margin:0 0 6px;">议息分布：{% for b in pm.fed_next_meeting.buckets[:4] %}{{ b.label_zh or b.label }} <strong>{{ "%.1f%%"|format(b.prob_pct) }}</strong>{% if not loop.last %} / {% endif %}{% endfor %}</p>
     {% endif %}
     {% if pm.macro_tail_events %}
-    <p class="muted" style="margin:0 0 6px;">尾部事件：{% for ev in pm.macro_tail_events[:3] %}<strong>{{ ev.title }}</strong>（{{ ev.top_outcome }} {{ "%.1f%%"|format(ev.top_prob_pct) }}）{% if not loop.last %} · {% endif %}{% endfor %}</p>
+    <p class="muted" style="margin:0 0 6px;">尾部事件：{% for ev in pm.macro_tail_events[:3] %}<strong>{{ ev.title_zh or ev.title }}</strong>（{{ ev.top_outcome_zh or ev.top_outcome }} {{ "%.1f%%"|format(ev.top_prob_pct) }}）{% if not loop.last %} · {% endif %}{% endfor %}</p>
     {% endif %}
     <p class="muted" style="margin:0;">{{ pm.policy_note }}</p>
     {% else %}
