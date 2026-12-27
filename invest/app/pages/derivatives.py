@@ -754,3 +754,186 @@ def derivatives_option_overlay_api(req: OptionOverlayRequest):
     requested_days = req.days
     horizon_note = f"请求 {requested_days} 天，定价模块按至少 5 天匹配期限或估值。" if requested_days < 5 else None
     return kit.clean_json({**result, "requested_days": requested_days, "horizon_note": horizon_note})
+
+
+# ==================== 衍生品模拟试做演练台账（持久化 + 逐日盯市） ====================
+class DrillTradeRequest(BaseModel):
+    product: str
+    side: int = 1
+    lots: int = 1
+    futures_cash_wan: FiniteFloat = 39.0
+
+
+_DRILL_SPECS = {
+    "T": ("10年期国债期货", "treasury", 10000.0, 0.025, "cffex_treasury_futures_daily.parquet"),
+    "IC": ("中证500股指期货", "index", 200.0, 0.15, "cffex_futures_daily.parquet"),
+    "IM": ("中证1000股指期货", "index", 200.0, 0.15, "cffex_futures_daily.parquet"),
+    "IF": ("沪深300股指期货", "index", 300.0, 0.14, "cffex_futures_daily.parquet"),
+    "AU": ("沪金期货", "commodity", 1000.0, 0.12, "commodity_futures_daily.parquet"),
+    "MA": ("甲醇期货", "commodity", 10.0, 0.12, "commodity_futures_daily.parquet"),
+    "RB": ("螺纹钢期货", "commodity", 10.0, 0.12, "commodity_futures_daily.parquet"),
+}
+
+
+def _drill_ledger_path():
+    from invest.platform.runtime import paths
+    return paths.DATA_ROOT / "回测" / "derivatives_drill_ledger.json"
+
+
+def _resolve_drill_market(product: str) -> tuple[str, float, str]:
+    """解析该品种当前主力/远季合约代码与最新真实行情价。"""
+    import pandas as pd
+    from invest.platform.runtime import paths
+
+    prod = product.upper().strip()
+    spec = _DRILL_SPECS.get(prod)
+    if not spec:
+        raise HTTPException(422, f"暂不支持演练品种：{product}")
+    _, kind, mult, _, fname = spec
+    pq = paths.STD_ROOT / "derivatives" / fname
+    contract = f"{prod}2703"
+    price = 108.0 if prod == "T" else (6184.6 if prod == "IC" else 3000.0)
+    as_of = str(kit.today())
+    if pq.is_file():
+        try:
+            df = pd.read_parquet(pq)
+            dcol = "trading_date" if "trading_date" in df.columns else "date"
+            max_d = df[dcol].max()
+            as_of = str(max_d)[:10]
+            sub = df[df[dcol] == max_d].copy()
+            sym_col = "symbol" if "symbol" in sub.columns else ("contract" if "contract" in sub.columns else "code")
+            if "variety" in sub.columns:
+                sub = sub[sub["variety"].astype(str).str.upper() == prod]
+            elif "product" in sub.columns:
+                sub = sub[sub["product"].astype(str).str.upper() == prod]
+            else:
+                sub = sub[sub[sym_col].astype(str).str.upper().str.match(rf"^{prod}\d")]
+            if not sub.empty:
+                oi_col = "open_interest" if "open_interest" in sub.columns else ("oi" if "oi" in sub.columns else None)
+                if oi_col:
+                    sub = sub.sort_values(oi_col, ascending=False)
+                row = sub.iloc[0]
+                contract = str(row[sym_col]).upper()
+                px_raw = row.get("close") if pd.notna(row.get("close")) and float(row.get("close") or 0) > 0 else row.get("settle")
+                if px_raw is not None and float(px_raw) > 0:
+                    price = float(px_raw)
+        except Exception:
+            pass
+    # 尝试叠加新浪实时盘口价
+    try:
+        q = dl.fetch_sina_futures_quotes([contract]).get(contract)
+        if q and q.get("last") and float(q["last"]) > 0:
+            price = float(q["last"])
+            if q.get("quote_date"):
+                as_of = str(q["quote_date"])[:10]
+    except Exception:
+        pass
+    return contract, round(price, 4), as_of
+
+
+def _load_drill_trades_mtm() -> dict[str, Any]:
+    path = _drill_ledger_path()
+    raw: dict[str, Any] = {"trades": []}
+    if path.is_file():
+        try:
+            raw = json.loads(path.read_text(encoding="utf-8"))
+        except Exception:
+            raw = {"trades": []}
+    trades = list(raw.get("trades") or [])
+    enriched = []
+    tot_pnl = 0.0
+    tot_mgn = 0.0
+    tot_notional = 0.0
+    for t in trades:
+        prod = str(t.get("product") or "IC").upper()
+        spec = _DRILL_SPECS.get(prod, ("期货", "index", 200.0, 0.15, ""))
+        _, cur_px, as_of = _resolve_drill_market(prod)
+        entry_px = float(t.get("entry_price") or cur_px)
+        lots = int(t.get("lots") or 1)
+        side = 1 if int(t.get("side") or 1) >= 0 else -1
+        mult = float(t.get("multiplier") or spec[2])
+        mgn_rate = float(t.get("margin_rate") or spec[3])
+        pnl = round((cur_px - entry_px) * mult * lots * side, 2)
+        notional = round(cur_px * mult * lots, 0)
+        mgn = round(notional * mgn_rate, 0)
+        cash_rmb = float(t.get("futures_cash_rmb") or 390000.0)
+        safe = round(cash_rmb / max(mgn, 1.0), 2)
+        tot_pnl += pnl
+        tot_mgn += mgn
+        tot_notional += notional
+        enriched.append({
+            **t,
+            "name": spec[0],
+            "direction": "做多" if side > 0 else "做空",
+            "last_price": cur_px,
+            "last_day": as_of,
+            "unrealized_pnl": pnl,
+            "notional_rmb": notional,
+            "margin_rmb": mgn,
+            "safety_mult": safe,
+        })
+    return {
+        "trades": enriched,
+        "count": len(enriched),
+        "total_pnl": round(tot_pnl, 2),
+        "total_margin": round(tot_mgn, 0),
+        "total_notional": round(tot_notional, 0),
+    }
+
+
+@router.get("/api/derivatives/drill-trades")
+def derivatives_drill_trades_get():
+    return kit.clean_json(_load_drill_trades_mtm())
+
+
+@router.post("/api/derivatives/drill-trades")
+def derivatives_drill_trades_add(req: DrillTradeRequest):
+    from datetime import datetime
+    from uuid import uuid4
+
+    prod = req.product.upper().strip()
+    if prod not in _DRILL_SPECS:
+        raise HTTPException(422, f"暂不支持演练品种：{prod}")
+    if req.lots <= 0 or req.lots > 100:
+        raise HTTPException(422, "演练手数须在 1～100 手之间")
+    name, kind, mult, mgn_rate, _ = _DRILL_SPECS[prod]
+    contract, entry_px, as_of = _resolve_drill_market(prod)
+    path = _drill_ledger_path()
+    raw = {"trades": []}
+    if path.is_file():
+        try:
+            raw = json.loads(path.read_text(encoding="utf-8"))
+        except Exception:
+            raw = {"trades": []}
+    trade = {
+        "id": uuid4().hex[:10],
+        "product": prod,
+        "contract": contract,
+        "name": name,
+        "kind": kind,
+        "side": 1 if req.side >= 0 else -1,
+        "lots": int(req.lots),
+        "multiplier": mult,
+        "margin_rate": mgn_rate,
+        "entry_price": entry_px,
+        "entry_day": as_of,
+        "futures_cash_rmb": round(float(req.futures_cash_wan) * 10000.0, 2),
+        "created_at_bj": datetime.now(kit.BJ).strftime("%Y-%m-%d %H:%M:%S"),
+    }
+    raw.setdefault("trades", []).insert(0, trade)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(raw, ensure_ascii=False, indent=2), encoding="utf-8")
+    return kit.clean_json({"added": trade, **_load_drill_trades_mtm()})
+
+
+@router.delete("/api/derivatives/drill-trades/{trade_id}")
+def derivatives_drill_trades_delete(trade_id: str):
+    path = _drill_ledger_path()
+    if path.is_file():
+        try:
+            raw = json.loads(path.read_text(encoding="utf-8"))
+            raw["trades"] = [t for t in (raw.get("trades") or []) if t.get("id") != trade_id]
+            path.write_text(json.dumps(raw, ensure_ascii=False, indent=2), encoding="utf-8")
+        except Exception:
+            pass
+    return kit.clean_json(_load_drill_trades_mtm())

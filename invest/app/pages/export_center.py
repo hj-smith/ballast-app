@@ -14,6 +14,7 @@ from fastapi.responses import HTMLResponse
 
 from invest.app import kit
 from invest.modules.data.index_bars import load_index_daily
+from invest.modules.portfolio import advanced
 from invest.modules.reporting import calendar_radar as radar
 from invest.modules.reporting import exporter, store
 from invest.modules.valuation import valuation_summary
@@ -71,8 +72,24 @@ def _holdings_values(row):
             row["price_date"]]
 
 
+def _pick_export_account(account: str = "") -> str:
+    """保留 ALL_REAL 全部实盘合并导出，不再被 store.pick_account 静默掉回单户。"""
+    if (account or "").strip() == "ALL_REAL":
+        return "ALL_REAL"
+    return store.pick_account(account or None)
+
+
+def _real_account_ids() -> list[str]:
+    return [row[0] for row in advanced.list_accounts()[0] if row[1] == "REAL"]
+
+
 def _tag_rows(account):
-    stats = store.setup_stats(account) if account else []
+    if account == "ALL_REAL":
+        stats = []
+        for aid in _real_account_ids():
+            stats.extend(store.setup_stats(aid))
+    else:
+        stats = store.setup_stats(account) if account else []
     return ["模式标签", "回合数", "已平仓", "盈利笔数", "胜率", "平均收益率", "合计盈亏", "平均盈利",
             "平均亏损", "盈亏比", "平均持有天数"], [
         [row["tag"], row["count"], row["closed"], row["wins"], row["win_rate"], row["avg_ret"],
@@ -83,7 +100,7 @@ def _card_records(account="", limit=None):
     sql = ("SELECT day, account, market_note, trade_review, discipline, plan, watch_codes, updated_at "
            "FROM daily_review_card")
     params = []
-    if account:
+    if account and account != "ALL_REAL":
         sql += " WHERE account=?"
         params.append(account)
     sql += " ORDER BY day DESC"
@@ -103,7 +120,7 @@ def _card_rows(account="", limit=None):
 @router.get("/export", response_class=HTMLResponse)
 def export_page(request: Request, account: str = ""):
     day = kit.today()
-    account = store.pick_account(account or None)
+    account = _pick_export_account(account)
     snapshot = _positions(account, day)
     scan_day, groups = _candidates()
     names = store.names(day)
@@ -111,12 +128,23 @@ def export_page(request: Request, account: str = ""):
     with store.connect() as conn:
         card_count = conn.execute("SELECT COUNT(*) FROM daily_review_card").fetchone()[0]
         memo_count = conn.execute("SELECT COUNT(*) FROM research_memo").fetchone()[0]
-    tags = store.setup_stats(account) if account else []
+    if account == "ALL_REAL":
+        tags = [t for aid in _real_account_ids() for t in store.setup_stats(aid)]
+    else:
+        tags = store.setup_stats(account) if account else []
     picks = [{"code": item["code"], "name": item["name"]} for item in snapshot["holdings"]]
-    if account:
+    if account and account != "ALL_REAL":
         picks += [{"code": names.get(item["security_id"], {}).get("code", ""),
                    "name": names.get(item["security_id"], {}).get("name", "")}
                   for item in store.watchlist(account)]
+    elif account == "ALL_REAL":
+        seen_c = {p["code"] for p in picks}
+        for aid in _real_account_ids():
+            for item in store.watchlist(aid):
+                c = names.get(item["security_id"], {}).get("code", "")
+                if c and c not in seen_c:
+                    seen_c.add(c)
+                    picks.append({"code": c, "name": names.get(item["security_id"], {}).get("name", "")})
     return kit.page(request, "export_center.html", account,
                     day=day, snapshot=snapshot, scan_day=scan_day,
                     scan_counts=[(group["label"], len(group["rows"])) for group in groups],
@@ -128,7 +156,7 @@ def export_page(request: Request, account: str = ""):
 @router.get("/export/holdings.csv")
 def holdings_csv(account: str = ""):
     day = kit.today()
-    account = store.pick_account(account or None)
+    account = _pick_export_account(account)
     snapshot = _positions(account, day)
     rows = [_holdings_values(row) for row in _valuation_rows(snapshot["holdings"])]
     return exporter.csv_response(_holdings_header(), rows, f"持仓与估值_{account}_{day}.csv")
@@ -154,7 +182,7 @@ def journal_csv(account: str = ""):
 
 @router.get("/export/tags.csv")
 def tags_csv(account: str = ""):
-    account = store.pick_account(account or None)
+    account = _pick_export_account(account)
     header, rows = _tag_rows(account)
     return exporter.csv_response(header, rows, "交易标签台账.csv")
 
@@ -162,26 +190,28 @@ def tags_csv(account: str = ""):
 @router.get("/export/trades.csv")
 def trades_csv(account: str = ""):
     """成交回合台账：每个买入批次及其平仓，盈亏与收益率都算好，方便在 Excel 里透视。"""
-    account = store.pick_account(account or None)
+    account = _pick_export_account(account)
     names = store.names(kit.today())
     header = ["买入成交编号", "代码", "名称", "买入日", "卖出日", "买入数量", "已平仓数量", "买入成本",
               "已平仓成本", "已实现盈亏", "收益率", "状态", "模式标签"]
-    tags = store.setup_tags(account) if account else {}
+    aids = _real_account_ids() if account == "ALL_REAL" else ([account] if account else [])
     rows = []
-    for trip in store.round_trips(account)["trips"] if account else []:
-        item = names.get(trip["security_id"], {})
-        rows.append([trip["entry_fill"], item.get("code", trip["security_id"]), item.get("name"),
-                     trip["entry_date"], trip["exit_date"], trip["qty"], trip["closed_qty"],
-                     trip["cost"], trip["cost_closed"], trip["pnl"], trip["ret"], trip["state"],
-                     tags.get(trip["entry_fill"], {}).get("tag")])
+    for aid in aids:
+        tags = store.setup_tags(aid)
+        for trip in store.round_trips(aid)["trips"]:
+            item = names.get(trip["security_id"], {})
+            rows.append([trip["entry_fill"], item.get("code", trip["security_id"]), item.get("name"),
+                         trip["entry_date"], trip["exit_date"], trip["qty"], trip["closed_qty"],
+                         trip["cost"], trip["cost_closed"], trip["pnl"], trip["ret"], trip["state"],
+                         tags.get(trip["entry_fill"], {}).get("tag")])
     return exporter.csv_response(header, rows, f"成交回合台账_{account}.csv")
 
 
 @router.get("/export/holdings.xlsx")
 def holdings_xlsx(account: str = ""):
+    account = _pick_export_account(account)
     card_header, card_rows = _card_rows(account)
     day = kit.today()
-    account = store.pick_account(account or None)
     snapshot = _positions(account, day)
     rows = [_holdings_values(row) for row in _valuation_rows(snapshot["holdings"])]
     _, groups = _candidates()
@@ -219,7 +249,7 @@ def _market_line(day):
 @router.get("/export/report.html", response_class=HTMLResponse)
 def account_report(account: str = ""):
     day = kit.today()
-    account = store.pick_account(account or None)
+    account = _pick_export_account(account)
     snapshot = _positions(account, day)
     valued = _valuation_rows(snapshot["holdings"])
     scan_day, groups = _candidates()

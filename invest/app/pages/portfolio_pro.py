@@ -132,13 +132,42 @@ def _selection(account: str):
     for row in simulated:
         options.append((row[0], f"{labels[row[0]]}（短线模拟）"))
 
+    option_groups: list[tuple[str, list[tuple[str, str]]]] = []
+    if real:
+        real_opts = [("", "全部自建实盘账户（合并）")] + [(row[0], row[3]) for row in real]
+        option_groups.append(("实盘账户", real_opts))
+    else:
+        option_groups.append(("演示账户", [(advanced.DEMO, "内置演示组合（资金守恒版）")]))
+
+    _port_cat_order = [
+        ("主力旗舰（不借钱）", {"主力旗舰（不借钱）", "当前预填"}),
+        ("两融与期指增压", {"两融与期指增压"}),
+        ("全天候多引擎（+商品多空）", {"全天候多引擎（+商品多空）"}),
+        ("自研世界模型演进", {"自研世界模型演进", "自研世界模型前向"}),
+        ("进攻门控与海外对照", {"进攻门控与海外对照"}),
+    ]
+    _flag_rank = {"PORT:fund_bg_pub12_iv20": 0, "PORT:fund_bg_dual_core_1x": 1, "PORT:fund_bg_jepa_pa_v5": 2}
+    _seen_port: set[str] = set()
+    for grp_name, cat_set in _port_cat_order:
+        grp_rows = [p for p in port_rows if p["category"] in cat_set and p["account_id"] not in _seen_port]
+        if grp_name == "主力旗舰（不借钱）":
+            grp_rows.sort(key=lambda x: (_flag_rank.get(x["account_id"], 99), x["account_id"]))
+        if grp_rows:
+            option_groups.append((grp_name, [(p["account_id"], p["name"]) for p in grp_rows]))
+            _seen_port.update(p["account_id"] for p in grp_rows)
+    _rest_ports = [p for p in port_rows if p["account_id"] not in _seen_port]
+    if _rest_ports:
+        option_groups.append(("经典底盘与历史研究模拟盘", [(p["account_id"], f"{p['name']}（{p['category']}）") for p in _rest_ports]))
+    if simulated:
+        option_groups.append(("旧版短线模拟盘（已归档停用）", [(row[0], f"{labels[row[0]]}（已归档）") for row in simulated]))
+
     valid_ids = [row[0] for row in real] + [p["account_id"] for p in port_rows] + [row[0] for row in simulated]
     if not real:
         valid_ids.append(advanced.DEMO)
     if account == "ALL_REAL":
         account = ""
     selected = account if account in valid_ids else ("" if real else advanced.DEMO)
-    return real, simulated, port_rows, options, selected, (selected,) if selected else tuple(row[0] for row in real), labels
+    return real, simulated, port_rows, options, option_groups, selected, (selected,) if selected else tuple(row[0] for row in real), labels
 
 
 def _industry_concentration(holdings: list[dict], equity: Decimal | None, value: Decimal | None) -> tuple[list[dict], float | None]:
@@ -393,9 +422,9 @@ def _portfolio_model(identities, day):
 
 
 def _render(request, account, *, fragment=False, action=None, form=None, focus_backtest=False, target_scheme=""):
-    real, simulated, port_rows, options, selected, identities, labels = _selection(account)
+    real, simulated, port_rows, options, option_groups, selected, identities, labels = _selection(account)
     context = dict(
-        real=real, simulated=simulated, port_rows=port_rows, options=options,
+        real=real, simulated=simulated, port_rows=port_rows, options=options, option_groups=option_groups,
         selected=selected, selected_label=labels.get(selected, selected or "全部实盘 · 合并总账"),
         labels=labels, day=kit.today(), model=None, fragment=fragment, plan=None, saved=False,
         focus_backtest=focus_backtest,
@@ -481,7 +510,7 @@ def portfolio_backtest(
 ):
     if target_scheme not in portfolio_schemes() or target_scheme not in holdings_backtest.available_target_schemes():
         raise HTTPException(422, "所选方案没有可用的历史净值")
-    real, _, _, _, selected, identities, _ = _selection(account)
+    real, _, _, _, _, selected, identities, _ = _selection(account)
     model = _portfolio_model(identities, kit.today())
     missing = [h["code"] for h in model["holdings"] if h["value"] is None]
     if missing:

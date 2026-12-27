@@ -14,7 +14,7 @@
 {%- endmacro %}
 {% macro port_options() -%}{% if ports %}<optgroup label="组合模拟盘（{{ ports|length }} 套，100 万本金）">{% for row in ports %}<option value="{{ row.account_id }}">{{ row.name }}</option>{% endfor %}</optgroup>{% endif %}{%- endmacro %}
 {% macro paper_select(blank='请选择模拟账户') -%}
-<label>模拟账户<select name="account_id" data-paper><option value="">{{ blank }}</option>{% for row in paper %}<option value="{{ row.account_id }}">{{ row.name }}</option>{% endfor %}{{ port_options() }}</select></label>
+<label>模拟账户<select name="account_id" data-paper><option value="">{{ blank }}</option>{{ port_options() }}{% if paper %}<optgroup label="旧版短线规则模拟盘（已归档停用 · 2026-11-26）">{% for row in paper %}<option value="{{ row.account_id }}">{{ row.name }}（已归档）</option>{% endfor %}</optgroup>{% endif %}</select></label>
 {%- endmacro %}
 {% macro span(start='2024-01-02', end='2024-12-31', code='600036') -%}
 {{ field('证券代码或名称', 'code', code, 'text') }}{{ field('起始日', 'start', start, 'date') }}{{ field('结束日', 'end', end, 'date') }}
@@ -29,7 +29,17 @@
 </nav>
 <section class="panel exec-panel" id="exec-manual">
 <h2>模拟账户与手工下单</h2>
-<ul id="exec-paper" class="exec-list exec-tags">{% for row in paper %}<li><a href="{{ url('/paper', account=account, book=row.account_id) }}">{{ row.name }}</a> · {{ row.rule_ids|length }} 条规则{% if row.current_day %} · {{ row.current_day }}{% endif %}</li>{% else %}{% endfor %}{% for row in ports %}<li><a href="{{ url('/paper', account=account, port=row.account_id) }}#port-detail">{{ row.name }}</a> · 净值 {{ '%.0f'|format(row.ending_nav) }} · 持仓 {{ row.position_count }} · 待执行 {{ row.pending_count }}</li>{% endfor %}{% if not paper and not ports %}<li class="muted">暂无模拟账户</li>{% endif %}</ul>
+<ul id="exec-paper" class="exec-list exec-tags">{% for row in ports[:12] %}<li><a href="{{ url('/paper', account=account, port=row.account_id) }}#port-detail">{{ row.name }}</a> · 净值 {{ '%.0f'|format(row.ending_nav) }} · 持仓 {{ row.position_count }} · 待执行 {{ row.pending_count }}</li>{% endfor %}{% if not paper and not ports %}<li class="muted">暂无模拟账户</li>{% endif %}</ul>
+{% if ports|length > 12 %}
+<details style="margin:6px 0 10px;"><summary style="cursor:pointer;font-size:12.5px;color:var(--ink-2);">展开其余 {{ ports|length - 12 }} 套现役组合模拟盘</summary>
+<ul class="exec-list exec-tags">{% for row in ports[12:] %}<li><a href="{{ url('/paper', account=account, port=row.account_id) }}#port-detail">{{ row.name }}</a> · 净值 {{ '%.0f'|format(row.ending_nav) }} · 持仓 {{ row.position_count }} · 待执行 {{ row.pending_count }}</li>{% endfor %}</ul>
+</details>
+{% endif %}
+{% if paper %}
+<details style="margin:6px 0 12px;"><summary style="cursor:pointer;font-size:12.5px;color:var(--ink-3);">旧版短线规则模拟盘（{{ paper|length }} 户 · 已归档停用，数据停在 2026-11-26）</summary>
+<ul class="exec-list exec-tags">{% for row in paper %}<li class="muted"><a href="{{ url('/paper', account=account, book=row.account_id) }}">{{ row.name }}</a> · 已归档停用 · {{ row.rule_ids|length }} 条规则{% if row.current_day %} · 停于 {{ row.current_day }}{% endif %}</li>{% endfor %}</ul>
+</details>
+{% endif %}
 <form class="exec-form" data-api="accounts">{{ field('新账户名称', 'name', '规则模拟账户', 'text') }}{{ field('初始资金（元）', 'cash', 1000000) }}{{ field('起始日', 'day', today, 'date') }}{{ actions('新建模拟账户') }}</form>
 <div id="exec-out-accounts" class="exec-results" aria-live="polite"></div>
 <form class="exec-form" data-api="manual">{{ paper_select() }}{{ field('证券代码或名称','code','600036','text') }}{{ choice('方向','side',[('BUY','买入'),('SELL','卖出')]) }}{{ field('委托价（元）','price') }}{{ field('股数或份额','qty',100,step=1) }}{{ field('交易日（留空用最新）','day','','date',false) }}{{ actions('测算手工委托') }}</form>

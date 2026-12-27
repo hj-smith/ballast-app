@@ -23,11 +23,11 @@ const __btDataPromise = fetchCurves(fundCapital).then(data => ({ data }), error 
 </script>
 <script src="static/vendor/echarts.min.js" defer></script>
 <style>
-.bt-shell { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; max-width: 100%; }
+.bt-shell { display: grid; grid-template-columns: minmax(0, 1fr); gap: 11px; max-width: 100%; }
 .bt-shell > * { min-width: 0; max-width: 100%; }
 .bt-toolbar {
   background: var(--paper); border: 1px solid var(--line); border-radius: 10px;
-  padding: 14px 16px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px;
+  padding: 9px 13px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 7px;
 }
 .bt-toolbar > * { min-width: 0; }
 .fund-study summary { cursor:pointer; font-weight:600; }
@@ -151,19 +151,17 @@ const __btDataPromise = fetchCurves(fundCapital).then(data => ({ data }), error 
 {% set mm = my.meta %}
 {% set bm = my.strategies | selectattr('id', 'equalto', mm.benchmark_id) | first %}
 
-<div class="head">
+<div class="head" style="margin-bottom:8px;">
   <div>
-    <h1>多年度滚动规则回测</h1>
-    <div class="sub">{{ mm.start_date }} — {{ mm.end_date }} · {{ mm.trading_days }} 个交易日 · 覆盖 {{ mm.strategy_count }} 条策略 · 基准 {{ mm.benchmark_name }}{% if mm.benchmark_end_date and mm.benchmark_end_date < mm.end_date %}（基准截至 {{ mm.benchmark_end_date[5:] }}）{% endif %} · 夏普统一 rf = {{ '%.1f%%'|format(mm.rf_annual * 100) }}</div>
-    <p class="sub" style="margin-top:4px">{{ mm.execution_note }}（数据截至 {{ mm.data_cutoff|default(mm.end_date) }} · 计算于 {{ mm.generated_at|bj }}）</p>
+    <h1 style="margin:0 0 2px;font-size:21px;">多年度滚动规则回测</h1>
+    <div class="sub">{{ mm.start_date }} — {{ mm.end_date }} · {{ mm.trading_days }} 日 · {{ mm.strategy_count }} 条策略 · 基准 {{ mm.benchmark_name }} · rf={{ '%.1f%%'|format(mm.rf_annual * 100) }} · 截至 {{ mm.data_cutoff|default(mm.end_date) }}</div>
   </div>
   <div class="actions">
-    <button type="button" class="btn" id="bt-recompute-btn">用最新干净数据重算</button>
+    <button type="button" class="btn" id="bt-recompute-btn">用最新数据重算</button>
     <span id="bt-recompute-status" class="sub" role="status" style="align-self:center"></span>
-    <a class="btn" href="{{ url('/alpha-rules', account=account) }}">实证选股（10 条）</a>
     <a class="btn" href="{{ url('/allocation', account=account) }}">跨资产配置</a>
-    <a class="btn primary" href="{{ url('/rules', account=account) }}">规则中心 · 调参与扫描</a>
-    <a class="btn" id="bt-data-link" href="/api/backtest/multi-year" target="_blank">JSON API</a>
+    <a class="btn primary" href="{{ url('/rules', account=account) }}">规则中心</a>
+    <a class="btn" id="bt-data-link" href="/api/backtest/multi-year" target="_blank">JSON</a>
   </div>
 </div>
 
@@ -297,7 +295,31 @@ const __btDataPromise = fetchCurves(fundCapital).then(data => ({ data }), error 
     </details>
   </section>
 
-  <!-- 2. 区间动态 KPI 摘要 -->
+  <!-- 2. 主图置顶首屏：多策略归一化净值曲线 + dataZoom 自由拖动时间轴 -->
+  <section class="bt-chart-card">
+    <div class="bt-chart-head">
+      <h2>多策略归一化净值曲线 <span class="hint">以当前窗口左端点为 1.000 · 拖动底部滑块实时重算所有绩效</span></h2>
+      <span class="sub" id="bt-chart-range-badge">{{ mm.start_date }} 至 {{ mm.end_date }}</span>
+    </div>
+    <div id="bt-fund-actions" class="sub" hidden></div>
+    <div id="bt-main-chart" class="bt-chart-main"><div class="bt-loading">正在加载 20.8 年全周期日频净值曲线…</div></div>
+    <div id="bt-pair" hidden>
+      <h3>两方案同期对照</h3>
+      <div class="bt-row">
+        <select id="bt-pair-first" aria-label="方案甲"></select>
+        <select id="bt-pair-second" aria-label="对照乙"></select>
+        <button id="bt-pair-real" type="button">看场内实价段</button>
+      </div>
+      <div id="bt-pair-note" aria-live="polite" class="sub"></div>
+      <table aria-label="常规曲线同期收益与风险">
+        <thead><tr><th>方案</th><th>累计</th><th>年化</th><th>最大回撤</th><th>年化波动</th></tr></thead>
+        <tbody></tbody>
+      </table>
+      <div class="sub">差额为甲减乙，单位为百分点。回撤为负值，差额为正表示甲回撤较浅。波动按相邻交易日收益和每年 252 日折算。少于 30 个自然日只看累计收益和风险。</div>
+    </div>
+  </section>
+
+  <!-- 3. 区间动态 KPI 摘要（紧跟主图下方） -->
   <div class="sub" id="bt-common" aria-live="polite">按已选策略与沪深 300 都有净值的日期比较。</div>
   <section class="kpis" id="bt-kpis" aria-label="区间核心指标摘要">
     <div class="kpi lead">
@@ -323,30 +345,6 @@ const __btDataPromise = fetchCurves(fundCapital).then(data => ({ data }), error 
       <div class="n" id="kpi-bench-sub">
         {% if bm %}累计 {{ bm.metrics_full.total_return|pct }} · 回撤 {{ bm.metrics_full.max_dd|pct }} · 价格指数（不含约 2%/年分红再投）{% else %}—{% endif %}
       </div>
-    </div>
-  </section>
-
-  <!-- 3. 主图：多策略归一化净值曲线 + dataZoom 自由拖动时间轴 -->
-  <section class="bt-chart-card">
-    <div class="bt-chart-head">
-      <h2>多策略归一化净值曲线 <span class="hint">以当前窗口左端点为 1.000 · 拖动底部滑块实时重算所有绩效</span></h2>
-      <span class="sub" id="bt-chart-range-badge">{{ mm.start_date }} 至 {{ mm.end_date }}</span>
-    </div>
-    <div id="bt-fund-actions" class="sub" hidden></div>
-    <div id="bt-main-chart" class="bt-chart-main"><div class="bt-loading">正在加载 20.8 年全周期日频净值曲线…</div></div>
-    <div id="bt-pair" hidden>
-      <h3>两方案同期对照</h3>
-      <div class="bt-row">
-        <select id="bt-pair-first" aria-label="方案甲"></select>
-        <select id="bt-pair-second" aria-label="对照乙"></select>
-        <button id="bt-pair-real" type="button">看场内实价段</button>
-      </div>
-      <div id="bt-pair-note" aria-live="polite" class="sub"></div>
-      <table aria-label="常规曲线同期收益与风险">
-        <thead><tr><th>方案</th><th>累计</th><th>年化</th><th>最大回撤</th><th>年化波动</th></tr></thead>
-        <tbody></tbody>
-      </table>
-      <div class="sub">差额为甲减乙，单位为百分点。回撤为负值，差额为正表示甲回撤较浅。波动按相邻交易日收益和每年 252 日折算。少于 30 个自然日只看累计收益和风险。</div>
     </div>
   </section>
 

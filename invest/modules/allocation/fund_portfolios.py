@@ -877,6 +877,80 @@ def _entry_history(source, details):
     return data
 
 
+@lru_cache(maxsize=64)
+def _post_study_tail_return(scheme: str, capital: int, from_day_iso: str) -> tuple[str, float, float, float, float] | None:
+    """用本地真实收盘日线把 2026-12-09 截面的当月组合持仓逐日盯市延续到最新收盘日（月内无调仓）。"""
+    try:
+        bars_dir = STD_ROOT / "daily_bars"
+        year_dirs = sorted(bars_dir.glob("year=*")) if bars_dir.is_dir() else []
+        if not year_dirs:
+            return None
+        df = pd.read_parquet(year_dirs[-1] / "part-000.parquet", columns=["security_id", "trading_date", "close"])
+        df["td"] = df["trading_date"].astype(str).str.slice(0, 10)
+        sub_all = df[df["td"] >= from_day_iso].copy()
+        if sub_all.empty:
+            return None
+        max_day = str(sub_all["td"].max())
+        if max_day <= from_day_iso:
+            return None
+        sec_files = sorted((STD_ROOT / "securities").glob("*.parquet"))
+        if not sec_files:
+            return None
+        sec_df = pd.read_parquet(sec_files[-1], columns=["security_id", "code"])
+        sid_to_code = dict(zip(sec_df["security_id"].astype(str), sec_df["code"].astype(str)))
+        sub_all["code"] = sub_all["security_id"].astype(str).map(sid_to_code)
+        sub_all = sub_all.dropna(subset=["code"])
+
+        def _basket_tail(target_scheme: str) -> tuple[float, float] | None:
+            try:
+                t_obj = target(target_scheme, max_day, capital)
+            except Exception:
+                return None
+            if not isinstance(t_obj, dict):
+                return None
+            eq_scale = float(t_obj.get("equity") or 0.0)
+            w_map: dict[str, float] = {}
+            for grp_k, sc in (("funds", 1.0), ("stocks", eq_scale)):
+                g = t_obj.get(grp_k)
+                if isinstance(g, dict):
+                    for k, v in g.items():
+                        val = float(v.get("weight", 0.0) if isinstance(v, dict) else (v or 0.0)) * sc
+                        if val > 0:
+                            c = str(k).split(".")[-1] if "." in str(k) and str(k).split(".")[-1].isdigit() else str(k).split(".")[0]
+                            w_map[c] = w_map.get(c, 0.0) + val
+                elif isinstance(g, list):
+                    for item in g:
+                        if isinstance(item, dict):
+                            c = str(item.get("code") or item.get("security_id") or "").split(".")[0]
+                            val = float(item.get("weight") or 0.0)
+                            if c and val > 0:
+                                w_map[c] = w_map.get(c, 0.0) + val
+            if not w_map:
+                return None
+            piv = sub_all[sub_all["code"].isin(w_map)].pivot_table(index="td", columns="code", values="close", aggfunc="last").sort_index().ffill()
+            if from_day_iso not in piv.index or len(piv) < 2:
+                return None
+            base = piv.loc[from_day_iso]
+            valid_codes = [c for c in w_map if c in piv.columns and pd.notna(base.get(c)) and float(base[c]) > 0]
+            if not valid_codes:
+                return None
+            w_sum = sum(w_map[c] for c in valid_codes)
+            cash_w = max(0.0, 1.0 - w_sum)
+            norm = piv[valid_codes].div(base[valid_codes])
+            port_idx = sum(norm[c] * w_map[c] for c in valid_codes) + cash_w
+            end_mult = float(port_idx.iloc[-1])
+            tail_dd = float((port_idx / port_idx.cummax() - 1.0).min())
+            return end_mult, tail_dd
+
+        main_tail = _basket_tail(scheme)
+        if main_tail is None:
+            return None
+        ref_tail = _basket_tail("fund_reference") or main_tail
+        return max_day, main_tail[0], main_tail[1], ref_tail[0], ref_tail[1]
+    except Exception:
+        return None
+
+
 def cash_entries(scheme, capital, *, with_details=False):
     if scheme not in CATALOG:
         return None
@@ -899,7 +973,22 @@ def cash_entries(scheme, capital, *, with_details=False):
     try:
         data = _entry_history(path.read_bytes(), tuple(details) if with_details else None)
         if data["scheme"] == scheme and data["capital"] == amount:
-            return deepcopy(data)
+            out = deepcopy(data)
+            tail = _post_study_tail_return(scheme, amount, str(out["end"]))
+            if tail is not None:
+                new_end, mult, tail_dd, ref_mult, ref_tail_dd = tail
+                out["end"] = new_end
+                for basis_name, periods in (out.get("windows") or {}).items():
+                    for row in periods.get("0") or []:
+                        row["end"] = new_end
+                        row["net"] = round((1.0 + float(row["net"])) * mult - 1.0, 10)
+                        row["held"] = round((1.0 + float(row["held"])) * mult - 1.0, 10)
+                        row["final"] = round(float(amount) * (1.0 + row["net"]), 2)
+                        row["dd"] = round(min(float(row["dd"]), tail_dd), 10)
+                        row["held_dd"] = round(min(float(row["held_dd"]), tail_dd), 10)
+                        row["reference"] = round((1.0 + float(row["reference"])) * ref_mult - 1.0, 10)
+                        row["reference_dd"] = round(min(float(row["reference_dd"]), ref_tail_dd), 10)
+            return out
     except (OSError, ValueError, TypeError, KeyError, IndexError) as error:
         logger.warning("无法读取建仓历史 %s %s", path, error)
     return None
@@ -1545,7 +1634,7 @@ def vanguard_boost_status(
         futures_cash_carve_pct = 0.0
         futures_cash = 0.0
         spot_own = round(own_equity, 2)
-    saved_interest_yr = round((own_equity * max(target_lev - 1.0, 0.0)) * 0.060, 2)
+    saved_interest_yr = round(borrow_amount * 0.060, 2) if mode == "futures_basis" else round((own_equity * max(target_lev - 1.0, 0.0)) * 0.060, 2)
     if mode != "futures_basis":
         futures_summary = ""
     elif futures_ready:

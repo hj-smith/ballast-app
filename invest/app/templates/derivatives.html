@@ -169,15 +169,34 @@
 }
 .deriv-anchor-links a:hover { border-color: var(--clay); color: var(--clay-deep); }
 .tablewrap { max-width: 100%; overflow-x: auto; -webkit-overflow-scrolling: touch; }
+.deriv-compact-tbl { width: 100%; font-size: 12px; }
+.deriv-compact-tbl th, .deriv-compact-tbl td { padding: 5px 5px; white-space: nowrap; }
+.deriv-scroll-tip { display: none; font-size: 11.5px; color: var(--clay-deep); margin: 4px 0 3px; }
 details.deriv-fold { margin-top: 12px; }
 details.deriv-fold summary {
-  font-size: 13px; font-weight: 600; color: var(--clay-deep); padding: 6px 0;
+  cursor: pointer; font-size: 13px; font-weight: 600; color: var(--clay-deep); padding: 6px 0;
 }
+.deriv-drill-ledger {
+  margin-top: 10px; padding: 9px 11px; border-radius: 6px;
+  background: var(--paper); border: 1px solid var(--line-soft); font-size: 12px;
+}
+.deriv-drill-ledger table { width: 100%; border-collapse: collapse; margin-top: 6px; font-size: 11.5px; }
+.deriv-drill-ledger th, .deriv-drill-ledger td { padding: 4px 5px; border-bottom: 1px solid var(--line-soft); text-align: right; white-space: nowrap; }
+.deriv-drill-ledger th:first-child, .deriv-drill-ledger td:first-child { text-align: left; }
+.deriv-card:last-of-type { margin-bottom: 76px; }
 
 @media (max-width: 980px) {
   .deriv-guardrail-grid { grid-template-columns: minmax(0, 1fr); }
   .deriv-fut-grid { grid-template-columns: minmax(0, 1fr); }
   .deriv-calc-layout { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 780px) {
+  .deriv-scroll-tip { display: block; }
+  .deriv-card { padding: 12px 11px; }
+  .deriv-fut-card { padding: 11px 11px; }
+  #sh-legs-table, .deriv-opt-mini-tbl { font-size: 11px !important; }
+  #sh-legs-table th, #sh-legs-table td, .deriv-opt-mini-tbl th, .deriv-opt-mini-tbl td { padding: 4px 4px !important; }
+  body { padding-bottom: 64px; }
 }
 @media (max-width: 640px) {
   .deriv-card, .deriv-guardrail { overflow-x: clip; max-width: 100%; box-sizing: border-box; }
@@ -371,6 +390,18 @@ details.deriv-fold summary {
       <div class="deriv-verdict" id="dr-summary">
         做多 1 手：标的涨 2% 盈利 +21,600 元，跌 2% 亏损 -21,600 元；跌 5% 亏损 -54,000 元（占期货户现金 13.8%）。
       </div>
+      <div style="display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin-top:4px;">
+        <button type="button" class="deriv-chip-btn on" id="dr-add-btn" onclick="addPaperDrillTrade()">+ 加入模拟演练台账（逐日盯市）</button>
+        <span id="dr-status" class="muted" style="font-size:11.5px;">建仓后将按真实收盘/实时行情持续盯市跟踪</span>
+      </div>
+      <div class="deriv-drill-ledger" id="dr-ledger-box">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+          <strong>我的试做演练台账（真实行情逐日盯市）</strong>
+          <span id="dr-ledger-meta" class="muted">加载中…</span>
+        </div>
+        <div class="deriv-scroll-tip">← 左右滑动查看建仓价 / 最新价 / 盯市浮盈 →</div>
+        <div class="tablewrap" id="dr-ledger-body"></div>
+      </div>
     </article>
   </div>
   <script>
@@ -406,7 +437,66 @@ details.deriv-fold summary {
     const dirTxt = side > 0 ? '做多' : '做空';
     document.getElementById('dr-summary').textContent = `${dirTxt} ${lots} 手 ${sym}：标的涨 2% 盈亏 ${pnl2>=0?'+':''}${Math.round(pnl2).toLocaleString()} 元，跌 2% 盈亏 ${-pnl2>=0?'+':''}${Math.round(-pnl2).toLocaleString()} 元；反向波动 5% 预计浮亏 -${Math.round(Math.abs(pnl5)).toLocaleString()} 元（占期货现金 ${(Math.abs(pnl5)/cash*100).toFixed(1)}%）。${safe < 2.0 ? ' ⚠️ 安全垫低于 2 倍，建议减手或增加保证金。' : ''}`;
   }
-  document.addEventListener('DOMContentLoaded', () => { calcMarginDrill(); calcPaperDrill(); });
+  function renderDrillLedger(data) {
+    const meta = document.getElementById('dr-ledger-meta');
+    const body = document.getElementById('dr-ledger-body');
+    if (!meta || !body) return;
+    const trades = (data && data.trades) || [];
+    if (!trades.length) {
+      meta.textContent = '暂无试做持仓';
+      body.innerHTML = '<div class="muted" style="padding:4px 0;">点击上方「+ 加入模拟演练台账」即可按真实行情价建仓，支持多日逐日盯市与随时平仓。</div>';
+      return;
+    }
+    const tp = Number(data.total_pnl || 0);
+    meta.innerHTML = `${trades.length} 笔 · 盯市盈亏 <strong class="${tp >= 0 ? 'deriv-pos' : 'deriv-neg'}">${tp >= 0 ? '+' : ''}${Math.round(tp).toLocaleString()} 元</strong> · 保证金 ¥${Math.round(data.total_margin || 0).toLocaleString()}`;
+    body.innerHTML = `<table><thead><tr><th>合约</th><th>方向/手数</th><th>建仓价</th><th>最新价</th><th>盯市盈亏</th><th>保证金/安全垫</th><th>操作</th></tr></thead><tbody>` +
+      trades.map(t => {
+        const p = Number(t.unrealized_pnl || 0);
+        const dp = t.kind === 'treasury' ? 3 : 1;
+        return `<tr>
+          <td><strong>${t.contract}</strong><span class="muted"> ${t.name}</span></td>
+          <td>${t.direction}${t.lots}手</td>
+          <td>${Number(t.entry_price).toFixed(dp)}</td>
+          <td>${Number(t.last_price).toFixed(dp)}</td>
+          <td class="${p >= 0 ? 'deriv-pos' : 'deriv-neg'}">${p >= 0 ? '+' : ''}${Math.round(p).toLocaleString()}</td>
+          <td>¥${Math.round(t.margin_rmb).toLocaleString()} (${t.safety_mult}x)</td>
+          <td><button type="button" class="deriv-chip-btn" style="padding:1px 6px;font-size:11px;" onclick="removePaperDrillTrade('${t.id}')">平仓</button></td>
+        </tr>`;
+      }).join('') + '</tbody></table>';
+  }
+  async function loadPaperDrillLedger() {
+    try {
+      const r = await fetch('/api/derivatives/drill-trades', {cache: 'no-store'});
+      if (r.ok) renderDrillLedger(await r.json());
+    } catch (e) {}
+  }
+  async function addPaperDrillTrade() {
+    const [prod] = String(document.getElementById('dr-sym')?.value || 'T|1080000|0.025').split('|');
+    const side = Number(document.getElementById('dr-side')?.value || 1);
+    const lots = Math.max(1, Number(document.getElementById('dr-lots')?.value || 1));
+    const cashWan = Math.max(1, Number(document.getElementById('dr-cash')?.value || 39));
+    const st = document.getElementById('dr-status');
+    if (st) st.textContent = '正在按最新实盘行情建仓…';
+    try {
+      const r = await fetch('/api/derivatives/drill-trades', {
+        method: 'POST', headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({product: prod, side, lots, futures_cash_wan: cashWan}),
+      });
+      const d = await r.json();
+      if (!r.ok) throw new Error(d.detail || '建仓失败');
+      renderDrillLedger(d);
+      if (st) st.textContent = `已建仓 ${d.added.contract}（${d.added.entry_price}），后续每次打开自动按最新价逐日盯市`;
+    } catch (e) {
+      if (st) st.textContent = `操作失败：${e.message}`;
+    }
+  }
+  async function removePaperDrillTrade(id) {
+    try {
+      const r = await fetch('/api/derivatives/drill-trades/' + encodeURIComponent(id), {method: 'DELETE'});
+      if (r.ok) renderDrillLedger(await r.json());
+    } catch (e) {}
+  }
+  document.addEventListener('DOMContentLoaded', () => { calcMarginDrill(); calcPaperDrill(); loadPaperDrillLedger(); });
   </script>
 </section>
 
@@ -547,6 +637,7 @@ details.deriv-fold summary {
         </div>
       </div>
 
+      <div class="deriv-scroll-tip">← 左右滑动查看行权价 / 盘口价 / 张数 →</div>
       <div class="tablewrap">
         <table style="width:100%;font-size:12px;border-collapse:collapse;" id="sh-legs-table">
           <thead><tr style="border-bottom:1px solid var(--line);color:var(--ink-2);text-align:left;"><th style="padding:4px 6px;">角色</th><th style="padding:4px 6px;">合约</th><th style="padding:4px 6px;">行权价</th><th style="padding:4px 6px;">盘口价</th><th style="padding:4px 6px;">张数</th></tr></thead>
@@ -602,8 +693,9 @@ details.deriv-fold summary {
       </div>
 
       {% if sl.term_structure %}
+      <div class="deriv-scroll-tip">← 左右滑动查看中间价贴水 / 可成交贴水 / 半价差 →</div>
       <div class="tablewrap" style="margin-bottom:8px;">
-        <table style="width:100%;font-size:11.5px;border-collapse:collapse;">
+        <table class="deriv-opt-mini-tbl" style="width:100%;font-size:11.5px;border-collapse:collapse;">
           <thead><tr style="border-bottom:1px solid var(--line);color:var(--ink-2);text-align:left;"><th style="padding:3px 6px;">上交所 510500 全期限</th><th style="padding:3px 6px;">DTE</th><th style="padding:3px 6px;">平值 K</th><th style="padding:3px 6px;">中间价贴水</th><th style="padding:3px 6px;">可成交贴水</th><th style="padding:3px 6px;">半价差</th></tr></thead>
           <tbody>
             {% for row in sl.term_structure %}
@@ -711,25 +803,23 @@ details.deriv-fold summary {
   </div>
 
   <!-- 全部在市合约明细表 -->
-  <details class="deriv-fold" open>
+  <details class="deriv-fold">
     <summary>展开 / 收起：当日四大品种全挂牌合约基差明细（共 {{ variety_cards|map(attribute='contracts')|map('length')|sum }} 条中金所实时合约）</summary>
+    <div class="deriv-scroll-tip">← 左右滑动查看基差率 / 净展期超额 / K线 →</div>
     <div class="tablewrap" style="margin-top:8px;">
-      <table>
+      <table class="deriv-compact-tbl">
         <thead>
           <tr>
             <th class="l">品种</th>
-            <th class="l">合约代码</th>
+            <th class="l">合约</th>
             <th class="l">角色</th>
-            <th>到期日</th>
-            <th>剩余天数</th>
-            <th>实时价 / 涨跌</th>
-            <th>收盘价</th>
-            <th>基差（点）</th>
-            <th>基差率</th>
-            <th>年化基差率</th>
-            <th>预估净展期超额</th>
-            <th>单手名义市值（元）</th>
-            <th>成交量 / 持仓量</th>
+            <th>到期(剩余)</th>
+            <th>实时/收盘价</th>
+            <th>基差(率)</th>
+            <th>年化基差</th>
+            <th>净展期超额</th>
+            <th>名义市值(万)</th>
+            <th>量/持仓</th>
             <th class="l">K线</th>
           </tr>
         </thead>
@@ -737,21 +827,18 @@ details.deriv-fold summary {
           {% for c in variety_cards %}
           {% for ct in c.contracts %}
           <tr {% if c.variety == 'IH' %}class="deriv-row-warn"{% endif %}>
-            <td class="l"><strong>{{ c.variety }}</strong><span class="s">{{ c.name }}</span></td>
+            <td class="l"><strong>{{ c.variety }}</strong></td>
             <td class="l"><strong>{{ ct.symbol }}</strong></td>
             <td class="l">
               {% if ct.is_main %}<span class="deriv-badge live">主力</span>{% endif %}
               {% if ct.contract_rank == 4 %}<span class="deriv-badge ok">远季</span>{% elif not ct.is_main %}<span class="muted">第{{ ct.contract_rank }}月</span>{% endif %}
             </td>
-            <td class="num">{{ ct.expiry_date }}</td>
-            <td class="num">{{ ct.days_to_expiry }} 天</td>
+            <td class="num">{{ ct.expiry_date[5:] }}<span class="s">{{ ct.days_to_expiry }}天</span></td>
             <td class="num">
-              <strong data-live-sym="{{ ct.symbol }}">{{ "%.2f"|format(ct.live_price) if ct.live_price is defined and ct.live_price else '—' }}</strong>
+              <strong data-live-sym="{{ ct.symbol }}">{{ "%.1f"|format(ct.live_price) if ct.live_price is defined and ct.live_price else ("%.1f"|format(ct.close) if ct.close is not none else '—') }}</strong>
               <span class="s {{ 'deriv-neg' if (ct.live_change_pct or 0) > 0 else 'deriv-pos' }}" data-live-chg="{{ ct.symbol }}">{{ "%+.2f%%"|format(ct.live_change_pct * 100) if ct.live_change_pct is defined and ct.live_change_pct is not none else '' }}</span>
             </td>
-            <td class="num">{% if ct.close is not none %}{{ "%.2f"|format(ct.close) }}{% else %}—{% endif %}</td>
-            <td class="num">{% if ct.live_basis_points is defined and ct.live_basis_points is not none %}{{ "%+.2f"|format(ct.live_basis_points) }}{% elif ct.basis_points is not none %}{{ "%+.2f"|format(ct.basis_points) }}{% else %}—{% endif %}</td>
-            <td class="num">{% if ct.basis_pct is not none %}{{ "%+.2f%%"|format(ct.basis_pct * 100) }}{% else %}—{% endif %}</td>
+            <td class="num">{% if ct.live_basis_points is defined and ct.live_basis_points is not none %}{{ "%+.1f"|format(ct.live_basis_points) }}{% elif ct.basis_points is not none %}{{ "%+.1f"|format(ct.basis_points) }}{% else %}—{% endif %}<span class="s">{% if ct.basis_pct is not none %}{{ "%+.2f%%"|format(ct.basis_pct * 100) }}{% else %}—{% endif %}</span></td>
             <td class="num {{ 'deriv-pos' if (ct.live_ann_basis_pct if ct.live_ann_basis_pct is defined and ct.live_ann_basis_pct is not none else (ct.ann_basis_pct or 0)) < 0 else 'deriv-neg' }}">
               {% set ab_cell = ct.live_ann_basis_pct if (ct.live_ann_basis_pct is defined and ct.live_ann_basis_pct is not none) else ct.ann_basis_pct %}
               {% if ab_cell is not none %}{{ "%+.2f%%"|format(ab_cell * 100) }}{% else %}—{% endif %}
@@ -759,9 +846,9 @@ details.deriv-fold summary {
             <td class="num {{ 'deriv-pos' if (ct.div_adj_net_carry_est or 0) > 0 and c.variety != 'IH' else '' }}">
               {% if ct.div_adj_net_carry_est is not none %}{{ "%+.2f%%"|format(ct.div_adj_net_carry_est * 100) }}{% else %}—{% endif %}
             </td>
-            <td class="num">{% if ct.notional_1lot_rmb is not none %}{{ "{:,.0f}".format(ct.notional_1lot_rmb) }}{% else %}—{% endif %}</td>
-            <td class="num">{% if ct.live_volume is defined and ct.live_volume is not none %}{{ "{:,}".format(ct.live_volume) }}{% elif ct.volume is not none %}{{ "{:,}".format(ct.volume) }}{% else %}—{% endif %} / {% if ct.live_oi is defined and ct.live_oi is not none %}{{ "{:,}".format(ct.live_oi) }}{% elif ct.open_interest is not none %}{{ "{:,}".format(ct.open_interest) }}{% else %}—{% endif %}</td>
-            <td class="l"><button type="button" class="deriv-chip-btn" style="padding:2px 7px;font-size:11.5px;" onclick="loadDerivKline('{{ ct.symbol }}')">K线</button></td>
+            <td class="num">{% if ct.notional_1lot_rmb is not none %}{{ "%.1f"|format(ct.notional_1lot_rmb / 10000) }}{% else %}—{% endif %}</td>
+            <td class="num">{% if ct.live_volume is defined and ct.live_volume is not none %}{{ "{:,}".format(ct.live_volume) }}{% elif ct.volume is not none %}{{ "{:,}".format(ct.volume) }}{% else %}—{% endif %}/{% if ct.live_oi is defined and ct.live_oi is not none %}{{ "{:,}".format(ct.live_oi) }}{% elif ct.open_interest is not none %}{{ "{:,}".format(ct.open_interest) }}{% else %}—{% endif %}</td>
+            <td class="l"><button type="button" class="deriv-chip-btn" style="padding:2px 6px;font-size:11px;" onclick="loadDerivKline('{{ ct.symbol }}')">K线</button></td>
           </tr>
           {% endfor %}
           {% endfor %}
@@ -770,11 +857,13 @@ details.deriv-fold summary {
     </div>
   </details>
 
-  <!-- 11 年中金所单合约真实回测对照表 -->
-  <div class="deriv-subhead" id="futures-backtest">
-    <h3>2015–2026 中金所 143 个月真实单合约 11 年展期回测对照（1× / 2× 费率压测）</h3>
-    <span class="sub">严格单合约逐日盯市（零拼接跳空） · 1× 单边 {{ b3_1_assumptions.futures_oneway_cost_1x_bps }} bps / 2× {{ b3_1_assumptions.futures_oneway_cost_2x_bps }} bps · 80% 闲置短债 {{ "%.1f%%"|format((b3_1_assumptions.idle_cash_annual_yield or 0.02) * 100) }}</span>
-  </div>
+  <!-- 11 年中金所单合约真实回测对照表（默认折叠节省手机屏高度） -->
+  <details class="deriv-fold" id="futures-backtest">
+    <summary>展开 / 收起：2015–2026 中金所 143 个月 11 年单合约展期实证与主锚替代对照</summary>
+    <div class="deriv-subhead" style="margin-top:8px;">
+      <h3>2015–2026 中金所 143 个月真实单合约 11 年展期回测对照（1× / 2× 费率压测）</h3>
+      <span class="sub">严格单合约逐日盯市（零拼接跳空） · 1× 单边 {{ b3_1_assumptions.futures_oneway_cost_1x_bps }} bps / 2× {{ b3_1_assumptions.futures_oneway_cost_2x_bps }} bps · 80% 闲置短债 {{ "%.1f%%"|format((b3_1_assumptions.idle_cash_annual_yield or 0.02) * 100) }}</span>
+    </div>
   <div class="tablewrap">
     <table>
       <thead>
@@ -868,6 +957,7 @@ details.deriv-fold summary {
       </tbody>
     </table>
   </div>
+  </details>
 </section>
 
 <!-- ==================== 模块二：交互式 ETF 期权备兑与零成本领口计算器 ==================== -->

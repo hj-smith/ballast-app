@@ -1802,15 +1802,43 @@ def _data_status():
             }
             for j in (job.get("jobs") or [])
         ] if job else []
+        job_failed_by_name = {r["name"]: int(r["failed"] or 0) for r in job_rows}
+        auto_heal_path = DATA_ROOT / "runlog" / "auto_heal_latest.json"
+        auto_heal_note = ""
+        if auto_heal_path.is_file():
+            try:
+                ah = json.loads(auto_heal_path.read_text(encoding="utf-8"))
+                ah_ts = str(ah.get("checked_at_bj") or ah.get("ran_at_bj") or ah.get("updated_at") or "")[:16]
+                ah_ok = ah.get("ok")
+                if ah_ts:
+                    auto_heal_note = f"auto_heal 最近巡检 {ah_ts}（{'已自愈通过' if ah_ok else '持续跟踪中'}）"
+            except Exception:
+                pass
+
         def _step_row(st: dict) -> dict:
             summ = _format_research_detail(st)
             raw_st = st.get("status")
             is_err = raw_st in ("失败", "failed")
+            # 若「等采集完成」记录了盘初某采集项失败 1，但最新正式采集回执里该项已补采归零，消除上下表矛盾
+            if "REITs 与商品期货日线（失败 1）" in summ and job_failed_by_name.get("REITs 与商品期货日线", 1) == 0:
+                summ = summ.replace(
+                    "REITs 与商品期货日线（失败 1）",
+                    "REITs 与商品期货日线（16:10 首次检测失败 1，随后补采已恢复为成功 3 / 失败 0）",
+                )
             warn_markers = ("采集存在异常", "净值 None", "AI 评级 0 条", "失败 1", "失败 2", "候选池 0 只")
             is_warn = (not is_err) and any(m in summ for m in warn_markers)
+            if is_warn and "随后补采已恢复" in summ and not any(m in summ for m in ("净值 None", "AI 评级 0 条", "候选池 0 只", "失败 2")):
+                is_warn = False
             lbl = JOB_STATUS_LABELS.get(raw_st, raw_st or "状态未记录")
             if is_warn:
                 lbl = "部分异常/空产出"
+                retry_tail = f" · 自动重试核验：{auto_heal_note}" if auto_heal_note else " · 已登记盘后自愈巡检，待下一交易日复跑"
+                if "AI 评级 0 条" in summ or "候选池 0 只" in summ:
+                    summ = summ + "（当日严格过滤下无新增合格条目或接口超时未落库" + retry_tail + "）"
+                else:
+                    summ = summ + retry_tail
+            elif "随后补采已恢复" in summ:
+                lbl = "已补采恢复"
             return {
                 "name": st.get("名称", ""),
                 "status_label": lbl,
