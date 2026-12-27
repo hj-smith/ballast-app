@@ -42,6 +42,7 @@ import pandas as pd
 
 from invest.modules.allocation import engine as alloc_engine
 from invest.modules.allocation.lots import domestic_qty, sell_qty as domestic_sell_qty
+from invest.modules.data.etf_premium import CROSS_BORDER_ETFS
 from invest.modules.data.index_bars import load_index_daily
 from invest.modules.screening import alpha_rules
 from invest.modules.simulation.opening_auction import execution_review, reference_auction as _reference_auction, trade_amount
@@ -468,6 +469,33 @@ MONTHLY_ALLOCATIONS = DUAL_MONTHLY.union(
     if not alloc_engine.SCHEMES.get(ref, {}).get("paper_unavailable")
 )
 
+PREMIUM_GATE_PAIR_REFS: tuple[str, ...] = (
+    "fund_bg_pub12_iv20",
+    "fund_bg_vanguard_fix15",
+    "fund_bg_vanguard_adap15",
+    "fund_bg_vanguard_fut15",
+    "fund_bg_apex_cta15",
+    "fund_bg_apex_fut15",
+)
+PREMIUM_GATE_SUFFIX = ":pg5"
+PREMIUM_GATE_THRESHOLD = 0.05  # 5% 场内溢价门禁（与实盘调仓页完全同口径）
+
+
+def is_premium_gate_account(account_id: str | None) -> bool:
+    return str(account_id or "").endswith(PREMIUM_GATE_SUFFIX)
+
+
+def paired_premium_account_id(account_id: str | None) -> str | None:
+    aid = str(account_id or "")
+    if aid.endswith(PREMIUM_GATE_SUFFIX):
+        base = aid[: -len(PREMIUM_GATE_SUFFIX)]
+        ref = base[5:] if base.startswith("PORT:") else ""
+        return base if ref in PREMIUM_GATE_PAIR_REFS else None
+    if aid.startswith("PORT:"):
+        ref = aid[5:]
+        return f"{aid}{PREMIUM_GATE_SUFFIX}" if ref in PREMIUM_GATE_PAIR_REFS else None
+    return None
+
 
 def default_portfolios() -> tuple[dict, ...]:
     established = {item["strategy_ref"] for item in _ESTABLISHED_PORTFOLIOS if item["strategy_kind"] == "allocation"}
@@ -482,16 +510,27 @@ def default_portfolios() -> tuple[dict, ...]:
         period = 0 if ref in MONTHLY_ALLOCATIONS else 20
         fp_mod = alloc_engine.fund_portfolios
         open_cash = 3_000_000.0 if ref in (fp_mod.VANGUARD_FUT15, fp_mod.APEX_FUT15) else DEFAULT_OPENING_CASH
+        band_val = 0.05 if ref == "erp_gravity_balanced" else None
         additions.append(dict(account_id=f"PORT:{ref}", name=scheme["short"], category=category,
                               strategy_kind="allocation", strategy_ref=ref, opening_cash=open_cash,
-                              rebalance_days=period, band_threshold=0.05 if ref == "erp_gravity_balanced" else None))
+                              rebalance_days=period, band_threshold=band_val))
+        if ref in PREMIUM_GATE_PAIR_REFS:
+            additions.append(dict(account_id=f"PORT:{ref}{PREMIUM_GATE_SUFFIX}",
+                                  name=f"{scheme['short']}（5%溢价留现）", category=category,
+                                  strategy_kind="allocation", strategy_ref=ref, opening_cash=open_cash,
+                                  rebalance_days=period, band_threshold=band_val))
     return tuple(sorted((*_ESTABLISHED_PORTFOLIOS, *additions),
-                        key=lambda item: item["strategy_ref"] != alloc_engine.DEFAULT_SCHEME))
+                        key=lambda item: (item["strategy_ref"] != alloc_engine.DEFAULT_SCHEME,
+                                          is_premium_gate_account(item["account_id"]))))
 
 
 DEFAULT_PORTFOLIOS = default_portfolios()
 DEFAULT_ORDER_INDEX = {item["account_id"]: idx for idx, item in enumerate(DEFAULT_PORTFOLIOS)}
-ALLOCATION_POLICIES = {item["strategy_ref"]: item for item in DEFAULT_PORTFOLIOS if item["strategy_kind"] == "allocation"}
+ALLOCATION_POLICIES = {
+    item["strategy_ref"]: item
+    for item in DEFAULT_PORTFOLIOS
+    if item["strategy_kind"] == "allocation" and not is_premium_gate_account(item["account_id"])
+}
 
 
 def rebalance_label(account: dict) -> str:
@@ -1582,6 +1621,40 @@ def _boost_leverage(strategy_ref: str, day: date) -> tuple[float, float, float]:
     return 1.0, 1.0, 0.0
 
 
+def _over_premium_cross_border_codes(
+    conn: sqlite3.Connection, codes: list[str] | set[str], day: date
+) -> dict[str, float]:
+    """对跨境 ETF 按当日收盘价与最近已知官方单位净值（as_of < day，无前视）计算溢价率，返回 > 5% 的代码映射。"""
+    xb = sorted({str(c) for c in codes if str(c) in CROSS_BORDER_ETFS})
+    if not xb:
+        return {}
+    has_nav = conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='etf_nav'").fetchone()
+    if not has_nav:
+        return {}
+    bars = load_bars_for_day(xb, day)
+    day_str = day.isoformat()
+    over: dict[str, float] = {}
+    for code in xb:
+        cls = float((bars.get(code) or {}).get("close") or 0.0)
+        if cls <= 0.0:
+            continue
+        row = conn.execute(
+            "SELECT unit_nav FROM etf_nav WHERE code = ? AND as_of < ? AND unit_nav > 0 ORDER BY as_of DESC LIMIT 1",
+            (code, day_str),
+        ).fetchone()
+        if not row:
+            row = conn.execute(
+                "SELECT unit_nav FROM etf_nav WHERE code = ? AND as_of <= ? AND unit_nav > 0 ORDER BY as_of DESC LIMIT 1",
+                (code, day_str),
+            ).fetchone()
+        nav = float(row[0]) if (row and row[0]) else 0.0
+        if nav > 0.0:
+            prem = cls / nav - 1.0
+            if prem > PREMIUM_GATE_THRESHOLD:
+                over[code] = round(prem, 6)
+    return over
+
+
 def _queue_initial_orders(
     conn: sqlite3.Connection,
     account_id: str,
@@ -1590,6 +1663,7 @@ def _queue_initial_orders(
     opening_cash: float,
     start_day: date,
     target_provider: Callable | None = None,
+    created_at_override: str | None = None,
 ) -> int:
     active_lev, _, _ = _boost_leverage(strategy_ref, start_day)
     target_cap = round(float(opening_cash) * active_lev, 2)
@@ -1599,17 +1673,24 @@ def _queue_initial_orders(
         else compute_target_basket(strategy_kind, strategy_ref, target_cap, start_day, set(),
                                    latest_release=strategy_kind == "nn_shadow" and start_day == latest_bar_date())
     )
-    missing = basket.get("pending_codes", [])
-    if _monthly_scheme(strategy_kind, strategy_ref) and missing:
-        _save_quote_gaps(conn, account_id, start_day, missing)
-        conn.execute("UPDATE port_paper_account SET last_rebal_day=NULL WHERE account_id=?", (account_id,))
-    blocked = _quote_scope(missing, strategy_ref)
+    missing = set(basket.get("pending_codes", []))
+    over_prem = (
+        _over_premium_cross_border_codes(conn, [item["code"] for item in basket["items"]], start_day)
+        if is_premium_gate_account(account_id)
+        else {}
+    )
+    all_pending = sorted(missing | set(over_prem))
+    if _monthly_scheme(strategy_kind, strategy_ref) and all_pending:
+        _save_quote_gaps(conn, account_id, start_day, all_pending)
+        if missing:
+            conn.execute("UPDATE port_paper_account SET last_rebal_day=NULL WHERE account_id=?", (account_id,))
+    blocked = _quote_scope(missing, strategy_ref) | set(over_prem)
     exec_day = next_trading_day("SSE", start_day).isoformat()
     eff_from = str((basket.get("snapshot") or {}).get("effective_from_day") or "")
     if eff_from and eff_from > exec_day:
         exec_day = eff_from
     signal_day = start_day.isoformat()
-    now_iso = _now_iso()
+    now_iso = created_at_override or _now_iso()
     exec_day = _executable_open(exec_day, now_iso)
     created = 0
     for item in basket["items"]:
@@ -1648,11 +1729,12 @@ def create_portfolio(
     start_day: date | None = None,
     db_path: Path | str | None = None,
     target_provider: Callable | None = None,
+    created_at_override: str | None = None,
 ) -> dict:
     """幂等创建单个组合模拟账户，并在 `start_day` 写入起始净值与次一交易日开盘整手建仓委托。"""
     day = start_day or latest_bar_date()
     day_str = day.isoformat()
-    now_iso = _now_iso()
+    now_iso = created_at_override or _now_iso()
     with closing(_connect(db_path)) as conn:
         init_schema(conn)
         existing = conn.execute(
@@ -1702,6 +1784,7 @@ def create_portfolio(
                 float(opening_cash),
                 day,
                 target_provider=target_provider,
+                created_at_override=now_iso,
             )
     return {"account_id": account_id, "name": name, "created": True, "orders_queued": orders_queued}
 
@@ -1720,8 +1803,40 @@ def ensure_default_portfolios(
     for spec in DEFAULT_PORTFOLIOS:
         if not include_batch_only and spec["strategy_ref"] in batch_only:
             continue
+        spec_start = day
+        spec_cash = spec["opening_cash"]
+        spec_created_at = None
+        base_cur_day: str | None = None
+        if is_premium_gate_account(spec["account_id"]):
+            base_id = paired_premium_account_id(spec["account_id"])
+            if base_id:
+                with closing(_connect(db_path)) as conn:
+                    init_schema(conn)
+                    base_row = conn.execute(
+                        "SELECT start_day, current_day, opening_cash FROM port_paper_account WHERE account_id = ?",
+                        (base_id,),
+                    ).fetchone()
+                    if base_row and base_row["start_day"]:
+                        spec_start = date.fromisoformat(str(base_row["start_day"]))
+                        spec_cash = float(base_row["opening_cash"])
+                        base_cur_day = str(base_row["current_day"] or base_row["start_day"])
+                        if spec_start < datetime.now(BJ).date():
+                            spec_created_at = f"{spec_start.isoformat()}T15:30:00+08:00"
         try:
-            res = create_portfolio(**spec, start_day=day, db_path=db_path, target_provider=target_provider)
+            res = create_portfolio(
+                **{**spec, "opening_cash": spec_cash},
+                start_day=spec_start,
+                db_path=db_path,
+                target_provider=target_provider,
+                created_at_override=spec_created_at,
+            )
+            if res.get("created") and base_cur_day and base_cur_day > spec_start.isoformat():
+                step_portfolio(
+                    spec["account_id"],
+                    date.fromisoformat(base_cur_day),
+                    db_path=db_path,
+                    target_provider=target_provider,
+                )
         except alloc_engine.SignalUnavailable as exc:
             res = dict(account_id=spec["account_id"], name=spec["name"], created=False, orders_queued=0,
                        status="WAITING_SIGNAL", message=str(exc))
@@ -1988,8 +2103,13 @@ def _monthly_due(account, day, conn=None):
     if (account["last_rebal_day"] or account["start_day"])[:7] < day.isoformat()[:7]:
         return True
     # 杠杆/全天候多引擎方案：每周首个交易日或当前杠杆与目标挡位偏差 >= 0.25 时自动调齐（避免长期卡在 1.0x）
+    # 5% 溢价留现盘若因海外 ETF 溢价超限主动留现，杠杆偏低属预期行为，由 _quote_gaps 每日盯溢价回落即可
     fp = alloc_engine.fund_portfolios
-    if (account["strategy_ref"] in fp.VANGUARD_BOOST_SPECS or account["strategy_ref"] in fp.APEX_CTA_SPECS) and conn is not None:
+    if (
+        not is_premium_gate_account(account["account_id"])
+        and (account["strategy_ref"] in fp.VANGUARD_BOOST_SPECS or account["strategy_ref"] in fp.APEX_CTA_SPECS)
+        and conn is not None
+    ):
         prev_day_s = str(account["current_day"] or account["start_day"])
         is_new_week = pd.Timestamp(day).to_period("W") != pd.Timestamp(prev_day_s).to_period("W")
         if is_new_week or account["strategy_ref"] != fp.VANGUARD_ADAP15:
@@ -2016,9 +2136,28 @@ def _monthly_orders(conn, account, day, nav, positions, target_provider):
     except alloc_engine.SignalUnavailable as exc:
         return dict(rebal_orders=0, rebal_reason=f"已估值，等待本月目标和行情。{exc}", waiting_signal=True)
     gaps = _quote_gaps(conn, account["account_id"], day)
-    missing = set(basket.get("pending_codes", []))
+    raw_missing = set(basket.get("pending_codes", []))
+    pg5 = is_premium_gate_account(account["account_id"])
+    over_prem = (
+        _over_premium_cross_border_codes(conn, [item["code"] for item in basket["items"]], day)
+        if pg5
+        else {}
+    )
+    if over_prem:
+        # 5% 溢价门禁仅拦截买入/加仓并保留预算为现金，不转配其他资产，不阻断正常减仓
+        adjusted_items = []
+        for item in basket["items"]:
+            c = item["code"]
+            if c in over_prem:
+                held_q = int((positions.get(c) or {}).get("qty") or 0)
+                if int(item["qty"]) > held_q:
+                    item = {**item, "qty": held_q}
+            adjusted_items.append(item)
+        basket = {**basket, "items": adjusted_items}
+    missing = raw_missing | set(over_prem)
     reason = "本月新目标"
-    if gaps:
+    is_new_month = (account["last_rebal_day"] or account["start_day"])[:7] < day.isoformat()[:7]
+    if gaps and not is_new_month:
         reason = "补齐本月待定目标"
         scope = _quote_scope(gaps, account["strategy_ref"])
         basket = {**basket, "items": [item for item in basket["items"] if item["code"] in scope]}
@@ -2028,9 +2167,13 @@ def _monthly_orders(conn, account, day, nav, positions, target_provider):
         _save_quote_gaps(conn, account["account_id"], day, missing)
     waiting = bool(missing)
     if waiting:
-        basket = {**basket, "pending_codes": _quote_scope(missing, account["strategy_ref"])}
+        blocked_codes = _quote_scope(raw_missing, account["strategy_ref"]) | set(over_prem)
+        basket = {**basket, "pending_codes": sorted(blocked_codes)}
         reason += f" · {len(missing)} 只等待行情或溢价恢复"
-    count = _queue_differences(conn, account["account_id"], day, positions, basket, reason, complete=not waiting)
+    count = _queue_differences(
+        conn, account["account_id"], day, positions, basket, reason,
+        complete=not bool(raw_missing),
+    )
     return dict(rebal_orders=count, rebal_reason=reason, snapshot=basket.get("snapshot", {}), waiting_signal=waiting)
 
 
@@ -3417,6 +3560,7 @@ def portfolio_detail(account_id: str, db_path: Path | str | None = None, *, incl
         "nn_auction_warning": nn_auction_warning,
         "premium_review": cross_review,
         "premium_history": history,
+        "waiting_codes": sorted(gaps),
         "nn_meta": nn_meta,
         "small_cap_return": small_cap_return,
         "small_cap_start": small_cap_start,

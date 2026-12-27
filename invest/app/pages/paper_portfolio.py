@@ -19,7 +19,8 @@ router = APIRouter()
 NAV: list[dict] = []
 
 STRATEGY_COLOR = "#1f5f8b"
-BENCH_COLOR = "#2b6cb0"
+PG5_COLOR = "#c2410c"
+BENCH_COLOR = "#64748b"
 
 GROUP_ORDER = (
     ("主力旗舰（不借钱）", "主力旗舰（不借钱）", "现役默认、双核纯现货 1.0x 与自研新版双池旗舰，零杠杆稳健复利主力。"),
@@ -45,22 +46,37 @@ _GROUP_CATEGORY_MAP: dict[str, set[str]] = {
 }
 
 
-def _nav_svg(series: list[dict]) -> str | None:
+def _nav_svg(
+    series: list[dict],
+    pair_series: list[dict] | None = None,
+    *,
+    main_label: str = "组合",
+    pair_label: str = "5%溢价留现",
+    main_color: str = STRATEGY_COLOR,
+    pair_color: str = PG5_COLOR,
+) -> str | None:
     pts = [p for p in series if p.get("normalized_nav") is not None]
     if len(pts) < 2:
         return None
-    w, h, pad_l, pad_r, pad_t = 640, 190, 52, 105, 12
+    pair_by_date: dict[str, dict] = {}
+    if pair_series:
+        for p in pair_series:
+            if p.get("date") and p.get("normalized_nav") is not None:
+                pair_by_date[str(p["date"])] = p
+    w, h, pad_l, pad_r, pad_t = 640, 200, 52, 128, 14
     values = [p["normalized_nav"] for p in pts] + [
         p["benchmark_normalized"] for p in pts if p.get("benchmark_normalized") is not None
     ]
+    if pair_by_date:
+        values += [pair_by_date[str(p["date"])]["normalized_nav"] for p in pts if str(p["date"]) in pair_by_date]
     lo, hi = min(values + [1.0]), max(values + [1.0])
     span = (hi - lo) or 1.0
     xs = lambda i: pad_l + i * (w - pad_l - pad_r) / max(len(pts) - 1, 1)
-    ys = lambda v: pad_t + (hi - v) / span * (h - pad_t - 22)
+    ys = lambda v: pad_t + (hi - v) / span * (h - pad_t - 24)
     line = lambda key: " ".join(f"{xs(i):.1f},{ys(p[key]):.1f}" for i, p in enumerate(pts) if p.get(key) is not None)
     nd = 2 if span >= 0.05 else 3 if span >= 0.005 else 4
     parts = [
-        f'<svg viewBox="0 0 {w} {h}" class="chart" role="img" aria-label="组合净值与沪深 300">',
+        f'<svg viewBox="0 0 {w} {h}" class="chart" role="img" aria-label="组合净值对照曲线">',
         f'<line x1="{pad_l}" x2="{w - pad_r}" y1="{ys(1.0):.1f}" y2="{ys(1.0):.1f}" stroke="var(--line)" stroke-dasharray="3 3"/>',
     ]
     for v in sorted({lo, 1.0, hi}):
@@ -69,25 +85,49 @@ def _nav_svg(series: list[dict]) -> str | None:
         )
     bench_pts = line("benchmark_normalized")
     if bench_pts:
-        parts.append(f'<polyline points="{bench_pts}" fill="none" stroke="{BENCH_COLOR}" stroke-width="2"/>')
-    parts.append(f'<polyline points="{line("normalized_nav")}" fill="none" stroke="{STRATEGY_COLOR}" stroke-width="2.2"/>')
-    last = pts[-1]
-    parts.append(
-        f'<text x="{w - pad_r + 6}" y="{ys(last["normalized_nav"]) + 4:.1f}" font-size="11" fill="var(--ink-2)">组合 {last["normalized_nav"]:.{nd}f}</text>'
-    )
-    if last.get("benchmark_normalized") is not None:
-        label_y = ys(last["benchmark_normalized"])
-        if abs(label_y - ys(last["normalized_nav"])) < 15:
-            label_y = ys(last["normalized_nav"]) + (15 if label_y < h / 2 else -15)
-        parts.append(
-            f'<text x="{w - pad_r + 6}" y="{label_y + 4:.1f}" font-size="11" fill="var(--ink-2)">沪深300 {last["benchmark_normalized"]:.{nd}f}</text>'
+        parts.append(f'<polyline points="{bench_pts}" fill="none" stroke="{BENCH_COLOR}" stroke-width="1.6" stroke-dasharray="4 3"/>')
+    if pair_by_date:
+        p_pts = " ".join(
+            f"{xs(i):.1f},{ys(pair_by_date[str(p['date'])]['normalized_nav']):.1f}"
+            for i, p in enumerate(pts)
+            if str(p["date"]) in pair_by_date
         )
+        if p_pts:
+            parts.append(f'<polyline points="{p_pts}" fill="none" stroke="{pair_color}" stroke-width="2.2"/>')
+    parts.append(f'<polyline points="{line("normalized_nav")}" fill="none" stroke="{main_color}" stroke-width="2.2"/>')
+
+    # 右侧末值标签防重叠排版
+    last = pts[-1]
+    end_labels: list[tuple[float, str, str]] = [
+        (ys(last["normalized_nav"]), f'{main_label} {last["normalized_nav"]:.{nd}f}', main_color),
+    ]
+    if str(last["date"]) in pair_by_date:
+        pv = pair_by_date[str(last["date"])]["normalized_nav"]
+        end_labels.append((ys(pv), f'{pair_label} {pv:.{nd}f}', pair_color))
+    if last.get("benchmark_normalized") is not None:
+        end_labels.append((ys(last["benchmark_normalized"]), f'沪深300 {last["benchmark_normalized"]:.{nd}f}', BENCH_COLOR))
+    end_labels.sort(key=lambda t: t[0])
+    placed_y: list[float] = []
+    for raw_y, txt, col in end_labels:
+        ly = max(pad_t + 8.0, min(h - 26.0, raw_y))
+        for prev_y in placed_y:
+            if ly - prev_y < 14.0:
+                ly = prev_y + 14.0
+        placed_y.append(ly)
+        parts.append(
+            f'<text x="{w - pad_r + 6}" y="{ly + 4:.1f}" font-size="11" fill="{col}" font-weight="600">{txt}</text>'
+        )
+
     step = (w - pad_l - pad_r) / max(len(pts) - 1, 1)
     for i, p in enumerate(pts):
-        bench = "—" if p.get("benchmark_normalized") is None else f'{p["benchmark_normalized"]:.3f}'
+        bench = "—" if p.get("benchmark_normalized") is None else f'{p["benchmark_normalized"]:.4f}'
+        pair_tip = ""
+        if str(p["date"]) in pair_by_date:
+            pp_v = pair_by_date[str(p["date"])]["normalized_nav"]
+            pair_tip = f'　{pair_label} {pp_v:.4f}'
         parts.append(
-            f'<rect class="hit" x="{xs(i) - step / 2:.1f}" y="{pad_t}" width="{step:.1f}" height="{h - pad_t - 22}">'
-            f'<title>{p["date"]}　组合 {p["normalized_nav"]:.3f}　沪深300 {bench}</title></rect>'
+            f'<rect class="hit" x="{xs(i) - step / 2:.1f}" y="{pad_t}" width="{step:.1f}" height="{h - pad_t - 24}">'
+            f'<title>{p["date"]}　{main_label} {p["normalized_nav"]:.4f}{pair_tip}　沪深300 {bench}</title></rect>'
         )
     parts.append(f'<text x="{pad_l}" y="{h - 4}" font-size="11" fill="var(--ink-3)">{pts[0]["date"]}</text>')
     parts.append(f'<text x="{w - pad_r}" y="{h - 4}" font-size="11" text-anchor="end" fill="var(--ink-3)">{pts[-1]["date"]}</text>')
@@ -131,7 +171,12 @@ def build_portfolio_context(port: str = "", msg: str = "", account: str = "") ->
         cats = _GROUP_CATEGORY_MAP.get(key) or {key}
         items = [p for p in default_items if p["category"] in cats and p["account_id"] not in seen_default_ids]
         if key == "主力旗舰（不借钱）":
-            _flag_order = {"PORT:fund_bg_pub12_iv20": 0, "PORT:fund_bg_dual_core_1x": 1, "PORT:fund_bg_jepa_pa_v5": 2}
+            _flag_order = {
+                "PORT:fund_bg_pub12_iv20": 0,
+                "PORT:fund_bg_pub12_iv20:pg5": 1,
+                "PORT:fund_bg_dual_core_1x": 2,
+                "PORT:fund_bg_jepa_pa_v5": 3,
+            }
             items.sort(key=lambda x: (_flag_order.get(x["account_id"], 99), x["account_id"]))
         for item in items:
             seen_default_ids.add(item["account_id"])
@@ -160,15 +205,91 @@ def build_portfolio_context(port: str = "", msg: str = "", account: str = "") ->
     )
     detail = pp.portfolio_detail(selected_id, include_history=True) if selected_id else None
     if detail:
-        detail["nav_svg"] = _nav_svg(detail["observation_series"])
         detail["rebal_label"] = _rebal_label(detail["account"])
         ref = detail["account"].get("strategy_ref") or ""
-        if ref in alloc_engine.fund_portfolios.APEX_CTA_SPECS or ref == alloc_engine.fund_portfolios.VANGUARD_FUT15:
+        has_fut_leg = ref in alloc_engine.fund_portfolios.APEX_CTA_SPECS or ref == alloc_engine.fund_portfolios.VANGUARD_FUT15
+        if has_fut_leg:
             detail["futures_paper"] = dp.get_futures_paper_summary(
                 ref,
                 spot_ending_nav=detail.get("ending_nav"),
                 spot_opening_cash=detail["account"].get("opening_cash"),
             )
+
+        # 并排双口径对照：原满仓盘 vs 5% 溢价留现盘（同日起算、同样本金、含相同期货腿）
+        twin_id = pp.paired_premium_account_id(selected_id)
+        twin_detail = pp.portfolio_detail(twin_id, include_history=True) if twin_id else None
+        if twin_detail and twin_detail.get("nav_series") and detail.get("nav_series"):
+            is_cur_pg5 = pp.is_premium_gate_account(selected_id)
+            base_d = twin_detail if is_cur_pg5 else detail
+            pg5_d = detail if is_cur_pg5 else twin_detail
+
+            def _side_metrics(det: dict) -> dict:
+                op = float(det["account"].get("opening_cash") or 0.0)
+                spot_nav = float(det.get("ending_nav") or op)
+                fut_pnl = 0.0
+                if has_fut_leg:
+                    fp_s = dp.get_futures_paper_summary(ref, include_live=False, spot_ending_nav=spot_nav, spot_opening_cash=op)
+                    cb_s = (fp_s or {}).get("combined_with_spot") or {}
+                    fut_pnl = float(cb_s.get("futures_pnl_scaled_rmb") or 0.0)
+                tot_nav = round(spot_nav + fut_pnl, 2)
+                tot_pnl = round(tot_nav - op, 2)
+                tot_ret = round(tot_pnl / op, 6) if op > 0 else 0.0
+                xb_mv = round(sum(float(p.get("market_value") or 0.0) for p in (det.get("holdings") or []) if p.get("code") in pp.CROSS_BORDER_ETFS), 2)
+                return {
+                    "account_id": det["account"]["account_id"],
+                    "name": det["account"]["name"],
+                    "ending_nav": tot_nav,
+                    "spot_nav": round(spot_nav, 2),
+                    "total_pnl": tot_pnl,
+                    "total_return": tot_ret,
+                    "cash": round(float(det.get("cash") or 0.0), 2),
+                    "xborder_mv": xb_mv,
+                    "waiting_codes": det.get("waiting_codes") or [],
+                    "is_current": det["account"]["account_id"] == selected_id,
+                }
+
+            b_m = _side_metrics(base_d)
+            g_m = _side_metrics(pg5_d)
+            diff_rmb = round(g_m["ending_nav"] - b_m["ending_nav"], 2)
+            diff_pct_pts = round((g_m["total_return"] - b_m["total_return"]) * 100.0, 2)
+            detail["premium_pair"] = {
+                "base": b_m,
+                "gated": g_m,
+                "diff_rmb": diff_rmb,
+                "diff_pct_pts": diff_pct_pts,
+                "start_day": base_d["account"].get("start_day"),
+                "valuation_day": base_d.get("valuation_day") or base_d["account"].get("current_day"),
+                "opening_cash": float(base_d["account"].get("opening_cash") or 0.0),
+                "has_futures_leg": has_fut_leg,
+            }
+            # 用两条盘按起始本金归一化的完整逐日净值曲线（同起算日对齐）画并排双线图
+            op_cap = max(float(base_d["account"].get("opening_cash") or 1.0), 1.0)
+            bench_by_date = {str(p["date"]): p.get("benchmark_normalized") for p in (base_d.get("observation_series") or [])}
+            base_curve = [
+                {
+                    "date": str(r["date"]),
+                    "normalized_nav": round(float(r["nav"]) / op_cap, 6),
+                    "benchmark_normalized": bench_by_date.get(str(r["date"])),
+                }
+                for r in (base_d.get("nav_series") or [])
+            ]
+            pg5_curve = [
+                {
+                    "date": str(r["date"]),
+                    "normalized_nav": round(float(r["nav"]) / op_cap, 6),
+                }
+                for r in (pg5_d.get("nav_series") or [])
+            ]
+            detail["nav_svg"] = _nav_svg(
+                base_curve,
+                pair_series=pg5_curve,
+                main_label="原满仓盘",
+                pair_label="5%溢价留现",
+                main_color=STRATEGY_COLOR,
+                pair_color=PG5_COLOR,
+            )
+        else:
+            detail["nav_svg"] = _nav_svg(detail["observation_series"])
         # 两融杠杆模拟盘单独拆出融资余额、估算维持担保比例与实际累计 6% 年息明细，并从 other_pnl 中剥离以免重复计入
         cash_end = float(detail.get("cash") or detail["account"].get("cash") or 0.0)
         mv_end = float(detail.get("market_value") or 0.0)
@@ -201,6 +322,9 @@ def build_portfolio_context(port: str = "", msg: str = "", account: str = "") ->
     latest_day = max((p["current_day"] or p["start_day"] for p in portfolios), default="")
 
     return {
+        "STRATEGY_COLOR": STRATEGY_COLOR,
+        "PG5_COLOR": PG5_COLOR,
+        "BENCH_COLOR": BENCH_COLOR,
         "portfolios": portfolios,
         "coverage": pp.allocation_coverage(portfolios),
         "signals": pp.model_status(date.fromisoformat(latest_day), latest=True) if latest_day else None,
@@ -243,6 +367,9 @@ def api_paper_portfolios(account_id: str = ""):
     return {
         "count": len(portfolios),
         "coverage": pp.allocation_coverage(portfolios),
+        "STRATEGY_COLOR": STRATEGY_COLOR,
+        "PG5_COLOR": PG5_COLOR,
+        "BENCH_COLOR": BENCH_COLOR,
         "portfolios": portfolios,
         "selected_id": selected,
         "detail": detail,

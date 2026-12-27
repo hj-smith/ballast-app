@@ -475,8 +475,40 @@ svg.chart { max-width: 100%; height: auto; display: block; }
   <p>初始本金 {{ a.opening_cash|money }} 元，待首次收盘结算。</p>
   {% endif %}
   <p class="sub">持仓浮动盈亏 {{ d.floating_pnl|money }} 元{% if d.margin_summary %} · <strong>两融负债 {{ d.margin_summary.borrowed|money }} 元</strong>（估算维持担保比例 <strong>{{ '%.1f%%'|format(d.margin_summary.collateral_pct) if d.margin_summary.collateral_pct is not none else '—' }}</strong>，已扣 {{ '%.0f%%'|format(d.margin_summary.annual_rate_pct) }} 年息 <strong>-{{ d.margin_summary.est_interest_rmb|money }} 元</strong>）{% if d.other_pnl_ex_interest is not none %} · 卖出结转、分红及尾差 {{ d.other_pnl_ex_interest|money }} 元{% endif %}{% elif d.other_pnl is not none %} · 卖出结转、分红及尾差合计 {{ d.other_pnl|money }} 元{% endif %}。持仓浮盈不含已卖出的盈亏与分红。</p>
-  {% if d.premium_review and d.premium_review.over_limit_count %}
-  <p class="sub" style="margin-top:-6px;color:#8a4f08;">口径说明：本模拟盘现行按策略信号满仓建仓（未启用 5% 场内溢价拦截，以便与 20 年历史回测同口径对照）；实盘调仓页默认启用 5% 溢价门禁留现，两者口径差异待确认是否统一切换。</p>
+  {% if d.premium_pair %}
+  {% set pr = d.premium_pair %}
+  <div class="panel" id="premium-pair-compare" style="margin: 12px 0 14px; background: var(--page); border: 1px solid var(--line);">
+    <div style="display:flex;justify-content:space-between;align-items:baseline;flex-wrap:wrap;gap:8px;margin-bottom:6px;">
+      <strong>同口径双盘并排对照：原满仓盘 vs 5% 溢价留现盘</strong>
+      <span class="{{ pr.diff_rmb|signed }}" style="font-weight:700;">
+        截至 {{ pr.valuation_day }}：5% 溢价留现盘较原满仓盘 {{ "{:+,.2f}".format(pr.diff_rmb) }} 元（{{ "%+.2f"|format(pr.diff_pct_pts) }} 个百分点）
+      </span>
+    </div>
+    <p class="sub" style="margin:0 0 10px;">
+      两套盘均从 {{ pr.start_day }}、同样 {{ pr.opening_cash|money }} 元本金起算并同步向前运行：原满仓盘按策略信号照买海外 ETF；5% 溢价留现盘在场内溢价超过 5% 时暂缓买入、对应预算留成现金不转配，待溢价回落至 5% 以内自动补齐。
+    </p>
+    <div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:10px;">
+      {% for side_lbl, side_col, item in [('原满仓盘（不限溢价）', '#1f5f8b', pr.base), ('5% 溢价留现盘（与实盘调仓同规则）', '#c2410c', pr.gated)] %}
+      <div style="padding:10px 12px;border:1px solid {{ side_col if item.is_current else 'var(--line)' }};border-radius:8px;background:var(--surface);">
+        <div style="display:flex;justify-content:space-between;align-items:center;gap:6px;margin-bottom:6px;">
+          <span style="font-weight:700;color:{{ side_col }};">{{ side_lbl }}</span>
+          {% if item.is_current %}
+          <span class="pp-pill running">当前查看</span>
+          {% else %}
+          <a class="small" href="{{ url('/paper', account=account, port=item.account_id, book=(current.id if current else '')) }}#port-detail" style="font-size:12px;">切到这套看明细 →</a>
+          {% endif %}
+        </div>
+        <div style="font-size:16px;font-weight:700;margin-bottom:4px;">
+          {{ '全口径净值' if pr.has_futures_leg else '总资产净值' }} {{ item.ending_nav|money }} 元
+          <span class="{{ item.total_return|signed }}" style="font-size:13px;margin-left:6px;">{{ "%+.2f%%"|format(item.total_return * 100) }}（{{ "{:+,.2f}".format(item.total_pnl) }} 元）</span>
+        </div>
+        <div class="sub" style="margin:0;">
+          现金 {{ item.cash|money }} 元 · 跨境 ETF 持仓市值 {{ item.xborder_mv|money }} 元{% if item.waiting_codes %} · 溢价留现等待 {{ item.waiting_codes|join('、') }}{% endif %}
+        </div>
+      </div>
+      {% endfor %}
+    </div>
+  </div>
   {% endif %}
   {% set pnl = d.pnl_by_security %}
   {% if pnl and pnl.rows %}
@@ -520,7 +552,11 @@ svg.chart { max-width: 100%; height: auto; display: block; }
   <p class="sub">固定原账成交股数，若每笔佣金最低 5 元，累计盈亏为 {{ d.min5_pnl|money }} 元。若股票和基金统一按买入 0.12%、卖出 0.23% 估计含滑点的成本，累计盈亏为 {{ d.backtest_cost_pnl|money }} 元。两种情景单独估算，未改变原账费用和订单。</p>
   {% if d.nav_svg %}
   <div class="panel" style="margin-bottom: 14px; background: var(--page);">
+    {% if d.premium_pair %}
+    <span class="s"><i class="sw" style="background: {{ STRATEGY_COLOR }}"></i>原满仓盘　<i class="sw" style="background: {{ pp.PG5_COLOR }}"></i>5% 溢价留现盘　{% if d.observation_benchmark_return is not none %}<i class="sw" style="background: {{ pp.BENCH_COLOR }}"></i>同期沪深 300 价格指数 {{ d.observation_benchmark_return|pct }}{% endif %}</span>
+    {% else %}
     <span class="s"><i class="sw" style="background: {{ STRATEGY_COLOR }}"></i>观察期组合　{% if d.observation_benchmark_return is not none %}<i class="sw" style="background: {{ BENCH_COLOR }}"></i>同期沪深 300 价格指数 {{ d.observation_benchmark_return|pct }}（从 {{ d.benchmark_start }} 起算）{% else %}尚未建仓或指数行情不完整，暂不比较{% endif %}</span>
+    {% endif %}
     {{ d.nav_svg|safe }}
   </div>
   {% else %}
