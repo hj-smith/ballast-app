@@ -241,6 +241,7 @@ details.deriv-fold summary {
     margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--line-soft);
   }
   .drv-card-fold:not([open]) > .drv-fold-body { display: none; }
+  .drv-card-fold > .drv-fold-body > h2.drv-m-dup-h2 { display: none; }
   #sh-legs-table, .deriv-opt-mini-tbl { font-size: 11px !important; }
   #sh-legs-table th, #sh-legs-table td, .deriv-opt-mini-tbl th, .deriv-opt-mini-tbl td { padding: 4px 4px !important; }
   body { padding-bottom: 64px; }
@@ -389,7 +390,15 @@ details.deriv-fold summary {
 
 <!-- ==================== 两融杠杆测算与衍生品模拟试做演练 ==================== -->
 <section class="deriv-card" id="margin-drill-box" aria-label="两融杠杆测算与衍生品模拟试做演练">
-  <h2>两融增压测算与衍生品模拟试做
+  <details class="drv-m-collapse drv-card-fold" open>
+    <summary class="drv-m-sum">
+      <div class="drv-m-sum-main">
+        <span class="drv-m-sum-title">两融增压测算与衍生品模拟试做</span>
+        <span class="drv-m-sum-meta">维持担保比例 · 年息试算 · 自定义合约手数演练</span>
+      </div>
+    </summary>
+    <div class="drv-fold-body">
+  <h2 class="drv-m-dup-h2">两融增压测算与衍生品模拟试做
     <span class="hint">实时计算两融维持担保比例、强平缓冲与年息成本；也可自选合约和手数做一笔模拟演练</span>
   </h2>
   <div class="deriv-fut-grid">
@@ -474,6 +483,8 @@ details.deriv-fold summary {
       </div>
     </article>
   </div>
+    </div>
+  </details>
   <script>
   function calcMarginDrill() {
     const own = Math.max(1, Number(document.getElementById('mr-own')?.value || 150)) * 10000;
@@ -1076,7 +1087,15 @@ details.deriv-fold summary {
 
 <!-- ==================== 模块二：交互式 ETF 期权备兑与零成本领口计算器 ==================== -->
 <section class="deriv-card" id="option-calculator" aria-label="ETF 期权备兑开仓与零成本领口计算器">
-  <h2>模块二：ETF 期权备兑开仓（Covered Call）与零成本领口（Collar）计算器
+  <details class="drv-m-collapse drv-card-fold" open>
+    <summary class="drv-m-sum">
+      <div class="drv-m-sum-main">
+        <span class="drv-m-sum-title">模块二：ETF 期权备兑与零成本领口计算器</span>
+        <span class="drv-m-sum-meta">{{ initial_overlay.underlying_code }} {{ initial_overlay.underlying_name }} · 建议 {{ initial_overlay.recommended_contracts }} 张 · 备兑净权 ¥{{ "{:,.0f}".format(initial_overlay.covered_call_estimate.period_net_premium_rmb) }}</span>
+      </div>
+    </summary>
+    <div class="drv-fold-body">
+  <h2 class="drv-m-dup-h2">模块二：ETF 期权备兑开仓（Covered Call）与零成本领口（Collar）计算器
     <span class="hint">优先匹配上交所实盘期权链合约 · 黄金 518880 自动回退 BSM 校准并附 SHFE AU 期货期权参考</span>
   </h2>
 
@@ -1359,6 +1378,8 @@ details.deriv-fold summary {
     </table>
   </div>
   </details>
+    </div>
+  </details>
 </section>
 
 <!-- ==================== 模块三：引擎 3 · 全市场 30 品种商品期货 CTA 周频信号与实盘风控台 ==================== -->
@@ -1414,7 +1435,15 @@ details.deriv-fold summary {
   </div>
 
   {% if apex_allocator %}
-  <div id="apex-allocator-box" style="margin:12px 0 16px;padding:14px 16px;border-radius:10px;background:var(--page);border:1px solid var(--line-soft);border-left:4px solid #059669;">
+  <details class="drv-m-collapse drv-card-fold" open style="margin:10px 0 12px;">
+    <summary class="drv-m-sum">
+      <div class="drv-m-sum-main">
+        <span class="drv-m-sum-title">全天候多引擎 · 现货 vs 期货现金配平算盘</span>
+        <span class="drv-m-sum-meta">现货 ¥{{ '{:,.0f}'.format(apex_allocator.spot_own) }} · 期货 ¥{{ '{:,.0f}'.format(apex_allocator.futures_cash) }}（{{ apex_allocator.cta_order_count }} 品种）</span>
+      </div>
+    </summary>
+    <div class="drv-fold-body">
+  <div id="apex-allocator-box" style="margin:0;padding:14px 16px;border-radius:10px;background:var(--page);border:1px solid var(--line-soft);border-left:4px solid #059669;">
     <div style="display:flex;justify-content:space-between;align-items:center;gap:10px;flex-wrap:wrap;margin-bottom:8px;">
       <strong style="font-size:14px;">全天候多引擎 · 现货资金 vs 期货账户实划现金一键配平算盘</strong>
       <div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;">
@@ -1485,10 +1514,20 @@ details.deriv-fold summary {
     box.innerHTML = (p.cta_orders || []).map(o => `<span style="padding:3px 8px;border-radius:99px;border:1px solid var(--line-soft);background:var(--surface);font-size:11.5px;">${o.name}(${o.contract}) <strong style="color:${o.lots > 0 ? '#059669' : '#dc2626'};">${o.direction}${o.abs_lots}手</strong> · 保¥${fmt(o.margin_rmb)}</span>`).join('');
   }
   </script>
+    </div>
+  </details>
   {% endif %}
 
   {% if cta_live.carved_out_ledger %}
-  <div class="deriv-subhead" style="margin-top:8px;">
+  <details class="drv-m-collapse drv-card-fold" open style="margin:8px 0 12px;">
+    <summary class="drv-m-sum">
+      <div class="drv-m-sum-main">
+        <span class="drv-m-sum-title">真实现金划出组合账本（2018-08–2026-12）</span>
+        <span class="drv-m-sum-meta">90% 主核心 + 10% 实划期货现金 + 30% CTA 整手对照</span>
+      </div>
+    </summary>
+    <div class="drv-fold-body">
+  <div class="deriv-subhead" style="margin-top:4px;">
     <h3>真实现金划出组合账本（90% 主核心 + 10% 实划期货现金 + 30% CTA 整手，2018-08–2026-12）</h3>
     <span class="sub">逐日全扣双边 1-tick 价差 + 手续费 + 5 日换月成本，零虚构保证金重叠</span>
   </div>
@@ -1520,6 +1559,8 @@ details.deriv-fold summary {
       </tbody>
     </table>
   </div>
+    </div>
+  </details>
   {% endif %}
 
   <details class="deriv-fold" id="cta-30-fold" open>
@@ -1588,7 +1629,7 @@ details.deriv-fold summary {
   <details class="drv-m-collapse drv-card-fold" open>
     <summary class="drv-m-sum">
       <div class="drv-m-sum-main">
-        <strong>香港证监会 SFC 官方周频淡仓拥挤雷达</strong>
+        <span class="drv-m-sum-title">香港证监会 SFC 官方周频淡仓拥挤雷达</span>
         <span class="drv-m-sum-meta">
           {% if hk_sfc and hk_sfc.available %}
           快照 {{ hk_sfc.snapshot_date }} · 达申报线 {{ hk_sfc.active_shorted_count }} 只{% if hk_sfc.top_crowded %} · 榜首 {{ hk_sfc.top_crowded[0].name }} {{ "%.1f"|format(hk_sfc.top_crowded[0].short_yi_hkd) }}亿HKD{% endif %}
@@ -1601,8 +1642,8 @@ details.deriv-fold summary {
       <span class="deriv-badge {{ 'warn' if hk_sfc.stale or hk_sfc.candidate_alerts or not hk_sfc.candidate_count else 'ok' }}">{{ '周报待更新' if hk_sfc.stale else '候选待更新' if not hk_sfc.candidate_count else (hk_sfc.candidate_alerts|length) ~ '/' ~ hk_sfc.candidate_count ~ ' 预警' }}</span>
       {% endif %}
     </summary>
-    <div class="drv-m-body">
-      <h2>香港证监会 SFC 官方周频淡仓拥挤雷达
+    <div class="drv-fold-body">
+      <h2 class="drv-m-dup-h2">香港证监会 SFC 官方周频淡仓拥挤雷达
         <span class="hint">官方周频淡仓申报（与配置页、日历与雷达页同源）· 仅作港股/跨境风控提示</span>
       </h2>
       {% if hk_sfc and hk_sfc.available %}
