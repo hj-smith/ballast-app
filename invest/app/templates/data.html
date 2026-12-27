@@ -4,7 +4,8 @@
 <style>
 .wm-table { width: 100%; table-layout: fixed; font-size: 13px; }
 .wm-table th, .wm-table td { white-space: normal; word-break: break-word; overflow-wrap: anywhere; padding: 8px 8px; vertical-align: top; }
-.wm-table .num { white-space: nowrap; }
+.wm-table .wm-date { white-space: nowrap; font-variant-numeric: tabular-nums; text-align: right; }
+.wm-table .wm-cov { white-space: normal; word-break: break-word; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; text-align: right; }
 @media (max-width: 900px) {
   .wm-table { table-layout: auto; min-width: 680px; }
 }
@@ -38,6 +39,7 @@
 {% set b115 = dl.backup_115 or {} %}
 {% set vc = dl.venvoo_v2_colab or {} %}
 {% set bao = dl.baostock_5m or {} %}
+{% set r115 = dl.raw_115_cold_backup or {} %}
 {% set ddaily = (dl.daily_data_lake or {}).last_run or {} %}
 <h2>本地数据湖、NAS 与 115 / 30TB 云端备份状态 <span class="hint">实时核验 {{ dl.checked_at_bj }}</span></h2>
 <div class="kpis">
@@ -68,6 +70,12 @@
     <div class="n">本地已落盘 {{ bao.local_parquet_files if bao.local_parquet_files is not none else '—' }} 个 parquet · 错 {{ (bao.progress or {}).err if (bao.progress or {}).err is not none else '—' }}</div>
   </div>
   <div class="kpi">
+    <div class="k">6.6TB 原始逐笔 → 115 云端冷备</div>
+    {% set r115_l = r115.latest or {} %}
+    <div class="v" style="font-size:18px;color:{{ '#059669' if r115.status in ('running','idle_caught_up') else '#b23a2a' }};">{{ '运行中' if r115.status == 'running' else ('已同步最新' if r115.status == 'idle_caught_up' else (r115.status or '未启动')) }}</div>
+    <div class="n">目标 {{ r115.remote_dir or '/Ballast数据湖/venvoo_raw_10y/' }} · {{ r115_l.last_file or r115_l.stage or 'Colab CPU → 115 开放接口直传' }}{% if r115_l.updated_at_bj %} · {{ r115_l.updated_at_bj }}{% endif %}</div>
+  </div>
+  <div class="kpi">
     <div class="k">每日数据湖与 NAS 备份</div>
     {% if ddaily.parse_error %}
     <div class="v" style="font-size:16px;color:#b23a2a;">回执损坏</div>
@@ -85,16 +93,16 @@
 <div class="tablewrap">
 <table class="wm-table">
   <colgroup>
-    <col style="width:16%"><col style="width:9%"><col style="width:9%"><col style="width:16%"><col style="width:9%"><col style="width:24%"><col style="width:17%">
+    <col style="width:15%"><col style="width:9%"><col style="width:9%"><col style="width:20%"><col style="width:8%"><col style="width:23%"><col style="width:16%">
   </colgroup>
   <thead><tr><th class="l">数据集 / 核心指数</th><th>最新日期</th><th>期望日期</th><th>落盘 / 期望</th><th class="l">状态</th><th class="l">失败原因摘要</th><th class="l">受影响页面</th></tr></thead>
   <tbody>
   {% for w in s.watermarks %}
   <tr>
     <td class="l">{{ w.name }}</td>
-    <td class="num {{ 'up' if w.alert else '' }}">{{ w.latest }}</td>
-    <td class="num">{{ w.expected }}</td>
-    <td class="num {{ 'up' if w.alert else '' }}">{{ w.coverage }}</td>
+    <td class="wm-date {{ 'up' if w.alert else '' }}">{{ w.latest }}</td>
+    <td class="wm-date">{{ w.expected }}</td>
+    <td class="wm-cov {{ 'up' if w.alert else '' }}">{{ w.coverage }}</td>
     <td class="l">{% if w.alert %}<span class="verdict dear">{{ w.status }}</span>{% else %}<span class="verdict cheap">{{ w.status }}</span>{% endif %}</td>
     <td class="l wrap"><span class="s">{{ w.reason }}</span></td>
     <td class="l wrap"><span class="s">{{ w.affected }}</span></td>

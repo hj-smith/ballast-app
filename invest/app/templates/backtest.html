@@ -27,7 +27,7 @@ const __btDataPromise = fetchCurves(fundCapital).then(data => ({ data }), error 
 .bt-shell > * { min-width: 0; max-width: 100%; }
 .bt-toolbar {
   background: var(--paper); border: 1px solid var(--line); border-radius: 10px;
-  padding: 9px 13px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 7px;
+  padding: 7px 12px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 5px;
 }
 .bt-toolbar > * { min-width: 0; }
 .fund-study summary { cursor:pointer; font-weight:600; }
@@ -76,11 +76,11 @@ const __btDataPromise = fetchCurves(fundCapital).then(data => ({ data }), error 
 .bt-pill.on { background: var(--paper); border-color: var(--ink); color: var(--ink); font-weight: 600; box-shadow: 0 1px 2px rgba(34,32,29,.06); }
 .bt-dot { width: 9px; height: 9px; border-radius: 50%; flex-shrink: 0; opacity: .35; }
 .bt-pill.on .bt-dot { opacity: 1; }
-.bt-chart-card { background: var(--paper); border: 1px solid var(--line); border-radius: 10px; padding: 16px 18px; min-width: 0; max-width: 100%; overflow: hidden; }
+.bt-chart-card { background: var(--paper); border: 1px solid var(--line); border-radius: 10px; padding: 11px 15px; min-width: 0; max-width: 100%; overflow: hidden; }
 .bt-chart-card .tablewrap { max-width: 100%; overflow-x: auto; -webkit-overflow-scrolling: touch; }
-.bt-chart-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 14px; margin-bottom: 8px; min-width: 0; }
+.bt-chart-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 6px 12px; margin-bottom: 6px; min-width: 0; }
 .bt-chart-head h2 { margin: 0; flex-wrap: wrap; }
-.bt-chart-main { width: 100%; height: 390px; }
+.bt-chart-main { width: 100%; height: 335px; }
 .bt-chart-roll { width: 100%; height: 350px; }
 .bt-chart-year { width: 100%; height: 320px; }
 .bt-loading { display: flex; align-items: center; justify-content: center; height: 100%; color: var(--ink-3); font-size: 13.5px; }
@@ -269,15 +269,13 @@ const __btDataPromise = fetchCurves(fundCapital).then(data => ({ data }), error 
 
     <div class="bt-row">
       <div class="bt-filter-bar" id="bt-presets" role="group" aria-label="策略对比预设">
-        <span class="sub" style="margin-right:4px">快捷组合：</span>
+        <span class="sub" style="margin-right:4px">六大分类：</span>
         <button type="button" data-preset="flagships">主力旗舰</button>
-        <button type="button" data-preset="vanguard">两融/期指 1.5x</button>
+        <button type="button" data-preset="vanguard">两融与期指增压</button>
         <button type="button" data-preset="apex">全天候多引擎</button>
         <button type="button" data-preset="jepa">自研世界模型</button>
-        <button type="button" data-preset="featured" class="on">20 年双审主力</button>
-        <button type="button" data-preset="long_20y">仅 20 年方案</button>
-        <button type="button" data-preset="cross_asset">全部跨资产</button>
-        <button type="button" data-preset="alpha_all">实证选股</button>
+        <button type="button" data-preset="featured" class="on">进攻门控与双审主力</button>
+        <button type="button" data-preset="cross_asset">经典底盘与历史研究</button>
         <button type="button" data-preset="all">全部 ({{ mm.strategy_count }})</button>
       </div>
       <span class="sub" id="bt-sel-hint">拖动下方时间轴或切换窗口，所有指标实时重算</span>
@@ -301,8 +299,8 @@ const __btDataPromise = fetchCurves(fundCapital).then(data => ({ data }), error 
       <h2>多策略归一化净值曲线 <span class="hint">以当前窗口左端点为 1.000 · 拖动底部滑块实时重算所有绩效</span></h2>
       <span class="sub" id="bt-chart-range-badge">{{ mm.start_date }} 至 {{ mm.end_date }}</span>
     </div>
-    <div id="bt-fund-actions" class="sub" hidden></div>
     <div id="bt-main-chart" class="bt-chart-main"><div class="bt-loading">正在加载 20.8 年全周期日频净值曲线…</div></div>
+    <div id="bt-fund-actions" class="sub" style="margin-top:6px;" hidden></div>
     <div id="bt-pair" hidden>
       <h3>两方案同期对照</h3>
       <div class="bt-row">

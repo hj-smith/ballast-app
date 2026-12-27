@@ -99,10 +99,10 @@
   </nav>
   <section>
     <div class="earn-grid">
-      <div><small>{{ '暂估' if data.partial else '' }}区间净收益</small><b>{{ amount(data.profit) }}</b><small>{{ rate(data.twr) }} · 时间加权收益率</small></div>
+      <div><small>{{ '暂估' if data.partial else '' }}区间净收益</small><b>{{ amount(data.profit_with_est if data.qdii_estimated_count else data.profit) }}</b><small>{{ rate(data.twr_with_est if data.qdii_estimated_count else data.twr) }} · 时间加权收益率{% if data.qdii_estimated_count %}（已确认净值 {{ amount(data.profit) }}）{% endif %}</small></div>
       <div><small>最近交易日{{ '暂估' if data.partial else '' }}盈亏</small><b>{{ amount(data.daily_with_est if data.qdii_estimated_count else data.daily) }}</b><small>{{ rate(data.daily_rate) }} · {{ data.end }}{% if data.qdii_estimated_count %} · 含 {{ data.qdii_estimated_count }} 只海外 QDII 隔夜参考估算（{{ amount(data.qdii_est_daily_sum) }}，约 ±0.5% 误差）{% endif %}</small></div>
       <div><small>持有浮盈</small><b>{{ amount(data.floating) }}</b><small>{{ rate(data.floating_rate) }} · 相对持仓成本</small></div>
-      <div><small>期末总资产</small><b>{{ data.equity|money }}</b><small>{{ data.count }} 项持仓 · 含现金及应收</small></div>
+      <div><small>{{ '暂估' if data.qdii_estimated_count else '' }}期末总资产</small><b>{{ (data.equity_with_est if data.qdii_estimated_count else data.equity)|money }}</b><small>{{ data.count }} 项持仓 · 含现金及应收{% if data.qdii_estimated_count %}（已确认净值 {{ data.equity|money }}）{% endif %}</small></div>
     </div>
     {% if data.pending_today_trades %}<p class="lag" role="status">本页按最近收盘日（{{ data.end }}）核算；{{ data.end }} 之后已录入的 {{ data.pending_today_trades }} 笔盘中买卖将在今日收盘行情齐备后计入，下方持仓数量与现金暂显示截至 {{ data.end }} 收盘状态。</p>{% endif %}
     {% if data.partial %}<p class="lag" role="status">期末 {{ data.count - data.delayed }} / {{ data.count }} 项为当日正式行情。{% if data.delayed %}{{ data.delayed }} 项行情滞后或使用估值，详见下方价格日期。{% else %}区间内部分日期使用了较早的价格或估值。{% endif %}净值更新后收益可能变化。</p>{% endif %}
@@ -124,8 +124,8 @@
       <dl>
         <div><dt>期初总资产</dt><dd>{{ data.opening|money }}</dd></div>
         <div><dt>净转入及校准</dt><dd>{{ data.flows|money }}</dd></div>
-        <div><dt>区间净收益</dt><dd>{{ amount(data.profit) }}</dd></div>
-        <div><dt>期末总资产</dt><dd>{{ data.equity|money }}</dd></div>
+        <div><dt>区间净收益{% if data.qdii_estimated_count %}（含 QDII 暂估）{% endif %}</dt><dd>{{ amount(data.profit_with_est if data.qdii_estimated_count else data.profit) }}</dd></div>
+        <div><dt>期末总资产{% if data.qdii_estimated_count %}（含 QDII 暂估）{% endif %}</dt><dd>{{ (data.equity_with_est if data.qdii_estimated_count else data.equity)|money }}</dd></div>
       </dl>
       <p class="meta">持仓 {{ data.market|money }}　现金 {{ data.cash|money }}　应收红利 {{ data.due|money }}</p>
       <dl>
@@ -184,7 +184,7 @@
   <section>
     <h2>每日盈亏</h2>
     <div class="tablewrap details"><table><thead><tr><th>日期</th><th>总资产</th><th>净转入</th><th>当日盈亏</th><th>当日收益率</th><th>累计盈亏</th><th>累计收益率</th><th>沪深 300</th></tr></thead>
-    <tbody>{% for point in data.history|reverse %}<tr><td>{{ point.day }}{{ ' · 期初' if loop.last else '' }}{{ ' · 暂估' if point.delayed else '' }}</td><td>{{ point.equity|money }}</td><td>{{ point.flow|money }}</td><td>{% if point.profit_with_est is defined %}{{ amount(point.profit_with_est) }}<small class="late">含 QDII 估 {{ amount(point.qdii_est_sum) }}</small>{% else %}{{ amount(point.profit) }}{% endif %}</td><td>{{ rate(point.rate_with_est if point.rate_with_est is defined else point.rate) }}</td><td>{{ amount(point.cumulative) }}</td><td>{{ rate(point.twr) }}</td><td>{{ rate(point.benchmark) }}</td></tr>{% endfor %}</tbody></table></div>
+    <tbody>{% for point in data.history|reverse %}<tr><td>{{ point.day }}{{ ' · 期初' if loop.last else '' }}{{ ' · 暂估' if point.delayed else '' }}</td><td>{{ (point.equity_with_est if point.equity_with_est is defined else point.equity)|money }}</td><td>{{ point.flow|money }}</td><td>{% if point.profit_with_est is defined %}{{ amount(point.profit_with_est) }}<small class="late">含 QDII 估 {{ amount(point.qdii_est_sum) }}</small>{% else %}{{ amount(point.profit) }}{% endif %}</td><td>{{ rate(point.rate_with_est if point.rate_with_est is defined else point.rate) }}</td><td>{{ amount(point.cumulative_with_est if point.cumulative_with_est is defined else point.cumulative) }}</td><td>{{ rate(point.twr_with_est if point.twr_with_est is defined else point.twr) }}</td><td>{{ rate(point.benchmark) }}</td></tr>{% endfor %}</tbody></table></div>
   </section>
   <script>
   (() => {

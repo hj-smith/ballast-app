@@ -452,7 +452,7 @@
       <select name="scheme" onchange="this.form.elements.concise.disabled=true;this.form.submit()">
         {% for cat in category_order %}
         {% set cat_items = [] %}
-        {% for sid, s in schemes.items() if s.category == cat %}{% set _ = cat_items.append((sid, s)) %}{% endfor %}
+        {% for sid, s in schemes.items() if s.category == cat or (loop.last and s.category not in category_order) %}{% set _ = cat_items.append((sid, s)) %}{% endfor %}
         {% if cat_items %}
         <optgroup label="{{ cat }}（{{ cat_items|length }}）">
           {% for sid, s in cat_items %}
@@ -461,15 +461,6 @@
         </optgroup>
         {% endif %}
         {% endfor %}
-        {% set other_items = [] %}
-        {% for sid, s in schemes.items() if s.category not in category_order %}{% set _ = other_items.append((sid, s)) %}{% endfor %}
-        {% if other_items %}
-        <optgroup label="其他跨资产与经典策略（{{ other_items|length }}）">
-          {% for sid, s in other_items %}
-          <option value="{{ sid }}" {% if sid == data.scheme_id %}selected{% endif %}>{{ s.short }}（{{ s.style }}）</option>
-          {% endfor %}
-        </optgroup>
-        {% endif %}
       </select>
     </label>
     <label class="f" style="width:170px;">测算总资金（元）

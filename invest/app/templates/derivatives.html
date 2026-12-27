@@ -171,6 +171,12 @@
 .tablewrap { max-width: 100%; overflow-x: auto; -webkit-overflow-scrolling: touch; }
 .deriv-compact-tbl { width: 100%; font-size: 12px; }
 .deriv-compact-tbl th, .deriv-compact-tbl td { padding: 5px 5px; white-space: nowrap; }
+.deriv-cta-tbl { width: 100%; table-layout: fixed; font-size: 11.5px; }
+.deriv-cta-tbl th, .deriv-cta-tbl td { padding: 5px 4px; white-space: normal; word-break: break-word; vertical-align: middle; }
+.deriv-cta-tbl .num { white-space: nowrap; }
+.deriv-legs-tbl { width: 100%; font-size: 12.5px; }
+.deriv-legs-tbl th, .deriv-legs-tbl td { padding: 7px 6px; white-space: nowrap; }
+.deriv-legs-tbl .deriv-badge { white-space: nowrap; }
 .deriv-scroll-tip { display: none; font-size: 11.5px; color: var(--clay-deep); margin: 4px 0 3px; }
 details.deriv-fold { margin-top: 12px; }
 details.deriv-fold summary {
@@ -210,6 +216,25 @@ details.deriv-fold summary {
   .deriv-card .tablewrap { max-width: 100%; overflow-x: auto; -webkit-overflow-scrolling: touch; }
   .deriv-card table { font-size: 12px; width: max-content; min-width: 100%; }
   .deriv-card th, .deriv-card td { padding: 6px 6px; white-space: nowrap; }
+  .deriv-cta-tbl { table-layout: auto; min-width: 720px; }
+  .deriv-legs-tbl, #sh-legs-table { display: block; width: 100% !important; min-width: 0 !important; }
+  .deriv-legs-tbl thead, #sh-legs-table thead { display: none; }
+  .deriv-legs-tbl tbody, #sh-legs-table tbody { display: grid; gap: 8px; }
+  .deriv-legs-tbl tbody tr, #sh-legs-table tbody tr {
+    display: grid; grid-template-columns: 1fr 1fr; gap: 4px 8px;
+    background: var(--page); border: 1px solid var(--line-soft); border-radius: 7px; padding: 8px 10px;
+  }
+  .deriv-legs-tbl tbody td, #sh-legs-table tbody td {
+    display: flex; justify-content: space-between; gap: 6px; padding: 2px 0; border: 0;
+    text-align: right; white-space: normal !important; font-size: 11.5px;
+  }
+  .deriv-legs-tbl tbody td::before, #sh-legs-table tbody td::before {
+    content: attr(data-label); color: var(--ink-2); font-size: 11px; text-align: left; flex-shrink: 0;
+  }
+  .deriv-legs-tbl tbody td:first-child, #sh-legs-table tbody td:first-child {
+    grid-column: 1 / -1; justify-content: flex-start; border-bottom: 1px solid var(--line-soft); padding-bottom: 5px; margin-bottom: 2px;
+  }
+  .deriv-legs-tbl tbody td:first-child::before, #sh-legs-table tbody td:first-child::before { display: none; }
 }
 </style>
 {% endblock %}
@@ -1085,55 +1110,59 @@ details.deriv-fold summary {
         </div>
       </div>
 
-      <!-- 匹配合约明细表 -->
-      <div class="tablewrap">
-        <table>
-          <thead>
-            <tr>
-              <th class="l">期权腿</th>
-              <th class="l">合约代码 / 名称</th>
-              <th>到期日（剩余）</th>
-              <th>行权价（实测虚值）</th>
-              <th>参考权利金（元/份）</th>
-              <th>买一 / 卖一</th>
-              <th>持仓量</th>
-              <th>隐含波动率 / Delta</th>
-            </tr>
-          </thead>
-          <tbody id="res-legs-tbody">
-            <tr>
-              <td class="l"><span class="deriv-badge ok">卖出认购 Call</span></td>
-              <td class="l">
-                <strong>{{ cl.trading_code or cl.contract_name }}</strong>
-                <span class="s">{% if cl.trading_code %}{{ cl.contract_name }} · 合约ID {{ cl.contract_id }}{% else %}BSM 保守校准仿真合约{% endif %}</span>
-              </td>
-              <td class="num">{{ cl.expiry_date }}<span class="s">{{ cl.days_to_expiry }} 天</span></td>
-              <td class="num"><strong>{{ "%.4f"|format(cl.strike) }}</strong><span class="s">+{{ "%.2f%%"|format(cl.actual_otm_pct * 100) }}</span></td>
-              <td class="num"><strong>{{ "%.4f"|format(cl.ref_price) }}</strong></td>
-              <td class="num">{% if cl.bid is defined and cl.bid is not none and cl.ask is defined and cl.ask is not none %}{{ "%.4f"|format(cl.bid) }} / {{ "%.4f"|format(cl.ask) }}{% else %}—{% endif %}</td>
-              <td class="num">{{ "{:,}".format(cl.open_interest) if cl.open_interest is defined and cl.open_interest is not none else '—' }}</td>
-              <td class="num">{% if cl.iv is defined and cl.iv is not none %}{{ "%.2f%%"|format(cl.iv * 100) }}{% else %}—{% endif %} / {% if cl.delta is defined and cl.delta is not none %}{{ "%+.3f"|format(cl.delta) }}{% else %}—{% endif %}</td>
-            </tr>
-            <tr>
-              <td class="l"><span class="deriv-badge live">买入认沽 Put</span></td>
-              <td class="l">
-                <strong>{{ pl.trading_code or pl.contract_name }}</strong>
-                <span class="s">{% if pl.trading_code %}{{ pl.contract_name }} · 合约ID {{ pl.contract_id }}{% else %}BSM 保守校准仿真合约{% endif %}</span>
-              </td>
-              <td class="num">{{ pl.expiry_date }}<span class="s">{{ pl.days_to_expiry }} 天</span></td>
-              <td class="num"><strong>{{ "%.4f"|format(pl.strike) }}</strong><span class="s">-{{ "%.2f%%"|format(pl.actual_otm_pct * 100) }}</span></td>
-              <td class="num"><strong>{{ "%.4f"|format(pl.ref_price) }}</strong></td>
-              <td class="num">{% if pl.bid is defined and pl.bid is not none and pl.ask is defined and pl.ask is not none %}{{ "%.4f"|format(pl.bid) }} / {{ "%.4f"|format(pl.ask) }}{% else %}—{% endif %}</td>
-              <td class="num">{{ "{:,}".format(pl.open_interest) if pl.open_interest is defined and pl.open_interest is not none else '—' }}</td>
-              <td class="num">{% if pl.iv is defined and pl.iv is not none %}{{ "%.2f%%"|format(pl.iv * 100) }}{% else %}—{% endif %} / {% if pl.delta is defined and pl.delta is not none %}{{ "%+.3f"|format(pl.delta) }}{% else %}—{% endif %}</td>
-            </tr>
-          </tbody>
-        </table>
-      </div>
       <div class="sub" id="res-footnote" style="margin:0;font-size:12px;">
         {% if cl.snapshot_time_bj %}交易所期权链快照时间（北京）：{{ cl.snapshot_time_bj }} · {% endif %}测算已扣除单边 2.5 元/张固定费用与 1.5% 保守买卖价差滑点；实际下单请以券商端盘口限价为准。
       </div>
     </div>
+  </div>
+
+  <!-- 匹配合约明细表（全宽展开，1440px 完整显示买一/卖一、持仓量与 IV/Delta，手机端自动卡片化） -->
+  <div class="deriv-subhead" style="margin-top:12px;">
+    <h3>匹配实盘期权腿明细（全宽展示 · 买一/卖一 · 持仓量 · IV/Delta）</h3>
+  </div>
+  <div class="tablewrap">
+    <table class="deriv-legs-tbl" id="res-legs-table">
+      <thead>
+        <tr>
+          <th class="l">期权腿</th>
+          <th class="l">合约代码 / 名称</th>
+          <th>到期日（剩余）</th>
+          <th>行权价（虚值）</th>
+          <th>参考权利金</th>
+          <th>买一 / 卖一</th>
+          <th>持仓量</th>
+          <th>IV / Delta</th>
+        </tr>
+      </thead>
+      <tbody id="res-legs-tbody">
+        <tr>
+          <td class="l" data-label="期权腿"><span class="deriv-badge ok">卖出认购 Call</span></td>
+          <td class="l" data-label="合约">
+            <strong>{{ cl.trading_code or cl.contract_name }}</strong>
+            <span class="s">{% if cl.trading_code %}{{ cl.contract_name }} · ID {{ cl.contract_id }}{% else %}BSM 保守校准仿真合约{% endif %}</span>
+          </td>
+          <td class="num" data-label="到期">{{ cl.expiry_date }}<span class="s">{{ cl.days_to_expiry }} 天</span></td>
+          <td class="num" data-label="行权价"><strong>{{ "%.4f"|format(cl.strike) }}</strong><span class="s">+{{ "%.2f%%"|format(cl.actual_otm_pct * 100) }}</span></td>
+          <td class="num" data-label="权利金"><strong>{{ "%.4f"|format(cl.ref_price) }}</strong></td>
+          <td class="num" data-label="买一/卖一">{% if cl.bid is defined and cl.bid is not none and cl.ask is defined and cl.ask is not none %}{{ "%.4f"|format(cl.bid) }} / {{ "%.4f"|format(cl.ask) }}{% else %}—{% endif %}</td>
+          <td class="num" data-label="持仓量">{{ "{:,}".format(cl.open_interest) if cl.open_interest is defined and cl.open_interest is not none else '—' }}</td>
+          <td class="num" data-label="IV/Delta">{% if cl.iv is defined and cl.iv is not none %}{{ "%.2f%%"|format(cl.iv * 100) }}{% else %}—{% endif %} / {% if cl.delta is defined and cl.delta is not none %}{{ "%+.3f"|format(cl.delta) }}{% else %}—{% endif %}</td>
+        </tr>
+        <tr>
+          <td class="l" data-label="期权腿"><span class="deriv-badge live">买入认沽 Put</span></td>
+          <td class="l" data-label="合约">
+            <strong>{{ pl.trading_code or pl.contract_name }}</strong>
+            <span class="s">{% if pl.trading_code %}{{ pl.contract_name }} · ID {{ pl.contract_id }}{% else %}BSM 保守校准仿真合约{% endif %}</span>
+          </td>
+          <td class="num" data-label="到期">{{ pl.expiry_date }}<span class="s">{{ pl.days_to_expiry }} 天</span></td>
+          <td class="num" data-label="行权价"><strong>{{ "%.4f"|format(pl.strike) }}</strong><span class="s">-{{ "%.2f%%"|format(pl.actual_otm_pct * 100) }}</span></td>
+          <td class="num" data-label="权利金"><strong>{{ "%.4f"|format(pl.ref_price) }}</strong></td>
+          <td class="num" data-label="买一/卖一">{% if pl.bid is defined and pl.bid is not none and pl.ask is defined and pl.ask is not none %}{{ "%.4f"|format(pl.bid) }} / {{ "%.4f"|format(pl.ask) }}{% else %}—{% endif %}</td>
+          <td class="num" data-label="持仓量">{{ "{:,}".format(pl.open_interest) if pl.open_interest is defined and pl.open_interest is not none else '—' }}</td>
+          <td class="num" data-label="IV/Delta">{% if pl.iv is defined and pl.iv is not none %}{{ "%.2f%%"|format(pl.iv * 100) }}{% else %}—{% endif %} / {% if pl.delta is defined and pl.delta is not none %}{{ "%+.3f"|format(pl.delta) }}{% else %}—{% endif %}</td>
+        </tr>
+      </tbody>
+    </table>
   </div>
 
   <!-- 2015–2026 备兑与零成本领口实证对照表 -->
@@ -1399,19 +1428,23 @@ details.deriv-fold summary {
     <h3>最新周频 30 品种实盘信号与参考整手数（按信号强度排序 · 人工确认限价下单）</h3>
     <span class="sub">仅展示最新主力/次主力真合约；单手名义 &gt; 15% 子账户（90W 对应 &gt; 13.5W）自动标记跳过</span>
   </div>
+  <div class="deriv-scroll-tip">← 左右滑动查看完整 30 品种实盘信号与 K线 →</div>
   <div class="tablewrap">
-    <table>
+    <table class="deriv-cta-tbl">
+      <colgroup>
+        <col style="width:13%"><col style="width:10%"><col style="width:10%"><col style="width:12%"><col style="width:14%"><col style="width:9%"><col style="width:8%"><col style="width:7%"><col style="width:17%">
+      </colgroup>
       <thead>
         <tr>
           <th class="l">品种 / 板块</th>
-          <th class="l">主力 / 次主力合约</th>
+          <th class="l">主力 / 次主力</th>
           <th>实时价 / 涨跌</th>
           <th>单手名义 / 保证金</th>
           <th>TSMOM / Carry / BMOM</th>
           <th>综合信号</th>
           <th>90W 手数</th>
           <th>150W 手数</th>
-          <th class="l">建议执行时间窗 / K线</th>
+          <th class="l">执行窗 / K线</th>
         </tr>
       </thead>
       <tbody>

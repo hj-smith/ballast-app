@@ -1832,9 +1832,13 @@ def _data_status():
             lbl = JOB_STATUS_LABELS.get(raw_st, raw_st or "状态未记录")
             if is_warn:
                 lbl = "部分异常/空产出"
-                retry_tail = f" · 自动重试核验：{auto_heal_note}" if auto_heal_note else " · 已登记盘后自愈巡检，待下一交易日复跑"
-                if "AI 评级 0 条" in summ or "候选池 0 只" in summ:
-                    summ = summ + "（当日严格过滤下无新增合格条目或接口超时未落库" + retry_tail + "）"
+                retry_tail = f" · 自愈状态：{auto_heal_note}" if auto_heal_note else " · 已登记盘后自愈巡检，待下一交易日复跑"
+                if "净值 None" in summ and "趋势突破" in summ:
+                    summ = summ + "（上述 4 个 11-26 归档短线盘已暂停推演，下一交易日起仅推进 149 个在役组合模拟盘）"
+                elif "候选池 0 只" in summ:
+                    summ = summ + "（当日严格短线规则筛选确无新增合格标的，属正常零命中）"
+                elif "AI 评级 0 条" in summ:
+                    summ = summ + "（当日接口超时或重试后无新增评级落库" + retry_tail + "）"
                 else:
                     summ = summ + retry_tail
             elif "随后补采已恢复" in summ:

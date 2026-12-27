@@ -4219,7 +4219,7 @@ def generate_rebalance_plan(
 
     vb_fut_ready_pre = False
     if vanguard_spec_pre and vanguard_spec_pre.get("mode") == "futures_basis":
-        own_eq_fut = max(0.0, float(est_mv + est_cash))
+        own_eq_fut = max(0.0, float(est_mv + est_cash + max(0.0, float(extra_cash or 0.0))))
         vb_fut_pre = alloc_engine.fund_portfolios.vanguard_boost_status(boost_ref, capital=own_eq_fut)
         vb_fut_ready_pre = bool(vb_fut_pre and vb_fut_pre.get("futures_ready"))
     spot_alloc_ratio = (
@@ -4318,7 +4318,7 @@ def generate_rebalance_plan(
                 vanguard_boost=None, apex_cta_plan=None, auto_margin_borrow=auto_margin_borrow)
     boost_ref = strategy_key.removeprefix("alloc:")
     if boost_ref in alloc_engine.fund_portfolios.VANGUARD_BOOST_SPECS:
-        own_eq = max(0.0, float(est_mv + est_cash))
+        own_eq = max(0.0, float(est_mv + est_cash + max(0.0, float(extra_cash or 0.0))))
         vb = alloc_engine.fund_portfolios.vanguard_boost_status(boost_ref, capital=own_eq)
         if vb:
             plan["vanguard_boost"] = vb

@@ -466,7 +466,10 @@ svg.chart { max-width: 100%; height: auto; display: block; }
   {% else %}
   <p>初始本金 {{ a.opening_cash|money }} 元，待首次收盘结算。</p>
   {% endif %}
-  <p class="sub">持仓浮动盈亏 {{ d.floating_pnl|money }} 元{% if d.margin_summary %} · <strong>两融负债 {{ d.margin_summary.borrowed|money }} 元</strong>（估算维持担保比例 <strong>{{ '%.1f%%'|format(d.margin_summary.collateral_pct) }}</strong>，累计 6% 年息约 <strong>-{{ d.margin_summary.est_interest_rmb|money }} 元</strong>）{% endif %}{% if d.other_pnl is not none %} · 卖出结转、分红、融资息及尾差合计 {{ d.other_pnl|money }} 元{% endif %}。持仓浮盈不含已卖出的盈亏与分红。</p>
+  <p class="sub">持仓浮动盈亏 {{ d.floating_pnl|money }} 元{% if d.margin_summary %} · <strong>两融负债 {{ d.margin_summary.borrowed|money }} 元</strong>（估算维持担保比例 <strong>{{ '%.1f%%'|format(d.margin_summary.collateral_pct) if d.margin_summary.collateral_pct is not none else '—' }}</strong>，已扣 {{ '%.0f%%'|format(d.margin_summary.annual_rate_pct) }} 年息 <strong>-{{ d.margin_summary.est_interest_rmb|money }} 元</strong>）{% if d.other_pnl_ex_interest is not none %} · 卖出结转、分红及尾差 {{ d.other_pnl_ex_interest|money }} 元{% endif %}{% elif d.other_pnl is not none %} · 卖出结转、分红及尾差合计 {{ d.other_pnl|money }} 元{% endif %}。持仓浮盈不含已卖出的盈亏与分红。</p>
+  {% if d.premium_review and d.premium_review.over_limit_count %}
+  <p class="sub" style="margin-top:-6px;color:#8a4f08;">口径说明：本模拟盘现行按策略信号满仓建仓（未启用 5% 场内溢价拦截，以便与 20 年历史回测同口径对照）；实盘调仓页默认启用 5% 溢价门禁留现，两者口径差异待确认是否统一切换。</p>
+  {% endif %}
   {% set pnl = d.pnl_by_security %}
   {% if pnl and pnl.rows %}
   <details class="panel" style="margin-bottom:14px">

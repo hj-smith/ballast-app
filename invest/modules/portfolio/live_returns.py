@@ -546,14 +546,30 @@ def calculate(states, start, sessions, securities, quotes, bench, names, period=
     base_daily = path[-1]["profit"]
     daily_with_est = round(float(base_daily or 0.0) + qdii_est_daily_sum, 2) if qdii_estimated_count else base_daily
     daily_rate_with_est = path[-1]["rate"]
+    equity_with_est = money(equity)
+    profit_with_est = money(cumulative) if (observed and cumulative is not None and not missing) else None
+    twr_with_est = path[-1]["twr"] if (observed and cumulative is not None and not missing) else None
     if qdii_estimated_count and len(path) >= 2:
         prev_eq = float(path[-2].get("equity") or 0.0)
         flow_today = float(path[-1].get("flow") or 0.0)
+        # 用上一交易日已确认总资产 + 今日净转入 + 今日含 QDII 暂估盈亏，保证同表相邻两行加减严丝合缝
+        equity_with_est = round(prev_eq + flow_today + float(daily_with_est or 0.0), 2)
+        prev_cum = path[-2].get("cumulative")
+        if prev_cum is not None and daily_with_est is not None:
+            profit_with_est = round(float(prev_cum) + float(daily_with_est), 2)
+        elif path[-1].get("cumulative") is not None:
+            profit_with_est = round(float(path[-1]["cumulative"]) + qdii_est_daily_sum, 2)
         denom = prev_eq + max(0.0, flow_today)
         if denom > 0 and daily_with_est is not None:
             daily_rate_with_est = round(daily_with_est / denom, 6)
+            prev_twr = path[-2].get("twr")
+            if prev_twr is not None:
+                twr_with_est = round((1.0 + float(prev_twr)) * (1.0 + daily_rate_with_est) - 1.0, 6)
         path[-1]["profit_with_est"] = daily_with_est
         path[-1]["rate_with_est"] = daily_rate_with_est
+        path[-1]["equity_with_est"] = equity_with_est
+        path[-1]["cumulative_with_est"] = profit_with_est
+        path[-1]["twr_with_est"] = twr_with_est
         path[-1]["qdii_est_sum"] = qdii_est_daily_sum
 
     rows.sort(key=lambda item: -abs(item["contribution"] or item["floating"] or 0))
@@ -565,14 +581,18 @@ def calculate(states, start, sessions, securities, quotes, bench, names, period=
     has_observation = observed and cumulative is not None and not missing and any(
         point["profit"] is not None for point in path[1:])
     return dict(start=first, end=end, since=initial, snapshot=snapshot, period=period, history=path,
-                opening=money(opening), equity=money(equity), market=money(market), cash=money(cash), due=money(due),
+                opening=money(opening), equity=money(equity), equity_with_est=equity_with_est,
+                market=money(market), cash=money(cash), due=money(due),
                 cost=money(basis), floating=money(floating), floating_rate=float(floating/basis) if floating is not None and basis>0 else None,
                 daily=path[-1]["profit"], daily_rate=daily_rate_with_est if qdii_estimated_count else path[-1]["rate"],
                 qdii_estimated_count=qdii_estimated_count,
                 qdii_est_daily_sum=qdii_est_daily_sum if qdii_estimated_count else None,
                 daily_with_est=daily_with_est,
                 profit=money(cumulative) if has_observation else None,
-                twr=path[-1]["twr"] if has_observation else None, benchmark=path[-1]["benchmark"] if observed else None,
+                profit_with_est=profit_with_est if has_observation else None,
+                twr=path[-1]["twr"] if has_observation else None,
+                twr_with_est=twr_with_est if has_observation else None,
+                benchmark=path[-1]["benchmark"] if observed else None,
                 drawdown=drawdown if has_observation and unit is not None else None, flows=money(total_flow),
                 realized=money(interval(realized)) if observed else None, sales=int(interval(sales)), fees=money(interval(charges)),
                 income=money(interval(income)), estimated=bool(estimated), delayed=len(stale), missing=sorted(missing),

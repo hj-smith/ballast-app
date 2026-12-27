@@ -280,8 +280,14 @@ def historical(sec, rows, shares):
         percentile = (100 * (np.sum(sample < latest) + 0.5 * np.sum(sample == latest)) / len(sample)
                       if latest is not None else None)
         bounds = np.percentile(sample, [10, 50, 90]).tolist() if len(sample) else [None] * 3
-        metrics.append(dict(name=name, value=latest, percentile=percentile,
-                            start=next((days[p] for p in np.flatnonzero(mask)), None), count=len(sample), bounds=bounds))
+        entry = dict(name=name, value=latest, percentile=percentile,
+                     start=next((days[p] for p in np.flatnonzero(mask)), None), count=len(sample), bounds=bounds)
+        if i == 3 and latest is None and is_etf:
+            nm = str(sec.get("name") or "")
+            if any(k in nm for k in ("纳指", "标普", "日经", "德国", "法国", "道琼斯", "黄金", "红利", "恒生")):
+                entry["note"] = "分红再投型"
+                entry["sub_note"] = "底层成分股股息并入净值，不单独现金派息"
+        metrics.append(entry)
         series.append({"name": name, "type": "line", "showSymbol": False,
                        "data": [round(float(values[p]), 3) if mask[p] else None for p in month_ends],
                        "markLine": {"silent": True, "symbol": "none", "data": [

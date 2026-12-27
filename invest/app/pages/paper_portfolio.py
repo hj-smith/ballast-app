@@ -169,20 +169,32 @@ def build_portfolio_context(port: str = "", msg: str = "", account: str = "") ->
                 spot_ending_nav=detail.get("ending_nav"),
                 spot_opening_cash=detail["account"].get("opening_cash"),
             )
-        # 两融杠杆模拟盘单独拆出融资余额、估算维持担保比例与累计 6% 年息明细，不再混在尾差里
-        cash_end = float((detail.get("latest_nav") or {}).get("cash") or detail["account"].get("cash") or 0.0)
-        mv_end = float((detail.get("latest_nav") or {}).get("market_value") or 0.0)
+        # 两融杠杆模拟盘单独拆出融资余额、估算维持担保比例与实际累计 6% 年息明细，并从 other_pnl 中剥离以免重复计入
+        cash_end = float(detail.get("cash") or detail["account"].get("cash") or 0.0)
+        mv_end = float(detail.get("market_value") or 0.0)
         if cash_end < -1.0:
             borrowed = round(-cash_end, 2)
             collat_pct = round(mv_end / borrowed * 100.0, 1) if borrowed > 0 else None
-            obs_days = max(0, len(detail.get("nav_history") or []) - 1)
-            est_int = round(borrowed * 0.06 * obs_days / 365.0, 2)
+            nav_rows = detail.get("nav_series") or []
+            _, _, borrow_rate = pp._boost_leverage(ref, date.fromisoformat(str(detail["account"].get("current_day") or detail["account"].get("start_day"))))
+            if borrow_rate <= 0.0:
+                borrow_rate = 0.06
+            accrued_int = 0.0
+            for prev_row, cur_row in zip(nav_rows, nav_rows[1:]):
+                prev_cash = float(prev_row.get("cash") or 0.0)
+                if prev_cash < 0.0:
+                    d0 = date.fromisoformat(str(prev_row["date"]))
+                    d1 = date.fromisoformat(str(cur_row["date"]))
+                    cal_days = max(1, (d1 - d0).days)
+                    accrued_int = round(accrued_int + round(abs(prev_cash) * borrow_rate * cal_days / 365.0, 2), 2)
             detail["margin_summary"] = {
                 "borrowed": borrowed,
                 "collateral_pct": collat_pct,
-                "est_interest_rmb": est_int,
-                "annual_rate_pct": 6.0,
+                "est_interest_rmb": accrued_int,
+                "annual_rate_pct": round(borrow_rate * 100.0, 2),
             }
+            if detail.get("other_pnl") is not None:
+                detail["other_pnl_ex_interest"] = round(float(detail["other_pnl"]) + accrued_int, 2) + 0.0
 
     running_count = sum(1 for p in portfolios if p["status"] == "RUNNING")
     total_pending = sum(p["pending_count"] for p in portfolios)

@@ -134,11 +134,13 @@ research-panel{display:block}research-panel .rp-grid{display:grid;grid-template-
   <p>最新收盘 <strong>{{ num(market.price,3,' 元') }}</strong> · {{ market.date or '暂无日线' }}</p>
   {% if run.asset_class == 'ETF' %}<p class="sub">ETF 展示现金分配收益率。企业 PE、PB、PS、ROE 和公司估值模型不适用。</p>{% endif %}
   <div class="rp-grid">
-  {% for item in market.metrics %}<div class="kpi"><div>{{ item.name }}</div><strong>{{ num(item.value,2,'%' if loop.last else ' 倍') }}</strong>
+  {% for item in market.metrics %}<div class="kpi"><div>{{ item.name }}</div>
+    {% if item.value is none and item.note %}<strong>{{ item.note }}</strong><div class="sub">{{ item.sub_note or '收益并入净值，不单独现金派息' }}</div>
+    {% else %}<strong>{{ num(item.value,2,'%' if loop.last else ' 倍') }}</strong>
     {% if item.percentile is not none %}<meter min="0" max="100" value="{{ item.percentile }}" aria-label="历史分位"></meter>
     <div class="sub">分位 {{ num(item.percentile,1,'%') }} · {{ item.start }} 起 {{ item.count }} 日</div>
     <div class="small">P10 {{ num(item.bounds[0]) }} · P50 {{ num(item.bounds[1]) }} · P90 {{ num(item.bounds[2]) }}</div>
-    {% else %}<div class="sub">暂无可计算覆盖</div>{% endif %}</div>{% endfor %}
+    {% else %}<div class="sub">{{ item.sub_note or '暂无可计算覆盖' }}</div>{% endif %}{% endif %}</div>{% endfor %}
   </div>
   {% for series in market.series %}{% if market.metrics[loop.index0].count %}<details><summary>{{ series.name }}历史通道（月末采样，分位按日计算）</summary>
     {{ chart({'tooltip':{'trigger':'axis'}, 'xAxis':{'type':'category','data':market.days},'yAxis':{'type':'value','scale':true},'series':[series]}, series.name ~ '历史估值通道') }}</details>{% endif %}{% endfor %}

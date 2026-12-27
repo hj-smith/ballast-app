@@ -3665,7 +3665,8 @@ def _attach_fund_portfolios(data, capital=1000000):
         column = f"{key}_{fund_portfolios.tier(capital)}"
         if column not in curves:
             continue
-        record = dict(id=key, name=name, short=name, color=color, group="cross_asset", group_label="跨资产配置",
+        record = dict(id=key, name=name, short=name, color=color, group="cross_asset",
+                      group_label=fund_portfolios.scheme_category(key),
                       desc=description + fund_portfolios.basis(key, capital), default_visible=False,
                       link=f"/allocation?scheme={key}", cost_breakdown=None)
         nav = curves[column].to_numpy()
