@@ -974,20 +974,27 @@ def cash_entries(scheme, capital, *, with_details=False):
         data = _entry_history(path.read_bytes(), tuple(details) if with_details else None)
         if data["scheme"] == scheme and data["capital"] == amount:
             out = deepcopy(data)
-            tail = _post_study_tail_return(scheme, amount, str(out["end"]))
+            tail = _post_study_tail_return(scheme, amount, str(out["end"])) if (out.get("end") and out.get("windows")) else None
             if tail is not None:
                 new_end, mult, tail_dd, ref_mult, ref_tail_dd = tail
                 out["end"] = new_end
                 for basis_name, periods in (out.get("windows") or {}).items():
                     for row in periods.get("0") or []:
+                        if not isinstance(row, dict) or "net" not in row:
+                            continue
                         row["end"] = new_end
                         row["net"] = round((1.0 + float(row["net"])) * mult - 1.0, 10)
-                        row["held"] = round((1.0 + float(row["held"])) * mult - 1.0, 10)
+                        if "held" in row and row["held"] is not None:
+                            row["held"] = round((1.0 + float(row["held"])) * mult - 1.0, 10)
                         row["final"] = round(float(amount) * (1.0 + row["net"]), 2)
-                        row["dd"] = round(min(float(row["dd"]), tail_dd), 10)
-                        row["held_dd"] = round(min(float(row["held_dd"]), tail_dd), 10)
-                        row["reference"] = round((1.0 + float(row["reference"])) * ref_mult - 1.0, 10)
-                        row["reference_dd"] = round(min(float(row["reference_dd"]), ref_tail_dd), 10)
+                        if "dd" in row and row["dd"] is not None:
+                            row["dd"] = round(min(float(row["dd"]), tail_dd), 10)
+                        if "held_dd" in row and row["held_dd"] is not None:
+                            row["held_dd"] = round(min(float(row["held_dd"]), tail_dd), 10)
+                        if "reference" in row and row["reference"] is not None:
+                            row["reference"] = round((1.0 + float(row["reference"])) * ref_mult - 1.0, 10)
+                        if "reference_dd" in row and row["reference_dd"] is not None:
+                            row["reference_dd"] = round(min(float(row["reference_dd"]), ref_tail_dd), 10)
             return out
     except (OSError, ValueError, TypeError, KeyError, IndexError) as error:
         logger.warning("无法读取建仓历史 %s %s", path, error)
