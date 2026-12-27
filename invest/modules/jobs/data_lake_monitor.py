@@ -23,6 +23,8 @@ from invest.platform.runtime.paths import DATA_ROOT, STD_ROOT
 BJ = timezone(timedelta(hours=8))
 LOGS_DIR = DATA_ROOT.parent / "scratch" / "data_lake" / "logs"
 COLAB_LOG = LOGS_DIR / "colab_venvoo.log"
+COLAB_115_COLD_LOG = LOGS_DIR / "colab_115_cold.log"
+COLAB_115_COLD_JSON = LOGS_DIR / "colab_115_cold_latest.json"
 BAOSTOCK_LOG = LOGS_DIR / "baostock_5m.log"
 BACKUP_115_LOG = LOGS_DIR / "backup_115.log"
 BACKUP_115_JSON = DATA_ROOT / "runlog" / "backup_115_latest.json"
@@ -96,6 +98,7 @@ def inspect_data_lake_workers(
         "BallastBaostock5mBackfill",
         "BallastBackup115Sync",
         "BallastDataLakeDaily",
+        "Ballast115RawColdBackup",
     )
     states = _scheduled_task_states(task_names) if query_tasks else {}
     alerts: list[str] = []
@@ -240,6 +243,30 @@ def inspect_data_lake_workers(
             daily_meta = {"parse_error": f"{type(exc).__name__}: {exc}"}
             alerts.append(f"每日数据湖回执损坏（无法解析 data_lake_daily_latest.json）：{type(exc).__name__}: {exc}")
 
+    # 5. 6.6 TB 原始逐笔慢速冷备（Google Drive 30TB -> 115 官方开放接口 + 阿里云 OSS）
+    c115_state = states.get("Ballast115RawColdBackup", "unknown")
+    c115_age_min = _file_age_minutes(COLAB_115_COLD_JSON, now_bj)
+    c115_meta: dict[str, Any] = {}
+    c115_err: str | None = None
+    if COLAB_115_COLD_JSON.is_file():
+        try:
+            parsed_c115 = json.loads(COLAB_115_COLD_JSON.read_text(encoding="utf-8"))
+            if isinstance(parsed_c115, dict):
+                c115_meta = parsed_c115
+            else:
+                c115_err = "colab_115_cold_latest.json 结构非 JSON 对象"
+                alerts.append(f"6.6TB 115冷备回执损坏：{c115_err}")
+        except Exception as exc:
+            c115_err = f"{type(exc).__name__}: {exc}"
+            alerts.append(f"6.6TB 115冷备回执损坏：{c115_err}")
+    c115_status = "running" if c115_state == "Running" else ("idle_caught_up" if c115_meta.get("state") == "idle_caught_up" else "stopped")
+    if c115_state == "Running" and c115_age_min is not None and c115_age_min > 75.0:
+        c115_status = "stalled"
+        alerts.append(f"Ballast115RawColdBackup 回执已停滞 {c115_age_min:.0f} 分钟")
+    elif c115_state not in ("Running", "unknown") and c115_meta.get("state") not in ("idle_caught_up",):
+        c115_status = "stopped_unexpected"
+        alerts.append(f"Ballast115RawColdBackup 任务未运行（状态 {c115_state}）")
+
     result = {
         "checked_at_bj": now_bj.strftime("%Y-%m-%d %H:%M:%S"),
         "ok": len(alerts) == 0,
@@ -269,6 +296,14 @@ def inspect_data_lake_workers(
             "live_progress": b115_live,
             "parse_error": b115_live_error,
             "last_done": b115_summary,
+        },
+        "raw_115_cold_backup": {
+            "task_state": c115_state,
+            "status": c115_status,
+            "receipt_age_min": c115_age_min,
+            "parse_error": c115_err,
+            "latest": c115_meta,
+            "remote_dir": "/Ballast数据湖/venvoo_raw_10y/",
         },
         "daily_data_lake": {
             "task_state": states.get("BallastDataLakeDaily", "unknown"),
