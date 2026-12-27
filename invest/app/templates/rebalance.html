@@ -66,48 +66,191 @@
 .rb-compact-table td.wrap { white-space: normal; min-width: 110px; max-width: 240px; }
 .rb-compact-table td.rb-name-cell { white-space: normal; min-width: 82px; max-width: 145px; }
 
+.rb-page-flow { display: contents; }
+.rb-m-only, .rb-m-det-btn, .rb-m-net-lbl, .rb-m-fold-sum, .rb-conserve-fold > summary, .rb-note-fold > summary { display: none; }
+.rb-conserve-fold, .rb-note-fold, .rb-sec-fold, .rb-cfg-fold { margin: 0; }
+.rb-m-title-wrap { display: inline; }
+
 @media (max-width: 780px) {
+  .rb-page-flow { display: flex; flex-direction: column; gap: 10px; }
+  .rb-page-flow > .head { order: -20; margin-bottom: 0 !important; gap: 6px; padding-bottom: 4px; }
+  .rb-page-flow > .head h1 { font-size: 18px; margin: 0 0 2px; }
+  .rb-page-flow > .head p { margin: 2px 0; font-size: 12.5px; }
+  .rb-page-flow > .head .rb-m-hide-sub { display: none; }
+  .rb-page-flow > .head .actions { gap: 6px; }
+  .rb-page-flow > .head .actions .rb-m-hide-btn { display: none; }
+  .rb-m-only { display: inline-flex; }
+  #rb-output { display: contents; }
+  #rb-output[hidden] { display: none !important; }
+  .rb-m-sell-card { order: -18; margin-bottom: 0; }
+  .rb-m-buy-card { order: -17; margin-bottom: 0; }
+  .rb-m-staged-card { order: -16; margin-bottom: 0; }
+  .rb-m-config-card { order: 1; margin-bottom: 0; }
+  .rb-sheet-banner { order: 2; margin-bottom: 0; padding: 10px 12px; }
+  .rb-kpis { order: 3; margin-bottom: 0; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+  .rb-m-alert { order: 4; margin-bottom: 0; }
+  .rb-m-acct-card { order: 5; margin-bottom: 0; }
+  .rb-m-freeze-card { order: 6; margin-bottom: 0; }
+  .rb-m-hold-card { order: 7; margin-bottom: 0; }
+  .rb-m-cur-card { order: 8; margin-bottom: 0; }
+  .rb-m-class-card { order: 9; margin-bottom: 0; }
+
   .rb-manual-box { grid-template-columns: 1fr; }
-  .rb-card { padding: 12px 11px; }
-  .rb-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+  .rb-card { padding: 10px 10px; }
+  .rb-order-head { margin-bottom: 8px; gap: 4px 8px; }
+  .rb-order-head h2 { font-size: 15px; }
+  .rb-order-head h2 .hint { display: none; }
+  .rb-step-badge { font-size: 11px; padding: 2px 8px; }
+  .rb-empty-box { padding: 8px 10px; font-size: 12px; text-align: left; }
   .rb-card .tablewrap { max-width: 100%; overflow-x: auto; -webkit-overflow-scrolling: touch; }
   .rb-card table:not(.rb-order-table) { font-size: 12px; min-width: 520px; }
   .rb-card th, .rb-card td { padding: 6px 5px; white-space: nowrap; }
   .rb-card td.wrap { white-space: normal; min-width: 130px; }
-  /* 手机端 390px 买卖/保留指令单转为单列键值卡片，防止金额/费用/克数撞字与溢宽 */
+
+  /* 手机端可点开折叠栏（资金核对、溢价/到账提醒、参数配置、保留清单、现有持仓） */
+  .rb-m-fold-sum, .rb-conserve-fold > summary, .rb-note-fold > summary {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    cursor: pointer; font-size: 12.5px; font-weight: 600; color: var(--ink);
+    list-style: none; padding: 3px 2px;
+  }
+  .rb-m-fold-sum::before, .rb-conserve-fold > summary::before, .rb-note-fold > summary::before { display: none !important; content: none !important; }
+  .rb-m-fold-sum::-webkit-details-marker, .rb-conserve-fold > summary::-webkit-details-marker, .rb-note-fold > summary::-webkit-details-marker { display: none; }
+  .rb-m-fold-sum::after, .rb-conserve-fold > summary::after, .rb-note-fold > summary::after {
+    content: "展开 ▾"; font-size: 11px; font-weight: 500; color: var(--clay-deep); flex-shrink: 0;
+  }
+  details[open] > .rb-m-fold-sum::after, .rb-conserve-fold[open] > summary::after, .rb-note-fold[open] > summary::after {
+    content: "收起 ▴";
+  }
+  .rb-m-hide-amt { display: none !important; }
+  .rb-conserve-fold { margin-top: 8px; padding: 7px 10px; border-radius: 8px; border: 1px solid #c5d2b3; background: var(--ok-soft); color: #243b1b; }
+  .rb-conserve-fold.err { border-color: #d9a08f; background: #f6dcd3; color: #7a2116; }
+  .rb-conserve-fold .rb-conserve { margin-top: 6px; padding: 6px 0 0; border: 0; border-top: 1px dashed rgba(36,59,27,.22); border-radius: 0; background: transparent; font-size: 12px; }
+  .rb-note-fold { margin-bottom: 8px; padding: 6px 10px; border-radius: 8px; background: #fdf4ef; border: 1px solid #e4c4b6; }
+  .rb-note-fold .note { margin: 6px 0 0; padding: 6px 0 0; border: 0; border-top: 1px dashed #e4c4b6; background: transparent; font-size: 12px; }
+  .rb-sec-fold > .rb-order-head, .rb-sec-fold > h2 { display: none; }
+  .rb-sec-fold[open] > .tablewrap, .rb-sec-fold[open] > .rb-class-grid, .rb-sec-fold[open] > .rb-empty-box { margin-top: 8px; }
+  .rb-cfg-fold[open] > form { margin-top: 10px; }
+
+  /* 手机端通用指令单（保留/持仓/冻结）转为键值卡片 */
   .rb-order-table { display: block; width: 100%; min-width: 0 !important; font-size: 12.5px; }
   .rb-order-table thead { display: none; }
-  .rb-order-table tbody { display: grid; gap: 10px; }
-  .rb-order-table tbody tr {
+  .rb-order-table tbody { display: grid; gap: 8px; }
+  .rb-order-table:not(.rb-trade-table) tbody tr {
     display: grid; grid-template-columns: minmax(0, 1fr); gap: 2px;
-    background: var(--page); border: 1px solid var(--line-soft); border-radius: 8px; padding: 9px 11px;
+    background: var(--page); border: 1px solid var(--line-soft); border-radius: 8px; padding: 8px 10px;
   }
-  .rb-order-table tbody tr.rb-foot-row {
-    display: block; background: var(--head); padding: 9px 11px;
-  }
-  .rb-order-table tbody tr.rb-foot-row td { display: block; text-align: left !important; padding: 2px 0; border: 0; white-space: normal; }
-  .rb-order-table tbody td {
+  .rb-order-table:not(.rb-trade-table) tbody td {
     display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: 2px 8px;
     padding: 3px 0; border: 0; border-bottom: 1px dotted var(--line-soft); text-align: right;
     white-space: normal !important; min-width: 0 !important; max-width: 100% !important; overflow-wrap: anywhere;
   }
-  .rb-order-table tbody td .s { display: inline; margin-left: 6px; font-size: 11.5px; color: var(--ink-2); }
-  .rb-order-table tbody td::before {
+  .rb-order-table:not(.rb-trade-table) tbody td .s { display: inline; margin-left: 6px; font-size: 11.5px; color: var(--ink-2); }
+  .rb-order-table:not(.rb-trade-table) tbody td::before {
     content: attr(data-label); color: var(--ink-2); font-size: 11.5px; text-align: left; flex-shrink: 0;
   }
-  .rb-order-table tbody td.rb-m-full { grid-column: 1 / -1; text-align: left; justify-content: flex-start; gap: 8px; }
-  .rb-order-table tbody td.rb-m-head {
+  .rb-order-table:not(.rb-trade-table) tbody td.rb-m-head {
     grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: center; gap: 6px;
-    padding-bottom: 6px; margin-bottom: 2px; border-bottom: 1px solid var(--line-soft); text-align: left; justify-content: flex-start;
+    padding-bottom: 5px; margin-bottom: 2px; border-bottom: 1px solid var(--line-soft); text-align: left; justify-content: flex-start;
   }
-  .rb-order-table tbody td.rb-m-head::before, .rb-order-table tbody td.rb-check-cell::before { display: none; }
-  .rb-order-table tbody td.rb-check-cell { grid-column: 1 / -1; width: auto; justify-content: flex-start; padding: 0 0 2px; border-bottom: 0; }
-  .rb-order-table tbody td.rb-m-reason {
+  .rb-order-table:not(.rb-trade-table) tbody td.rb-m-head::before { display: none; }
+  .rb-order-table:not(.rb-trade-table) tbody td.rb-m-reason {
     grid-column: 1 / -1; display: block; text-align: left; padding: 5px 0 0; margin-top: 2px;
     border-top: 1px dashed var(--line-soft); border-bottom: 0; font-size: 11.5px; line-height: 1.5;
   }
-  .rb-order-table tbody td.rb-m-reason::before { display: block; margin-bottom: 2px; }
-  .rb-order-table tbody td:last-child { border-bottom: 0; }
+  .rb-order-table:not(.rb-trade-table) tbody td.rb-m-reason::before { display: block; margin-bottom: 2px; }
+  .rb-order-table:not(.rb-trade-table) tbody td:last-child { border-bottom: 0; }
+
+  /* 手机端「先卖」「后买」精简三行下单卡：行1名称代码，行2数量参考价，行3实付费用；详情点开再看 */
+  .rb-trade-table tbody { display: grid; gap: 7px; }
+  .rb-trade-table tbody tr:not(.rb-foot-row) {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    gap: 3px 8px;
+    align-items: center;
+    background: var(--page);
+    border: 1px solid var(--line-soft);
+    border-radius: 8px;
+    padding: 7px 10px;
+  }
+  .rb-trade-table tbody tr:not(.rb-foot-row) td {
+    border: 0; padding: 0; min-width: 0 !important; max-width: 100% !important;
+  }
+  .rb-trade-table tbody td.rb-check-cell {
+    grid-column: 1 / 2; grid-row: 1; width: auto; padding: 0;
+    display: flex; align-items: center; justify-content: flex-start; font-size: 11px; color: var(--ink-2);
+  }
+  .rb-trade-table tbody td.rb-m-head {
+    grid-column: 2 / -1; grid-row: 1;
+    display: flex; flex-wrap: nowrap; align-items: center; justify-content: space-between; gap: 6px;
+    padding-bottom: 4px; border-bottom: 1px solid var(--line-soft); text-align: left;
+  }
+  .rb-trade-table tbody td.rb-m-head .rb-m-title-wrap {
+    display: flex; flex-wrap: nowrap; align-items: baseline; gap: 4px;
+    min-width: 0; overflow: hidden; white-space: nowrap;
+  }
+  .rb-trade-table tbody td.rb-m-head .rb-m-title-wrap strong {
+    font-size: 13.5px; flex-shrink: 0; white-space: nowrap; max-width: 145px; overflow: hidden; text-overflow: ellipsis;
+  }
+  .rb-trade-table tbody td.rb-m-head .rb-m-title-wrap .s {
+    display: inline; font-size: 11px; color: var(--ink-2); white-space: nowrap;
+    min-width: 0; overflow: hidden; text-overflow: ellipsis;
+  }
+  .rb-trade-table tbody td.rb-m-head .rb-m-acct-sfx { display: none; }
+  .rb-m-det-btn {
+    display: inline-flex; align-items: center; flex-shrink: 0;
+    font-size: 11px; line-height: 1.2; padding: 2px 7px; border-radius: 999px;
+    border: 1px solid var(--line); background: var(--paper); color: var(--ink-2); cursor: pointer;
+  }
+  .rb-trade-table tbody td.rb-m-qty {
+    grid-column: 1 / 3; grid-row: 2;
+    display: flex; align-items: baseline; justify-content: flex-start; text-align: left;
+    padding-top: 2px;
+  }
+  .rb-trade-table tbody td.rb-m-qty .rb-qty-strong { font-size: 13.5px; }
+  .rb-trade-table tbody td.rb-m-price {
+    grid-column: 3 / 4; grid-row: 2;
+    display: flex; align-items: baseline; justify-content: flex-end; text-align: right;
+    font-size: 12px; color: var(--ink-2); padding-top: 2px;
+  }
+  .rb-trade-table tbody td.rb-m-price::before { content: "参考价 "; font-size: 11px; color: var(--ink-3); margin-right: 3px; }
+  .rb-trade-table tbody td.rb-m-price .s { display: none; }
+  .rb-trade-table tbody td.rb-m-amt {
+    grid-column: 1 / 3; grid-row: 3;
+    display: flex; align-items: baseline; justify-content: flex-start; text-align: left;
+    font-size: 12.5px;
+  }
+  .rb-trade-table tbody td.rb-m-amt .rb-m-hide-amt { display: none; }
+  .rb-trade-table tbody td.rb-m-amt .rb-m-net-lbl { display: inline; font-size: 11px; color: var(--ink-2); margin-right: 3px; }
+  .rb-trade-table tbody td.rb-m-amt .s { display: inline; margin: 0; font-size: 12.5px; color: var(--ink); }
+  .rb-trade-table tbody td.rb-m-fee {
+    grid-column: 3 / 4; grid-row: 3;
+    display: flex; align-items: baseline; justify-content: flex-end; text-align: right;
+    font-size: 11.5px; color: var(--ink-2);
+  }
+  .rb-trade-table tbody td.rb-m-fee::before { content: "费 "; font-size: 11px; color: var(--ink-3); margin-right: 2px; }
+  .rb-trade-table tbody tr:not(.rb-m-open) td.rb-m-fee .s { display: none; }
+  .rb-trade-table tbody tr:not(.rb-m-open) td.rb-m-detail { display: none !important; }
+  .rb-trade-table tbody tr.rb-m-open td.rb-m-detail {
+    grid-column: 1 / -1; display: flex; flex-wrap: wrap; justify-content: flex-end; align-items: baseline;
+    gap: 2px 6px; padding: 4px 0 0; margin-top: 2px; border-top: 1px dotted var(--line-soft);
+    text-align: right; white-space: normal !important; overflow-wrap: anywhere; font-size: 11.5px;
+  }
+  .rb-trade-table tbody tr.rb-m-open td.rb-m-detail::before {
+    content: attr(data-label); color: var(--ink-2); font-size: 11px; text-align: left; flex-shrink: 0; margin-right: auto;
+  }
+  .rb-trade-table tbody tr.rb-m-open td.rb-m-detail .s { display: inline; margin-left: 4px; font-size: 11.5px; color: var(--ink-2); }
+  .rb-trade-table tbody tr.rb-m-open td.rb-m-reason { display: block; text-align: left; line-height: 1.5; }
+  .rb-trade-table tbody tr.rb-m-open td.rb-m-reason::before { display: block; margin-bottom: 2px; }
+
+  .rb-order-table tbody tr.rb-foot-row {
+    display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: 2px 10px;
+    background: var(--head); padding: 7px 10px; border-radius: 6px; font-size: 12px;
+  }
+  .rb-order-table tbody tr.rb-foot-row td {
+    display: inline-flex; align-items: baseline; gap: 4px; padding: 0; border: 0; white-space: normal; text-align: left !important;
+  }
+  .rb-order-table tbody tr.rb-foot-row td::before { display: none; }
+  .rb-order-table tbody tr.rb-foot-row td.rb-m-foot-note { display: none !important; }
 }
 .rb-cp-preview { margin-top: 10px; padding: 10px 12px; border-radius: 8px; background: var(--paper); border: 1px solid var(--line-soft); }
 .rb-cp-kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(135px, 1fr)); gap: 8px; margin-bottom: 8px; }
@@ -149,6 +292,7 @@
 {% macro price(value, kind) %}{% if value is none %}—{% elif kind == 'STOCK' %}{{ '%.2f'|format(value) }}{% elif kind in ('ETF', 'CB') %}{{ '%.3f'|format(value) }}{% else %}{{ value }}{% endif %}{% endmacro %}
 {% macro code_link(code, kind) %}{% if code %}{{ code|stock(none, kind) }}{% else %}—{% endif %}{% endmacro %}
 
+<div class="rb-page-flow">
 <div class="head" style="margin-bottom:14px;">
   <div>
     <h1>差额调仓指令单</h1>
@@ -156,32 +300,33 @@
     <p><strong>{{ sm.name }}</strong> · <a href="{{ url('/holdings-backtest', account=account, target_scheme=sm.ref) }}">持仓回测</a> ·
       <a href="{{ url('/backtest', account=account, focus=sm.ref) }}#bt-main-chart">区间曲线</a></p>
     {% endif %}
-    <p class="sub">当前持仓来源为 {{ plan.source_label }}。下载时会按该来源重新计算。</p>
-    <p class="sub">
+    <p class="sub rb-m-hide-sub">当前持仓来源为 {{ plan.source_label }}。下载时会按该来源重新计算。</p>
+    <p class="sub rb-m-hide-sub">
       比较持仓与目标大类的差额，按各账户可用资金生成指令。请在券商、基金或银行 App 内下单。
     </p>
   </div>
   <div class="actions rb-no-print" id="rb-output-actions">
-    <a class="btn" href="#rb-orders-anchor">直达买卖清单 ↓</a>
+    <button type="button" class="btn rb-m-only" onclick="rbJumpConfig()">改方案/参数</button>
+    <a class="btn rb-m-hide-btn" href="#rb-orders-anchor">直达买卖清单 ↓</a>
     <a class="btn" download href="{{ export_csv_url }}">{{ '下载分期调仓 CSV' if staged else '导出指令单 CSV' }}</a>
-    <button type="button" class="primary" onclick="window.print()">{{ '打印分期调仓' if staged else '打印调仓计划' }}</button>
+    <button type="button" class="primary rb-m-hide-btn" onclick="window.print()">{{ '打印分期调仓' if staged else '打印调仓计划' }}</button>
   </div>
 </div>
 
 {% if plan.used_demo_fallback %}
-<div class="note rb-no-print">
+<div class="note rb-no-print rb-m-alert">
   当前业务库尚未导入真实账户，已自动预填示例持仓（<code>518880 10000</code> + <code>600036 2000</code> + 现金 <code>100,000</code> 元）供立即测算。您可以直接改写下方持仓、切到「模拟账户演练」，或前往 <a href="{{ url('/import', account=account) }}">导入持仓</a> / <a href="{{ url('/accounts', account=account) }}">账户与现金</a>。
 </div>
 {% endif %}
 
 {% if plan.small_capital_alert and not staged %}
-<div class="note err">
+<div class="note err rb-m-alert">
   <strong>极小资金拦截提示：</strong>当前资金基数（{{ "{:,.2f}".format(s.post_deposit_assets) }} 元）过小，不适用场内整手方案（100 股/份门槛易导致严重配偏或无法建仓）。<a href="/allocation?mode=otc">改用场外按金额申购模式 →</a>
 </div>
 {% endif %}
 
 {% if not staged and plan.warnings %}
-<details class="rb-warn-fold">
+<details class="rb-warn-fold rb-m-alert">
   <summary>执行与风控提醒（共 {{ plan.warnings|length }} 条 · 点击展开明细）</summary>
   <ul>
   {% for w in plan.warnings %}
@@ -191,7 +336,9 @@
 </details>
 {% endif %}
 
-<section class="rb-card rb-no-print" aria-label="调仓参数与持仓来源配置">
+<section class="rb-card rb-no-print rb-m-config-card" id="rb-config-section" aria-label="调仓参数与持仓来源配置">
+  <details class="rb-m-collapse rb-cfg-fold" id="rb-cfg-fold" open>
+  <summary class="rb-m-fold-sum">切换方案 / 账户 / 额外现金（当前：{{ sm.name }}）</summary>
   <form method="post" action="/rebalance/plan" id="rb-form">
     <input type="hidden" name="account" value="{{ account or '' }}">
     <input type="hidden" name="source_mode" id="rb-source-mode" value="{{ plan.resolved_source_mode }}">
@@ -539,11 +686,14 @@
     </div>
     {% endif %}
   </div>
+  </details>
 </section>
 
 <div id="rb-output">
 {% if plan.current_holdings %}
-<section class="rb-card" aria-label="现有持仓">
+<section class="rb-card rb-m-cur-card" aria-label="现有持仓">
+  <details class="rb-m-collapse rb-sec-fold" open>
+  <summary class="rb-m-fold-sum">现有持仓（{{ plan.current_holdings|length }} 只 · 总资产 {{ "{:,.0f}".format(s.current_total_assets) }} 元）</summary>
   <h2>现有持仓<span class="hint">现金 {{ "{:,.2f}".format(s.current_cash) }} 元 · 总资产 {{ "{:,.2f}".format(s.current_total_assets) }} 元</span></h2>
   <div class="tablewrap">
     <table class="rb-compact-table rb-order-table">
@@ -562,11 +712,12 @@
       </tbody>
     </table>
   </div>
+  </details>
 </section>
 {% endif %}
 
 {% if staged %}
-<section class="rb-card" id="rb-orders-anchor" aria-label="分期调仓计划">
+<section class="rb-card rb-m-staged-card" id="rb-orders-anchor" aria-label="分期调仓计划">
   <div class="rb-order-head">
     <h2>分期调仓计划 · {{ sm.name }}</h2>
     <a class="btn rb-no-print" download href="{{ export_csv_url }}">下载 CSV</a>
@@ -665,11 +816,11 @@
 </div>
 
 {% if plan.band_status %}
-<div class="note {{ 'ok' if not plan.band_status.triggered else '' }}">
+<div class="note {{ 'ok' if not plan.band_status.triggered else '' }} rb-m-alert">
   <strong>本方案的大类偏离检查</strong>　{{ plan.band_status.summary }}
 </div>
 {% elif plan.strategy_note %}
-<div class="note ok">
+<div class="note ok rb-m-alert">
   <strong>策略说明：</strong>{{ plan.strategy_note }}
 </div>
 {% endif %}
@@ -706,7 +857,9 @@
 </div>
 
 {% if plan.account_plans and plan.account_plans|length > 1 %}
-<section class="rb-card" aria-label="多真实账户逐户资金与执行闭合总览">
+<section class="rb-card rb-m-acct-card" aria-label="多真实账户逐户资金与执行闭合总览">
+  <details class="rb-m-collapse rb-sec-fold" open>
+  <summary class="rb-m-fold-sum">分户资金闭合总览（共 {{ plan.account_plans|length }} 户）</summary>
   <div class="rb-order-head">
     <h2>分户资金闭合总览<span class="hint">各券商账户独立核算资金与可卖股数，绝不跨户挪用</span></h2>
     <span class="rb-step-badge hold">共 {{ plan.account_plans|length }} 个独立账户</span>
@@ -745,18 +898,19 @@
       </tbody>
     </table>
   </div>
+  </details>
 </section>
 {% endif %}
 
 <!-- 第一步 · 先卖清单 -->
-<section class="rb-card" aria-label="第一步 先卖清单">
+<section class="rb-card rb-m-sell-card" aria-label="第一步 先卖清单">
   <div class="rb-order-head">
     <h2>第一步 · 先卖清单<span class="hint">卖出回款到账后再买入。场外基金持有不足 7 天通常收取至少 1.5% 的赎回费。</span></h2>
     <span class="rb-step-badge sell">共 {{ s.sell_count }} 笔 · 预计净回笼 {{ "{:,.2f}".format(s.sell_net_proceeds) }} 元</span>
   </div>
   {% if plan.sell_orders %}
   <div class="tablewrap">
-    <table class="rb-compact-table rb-order-table">
+    <table class="rb-compact-table rb-order-table rb-trade-table">
       <thead>
         <tr>
           <th class="rb-check-cell">已下</th>
@@ -774,14 +928,14 @@
         {% for o in plan.sell_orders %}
         <tr>
           <td class="rb-check-cell" data-label="已下"><input type="checkbox" aria-label="标记已下单" onchange="this.closest('tr').classList.toggle('rb-row-done', this.checked)"></td>
-          <td class="l rb-name-cell rb-m-head" data-label="标的"><span class="rb-side-sell" style="margin-right:4px;">卖</span><strong>{{ o.name }}</strong><span class="s">{{ code_link(o.code, o.instrument_type) }}{% if show_acct_col %} · {{ o.account_id }}{% endif %}</span></td>
-          <td class="l" data-label="类别"><span class="chip">{{ o.board_label }}</span></td>
-          <td class="num" data-label="现持 / 目标">{{ qty(o.held_qty, o.instrument_type) }}<span class="s">→ {{ qty(o.target_qty, o.instrument_type) }}</span></td>
-          <td class="num" data-label="卖出数量"><span class="rb-qty-strong">{{ qty(o.trade_qty, o.instrument_type) }}</span></td>
-          <td class="num" data-label="参考价">{{ price(o.price, o.instrument_type) }}<span class="s">{{ o.price_date or '—' }}</span></td>
-          <td class="num" data-label="卖出 / 净回笼">{{ "{:,.2f}".format(o.trade_amount) }}<span class="s"><strong>+{{ "{:,.2f}".format(o.cash_impact) }} 元</strong></span></td>
-          <td class="num" data-label="费用">{{ "{:,.2f}".format(o.fee) }} / {{ "{:,.2f}".format(o.fee_min5) }}<span class="s">税 {{ "{:,.2f}".format(o.stamp_duty) }}</span></td>
-          <td class="l wrap sub rb-m-reason" data-label="原因与风控">
+          <td class="l rb-name-cell rb-m-head" data-label="标的"><span class="rb-m-title-wrap"><span class="rb-side-sell" style="margin-right:4px;">卖</span><strong>{{ o.name }}</strong><span class="s">{{ code_link(o.code, o.instrument_type) }}{% if show_acct_col %}<span class="rb-m-acct-sfx"> · {{ o.account_id }}</span>{% endif %}</span></span><button type="button" class="rb-m-det-btn" onclick="rbToggleRowDetail(this)">详情 ▾</button></td>
+          <td class="l rb-m-detail" data-label="类别"><span class="chip">{{ o.board_label }}</span>{% if show_acct_col %}<span class="rb-m-only s">{{ o.account_id }}</span>{% endif %}</td>
+          <td class="num rb-m-detail" data-label="现持 / 目标">{{ qty(o.held_qty, o.instrument_type) }}<span class="s">→ {{ qty(o.target_qty, o.instrument_type) }}</span></td>
+          <td class="num rb-m-qty" data-label="卖出数量"><span class="rb-qty-strong">{{ qty(o.trade_qty, o.instrument_type) }}</span></td>
+          <td class="num rb-m-price" data-label="参考价">{{ price(o.price, o.instrument_type) }}<span class="s">{{ o.price_date or '—' }}</span></td>
+          <td class="num rb-m-amt" data-label="卖出 / 净回笼"><span class="rb-m-hide-amt">{{ "{:,.2f}".format(o.trade_amount) }}</span><span class="rb-m-net-lbl">回笼</span><span class="s"><strong>+{{ "{:,.2f}".format(o.cash_impact) }} 元</strong></span></td>
+          <td class="num rb-m-fee" data-label="费用">{{ "{:,.2f}".format(o.fee) }} / {{ "{:,.2f}".format(o.fee_min5) }}<span class="s">税 {{ "{:,.2f}".format(o.stamp_duty) }}</span></td>
+          <td class="l wrap sub rb-m-reason rb-m-detail" data-label="原因与风控">
             {{ o.reason }}
             {% for rt in o.risk_tags %}
             <span class="rb-risk-pill {{ 'red' if '跌停' in rt or '溢价' in rt else '' }}">{{ rt }}</span>
@@ -790,10 +944,10 @@
         </tr>
         {% endfor %}
         <tr class="rb-foot-row">
-          <td class="l" colspan="6">第一步卖出合计（{{ s.sell_count }} 笔）</td>
-          <td class="num">{{ "{:,.2f}".format(s.sell_gross) }}<span class="s">回笼 +{{ "{:,.2f}".format(s.sell_net_proceeds) }}</span></td>
-          <td class="num">{{ "{:,.2f}".format(s.sell_fee) }} / {{ "{:,.2f}".format(s.sell_fee_min5) }}</td>
-          <td class="l wrap">免五口径：股卖0.08%(含印花税0.05%)、ETF 0.02%免税，并列最低5元对照</td>
+          <td class="l" colspan="6">卖出合计（{{ s.sell_count }} 笔）</td>
+          <td class="num"><span class="rb-m-hide-amt">{{ "{:,.2f}".format(s.sell_gross) }}</span><span class="s">回笼 +{{ "{:,.2f}".format(s.sell_net_proceeds) }}</span></td>
+          <td class="num">费 {{ "{:,.2f}".format(s.sell_fee) }} / {{ "{:,.2f}".format(s.sell_fee_min5) }}</td>
+          <td class="l wrap rb-m-foot-note">免五口径：股卖0.08%(含印花税0.05%)、ETF 0.02%免税，并列最低5元对照</td>
         </tr>
       </tbody>
     </table>
@@ -803,35 +957,41 @@
     {% if plan.incremental_only %}
     已启用<strong>「仅增量买入不卖出（定投无税再平衡）」</strong>模式：本次不卖出任何持仓，印花税 <strong>0.00 元</strong>，直接进入第二步增量买入。
     {% else %}
-    当前无需减仓，买入前请确认下方资金状态。
+    当前无需减仓，直接看下方买入清单。
     {% endif %}
   </div>
   {% endif %}
 </section>
 
 <!-- 第二步 · 后买清单 -->
-<section class="rb-card" aria-label="第二步 后买清单">
+<section class="rb-card rb-m-buy-card" aria-label="第二步 后买清单">
   <div class="rb-order-head">
     <h2>第二步 · 后买清单<span class="hint">按买入金额降序，确认卖款到账后再核对买单</span></h2>
     <span class="rb-step-badge buy">共 {{ s.buy_count }} 笔 · 实付含佣 {{ "{:,.2f}".format(s.buy_total_cost) }} 元</span>
   </div>
   {% if plan.quote_previews %}
-  <div class="note">
-    <strong>{{ plan.quote_previews|length }} 项跨境基金超过 5% 溢价上限或缺有效市价，目标差额另列。</strong>
-    {% for item in plan.quote_previews %}
-    <div>{% if show_acct_col %}{{ item.account_id }} · {% endif %}{{ item.code }} {{ item.name }} · 目标缺口 {{ "{:,.2f}".format(item.target_gap) }} 元 · {{ item.reason }}</div>
-    {% endfor %}
-  </div>
+  <details class="rb-m-collapse rb-note-fold" open>
+    <summary>{{ plan.quote_previews|length }} 项跨境基金超 5% 溢价/缺价（暂缓买入）</summary>
+    <div class="note">
+      <strong>{{ plan.quote_previews|length }} 项跨境基金超过 5% 溢价上限或缺有效市价，目标差额另列。</strong>
+      {% for item in plan.quote_previews %}
+      <div>{% if show_acct_col %}{{ item.account_id }} · {% endif %}{{ item.code }} {{ item.name }} · 目标缺口 {{ "{:,.2f}".format(item.target_gap) }} 元 · {{ item.reason }}</div>
+      {% endfor %}
+    </div>
+  </details>
   {% endif %}
   {% if plan.settlement.pending_buy_count or plan.settlement.otc_net_expected or plan.settlement.gold_net_expected %}
-  <div class="note">
-    <strong>{{ plan.settlement.pending_buy_count }} 笔仅供预览，资金或报价待确认。</strong>
-    账面现金 {{ "{:,.2f}".format(s.current_cash) }} 元。场外基金预计净回款 {{ "{:,.2f}".format(plan.settlement.otc_net_expected) }} 元，积存金预计回款 {{ "{:,.2f}".format(plan.settlement.gold_net_expected) }} 元，到账前不可用。常规赎回费未核实，请按实际到账金额重算。
-    {% if plan.settlement.redemption_gap > 0 %}
-    <strong>假设场内卖款和新增资金均已可用，合计仍缺 {{ "{:,.2f}".format(plan.settlement.redemption_gap) }} 元。</strong>
-    请核对赎回费、到账日期和各户余额，到账后重算。
-    {% endif %}
-  </div>
+  <details class="rb-m-collapse rb-note-fold" open>
+    <summary>{{ plan.settlement.pending_buy_count }} 笔待回款/核价提示（账面现金 {{ "{:,.0f}".format(s.current_cash) }} 元）</summary>
+    <div class="note">
+      <strong>{{ plan.settlement.pending_buy_count }} 笔仅供预览，资金或报价待确认。</strong>
+      账面现金 {{ "{:,.2f}".format(s.current_cash) }} 元。场外基金预计净回款 {{ "{:,.2f}".format(plan.settlement.otc_net_expected) }} 元，积存金预计回款 {{ "{:,.2f}".format(plan.settlement.gold_net_expected) }} 元，到账前不可用。常规赎回费未核实，请按实际到账金额重算。
+      {% if plan.settlement.redemption_gap > 0 %}
+      <strong>假设场内卖款和新增资金均已可用，合计仍缺 {{ "{:,.2f}".format(plan.settlement.redemption_gap) }} 元。</strong>
+      请核对赎回费、到账日期和各户余额，到账后重算。
+      {% endif %}
+    </div>
+  </details>
   {% endif %}
   {% if plan.pooled_accounts %}
   <details><summary>逐户现款核对</summary>
@@ -842,7 +1002,7 @@
   {% endif %}
   {% if plan.buy_orders %}
   <div class="tablewrap">
-    <table class="rb-compact-table rb-order-table">
+    <table class="rb-compact-table rb-order-table rb-trade-table">
       <thead>
         <tr>
           <th class="rb-check-cell">已下</th>
@@ -860,14 +1020,14 @@
         {% for o in plan.buy_orders %}
         <tr>
           <td class="rb-check-cell" data-label="已下">{% if o.pending_quote %}待核价{% elif o.pending_funding %}待重算{% else %}<input type="checkbox" aria-label="标记已下单" onchange="this.closest('tr').classList.toggle('rb-row-done', this.checked)">{% endif %}</td>
-          <td class="l rb-name-cell rb-m-head" data-label="标的"><span class="rb-side-buy" style="margin-right:4px;">{{ '待核价' if o.pending_quote else '买' }}</span><strong>{{ o.name }}</strong><span class="s">{{ code_link(o.code, o.instrument_type) }}{% if show_acct_col %} · {{ o.account_id }}{% endif %}</span></td>
-          <td class="l" data-label="类别"><span class="chip">{{ o.board_label }}</span></td>
-          <td class="num" data-label="现持 / 目标">{{ qty(o.held_qty, o.instrument_type) }}<span class="s">→ {{ qty(o.target_qty, o.instrument_type) }}</span></td>
-          <td class="num" data-label="买入数量"><span class="rb-qty-strong">{{ "{:,.2f} 元".format(o.trade_amount) if o.instrument_type == 'OTC_FUND' else qty(o.trade_qty, o.instrument_type) }}</span></td>
-          <td class="num" data-label="参考价">{{ price(o.price, o.instrument_type) }}<span class="s">{{ o.price_date or '—' }}</span></td>
-          <td class="num" data-label="买入 / 实付">{{ "{:,.2f}".format(o.trade_amount) }}<span class="s"><strong>-{{ "{:,.2f}".format(o.cash_impact) }} 元</strong></span></td>
-          <td class="num" data-label="费用">{{ "{:,.2f}".format(o.fee) }} / {{ "{:,.2f}".format(o.fee_min5) }}</td>
-          <td class="l wrap sub rb-m-reason" data-label="原因与风控">
+          <td class="l rb-name-cell rb-m-head" data-label="标的"><span class="rb-m-title-wrap"><span class="rb-side-buy" style="margin-right:4px;">{{ '待核价' if o.pending_quote else '买' }}</span><strong>{{ o.name }}</strong><span class="s">{{ code_link(o.code, o.instrument_type) }}{% if show_acct_col %}<span class="rb-m-acct-sfx"> · {{ o.account_id }}</span>{% endif %}</span></span><button type="button" class="rb-m-det-btn" onclick="rbToggleRowDetail(this)">详情 ▾</button></td>
+          <td class="l rb-m-detail" data-label="类别"><span class="chip">{{ o.board_label }}</span>{% if show_acct_col %}<span class="rb-m-only s">{{ o.account_id }}</span>{% endif %}</td>
+          <td class="num rb-m-detail" data-label="现持 / 目标">{{ qty(o.held_qty, o.instrument_type) }}<span class="s">→ {{ qty(o.target_qty, o.instrument_type) }}</span></td>
+          <td class="num rb-m-qty" data-label="买入数量"><span class="rb-qty-strong">{{ "{:,.2f} 元".format(o.trade_amount) if o.instrument_type == 'OTC_FUND' else qty(o.trade_qty, o.instrument_type) }}</span></td>
+          <td class="num rb-m-price" data-label="参考价">{{ price(o.price, o.instrument_type) }}<span class="s">{{ o.price_date or '—' }}</span></td>
+          <td class="num rb-m-amt" data-label="买入 / 实付"><span class="rb-m-hide-amt">{{ "{:,.2f}".format(o.trade_amount) }}</span><span class="rb-m-net-lbl">实付</span><span class="s"><strong>-{{ "{:,.2f}".format(o.cash_impact) }} 元</strong></span></td>
+          <td class="num rb-m-fee" data-label="费用">{{ "{:,.2f}".format(o.fee) }} / {{ "{:,.2f}".format(o.fee_min5) }}</td>
+          <td class="l wrap sub rb-m-reason rb-m-detail" data-label="原因与风控">
             <strong>{{ o.funding_status }}</strong>
             {{ o.reason }}
             {% if o.is_cross_border and o.premium is not none %}
@@ -880,10 +1040,10 @@
         </tr>
         {% endfor %}
         <tr class="rb-foot-row">
-          <td class="l" colspan="6">第二步买入合计（{{ s.buy_count }} 笔）</td>
-          <td class="num">{{ "{:,.2f}".format(s.buy_gross) }}<span class="s">实付 -{{ "{:,.2f}".format(s.buy_total_cost) }}</span></td>
-          <td class="num">{{ "{:,.2f}".format(s.buy_fee) }} / {{ "{:,.2f}".format(s.buy_fee_min5) }}</td>
-          <td class="l wrap">费用按免五比例（股票买0.03%/卖0.08%、ETF 0.02%）与最低5元对照</td>
+          <td class="l" colspan="6">买入合计（{{ s.buy_count }} 笔）</td>
+          <td class="num"><span class="rb-m-hide-amt">{{ "{:,.2f}".format(s.buy_gross) }}</span><span class="s">实付 -{{ "{:,.2f}".format(s.buy_total_cost) }}</span></td>
+          <td class="num">费 {{ "{:,.2f}".format(s.buy_fee) }} / {{ "{:,.2f}".format(s.buy_fee_min5) }}</td>
+          <td class="l wrap rb-m-foot-note">费用按免五比例（股票买0.03%/卖0.08%、ETF 0.02%）与最低5元对照</td>
         </tr>
       </tbody>
     </table>
@@ -894,6 +1054,8 @@
   </div>
   {% endif %}
 
+  <details class="rb-m-collapse rb-conserve-fold {% if not s.cash_conserved %}err{% endif %}" open>
+  <summary>资金核对（{{ '通过' if s.cash_conserved else '异常' }}）· 留存现金 {{ "{:,.2f}".format(s.ending_cash) }} 元</summary>
   <div class="rb-conserve {% if not s.cash_conserved %}err{% endif %}">
     <div>
       <strong>全部到账后资金核对（{{ '通过' if s.cash_conserved else '异常' }}）</strong>
@@ -905,6 +1067,7 @@
       资产恒等：调仓后市值 {{ "{:,.2f}".format(s.ending_market_value) }} + 留存现金 {{ "{:,.2f}".format(s.ending_cash) }} + 免五总费 {{ "{:,.2f}".format(s.total_fees) }} = <strong>{{ "{:,.2f}".format(s.post_deposit_assets) }} 元</strong>（传统最低 5 元口径总费 {{ "{:,.2f}".format(s.total_fees_min5) }} 元）
     </div>
   </div>
+  </details>
 
   {% if plan.skipped_targets %}
   <details style="margin-top:10px;">
@@ -938,7 +1101,9 @@
 
 {% if plan.unexecutable_items %}
 <!-- 受限 / 停牌 / 缺价不可执行明细 -->
-<section class="rb-card" aria-label="受限、停牌或未匹配不可执行持仓">
+<section class="rb-card rb-m-freeze-card" aria-label="受限、停牌或未匹配不可执行持仓">
+  <details class="rb-m-collapse rb-sec-fold" open>
+  <summary class="rb-m-fold-sum">冻结与不可执行持仓（共 {{ plan.unexecutable_items|length }} 项）</summary>
   <div class="rb-order-head">
     <h2>冻结与不可执行持仓明细<span class="hint">受限 T+1 锁定、停牌、缺最新收盘价或未匹配标的，严禁纳入明日可卖/可买数量</span></h2>
     <span class="rb-step-badge warn">共 {{ plan.unexecutable_items|length }} 项不可交易</span>
@@ -973,11 +1138,14 @@
       </tbody>
     </table>
   </div>
+  </details>
 </section>
 {% endif %}
 
 <!-- 第三步 · 保留不动清单 -->
-<section class="rb-card" aria-label="第三步 保留不动清单">
+<section class="rb-card rb-m-hold-card" aria-label="第三步 保留不动清单">
+  <details class="rb-m-collapse rb-sec-fold" open>
+  <summary class="rb-m-fold-sum">第三步 · 保留不动清单（{{ s.hold_count }} 只 · {{ "{:,.0f}".format(s.hold_value) }} 元）</summary>
   <div class="rb-order-head">
     <h2>第三步 · 保留不动清单<span class="hint">偏差在容忍带内或定投模式免卖持仓，减少无谓手续费</span></h2>
     <span class="rb-step-badge hold">共 {{ s.hold_count }} 只 · 合计市值 {{ "{:,.2f}".format(s.hold_value) }} 元</span>
@@ -1024,7 +1192,7 @@
           <td class="l" colspan="{{ 8 if show_acct_col else 7 }}">保留不动持仓合计（{{ s.hold_count }} 只）</td>
           <td class="num">{{ "{:,.2f}".format(s.hold_value) }}</td>
           <td class="num">{{ "%.2f%%"|format(s.hold_value / s.post_deposit_assets * 100 if s.post_deposit_assets > 0 else 0) }}</td>
-          <td class="l" colspan="3">0 笔交易，0 元佣金与印花税</td>
+          <td class="l rb-m-foot-note" colspan="3">0 笔交易，0 元佣金与印花税</td>
         </tr>
       </tbody>
     </table>
@@ -1034,11 +1202,14 @@
     本次全部持仓均已纳入上方卖出或买入调仓清单（或当前为全现金首次建仓），无单独保留持仓。
   </div>
   {% endif %}
+  </details>
 </section>
 {% endif %}
 
 {% if not staged and plan.class_compare %}
-<section class="rb-card" aria-label="大类资产配置前后对照">
+<section class="rb-card rb-m-class-card" aria-label="大类资产配置前后对照">
+  <details class="rb-m-collapse rb-sec-fold" open>
+  <summary class="rb-m-fold-sum">大类资产权重对照（调仓前 / 目标 / 调仓后）</summary>
   <h2>大类资产权重：调仓前 vs 目标 vs 调仓后</h2>
   <div class="rb-class-grid">
     {% for c in plan.class_compare %}
@@ -1066,6 +1237,7 @@
     </div>
     {% endfor %}
   </div>
+  </details>
 </section>
 {% endif %}
 
@@ -1073,8 +1245,29 @@
   打印时间：{{ now }}（北京时间） · 参考价格使用各证券最新收盘价、净值或克价。
 </div>
 </div>
+</div>
 
 <script>
+function rbToggleRowDetail(btn) {
+  const tr = btn.closest('tr');
+  if (!tr) return;
+  const opened = tr.classList.toggle('rb-m-open');
+  btn.textContent = opened ? '收起 ▴' : '详情 ▾';
+}
+
+function rbJumpConfig() {
+  const d = document.getElementById('rb-cfg-fold');
+  if (d) d.open = true;
+  const sec = document.getElementById('rb-config-section');
+  if (sec) sec.scrollIntoView({ behavior: 'smooth', block: 'start' });
+}
+
+function rbApplyMobileCollapse() {
+  if (window.innerWidth <= 780) {
+    document.querySelectorAll('details.rb-m-collapse').forEach(function (d) { d.open = false; });
+  }
+}
+rbApplyMobileCollapse();
 function rbMarkChanged() {
   document.getElementById('rb-changed').hidden = false;
   document.getElementById('rb-output').hidden = true;
