@@ -776,9 +776,21 @@ def list_account_sources(db_path: Path | str | None = None) -> dict:
             port_rows.sort(key=lambda x: x[0])
             sim_accounts.extend(item for _, item in port_rows)
 
+    canonical_order = list(alloc_engine.fund_portfolios.SCHEME_CATEGORY_ORDER) + ["规则模拟盘（含实盘演练持仓）"]
+    grouped_sim: dict[str, list[dict]] = {}
+    for item in sim_accounts:
+        grouped_sim.setdefault(item["group"], []).append(item)
+    sim_groups: list[tuple[str, list[dict]]] = []
+    for gname in canonical_order:
+        if gname in grouped_sim:
+            sim_groups.append((gname, grouped_sim.pop(gname)))
+    for gname, items in grouped_sim.items():
+        sim_groups.append((gname, items))
+
     return {
         "real_accounts": real_accounts,
         "sim_accounts": sim_accounts,
+        "sim_groups": sim_groups,
     }
 
 

@@ -644,8 +644,8 @@ def run_holdings_backtest(
     vol = daily_returns.std(axis=0)
     metrics = {}
     calendar_years = sorted(set(dates.year))
-    # Ballast 候选方案在同窗封存库中已历经 108 条去重候选筛选，用于计算严格去噪夏普 DSR（扣多重试错运气）
-    sealed_n_trials = 108
+    # Ballast 候选方案在历史研究与同窗封存库中可核计试错约 957 次，用于计算严格去噪夏普 DSR（扣多重试错运气）
+    sealed_n_trials = 957
     for i, key in enumerate(("user", "target", "bench")):
         row = multi_year.compute_interval_metrics(dated, nav_lists[i], nav_lists[1], rf=_RF)
         _, win_years = multi_year.compute_yearly_returns(dated, nav_lists[i], calendar_years)

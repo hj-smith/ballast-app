@@ -397,12 +397,14 @@ table form { margin: 0; display: inline; }
 </div>
 
 <h2>买入论点证伪条件核查 <span class="hint">到期日复核 + 量化阈值实时对照</span></h2>
-<div class="grid2">
+<div style="display:grid;gap:14px;margin-bottom:14px;">
   <div class="panel">
     <h3>模型给出的改主意条件{% if llm.day %}（{{ llm.day }}）{% endif %}</h3>
     {% if llm.rows %}
-    <div class="tablewrap" style="max-height:300px;overflow:auto">
-      <table><thead><tr><th class="l">证券</th><th class="l">结论</th><th class="l">改主意条件</th><th class="l">建议阈值</th></tr></thead>
+    <div class="tablewrap" style="max-height:360px;overflow:auto">
+      <table style="width:100%;table-layout:fixed;font-size:12.5px;">
+        <colgroup><col style="width:15%"><col style="width:18%"><col style="width:45%"><col style="width:22%"></colgroup>
+        <thead><tr><th class="l">证券</th><th class="l">结论</th><th class="l">改主意条件</th><th class="l">建议阈值</th></tr></thead>
       <tbody>{% for row in llm.rows %}
         {% set info = names.get(row.security_id, {}) %}
         <tr><td class="l">{% if row.security_id == '组合' %}组合{% else %}{{ info.get('code', row.security_id)|stock(info.get('name')) }}{% endif %}</td>

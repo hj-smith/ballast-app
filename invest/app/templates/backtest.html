@@ -90,6 +90,9 @@ const __btDataPromise = fetchCurves(fundCapital).then(data => ({ data }), error 
   background: var(--card); border: 1px solid var(--line-soft); border-radius: 7px; padding: 4px 9px;
 }
 .bt-badge b { font-variant-numeric: tabular-nums; }
+.bt-table { width: 100%; table-layout: fixed; font-size: 12px; }
+.bt-table th, .bt-table td { padding: 6px 5px; white-space: normal; word-break: break-word; vertical-align: middle; }
+.bt-table td.num { white-space: nowrap; }
 .bt-table th[data-sort] { cursor: pointer; user-select: none; }
 .bt-table th[data-sort]:hover { color: var(--clay-deep); }
 .bt-table th.sort-asc::after { content: " ▲"; font-size: 10px; color: var(--clay); }
@@ -274,7 +277,7 @@ const __btDataPromise = fetchCurves(fundCapital).then(data => ({ data }), error 
         <button type="button" data-preset="vanguard">两融与期指增压</button>
         <button type="button" data-preset="apex">全天候多引擎</button>
         <button type="button" data-preset="jepa">自研世界模型</button>
-        <button type="button" data-preset="featured" class="on">进攻门控与双审主力</button>
+        <button type="button" data-preset="featured" class="on">进攻门控与海外对照</button>
         <button type="button" data-preset="cross_asset">经典底盘与历史研究</button>
         <button type="button" data-preset="all">全部 ({{ mm.strategy_count }})</button>
       </div>
@@ -360,6 +363,9 @@ const __btDataPromise = fetchCurves(fundCapital).then(data => ({ data }), error 
     </div>
     <div class="tablewrap">
       <table class="bt-table" id="bt-metrics-table">
+        <colgroup>
+          <col style="width:23%"><col style="width:12%"><col style="width:13%"><col style="width:8%"><col style="width:8%"><col style="width:7%"><col style="width:8%"><col style="width:6%"><col style="width:7%"><col style="width:8%">
+        </colgroup>
         <thead>
           <tr>
             <th class="l" data-sort="name">策略名称</th>
@@ -1406,6 +1412,11 @@ document.addEventListener('DOMContentLoaded', async () => {
       } else {
         STRATEGIES.forEach(s => visible.add(s.id));
       }
+      // 同步联动下方绩效总表：选全部分类则展示全部，选具体分类则同步筛为「仅主图已选」
+      tableFilter = (p === 'all') ? 'all' : 'visible';
+      document.querySelectorAll('#bt-table-filter button').forEach(b => {
+        b.classList.toggle('on', b.dataset.tf === tableFilter);
+      });
       refreshAll(true);
     });
   });

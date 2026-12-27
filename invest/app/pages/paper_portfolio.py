@@ -172,10 +172,12 @@ def build_portfolio_context(port: str = "", msg: str = "", account: str = "") ->
         items = [p for p in default_items if p["category"] in cats and p["account_id"] not in seen_default_ids]
         if key == "主力旗舰（不借钱）":
             _flag_order = {
-                "PORT:fund_bg_pub12_iv20": 0,
-                "PORT:fund_bg_pub12_iv20:pg5": 1,
-                "PORT:fund_bg_dual_core_1x": 2,
-                "PORT:fund_bg_jepa_pa_v5": 3,
+                "PORT:fund_bg_pub12_iv20:pg5": 0,
+                "PORT:fund_bg_pub12_iv20": 1,
+                "PORT:fund_bg_dual_core_1x:pg5": 2,
+                "PORT:fund_bg_dual_core_1x": 3,
+                "PORT:fund_bg_jepa_pa_v5:pg5": 4,
+                "PORT:fund_bg_jepa_pa_v5": 5,
             }
             items.sort(key=lambda x: (_flag_order.get(x["account_id"], 99), x["account_id"]))
         for item in items:
@@ -200,8 +202,10 @@ def build_portfolio_context(port: str = "", msg: str = "", account: str = "") ->
             "cards": custom_items,
         })
 
+    _default_pg5 = f"PORT:{alloc_engine.DEFAULT_SCHEME}{pp.PREMIUM_GATE_SUFFIX}"
     selected_id = port if any(p["account_id"] == port for p in portfolios) else (
-        portfolios[0]["account_id"] if portfolios else ""
+        _default_pg5 if any(p["account_id"] == _default_pg5 for p in portfolios)
+        else (portfolios[0]["account_id"] if portfolios else "")
     )
     detail = pp.portfolio_detail(selected_id, include_history=True) if selected_id else None
     if detail:

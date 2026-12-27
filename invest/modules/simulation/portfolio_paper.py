@@ -471,9 +471,13 @@ MONTHLY_ALLOCATIONS = DUAL_MONTHLY.union(
 
 PREMIUM_GATE_PAIR_REFS: tuple[str, ...] = (
     "fund_bg_pub12_iv20",
+    "fund_bg_dual_core_1x",
+    "fund_bg_jepa_pa_v5",
     "fund_bg_vanguard_fix15",
     "fund_bg_vanguard_adap15",
     "fund_bg_vanguard_fut15",
+    "fund_bg_apex_cta1x",
+    "fund_bg_apex_t_cta1x",
     "fund_bg_apex_cta15",
     "fund_bg_apex_fut15",
 )

@@ -48,7 +48,11 @@
 .regime-track b.norm { background: #c28546; }
 .regime-track b.bear { background: #b23a2a; }
 .alloc-active-row td { background: #f7efe4; }
-.alloc-tag { display: inline-block; font-size: 11px; padding: 1px 6px; border-radius: 4px; background: var(--head); color: var(--ink-2); margin: 1px 4px 1px 0; white-space: nowrap; }
+.alloc-tag { display: inline-block; font-size: 11px; padding: 1px 6px; border-radius: 4px; background: var(--head); color: var(--ink-2); margin: 1px 4px 1px 0; white-space: normal; line-height: 1.3; }
+.alloc-fit-tbl { width: 100%; table-layout: fixed; font-size: 11.5px; }
+.alloc-fit-tbl th, .alloc-fit-tbl td { padding: 5px 4px; white-space: normal; word-break: break-word; vertical-align: middle; }
+.alloc-fit-tbl td.num { white-space: nowrap; }
+@media (max-width: 780px) { .alloc-fit-tbl { table-layout: auto; min-width: 680px; } }
 .alloc-tag.anchor { background: #e3f0e5; color: #1f5435; font-weight: 600; }
 .alloc-tag.enhance { background: #e4f1ef; color: #155c54; font-weight: 600; }
 .alloc-tag.live { background: #e9eff4; color: #2d5575; font-weight: 600; }
@@ -572,7 +576,10 @@
     <span class="sub">净值日期 {{ otc_plan.nav_range }}</span>
   </div>
   <div class="tablewrap">
-    <table>
+    <table class="alloc-fit-tbl" id="alloc-schemes-table">
+      <colgroup>
+        <col style="width:16%"><col style="width:9%"><col style="width:9%"><col style="width:6.5%"><col style="width:5.5%"><col style="width:5%"><col style="width:6.5%"><col style="width:6.5%"><col style="width:6%"><col style="width:6%"><col style="width:17%"><col style="width:7%">
+      </colgroup>
       <thead>
         <tr>
           <th class="l">场外代码</th>
@@ -777,7 +784,10 @@
     <span class="sub">按 100 份整手向下取整 · 行情截至 {{ data.as_of }} · 用支付宝或银行买，搜索对应的场外基金代码</span>
   </div>
   <div class="tablewrap">
-    <table id="allocation-etfs">
+    <table id="allocation-etfs" class="alloc-fit-tbl">
+      <colgroup>
+        <col style="width:6%"><col style="width:14%"><col style="width:8%"><col style="width:7%"><col style="width:9%"><col style="width:6%"><col style="width:9%"><col style="width:8%"><col style="width:9%"><col style="width:7%"><col style="width:17%">
+      </colgroup>
       <thead>
         <tr>
           <th class="l">代码</th><th class="l">ETF 名称</th><th class="l">角色</th>
@@ -1135,7 +1145,7 @@
       </div>
 
       <div class="tablewrap">
-        <table>
+        <table class="alloc-fit-tbl" id="dca-result-table">
           <thead>
             <tr>
               <th class="l">资产大类</th>
@@ -1355,7 +1365,10 @@
       第三方 QVIX 来自 {{ vrp.source }} · 最近收盘日 <strong>{{ vrp.expected_date or '日历待更新' }}</strong> · 过期数据仅作历史参考
     </div>
     <div class="tablewrap">
-      <table>
+      <table class="alloc-fit-tbl" id="vrp-radar-table">
+        <colgroup>
+          <col style="width:24%"><col style="width:11%"><col style="width:11%"><col style="width:11%"><col style="width:11%"><col style="width:32%">
+        </colgroup>
         <thead><tr><th class="l">标的</th><th>QVIX</th><th>HV20</th><th>VRP</th><th>IV分位</th><th class="l">状态（1.0×零杠杆）</th></tr></thead>
         <tbody>
           {% for r in vrp.rows %}
@@ -1502,7 +1515,10 @@
   <h2>{{ schemes|length }} 个跨资产配置方案对照（夏普按无风险利率 2% 计算）</h2>
   <p class="sub">各方案的回测期限见检验口径。长期估计考虑了黄金与美股的历史涨幅，缺少同期数据的项目显示为横线。</p>
   <div class="tablewrap">
-    <table>
+    <table class="alloc-fit-tbl" id="alloc-schemes-table">
+      <colgroup>
+        <col style="width:16%"><col style="width:9%"><col style="width:9%"><col style="width:6.5%"><col style="width:5.5%"><col style="width:5%"><col style="width:6.5%"><col style="width:6.5%"><col style="width:6%"><col style="width:6%"><col style="width:17%"><col style="width:7%">
+      </colgroup>
       <thead>
         <tr>
           <th class="l">方案名称</th><th class="l">检验口径</th><th class="l">定位</th><th>区间年化</th><th>夏普(rf=2%)</th><th>卡玛</th><th>最大回撤</th>

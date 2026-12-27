@@ -220,24 +220,24 @@ details.deriv-fold summary {
   .deriv-card table { font-size: 12px; width: max-content; min-width: 100%; }
   .deriv-card th, .deriv-card td { padding: 6px 6px; white-space: nowrap; }
   .deriv-cta-tbl, .deriv-fit-tbl { table-layout: auto; min-width: 720px; }
-  .deriv-legs-tbl, #sh-legs-table, #sl-legs-table { display: block; width: 100% !important; min-width: 0 !important; }
-  .deriv-legs-tbl thead, #sh-legs-table thead, #sl-legs-table thead { display: none; }
-  .deriv-legs-tbl tbody, #sh-legs-table tbody, #sl-legs-table tbody { display: grid; gap: 8px; }
-  .deriv-legs-tbl tbody tr, #sh-legs-table tbody tr, #sl-legs-table tbody tr {
+  .deriv-legs-tbl, #sh-legs-table, #sl-legs-table, .deriv-card-tbl { display: block; width: 100% !important; min-width: 0 !important; }
+  .deriv-legs-tbl thead, #sh-legs-table thead, #sl-legs-table thead, .deriv-card-tbl thead { display: none; }
+  .deriv-legs-tbl tbody, #sh-legs-table tbody, #sl-legs-table tbody, .deriv-card-tbl tbody { display: grid; gap: 8px; }
+  .deriv-legs-tbl tbody tr, #sh-legs-table tbody tr, #sl-legs-table tbody tr, .deriv-card-tbl tbody tr {
     display: grid; grid-template-columns: 1fr 1fr; gap: 5px 8px;
     background: var(--page); border: 1px solid var(--line-soft); border-radius: 7px; padding: 8px 10px;
   }
-  .deriv-legs-tbl tbody td, #sh-legs-table tbody td, #sl-legs-table tbody td {
+  .deriv-legs-tbl tbody td, #sh-legs-table tbody td, #sl-legs-table tbody td, .deriv-card-tbl tbody td {
     display: flex; justify-content: space-between; align-items: baseline; gap: 6px; padding: 2px 0; border: 0;
-    text-align: right; white-space: normal !important; font-size: 11.5px; min-width: 0;
+    text-align: right; white-space: normal !important; font-size: 11.5px; min-width: 0; overflow-wrap: anywhere;
   }
-  .deriv-legs-tbl tbody td::before, #sh-legs-table tbody td::before, #sl-legs-table tbody td::before {
+  .deriv-legs-tbl tbody td::before, #sh-legs-table tbody td::before, #sl-legs-table tbody td::before, .deriv-card-tbl tbody td::before {
     content: attr(data-label); color: var(--ink-2); font-size: 11px; text-align: left; flex-shrink: 0;
   }
-  .deriv-legs-tbl tbody td:first-child, #sh-legs-table tbody td:first-child, #sl-legs-table tbody td:first-child {
-    grid-column: 1 / -1; justify-content: flex-start; border-bottom: 1px solid var(--line-soft); padding-bottom: 5px; margin-bottom: 2px;
+  .deriv-legs-tbl tbody td:first-child, #sh-legs-table tbody td:first-child, #sl-legs-table tbody td:first-child, .deriv-card-tbl tbody td:first-child {
+    grid-column: 1 / -1; justify-content: flex-start; border-bottom: 1px solid var(--line-soft); padding-bottom: 5px; margin-bottom: 2px; text-align: left;
   }
-  .deriv-legs-tbl tbody td:first-child::before, #sh-legs-table tbody td:first-child::before, #sl-legs-table tbody td:first-child::before { display: none; }
+  .deriv-legs-tbl tbody td:first-child::before, #sh-legs-table tbody td:first-child::before, #sl-legs-table tbody td:first-child::before, .deriv-card-tbl tbody td:first-child::before { display: none; }
   .deriv-legs-tbl tbody td:nth-child(2), #sh-legs-table tbody td:nth-child(2), #sl-legs-table tbody td:nth-child(2) {
     grid-column: 1 / -1; justify-content: space-between; flex-wrap: wrap; text-align: left;
   }
@@ -1412,7 +1412,7 @@ details.deriv-fold summary {
     <span class="sub">逐日全扣双边 1-tick 价差 + 手续费 + 5 日换月成本，零虚构保证金重叠</span>
   </div>
   <div class="tablewrap" style="margin-bottom:14px;">
-    <table>
+    <table class="deriv-fit-tbl deriv-card-tbl" id="cta-carved-ledger">
       <thead>
         <tr>
           <th class="l">组合账本（实扣 10% 期货保证金现金）</th>
@@ -1427,13 +1427,13 @@ details.deriv-fold summary {
       <tbody>
         {% for lname, lv in cta_live.carved_out_ledger.items() %}
         <tr class="{{ 'deriv-row-anchor' if lname.endswith('_Only') else 'deriv-row-blend' }}">
-          <td class="l"><strong>{{ lname }}</strong></td>
-          <td class="num {{ 'deriv-pos' if not lname.endswith('_Only') else '' }}">{{ "%+.2f%%"|format(lv.full_cagr) }}</td>
-          <td class="num">{{ "%.2f%%"|format(lv.full_mdd) }}</td>
-          <td class="num"><strong>{{ "%.3f"|format(lv.full_sh) }}</strong></td>
-          <td class="num">{{ "%+.2f%%"|format(lv.post20_cagr) }}</td>
-          <td class="num">{{ "%.2f%%"|format(lv.post20_mdd) }}</td>
-          <td class="num">{% if lname.endswith('_Only') %}基准{% else %}{{ "%.4f"|format(lv.lwp_vs_core) }}{% endif %}</td>
+          <td class="l" data-label="组合账本"><strong>{{ lname }}</strong></td>
+          <td class="num {{ 'deriv-pos' if not lname.endswith('_Only') else '' }}" data-label="7.5年年化">{{ "%+.2f%%"|format(lv.full_cagr) }}</td>
+          <td class="num" data-label="最大回撤">{{ "%.2f%%"|format(lv.full_mdd) }}</td>
+          <td class="num" data-label="夏普"><strong>{{ "%.3f"|format(lv.full_sh) }}</strong></td>
+          <td class="num" data-label="21–26年化">{{ "%+.2f%%"|format(lv.post20_cagr) }}</td>
+          <td class="num" data-label="21–26回撤">{{ "%.2f%%"|format(lv.post20_mdd) }}</td>
+          <td class="num" data-label="LW p值">{% if lname.endswith('_Only') %}基准{% else %}{{ "%.4f"|format(lv.lwp_vs_core) }}{% endif %}</td>
         </tr>
         {% endfor %}
       </tbody>
@@ -1441,13 +1441,15 @@ details.deriv-fold summary {
   </div>
   {% endif %}
 
-  <div class="deriv-subhead">
-    <h3>最新周频 30 品种实盘信号与参考整手数（按信号强度排序 · 人工确认限价下单）</h3>
-    <span class="sub">仅展示最新主力/次主力真合约；单手名义 &gt; 15% 子账户（90W 对应 &gt; 13.5W）自动标记跳过</span>
-  </div>
-  <div class="deriv-scroll-tip">← 左右滑动查看完整 30 品种实盘信号与 K线 →</div>
-  <div class="tablewrap">
-    <table class="deriv-cta-tbl">
+  <details class="deriv-fold" id="cta-30-fold" open>
+    <summary>展开 / 收起：最新周频 30 品种实盘信号与参考整手数（按信号强度排序 · 手机端默认收起）</summary>
+    <div class="deriv-subhead" style="margin-top:8px;">
+      <h3>最新周频 30 品种实盘信号与参考整手数（按信号强度排序 · 人工确认限价下单）</h3>
+      <span class="sub">仅展示最新主力/次主力真合约；单手名义 &gt; 15% 子账户（90W 对应 &gt; 13.5W）自动标记跳过</span>
+    </div>
+    <div class="deriv-scroll-tip">← 左右滑动查看完整 30 品种实盘信号与 K线 →</div>
+    <div class="tablewrap">
+      <table class="deriv-cta-tbl">
       <colgroup>
         <col style="width:13%"><col style="width:10%"><col style="width:10%"><col style="width:12%"><col style="width:14%"><col style="width:9%"><col style="width:8%"><col style="width:7%"><col style="width:17%">
       </colgroup>
@@ -1496,6 +1498,8 @@ details.deriv-fold summary {
       </tbody>
     </table>
   </div>
+  </details>
+  <script>(function(){if(window.innerWidth<=640){var f=document.getElementById('cta-30-fold');if(f)f.removeAttribute('open');}})();</script>
 </section>
 {% endif %}
 

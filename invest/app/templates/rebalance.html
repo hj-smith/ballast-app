@@ -74,37 +74,40 @@
   .rb-card table:not(.rb-order-table) { font-size: 12px; min-width: 520px; }
   .rb-card th, .rb-card td { padding: 6px 5px; white-space: nowrap; }
   .rb-card td.wrap { white-space: normal; min-width: 130px; }
-  /* 手机端 390px 买卖/保留指令单转为紧凑卡片，一屏看全账户/代码/名称/股数/单价/金额 */
+  /* 手机端 390px 买卖/保留指令单转为单列键值卡片，防止金额/费用/克数撞字与溢宽 */
   .rb-order-table { display: block; width: 100%; min-width: 0 !important; font-size: 12.5px; }
   .rb-order-table thead { display: none; }
   .rb-order-table tbody { display: grid; gap: 10px; }
   .rb-order-table tbody tr {
-    display: grid; grid-template-columns: 1fr 1fr; gap: 5px 10px;
-    background: var(--page); border: 1px solid var(--line-soft); border-radius: 8px; padding: 10px 11px;
+    display: grid; grid-template-columns: minmax(0, 1fr); gap: 2px;
+    background: var(--page); border: 1px solid var(--line-soft); border-radius: 8px; padding: 9px 11px;
   }
   .rb-order-table tbody tr.rb-foot-row {
     display: block; background: var(--head); padding: 9px 11px;
   }
   .rb-order-table tbody tr.rb-foot-row td { display: block; text-align: left !important; padding: 2px 0; border: 0; white-space: normal; }
   .rb-order-table tbody td {
-    display: flex; justify-content: space-between; align-items: baseline; gap: 6px;
-    padding: 2px 0; border: 0; text-align: right; white-space: normal !important; min-width: 0 !important; max-width: none !important;
+    display: flex; flex-wrap: wrap; justify-content: space-between; align-items: baseline; gap: 2px 8px;
+    padding: 3px 0; border: 0; border-bottom: 1px dotted var(--line-soft); text-align: right;
+    white-space: normal !important; min-width: 0 !important; max-width: 100% !important; overflow-wrap: anywhere;
   }
+  .rb-order-table tbody td .s { display: inline; margin-left: 6px; font-size: 11.5px; color: var(--ink-2); }
   .rb-order-table tbody td::before {
     content: attr(data-label); color: var(--ink-2); font-size: 11.5px; text-align: left; flex-shrink: 0;
   }
   .rb-order-table tbody td.rb-m-full { grid-column: 1 / -1; text-align: left; justify-content: flex-start; gap: 8px; }
   .rb-order-table tbody td.rb-m-head {
     grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: center; gap: 6px;
-    padding-bottom: 6px; margin-bottom: 2px; border-bottom: 1px solid var(--line-soft); text-align: left;
+    padding-bottom: 6px; margin-bottom: 2px; border-bottom: 1px solid var(--line-soft); text-align: left; justify-content: flex-start;
   }
   .rb-order-table tbody td.rb-m-head::before, .rb-order-table tbody td.rb-check-cell::before { display: none; }
-  .rb-order-table tbody td.rb-check-cell { grid-column: 1 / -1; width: auto; justify-content: flex-start; padding-bottom: 2px; }
+  .rb-order-table tbody td.rb-check-cell { grid-column: 1 / -1; width: auto; justify-content: flex-start; padding: 0 0 2px; border-bottom: 0; }
   .rb-order-table tbody td.rb-m-reason {
-    grid-column: 1 / -1; display: block; text-align: left; padding-top: 5px; margin-top: 2px;
-    border-top: 1px dashed var(--line-soft); font-size: 11.5px; line-height: 1.5;
+    grid-column: 1 / -1; display: block; text-align: left; padding: 5px 0 0; margin-top: 2px;
+    border-top: 1px dashed var(--line-soft); border-bottom: 0; font-size: 11.5px; line-height: 1.5;
   }
   .rb-order-table tbody td.rb-m-reason::before { display: block; margin-bottom: 2px; }
+  .rb-order-table tbody td:last-child { border-bottom: 0; }
 }
 .rb-cp-preview { margin-top: 10px; padding: 10px 12px; border-radius: 8px; background: var(--paper); border: 1px solid var(--line-soft); }
 .rb-cp-kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(135px, 1fr)); gap: 8px; margin-bottom: 8px; }
@@ -229,7 +232,7 @@
       <label class="f" id="rb-sim-wrap" {% if plan.resolved_source_mode != 'sim' %}hidden{% endif %}>
         选择模拟账户做差额演练
         <select name="source_id" id="rb-sim-select" {% if plan.resolved_source_mode != 'sim' %}disabled{% endif %}>
-          {% for grp, items in sources.sim_accounts|groupby('group') %}
+          {% for grp, items in sources.sim_groups %}
           <optgroup label="{{ grp }}">
             {% for a in items %}
             <option value="{{ a.source_id }}" {% if plan.resolved_source_id == a.source_id %}selected{% endif %}>{{ a.label }}</option>

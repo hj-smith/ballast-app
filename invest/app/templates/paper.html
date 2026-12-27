@@ -696,11 +696,14 @@ svg.chart { max-width: 100%; height: auto; display: block; }
     {% endfor %}
     <p class="muted">占比按原委托量除以参照日 09:25 成交量计算。模拟盘仍按开盘价和可用资金撮合，参照量仅供比较。执行日停牌、涨跌停和成交量可能不同。先卖后买，在途分红另列。月度公募组合历史回测采用分窗或全天均价。</p>
     <div class="tablewrap">
-      <table>
+      <table id="pp-pending-table" style="width:100%;table-layout:fixed;font-size:11.5px;">
+        <colgroup>
+          <col style="width:4.5%"><col style="width:6.5%"><col style="width:9%"><col style="width:4.5%"><col style="width:6.5%"><col style="width:7.5%"><col style="width:6%"><col style="width:5.5%"><col style="width:7.5%"><col style="width:5.5%"><col style="width:6%"><col style="width:6.5%"><col style="width:7%"><col style="width:7%"><col style="width:10.5%">
+        </colgroup>
         <thead>
           <tr>
             <th class="l">方向</th><th class="l">代码</th><th class="l">名称</th><th class="l">类型</th>
-            <th>委托数量</th><th>参照竞价量</th><th>数量占比</th><th>收盘价</th><th>委托金额</th><th>预计费用</th><th>预计数量</th><th>仅用现金可买</th><th class="l">信号日</th><th class="l">预计执行日</th><th class="l">委托原因</th>
+            <th>委托量</th><th>竞价参照</th><th>占比</th><th>收盘价</th><th>委托金额</th><th>费用</th><th>预计量</th><th>现金可买</th><th class="l">信号日</th><th class="l">执行日</th><th class="l">原因</th>
           </tr>
         </thead>
         <tbody>
