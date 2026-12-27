@@ -282,7 +282,7 @@ def historical(sec, rows, shares):
         bounds = np.percentile(sample, [10, 50, 90]).tolist() if len(sample) else [None] * 3
         entry = dict(name=name, value=latest, percentile=percentile,
                      start=next((days[p] for p in np.flatnonzero(mask)), None), count=len(sample), bounds=bounds)
-        if i == 3 and latest is None and is_etf:
+        if i == 3 and latest is None and sec.get("instrument_type") == "ETF":
             nm = str(sec.get("name") or "")
             if any(k in nm for k in ("纳指", "标普", "日经", "德国", "法国", "道琼斯", "黄金", "红利", "恒生")):
                 entry["note"] = "分红再投型"
