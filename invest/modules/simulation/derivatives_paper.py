@@ -576,7 +576,7 @@ def get_futures_paper_summary(
     spot_opening_cash: float | None = None,
 ) -> dict[str, Any] | None:
     """获取指定全天候方案的衍生品模拟盘实时摘要（自动叠加盘中实时浮盈；若提供现货盘则附联合净值）。"""
-    if scheme_id not in fp.APEX_CTA_SPECS:
+    if scheme_id not in fp.APEX_CTA_SPECS and scheme_id != fp.VANGUARD_FUT15:
         return None
     if not LEDGER_PATH.is_file():
         step_derivatives_paper_ledger()
@@ -686,7 +686,7 @@ def get_futures_paper_summary(
 
 def list_all_futures_paper_summaries(*, include_live: bool = True) -> list[dict[str, Any]]:
     res = []
-    for sid in fp.APEX_CTA_SPECS:
+    for sid in (*fp.APEX_CTA_SPECS, fp.VANGUARD_FUT15):
         item = get_futures_paper_summary(sid, include_live=include_live)
         if item:
             res.append(item)
