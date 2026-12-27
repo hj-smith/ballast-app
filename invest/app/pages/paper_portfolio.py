@@ -141,12 +141,26 @@ def build_portfolio_context(port: str = "", msg: str = "", account: str = "") ->
         detail["nav_svg"] = _nav_svg(detail["observation_series"])
         detail["rebal_label"] = _rebal_label(detail["account"])
         ref = detail["account"].get("strategy_ref") or ""
-        if ref in alloc_engine.fund_portfolios.APEX_CTA_SPECS:
+        if ref in alloc_engine.fund_portfolios.APEX_CTA_SPECS or ref == alloc_engine.fund_portfolios.VANGUARD_FUT15:
             detail["futures_paper"] = dp.get_futures_paper_summary(
                 ref,
                 spot_ending_nav=detail.get("ending_nav"),
                 spot_opening_cash=detail["account"].get("opening_cash"),
             )
+        # 两融杠杆模拟盘单独拆出融资余额、估算维持担保比例与累计 6% 年息明细，不再混在尾差里
+        cash_end = float((detail.get("latest_nav") or {}).get("cash") or detail["account"].get("cash") or 0.0)
+        mv_end = float((detail.get("latest_nav") or {}).get("market_value") or 0.0)
+        if cash_end < -1.0:
+            borrowed = round(-cash_end, 2)
+            collat_pct = round(mv_end / borrowed * 100.0, 1) if borrowed > 0 else None
+            obs_days = max(0, len(detail.get("nav_history") or []) - 1)
+            est_int = round(borrowed * 0.06 * obs_days / 365.0, 2)
+            detail["margin_summary"] = {
+                "borrowed": borrowed,
+                "collateral_pct": collat_pct,
+                "est_interest_rmb": est_int,
+                "annual_rate_pct": 6.0,
+            }
 
     running_count = sum(1 for p in portfolios if p["status"] == "RUNNING")
     total_pending = sum(p["pending_count"] for p in portfolios)

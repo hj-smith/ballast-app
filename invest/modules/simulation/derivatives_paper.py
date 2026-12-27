@@ -40,6 +40,12 @@ TREASURY_SPECS: dict[str, tuple[float, float, float, float, str]] = {
     "TF": (10000.0, 0.015, 0.005, 4.0, "5年期国债期货"),
     "TS": (20000.0, 0.010, 0.002, 4.0, "2年期国债期货"),
 }
+INDEX_FUTURES_SPECS: dict[str, tuple[float, float, float, float, str]] = {
+    "IC": (200.0, 0.15, 0.2, 25.0, "中证500股指期货"),
+    "IM": (200.0, 0.15, 0.2, 25.0, "中证1000股指期货"),
+    "IF": (300.0, 0.15, 0.2, 30.0, "沪深300股指期货"),
+    "IH": (300.0, 0.15, 0.2, 25.0, "上证50股指期货"),
+}
 
 
 def _atomic_write_json(obj: dict[str, Any], path: Path) -> None:
@@ -53,6 +59,8 @@ def _contract_meta(product: str, kind: str) -> tuple[float, float, float, float,
     p = str(product or "").upper()
     if kind == "treasury" or p in TREASURY_SPECS:
         return TREASURY_SPECS.get(p, TREASURY_SPECS["T"])
+    if kind == "index_futures" or p in INDEX_FUTURES_SPECS:
+        return INDEX_FUTURES_SPECS.get(p, INDEX_FUTURES_SPECS["IC"])
     if p in cfr.UNIVERSE_30:
         mult, mgn, tick, _, _, _, cn = cfr.UNIVERSE_30[p]
         return float(mult), float(mgn), float(tick), 6.0, cn
@@ -101,6 +109,23 @@ def _load_price_tables() -> tuple[dict[tuple[str, str], float], dict[str, tuple[
             latest_map[sym] = (d, p)
             c_dates.add(d)
 
+    # 加载中金所股指期货（IC/IM/IF/IH）日线结算/收盘价，支撑猛将增压期指免息版与全天候期指版真实盯市
+    idx_path = STD_ROOT / "derivatives" / "cffex_futures_daily.parquet"
+    if idx_path.is_file():
+        df = pd.read_parquet(idx_path, columns=["trading_date", "symbol", "close", "settle"])
+        df["d"] = pd.to_datetime(df["trading_date"]).dt.strftime("%Y-%m-%d")
+        max_d = df["d"].max()
+        cutoff = (pd.Timestamp(max_d) - pd.Timedelta(days=180)).strftime("%Y-%m-%d")
+        sub = df[df["d"] >= cutoff].sort_values("d")
+        for r in sub.itertuples(index=False):
+            p = float(r.settle) if (pd.notna(r.settle) and float(r.settle) > 0) else (float(r.close) if pd.notna(r.close) else 0.0)
+            if p <= 0:
+                continue
+            sym = str(r.symbol).upper()
+            d = str(r.d)
+            px_map[(d, sym)] = p
+            latest_map[sym] = (d, p)
+
     # 严格截齐至国债与商品共同最新已结算日，杜绝把滞后1日的商品昨收误记为次日建仓成本
     if t_dates and c_dates:
         common_max = min(max(t_dates), max(c_dates))
@@ -117,6 +142,33 @@ def _target_positions_for_scheme(
     latest_map: dict[str, tuple[str, float]],
 ) -> tuple[str, dict[str, dict[str, Any]]]:
     """从 `fund_portfolios.apex_cta_execution_plan` 提取当前目标期货持仓字典。"""
+    if scheme_id in fp.VANGUARD_BOOST_SPECS and fp.VANGUARD_BOOST_SPECS[scheme_id].get("mode") == "futures_basis":
+        vb = fp.vanguard_boost_status(scheme_id, capital=total_capital)
+        if not vb:
+            return "", {}
+        as_of = str(vb.get("as_of_day") or "")
+        ic_sym = str(vb.get("futures_contract") or "IC2703").upper()
+        ic_lots = int(vb.get("futures_lots_est") or 0)
+        targets: dict[str, dict[str, Any]] = {}
+        if ic_lots > 0:
+            mult, mgn_rate, tick, comm, cn = _contract_meta("IC", "index_futures")
+            px = latest_map.get(ic_sym, ("", 0.0))[1]
+            if px <= 0 and vb.get("futures_contract_notional"):
+                px = float(vb["futures_contract_notional"]) / mult
+            targets[ic_sym] = {
+                "product": "IC",
+                "name": cn,
+                "kind": "index_futures",
+                "sector": "股指期货",
+                "lots": ic_lots,
+                "multiplier": mult,
+                "margin_rate": mgn_rate,
+                "tick_size": tick,
+                "commission_per_lot": comm,
+                "ref_price": px,
+            }
+        return as_of, targets
+
     plan = fp.apex_cta_execution_plan(scheme_id, capital=total_capital)
     if not plan:
         return "", {}
@@ -439,8 +491,32 @@ def step_derivatives_paper_ledger(total_capital: float = DEFAULT_PAPER_CAPITAL) 
     ledger = _load_ledger()
     accounts: dict[str, Any] = ledger.setdefault("accounts", {})
 
-    for scheme_id, spec in fp.APEX_CTA_SPECS.items():
+    all_specs: dict[str, dict[str, Any]] = dict(fp.APEX_CTA_SPECS)
+    for vid, vspec in fp.VANGUARD_BOOST_SPECS.items():
+        if vspec.get("mode") == "futures_basis":
+            all_specs[vid] = {**vspec, "cash_carve_pct": 0.10}
+
+    for scheme_id, spec in all_specs.items():
         sig_as_of, targets = _target_positions_for_scheme(scheme_id, total_capital, latest_map)
+        # 对 apex_fut15 同步叠加真实 IC 远季多头合约，承载其 0.5x 期指免息增压敞口
+        if scheme_id == fp.APEX_FUT15:
+            vb_ic = fp.vanguard_boost_status(fp.VANGUARD_FUT15, capital=total_capital)
+            if vb_ic and int(vb_ic.get("futures_lots_est") or 0) > 0:
+                ic_sym = str(vb_ic.get("futures_contract") or "IC2703").upper()
+                mult, mgn_rate, tick, comm, cn = _contract_meta("IC", "index_futures")
+                px_ic = latest_map.get(ic_sym, ("", 0.0))[1]
+                targets[ic_sym] = {
+                    "product": "IC",
+                    "name": cn,
+                    "kind": "index_futures",
+                    "sector": "股指期货",
+                    "lots": int(vb_ic["futures_lots_est"]),
+                    "multiplier": mult,
+                    "margin_rate": mgn_rate,
+                    "tick_size": tick,
+                    "commission_per_lot": comm,
+                    "ref_price": px_ic,
+                }
         acct = accounts.get(scheme_id)
         if acct is None:
             start_day = sig_as_of if (sig_as_of and sig_as_of in all_dates) else latest_day

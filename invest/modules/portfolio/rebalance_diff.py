@@ -2318,7 +2318,7 @@ def compute_rebalance_plan(
     if incremental_only:
         available_cash = round(cur_cash + add_cash, 2)
         usable_cash = max(0.0, round(available_cash - reserved_cash, 2))
-        deploy_budget = max(0.0, round(usable_cash - cash_floor, 2))
+        deploy_budget = max(0.0, round(usable_cash - cash_floor - blocked_cash_total, 2))
         deficits: list[dict] = []
 
         for code, t in eff_targets.items():
@@ -2541,7 +2541,7 @@ def compute_rebalance_plan(
 
         sale_budget = None
         if blocked_cash_total > 0:
-            required = cash_floor + reserved_cash - cur_cash - add_cash
+            required = cash_floor + blocked_cash_total + reserved_cash - cur_cash - add_cash
             for code, row in plan_rows.items():
                 if code in blocked_codes or code in suspended_codes or code in missing_price_codes:
                     continue
@@ -2696,12 +2696,13 @@ def compute_rebalance_plan(
         pass1_desired_map: dict[str, int] = {}
 
         buy_candidates.sort(key=lambda item: (-item[0], item[2]["code"]))
+        effective_cash_floor = round(cash_floor + blocked_cash_total, 2)
         for gap_amt, desired_buy, row in buy_candidates:
             code = row["code"]
             inst = row["meta"]["instrument_type"]
             px = row["price"]
             pass1_desired_map[code] = desired_buy
-            buy_cash = max(0.0, round(remaining_cash - cash_floor, 2)) if (use_sleeves or total_cash_reserve_ratio) else remaining_cash
+            buy_cash = max(0.0, round(remaining_cash - effective_cash_floor, 2)) if (use_sleeves or total_cash_reserve_ratio or blocked_cash_total > 0) else remaining_cash
             buy_qty = calc_buy_qty_for_cash(code, inst, px, desired_buy, buy_cash)
             if buy_qty > 0:
                 amt = round(position_value(buy_qty, px), 2)
@@ -4216,7 +4217,11 @@ def generate_rebalance_plan(
         auto_margin_borrow = round(own_eq_pre * float(apex_spec_pre["spot_pct"]) * (float(apex_spec_pre["spot_lev"]) - 1.0), 2)
         effective_extra_cash = auto_margin_borrow
 
-    spot_alloc_ratio = float(apex_spec_pre["spot_pct"]) if apex_spec_pre else 1.0
+    spot_alloc_ratio = (
+        float(apex_spec_pre["spot_pct"])
+        if apex_spec_pre
+        else (0.90 if (vanguard_spec_pre and vanguard_spec_pre.get("mode") == "futures_basis") else 1.0)
+    )
     if apex_spec_pre and auto_margin_borrow > 0:
         # 含两融增压的全天候方案：target_capital 已包含 auto_margin_borrow，期货现金按自有资金占比扣留
         own_tot_pre = max(1.0, float(est_mv + est_cash))
@@ -4296,8 +4301,8 @@ def generate_rebalance_plan(
             "title": "高溢价美股预算泊车指引",
             "summary": (
                 f"当前有约 {blocked_us_gap:,.0f} 元美股预算因场内溢价超过 5% 被门禁暂缓买入："
-                "建议先放入场内货币基金（511880 银华日利 / 511990 华宝添益）或国债逆回购赚取现金收益，等溢价回落至 5% 以内再买入；"
-                "若希望提前配置海外，最多可将其中一半资金分日申购零溢价、开放申购的美股为主主动型全球基金（如工银全球精选、富国全球科技互联网、广发全球精选等）。"
+                "本批调仓已将该笔预算严格留作现金（绝不挪去超配 A 股），建议先放入场内货币基金（511880 银华日利 / 511990 华宝添益）"
+                "或国债逆回购赚取现金收益，等场内溢价回落至 5% 以内再买入（既有主动型 QDII 保持原仓不追买）。"
             ),
         }
         plan["warnings"].append(us_parking_guide["summary"])
@@ -4322,7 +4327,11 @@ def generate_rebalance_plan(
             plan["apex_cta_plan"] = ap
             plan["warnings"].append(f"{ap['label']}：{ap['threshold_note']}")
     mark_buy_funding(plan, accounts_list)
-    futures_cash_need = round(float((plan.get("apex_cta_plan") or {}).get("futures_cash") or 0.0), 2)
+    futures_cash_need = round(
+        float((plan.get("apex_cta_plan") or {}).get("futures_cash") or 0.0)
+        + float((plan.get("vanguard_boost") or {}).get("futures_cash") or 0.0),
+        2,
+    )
     plan["futures_cash_reserve"] = futures_cash_need
     plan["total_cash_reserve"] = round(plan["reserve_amount"] + futures_cash_need, 2)
     if plan["total_cash_reserve"] > 0:

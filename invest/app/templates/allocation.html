@@ -740,11 +740,18 @@
       <div class="k">期货账户实划保证金现金（非闲置）</div>
       <div class="v" style="color:#059669;">{{ "{:,.2f}".format(ap.futures_cash) }} 元</div>
       <div class="n">占总本金 <strong>{{ "%.1f%%"|format(ap.cash_carve_pct) }}</strong>（与上方现货合计{% if ap.spot_borrow > 0 %}自有 100% + 增压 {{ "%.0f%%"|format(ap.spot_borrow / ap.total_capital * 100) }}{% else %}严格等于 100.0%{% endif %}） · 证券户取整/门禁余款 {{ "{:,.2f}".format(spot_unalloc) }} 元</div>
+      {% elif data.vanguard_boost and data.vanguard_boost.mode == 'futures_basis' %}
+      {% set vb = data.vanguard_boost %}
+      {% set spot_unalloc = es.spot_cash_residual if es.spot_cash_residual is defined else [es.cash_residual - vb.futures_cash, 0]|max %}
+      <div class="k">期货账户实划保证金现金（{{ "%.0f%%"|format(vb.futures_cash_carve_pct or 10) }}）</div>
+      <div class="v" style="color:#059669;">{{ "{:,.2f}".format(vb.futures_cash) }} 元</div>
+      <div class="n">现货自有 <strong>{{ "{:,.0f}".format(vb.spot_own) }} 元（90%）</strong> + 期货现金 10% = <strong>100% 自有</strong> · 期指多头 {% if vb.futures_lots_est > 0 %}<strong>{{ vb.futures_lots_est }} 手 {{ vb.futures_contract }}</strong>（名义约 {{ "{:,.0f}".format(vb.futures_lots_est * vb.futures_contract_notional) }} 元）{% else %}未达 1 手 {{ vb.futures_contract }} 门槛{% endif %} · 证券户取整/门禁余款 {{ "{:,.2f}".format(spot_unalloc) }} 元</div>
       {% elif data.vanguard_boost and data.vanguard_boost.borrow_amount > 0 %}
       {% set vb = data.vanguard_boost %}
-      <div class="k">{{ '期指免息增压敞口（0.5x）' if vb.mode == 'futures_basis' else '两融融资买入额' }}</div>
+      {% set spot_unalloc = es.spot_cash_residual if es.spot_cash_residual is defined else es.cash_residual %}
+      <div class="k">两融融资买入额</div>
       <div class="v" style="color:#2563eb;">{{ "{:,.2f}".format(vb.borrow_amount) }} 元</div>
-      <div class="n">自有 <strong>{{ "{:,.0f}".format(vb.own_equity) }} 元</strong> → 目标总持仓 <strong>{{ "{:,.0f}".format(vb.target_gross) }} 元</strong>（{{ "%.2fx"|format(vb.active_leverage) }}） · 整手/门禁余款 {{ "{:,.2f}".format(es.cash_residual) }} 元</div>
+      <div class="n">自有 <strong>{{ "{:,.0f}".format(vb.own_equity) }} 元</strong> + 融资 <strong>{{ "{:,.0f}".format(vb.borrow_amount) }} 元</strong> = 目标 <strong>{{ "{:,.0f}".format(vb.target_gross) }} 元</strong>（{{ "%.2fx"|format(vb.active_leverage) }}） · 整手/门禁余款 <strong>{{ "{:,.2f}".format(spot_unalloc) }} 元</strong></div>
       {% else %}
       <div class="k">配置后未分配金额</div>
       <div class="v">{{ "{:,.2f}".format(es.cash_residual) }} 元</div>

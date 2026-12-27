@@ -257,10 +257,29 @@ def apply_concise_mode_to_allocation(alloc_data: dict, mode: str = 'top8') -> di
 
 def _summarize_execution(data: dict) -> None:
     previous = data['execution_summary']
+    spot_cap = float(data.get('spot_capital') or data['capital'])
+    total_cap = float(data['capital'])
+    futures_cash = float(data.get('futures_cash') or previous.get('futures_cash') or 0.0)
+    borrow_amt = float(data.get('borrow_amount') or previous.get('borrow_amount') or 0.0)
+    stock_w = sum(row['weight'] for row in data['rows'] if row['is_stock_sleeve']) or data['stock_weight']
+    # execution_summary 内部以现货腿预算（spot_cap）为基准算整手/门禁余款，避免两融 1.5x 用自有 100 万减 123 万算出负余款
+    scale = (spot_cap / total_cap) if total_cap > 0 else 1.0
+    norm_stock_w = (stock_w / scale) if scale > 0 else stock_w
     summary = execution_summary(
-        data['capital'], data['etf_rows'], data['stock_picks'], previous.get('stock_as_of'),
-        data.get('as_of'), sum(row['weight'] for row in data['rows'] if row['is_stock_sleeve']) or data['stock_weight'],
+        spot_cap, data['etf_rows'], data['stock_picks'], previous.get('stock_as_of'),
+        data.get('as_of'), norm_stock_w,
     )
+    spot_residual = round(float(summary.get('cash_residual') or 0.0), 2)
+    summary['total_capital'] = round(total_cap, 2)
+    summary['spot_capital'] = round(spot_cap, 2)
+    summary['spot_cash_residual'] = spot_residual
+    summary['futures_cash'] = round(futures_cash, 2)
+    summary['borrow_amount'] = round(borrow_amt, 2)
+    if futures_cash > 0 and borrow_amt <= 0:
+        summary['cash_residual'] = round(futures_cash + spot_residual, 2)
+        summary['strategic_cash'] = round(futures_cash, 2)
+    else:
+        summary['cash_residual'] = spot_residual
     previous.update(summary)
 
 

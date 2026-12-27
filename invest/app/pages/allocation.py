@@ -145,9 +145,11 @@ def _allocation(scheme: str, capital: float | str, sources: tuple | None = None,
             extra['vanguard_boost'] = vb
             if vb:
                 if vb.get("mode") == "futures_basis":
-                    # 期指免息 1.5 倍：现货满配 1.0x 自有，额外 0.5x 由股指期货合约承载
-                    spot_cap = amount
+                    # 期指免息 1.5 倍：自有资金拆为 90% 证券现货 + 10% 期货保证金现金，额外 0.5x 由股指期货合约承载
+                    spot_cap = float(vb.get("spot_own") or amount * 0.90)
+                    futures_cash = float(vb.get("futures_cash") or amount * 0.10)
                     borrow_amount = 0.0
+                    extra['futures_paper'] = dp.get_futures_paper_summary(scheme)
                 else:
                     spot_cap = float(vb.get("target_gross") or amount)
                     borrow_amount = float(vb.get("borrow_amount") or 0.0)

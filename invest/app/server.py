@@ -186,6 +186,7 @@ async def signal_unavailable(request: Request, error: SignalUnavailable):
 app.add_middleware(GZipMiddleware, minimum_size=512, compresslevel=5)
 app.mount("/static", CachedStaticFiles(directory=HERE / "static"), name="static")
 templates = Jinja2Templates(directory=HERE / "templates")
+templates.env.auto_reload = False
 templates.env.globals["build_id"] = BUILD_ID
 
 REFRESH: dict[str, dict] = {}   # 账户 → 后台补价状态

@@ -1508,28 +1508,47 @@ def vanguard_boost_status(
     elif mode == "futures_basis":
         regime_label = f"300 万+ 期指免息 · {active_lev:.2f} 倍"
         tone = "info"
-        action_note = "现货底仓满配 1.0 倍，额外 0.5 倍敞口以股指期货替代两融，省去 6% 融资利息并保留中证 500/1000 长期贴水潜力。"
+        action_note = "证券自有底仓 90% + 期货账户实划保证金现金 10%（合计 100% 自有，零两融利息），额外 0.5 倍敞口以中证 500/1000 远季贴水股指期货承载。"
     else:
         regime_label = f"常驻增压 · {active_lev:.2f} 倍两融"
         tone = "info"
         action_note = "常驻 1.50 倍双核敞口、每月初随净值再平衡，无须择时切换；请留意维持担保比例安全垫。"
 
-    # 300 万+ 股指期货替代估算（按每手 IC/IM 名义合约约 120 万元、保证金约 15% 估算）
+    # 300 万+ 股指期货替代估算（优先读取中金所远季主力 IC 合约最新结算价，缺数据时按 120 万/手估算）
     contract_notional = 1_200_000.0
-    ic_lots = int(round(borrow_amount / contract_notional)) if borrow_amount >= 600_000.0 else 0
+    futures_contract = "IC2703"
+    try:
+        cffex_p = STD_ROOT / "derivatives" / "cffex_futures_daily.parquet"
+        if cffex_p.is_file():
+            cdf = pd.read_parquet(cffex_p, columns=["trading_date", "symbol", "settle", "close", "open_interest"])
+            max_d = cdf["trading_date"].max()
+            sub_ic = cdf[(cdf["trading_date"] == max_d) & cdf["symbol"].astype(str).str.startswith("IC")]
+            if not sub_ic.empty:
+                best_ic = sub_ic.sort_values("open_interest", ascending=False).iloc[0]
+                px_ic = float(best_ic["settle"] if pd.notna(best_ic["settle"]) and float(best_ic["settle"]) > 0 else best_ic["close"])
+                if px_ic > 0:
+                    futures_contract = str(best_ic["symbol"]).upper()
+                    contract_notional = round(px_ic * 200.0, 2)
+    except Exception:
+        pass
+    ic_lots = int(round(borrow_amount / contract_notional)) if borrow_amount >= contract_notional * 0.5 else 0
     futures_margin_est = round(ic_lots * contract_notional * 0.15, 2)
+    futures_cash_carve_pct = 10.0 if mode == "futures_basis" else 0.0
+    futures_cash = round(own_equity * 0.10, 2) if mode == "futures_basis" else 0.0
+    spot_own = round(own_equity - futures_cash, 2)
     saved_interest_yr = round(borrow_amount * 0.060, 2)
     futures_ready = own_equity >= 2_400_000.0 and ic_lots >= 1
     if futures_ready:
         futures_summary = (
-            f"当前自有资金 {own_equity / 10000:.1f} 万，额外 0.5 倍敞口约 {borrow_amount / 10000:.1f} 万："
-            f"可用 {ic_lots} 手中证 500（IC）或中证 1000（IM）股指期货替代两融（保证金约 {futures_margin_est / 10000:.1f} 万），"
-            f"每年直接省下约 {saved_interest_yr / 10000:.2f} 万元融资利息！"
+            f"当前自有资金 {own_equity / 10000:.1f} 万：证券底仓 {spot_own / 10000:.1f} 万（{100 - futures_cash_carve_pct:.0f}%）+ "
+            f"期货户实划 {futures_cash / 10000:.1f} 万（{futures_cash_carve_pct:.0f}%），开多 {ic_lots} 手 {futures_contract}"
+            f"（单手名义约 {contract_notional / 10000:.1f} 万，占用保证金约 {futures_margin_est / 10000:.1f} 万，安全垫 {futures_cash / max(futures_margin_est, 1.0):.2f} 倍），"
+            f"每年省下约 {saved_interest_yr / 10000:.2f} 万元两融利息。"
         )
     else:
         futures_summary = (
-            f"1 手中证 500/1000 股指期货名义市值约 120 万元，建议自有资金达到 240～300 万元以上再启用期指替代；"
-            f"当前资金规模使用普通两融 1.5 倍（预计年息约 {saved_interest_yr:,.0f} 元，最低担保比例约 {est_collateral_pct or 300:.0f}%）最灵活省心。"
+            f"1 手 {futures_contract} 名义市值约 {contract_notional / 10000:.1f} 万元（15% 保证金约 {contract_notional * 0.15 / 10000:.1f} 万），"
+            f"建议自有资金达到 240～300 万元以上再实盘开仓期指；当前资金规模建议改用两融 1.5 倍（年息约 {saved_interest_yr:,.0f} 元）或 1.0 倍默认主力盘。"
         )
 
     return {
@@ -1548,6 +1567,11 @@ def vanguard_boost_status(
         "annual_borrow_rate_pct": round(borrow_rate * 100.0, 2),
         "capital": round(own_equity, 2),
         "own_equity": round(own_equity, 2),
+        "spot_own": spot_own,
+        "futures_cash_carve_pct": futures_cash_carve_pct,
+        "futures_cash": futures_cash,
+        "futures_contract": futures_contract,
+        "futures_contract_notional": contract_notional,
         "target_gross": target_gross,
         "borrow_amount": borrow_amount,
         "est_collateral_pct": est_collateral_pct,

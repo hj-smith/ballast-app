@@ -1557,16 +1557,24 @@ def _quote_scope(codes, ref):
 
 def _boost_leverage(strategy_ref: str, day: date) -> tuple[float, float, float]:
     """返回 `(当前生效现货总倍率, 最高允许现货倍率, 年化融资利率)`；非增压方案恒为 `(1.0, 1.0, 0.0)`。
-    注：对于全天候多引擎方案（`APEX_CTA_SPECS`），模拟盘严格保留 `12%～15%` 现金作期货保证金，现货腿按 `spot_pct * spot_lev` 建仓。
+    注：
+    - 两融增压（`vanguard_adap15 / fix15`、`apex_cta15`）：现货腿按 `spot_pct * spot_lev` 建仓，实扣 6% 年息；
+    - 期指免息版（`vanguard_fut15`、`apex_fut15`）：零两融借款，现货腿严格按自有资金扣留期货保证金后的占比建仓（90% / 85%），
+      额外 0.5x 敞口由 `derivatives_paper.py` 真实股指期货合约（IC2703）逐日盯市承载。
     """
     fp = alloc_engine.fund_portfolios
     spec = fp.VANGUARD_BOOST_SPECS.get(strategy_ref)
     if spec:
+        if spec.get("mode") == "futures_basis":
+            return 0.90, 1.0, 0.0
         st = fp.vanguard_boost_status(strategy_ref, as_of_day=day)
         active = float(st["active_leverage"]) if st else float(spec["target_lev"])
         return active, float(spec["target_lev"]), float(spec["annual_borrow_rate"])
     aspec = fp.APEX_CTA_SPECS.get(strategy_ref)
     if aspec:
+        if float(aspec.get("annual_borrow_rate") or 0.0) <= 0 and float(aspec.get("spot_lev") or 1.0) > 1.01:
+            # apex_fut15：85% 现货自有 + 15% 期货保证金现金，额外 0.5x 走股指期货合约，零负现金
+            return float(aspec["spot_pct"]), 1.0, 0.0
         eff_spot_lev = round(float(aspec["spot_pct"]) * float(aspec["spot_lev"]), 4)
         return eff_spot_lev, max(1.0, eff_spot_lev), float(aspec["annual_borrow_rate"])
     return 1.0, 1.0, 0.0
