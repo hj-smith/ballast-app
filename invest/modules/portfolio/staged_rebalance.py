@@ -217,6 +217,7 @@ def _targets(allocation: dict) -> tuple[dict, list[dict]]:
             "sleeve": "STOCK", "price": _dec(row["close"]) if row.get("close") else None,
             "price_date": row.get("price_date"), "is_suspended": bool(row.get("is_suspended")),
             "pending_quote": bool(row.get("pending_quote")), "weight": _dec(row["total_weight"]),
+            "reason": str(row.get("reason") or row.get("note") or ""),
         })
     foreign = [item for item in assets if item["instrument_type"] == "ETF" and is_cross_border_etf(item["code"], item)]
     if foreign:
@@ -766,6 +767,15 @@ def build_staged_rebalance_plan(
                 spread = "当日溢价未知，无法判断是否超过 5%" if premium is None else f"同日溢价 {premium:+.2%}"
                 order["reason"] = (f"按 {asset.get('price_date') or '当前'} 市价估算，净值日 {asset.get('nav_date') or '暂无'}，"
                                    f"{spread}" + ("。未来各期沿用本次价格测算" if index > 0 else ""))
+            else:
+                raw_r = str(asset.get("reason") or asset.get("quote_reason") or "")
+                if "仅港股模拟盘换H" in raw_r or "AH折价换H" in raw_r:
+                    idx_tag = raw_r.find("【仅港股模拟盘换H】")
+                    if idx_tag < 0:
+                        idx_tag = raw_r.find("【AH折价换H】")
+                    tail = raw_r[idx_tag:] if idx_tag >= 0 else raw_r
+                    end_dot = tail.find("。")
+                    order["reason"] = tail[: end_dot + 1] if end_dot >= 0 else tail
             if asset["instrument_type"] == "OTC_FUND":
                 matched = {**asset, "value": _ZERO, "qty": _ZERO, "acquired_date": stage_date, "lots": []}
                 positions.append(matched)

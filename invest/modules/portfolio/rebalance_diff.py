@@ -1077,6 +1077,7 @@ def build_target_weights(
                 "pending_quote": bool(p.get("pending_quote") or not p.get("close")),
                 "quote_reason": p.get("note"),
                 "source": " + ".join(p["sources"]),
+                "reason": str(p.get("reason") or p.get("note") or ""),
             }
 
     elif kind == "five_core":
