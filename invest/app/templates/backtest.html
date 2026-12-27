@@ -92,7 +92,8 @@ const __btDataPromise = fetchCurves(fundCapital).then(data => ({ data }), error 
 .bt-badge b { font-variant-numeric: tabular-nums; }
 .bt-table { width: 100%; table-layout: fixed; font-size: 12px; }
 .bt-table th, .bt-table td { padding: 6px 5px; white-space: normal; word-break: break-word; vertical-align: middle; }
-.bt-table td.num { white-space: nowrap; }
+.bt-table td.num:not(.l) { white-space: nowrap; }
+.bt-table td.l { white-space: normal; overflow-wrap: anywhere; }
 .bt-table th[data-sort] { cursor: pointer; user-select: none; }
 .bt-table th[data-sort]:hover { color: var(--clay-deep); }
 .bt-table th.sort-asc::after { content: " ▲"; font-size: 10px; color: var(--clay); }
@@ -364,7 +365,7 @@ const __btDataPromise = fetchCurves(fundCapital).then(data => ({ data }), error 
     <div class="tablewrap">
       <table class="bt-table" id="bt-metrics-table">
         <colgroup>
-          <col style="width:23%"><col style="width:12%"><col style="width:13%"><col style="width:8%"><col style="width:8%"><col style="width:7%"><col style="width:8%"><col style="width:6%"><col style="width:7%"><col style="width:8%">
+          <col style="width:20%"><col style="width:12%"><col style="width:15%"><col style="width:8.5%"><col style="width:8%"><col style="width:7%"><col style="width:8%"><col style="width:6.5%"><col style="width:7%"><col style="width:8%">
         </colgroup>
         <thead>
           <tr>

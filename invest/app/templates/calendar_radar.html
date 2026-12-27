@@ -486,8 +486,12 @@ table form { margin: 0; display: inline; }
 </div>
 {% if status.rows %}
 <div class="tablewrap" style="margin-top:14px">
-  <table><thead><tr><th class="l">证券</th><th>数量</th><th>成本价</th><th>最新收盘</th><th>市值</th><th>仓位</th>
-    <th>浮动盈亏</th><th>止损线使用</th><th>仓位上限使用</th><th class="l">状态</th></tr></thead>
+  <table style="width:100%;table-layout:fixed;font-size:12px;">
+    <colgroup>
+      <col style="width:15%"><col style="width:8%"><col style="width:8%"><col style="width:8%"><col style="width:10%"><col style="width:7%"><col style="width:8%"><col style="width:8%"><col style="width:9%"><col style="width:19%">
+    </colgroup>
+    <thead><tr><th class="l">证券</th><th>数量</th><th>成本价</th><th>最新收盘</th><th>市值</th><th>仓位</th>
+    <th>浮动盈亏</th><th>止损使用</th><th>仓位上限</th><th class="l">状态</th></tr></thead>
   <tbody>{% for row in status.rows %}
     <tr><td class="l">{{ row.code|stock(row.name) }}{% if row.price_date %}<span class="s">{{ row.price_date }}</span>{% endif %}</td>
       <td>{{ row.qty|qty }}</td>
