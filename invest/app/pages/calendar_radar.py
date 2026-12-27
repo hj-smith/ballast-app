@@ -150,6 +150,7 @@ def _back(account, **params) -> RedirectResponse:
 
 
 @router.get("/calendar", response_class=HTMLResponse)
+@router.get("/radar", response_class=HTMLResponse)
 def calendar_page(request: Request, account: str = "", month: str = "", done: str = "", error: str = ""):
     day = kit.today()
     account = _calendar_account(account)

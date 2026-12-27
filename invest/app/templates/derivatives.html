@@ -194,15 +194,53 @@ details.deriv-fold summary {
 .deriv-drill-ledger th:first-child, .deriv-drill-ledger td:first-child { text-align: left; }
 .deriv-card:last-of-type { margin-bottom: 76px; }
 
+.deriv-cta-risk-grid {
+  margin-top: 6px; font-size: 12.5px; color: var(--ink-2);
+  display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px 14px;
+}
+.deriv-cta-4grid {
+  grid-template-columns: repeat(4, minmax(0, 1fr)); margin-bottom: 14px;
+}
+.drv-card-fold { margin: 0; }
+.drv-card-fold > summary.drv-m-sum { display: none; }
+.drv-card-fold > .drv-fold-body { display: flex; flex-direction: column; gap: 10px; }
+
 @media (max-width: 980px) {
   .deriv-guardrail-grid { grid-template-columns: minmax(0, 1fr); }
   .deriv-fut-grid { grid-template-columns: minmax(0, 1fr); }
   .deriv-calc-layout { grid-template-columns: minmax(0, 1fr); }
+  .deriv-cta-4grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 @media (max-width: 780px) {
   .deriv-scroll-tip { display: block; }
-  .deriv-card { padding: 12px 11px; }
-  .deriv-fut-card { padding: 11px 11px; }
+  .deriv-card { padding: 11px 10px; margin-bottom: 10px; }
+  .deriv-fut-card { padding: 10px 10px; gap: 8px; }
+  .deriv-cta-risk-grid { grid-template-columns: minmax(0, 1fr); gap: 6px; }
+  .deriv-cta-4grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+  .drv-card-fold > summary.drv-m-sum {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+    cursor: pointer; list-style: none; padding: 2px 0;
+  }
+  .drv-card-fold > summary.drv-m-sum::before { display: none !important; content: none !important; }
+  .drv-card-fold > summary.drv-m-sum::-webkit-details-marker { display: none; }
+  .drv-card-fold > summary.drv-m-sum .drv-m-sum-main {
+    min-width: 0; flex: 1; display: flex; flex-direction: column; gap: 2px;
+  }
+  .drv-card-fold > summary.drv-m-sum .drv-m-sum-title {
+    font-size: 13.5px; font-weight: 700; color: var(--ink); line-height: 1.3;
+  }
+  .drv-card-fold > summary.drv-m-sum .drv-m-sum-meta {
+    font-size: 12px; color: var(--ink-2); display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px;
+  }
+  .drv-card-fold > summary.drv-m-sum::after {
+    content: "明细 ▾"; font-size: 11px; font-weight: 600; color: var(--clay-deep); flex-shrink: 0;
+    padding: 2px 7px; border-radius: 999px; border: 1px solid var(--line); background: var(--paper);
+  }
+  .drv-card-fold[open] > summary.drv-m-sum::after { content: "收起 ▴"; }
+  .drv-card-fold[open] > .drv-fold-body {
+    margin-top: 8px; padding-top: 8px; border-top: 1px solid var(--line-soft);
+  }
+  .drv-card-fold:not([open]) > .drv-fold-body { display: none; }
   #sh-legs-table, .deriv-opt-mini-tbl { font-size: 11px !important; }
   #sh-legs-table th, #sh-legs-table td, .deriv-opt-mini-tbl th, .deriv-opt-mini-tbl td { padding: 4px 4px !important; }
   body { padding-bottom: 64px; }
@@ -266,6 +304,7 @@ details.deriv-fold summary {
     <a href="#cxsjc-shield">510300 熊市盾</a>
     <a href="#option-calculator">期权计算器</a>
     <a href="#commodity-cta">商品 CTA</a>
+    <a href="#hk-sfc-radar">港股淡仓雷达</a>
   </div>
 </div>
 
@@ -540,6 +579,18 @@ details.deriv-fold summary {
   <div class="deriv-fut-grid">
     {% for fp_item in futures_paper_list %}
     <article class="deriv-fut-card tone-ok">
+      <details class="drv-m-collapse drv-card-fold" open>
+      <summary class="drv-m-sum">
+        <span class="drv-m-sum-main">
+          <span class="drv-m-sum-title">{{ fp_item.label }}</span>
+          <span class="drv-m-sum-meta">
+            <span class="num">权益 ¥{{ "{:,.0f}".format(fp_item.live_equity) }}</span>
+            <strong class="num {{ 'deriv-pos' if fp_item.live_cum_pnl_rmb >= 0 else 'deriv-neg' }}">{{ "{:+,.0f}".format(fp_item.live_cum_pnl_rmb) }}元</strong>
+            <span>{{ fp_item.position_rows|length }}合约 · 安全垫{{ "%.1f"|format(fp_item.live_safety_mult) }}x</span>
+          </span>
+        </span>
+      </summary>
+      <div class="drv-fold-body">
       <div class="deriv-fut-top">
         <div class="deriv-fut-title">
           {{ fp_item.label }} · 期货子账户
@@ -579,6 +630,8 @@ details.deriv-fold summary {
         {% endfor %}
         {% if fp_item.position_rows|length > 8 %}<span class="muted" style="font-size:11.5px;align-self:center;">…共 {{ fp_item.position_rows|length }} 合约</span>{% endif %}
       </div>
+      </div>
+      </details>
     </article>
     {% endfor %}
   </div>
@@ -593,6 +646,18 @@ details.deriv-fold summary {
     <span class="hint">上交所实时期权链快照 {{ initial_shield.option_snapshot_time_bj }} · 已自动剔除 A 后缀除权非标合约</span>
   </h2>
 
+  <details class="drv-m-collapse drv-card-fold" open>
+  <summary class="drv-m-sum">
+    <span class="drv-m-sum-main">
+      <span class="drv-m-sum-title">510300 熊市盾（{{ sh.signal_label }}） · 510500 合成多头（{{ sl.signal_label or '监控中' }}）</span>
+      <span class="drv-m-sum-meta">
+        <span>熊市盾 {{ sh.contracts or 0 }} 张</span>
+        <span class="deriv-pos">510500 贴水 {{ "%+.2f"|format((sl.option_implied_ann_discount or 0)*100) }}%</span>
+        <span>净增厚 {{ "%+.2f"|format((sl.est_net_excess_vs_510500 or 0)*100) }}%/年</span>
+      </span>
+    </span>
+  </summary>
+  <div class="drv-fold-body">
   <form id="shield-calc-form" style="display:flex;flex-wrap:wrap;gap:10px;align-items:flex-end;margin-bottom:14px;padding:10px 12px;background:var(--page);border:1px solid var(--line-soft);border-radius:6px;">
     <label style="font-size:12.5px;color:var(--ink-2);">总资产（元）<br>
       <input type="number" id="sh-assets" value="{{ initial_shield.total_assets_rmb|int }}" min="50000" step="10000" style="width:130px;padding:5px 8px;border:1px solid var(--line);border-radius:5px;background:var(--paper);color:var(--ink);font-weight:600;">
@@ -762,6 +827,8 @@ details.deriv-fold summary {
       <div class="deriv-verdict">{{ sl.exchange_rule_note }} {{ sl.three_ledger_note or '' }} <strong>滚仓微结构护栏：</strong>最佳滚仓窗 <strong>DTE = 10–14 自然日</strong>（避开临期 5 日 Gamma/Pin Risk 尖峰与除权 A 合约），14:35–14:50 拆单（单笔 ≤10–15 张、挂 Mid±1–2 tick 限价）。</div>
     </article>
   </div>
+  </div>
+  </details>
 </section>
 
 <!-- ==================== 模块一：四大股指期货实时年化贴水看板 ==================== -->
@@ -774,7 +841,19 @@ details.deriv-fold summary {
     {% for c in variety_cards %}
     {% set far = c.far_contract %}
     {% set main = c.main_contract %}
+    {% set show_ab_top = far.live_ann_basis_pct if (far.live_ann_basis_pct is defined and far.live_ann_basis_pct is not none) else far.ann_basis_pct %}
     <article class="deriv-fut-card tone-{{ c.badge_tone }}">
+      <details class="drv-m-collapse drv-card-fold" open>
+      <summary class="drv-m-sum">
+        <span class="drv-m-sum-main">
+          <span class="drv-m-sum-title">{{ c.variety }} · {{ c.name }}（远季 {{ far.symbol }}）</span>
+          <span class="drv-m-sum-meta">
+            <strong class="num {{ 'deriv-pos' if (show_ab_top or 0) < 0 else 'deriv-neg' }}">贴水 {% if show_ab_top is not none %}{{ "%+.2f%%"|format(show_ab_top * 100) }}{% else %}—{% endif %}</strong>
+            <span class="deriv-badge {{ c.badge_tone }}" style="padding:1px 6px;font-size:10.5px;">{{ c.badge_label }}</span>
+          </span>
+        </span>
+      </summary>
+      <div class="drv-fold-body">
       <div class="deriv-fut-top">
         <div class="deriv-fut-title">
           {{ c.variety }} · {{ c.name }}
@@ -828,6 +907,8 @@ details.deriv-fold summary {
       </div>
 
       <div class="deriv-verdict">{{ c.verdict_text }}</div>
+      </div>
+      </details>
     </article>
     {% endfor %}
   </div>
@@ -1293,7 +1374,7 @@ details.deriv-fold summary {
 
   <div class="deriv-warn-box" style="margin-bottom:12px;">
     <strong>实盘定位与硬护栏（非主引擎、不加净杠杆）</strong>：{{ cg.honest_expectation }}
-    <div style="margin-top:6px;font-size:12.5px;color:var(--ink-2);display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px 14px;">
+    <div class="deriv-cta-risk-grid">
       <div>• <strong>实划现金底线：</strong>{{ cg.cash_carveout_pct }}</div>
       <div>• <strong>资金门槛与分档（第 27c 轮定案）：</strong>{{ cg.min_subaccount_rmb }}；<strong>300W / 500W 户统一精选下表信号强度前 12 名（动态 Top-12，按连续权重一次性从真实本金取整，严守单品≤25%、单板块保证金≤40%、总保证金≤期货现金 85%）</strong>，避免低信号尾部品种分散损耗。</div>
       <div>• <strong>单品与过大合约拦截：</strong>{{ cg.single_product_cap }}</div>
@@ -1301,7 +1382,7 @@ details.deriv-fold summary {
     </div>
   </div>
 
-  <div class="deriv-mini-grid" style="grid-template-columns:repeat(4,minmax(0,1fr));margin-bottom:14px;">
+  <div class="deriv-mini-grid deriv-cta-4grid">
     <div class="deriv-mini">
       <div class="k">与现役权益核心日频相关性</div>
       <div class="v deriv-pos">r = {{ "%+.3f"|format(cta_live.corr_v2 or 0) }}</div>
@@ -1499,9 +1580,65 @@ details.deriv-fold summary {
     </table>
   </div>
   </details>
-  <script>(function(){if(window.innerWidth<=640){var f=document.getElementById('cta-30-fold');if(f)f.removeAttribute('open');}})();</script>
 </section>
 {% endif %}
+
+<!-- ==================== 香港证监会 SFC 官方周频淡仓拥挤预警雷达 ==================== -->
+<section class="deriv-card" id="hk-sfc-radar" aria-label="香港证监会SFC官方周频淡仓拥挤预警雷达">
+  <details class="drv-m-collapse drv-card-fold" open>
+    <summary class="drv-m-sum">
+      <div class="drv-m-sum-main">
+        <strong>香港证监会 SFC 官方周频淡仓拥挤雷达</strong>
+        <span class="drv-m-sum-meta">
+          {% if hk_sfc and hk_sfc.available %}
+          快照 {{ hk_sfc.snapshot_date }} · 达申报线 {{ hk_sfc.active_shorted_count }} 只{% if hk_sfc.top_crowded %} · 榜首 {{ hk_sfc.top_crowded[0].name }} {{ "%.1f"|format(hk_sfc.top_crowded[0].short_yi_hkd) }}亿HKD{% endif %}
+          {% else %}
+          数据待更新
+          {% endif %}
+        </span>
+      </div>
+      {% if hk_sfc and hk_sfc.available %}
+      <span class="deriv-badge {{ 'warn' if hk_sfc.stale or hk_sfc.candidate_alerts or not hk_sfc.candidate_count else 'ok' }}">{{ '周报待更新' if hk_sfc.stale else '候选待更新' if not hk_sfc.candidate_count else (hk_sfc.candidate_alerts|length) ~ '/' ~ hk_sfc.candidate_count ~ ' 预警' }}</span>
+      {% endif %}
+    </summary>
+    <div class="drv-m-body">
+      <h2>香港证监会 SFC 官方周频淡仓拥挤雷达
+        <span class="hint">官方周频淡仓申报（与配置页、日历与雷达页同源）· 仅作港股/跨境风控提示</span>
+      </h2>
+      {% if hk_sfc and hk_sfc.available %}
+      <p class="sub" style="margin:0 0 10px;">
+        当前快照 <strong>{{ hk_sfc.snapshot_date }}</strong>（{{ hk_sfc.available_date }} 起可用）· 已生效 {{ hk_sfc.total_weeks }} 周 / {{ "{:,}".format(hk_sfc.total_rows) }} 行 · 本期达申报线 {{ hk_sfc.active_shorted_count }} 只
+        {% if hk_sfc.archived_date and hk_sfc.archived_date != hk_sfc.snapshot_date %} · 已归档 {{ hk_sfc.archived_date }}（{{ hk_sfc.archived_available_date }} 起可用）{% endif %}
+        {% if hk_sfc.candidate_alerts %} · 触及预警线候选股：<strong>{{ hk_sfc.candidate_alerts|map(attribute='name')|join('、') }}</strong>{% endif %}
+      </p>
+      <div class="tablewrap">
+        <table class="deriv-fit-tbl">
+          <thead>
+            <tr>
+              <th class="l">港股代码 / 名称</th>
+              <th>淡仓市值（亿 HKD）</th>
+              <th>近 4 周变动（亿 HKD）</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for r in hk_sfc.top_crowded[:8] %}
+            <tr>
+              <td class="l"><strong>{{ r.hk_code }}</strong> {{ r.name }}</td>
+              <td class="num">{{ "%.2f"|format(r.short_yi_hkd) }}</td>
+              <td class="num {{ 'deriv-neg' if r.d4w_yi_hkd > 0 else 'deriv-pos' }}">{{ "%+.2f"|format(r.d4w_yi_hkd) }}</td>
+            </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+      {% if hk_sfc.policy_note %}<p class="sub" style="margin:8px 0 0;">{{ hk_sfc.policy_note }}</p>{% endif %}
+      {% else %}
+      <p class="sub">{{ hk_sfc.note if hk_sfc and hk_sfc.note else '暂无 SFC 淡仓快照数据。' }}</p>
+      {% endif %}
+    </div>
+  </details>
+</section>
+<script>(function(){if(window.innerWidth<=780){var f=document.getElementById('cta-30-fold');if(f)f.removeAttribute('open');document.querySelectorAll('details.drv-m-collapse').forEach(function(d){d.removeAttribute('open');});}})();</script>
 
 <script>
 (function () {

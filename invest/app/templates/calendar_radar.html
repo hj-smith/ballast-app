@@ -396,6 +396,41 @@ table form { margin: 0; display: inline; }
   </div>
 </div>
 
+{% set sfc = live_radars.hk_sfc if live_radars else {} %}
+{% if sfc %}
+<div class="panel" id="hk-sfc-radar" style="margin-top:12px;">
+  <h3>香港证监会 SFC 官方周频淡仓拥挤雷达
+    {% if sfc.available %}
+    <span class="lt lt-{{ 'yellow' if sfc.stale or sfc.candidate_alerts or not sfc.candidate_count else 'green' }}" style="margin-left:6px;">{{ '周报待更新，暂停预警' if sfc.stale else '候选名单待更新' if not sfc.candidate_count else (sfc.candidate_alerts|length) ~ ' / ' ~ sfc.candidate_count ~ ' 只触及预警线' }}</span>
+    {% endif %}
+  </h3>
+  {% if sfc.available %}
+  <p class="muted" style="margin:0 0 8px;">
+    当前快照 <strong>{{ sfc.snapshot_date }}</strong>（{{ sfc.available_date }} 起可用）· 已生效 {{ sfc.total_weeks }} 周 / {{ "{:,}".format(sfc.total_rows) }} 行 · 本期达申报线 {{ sfc.active_shorted_count }} 只
+    {% if sfc.archived_date and sfc.archived_date != sfc.snapshot_date %} · 已归档 {{ sfc.archived_date }}（{{ sfc.archived_available_date }} 起可用）{% endif %}
+    {% if sfc.candidate_alerts %} · 触及预警线候选股：<strong>{{ sfc.candidate_alerts|map(attribute='name')|join('、') }}</strong>{% endif %}
+  </p>
+  <div class="tablewrap">
+    <table>
+      <thead><tr><th class="l">港股代码 / 名称</th><th>淡仓市值（亿 HKD）</th><th>近 4 周变动（亿 HKD）</th></tr></thead>
+      <tbody>
+        {% for r in sfc.top_crowded[:8] %}
+        <tr>
+          <td class="l"><strong>{{ r.hk_code }}</strong> {{ r.name }}</td>
+          <td class="num">{{ "%.2f"|format(r.short_yi_hkd) }}</td>
+          <td class="num" style="color:{{ 'var(--down,#b91c1c)' if r.d4w_yi_hkd > 0 else 'var(--up,#15803d)' }};">{{ "%+.2f"|format(r.d4w_yi_hkd) }}</td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% if sfc.policy_note %}<p class="muted" style="margin:8px 0 0;">{{ sfc.policy_note }}</p>{% endif %}
+  {% else %}
+  <p class="muted">{{ sfc.note or '暂无香港 SFC 淡仓快照。' }}</p>
+  {% endif %}
+</div>
+{% endif %}
+
 <h2>买入论点证伪条件核查 <span class="hint">到期日复核 + 量化阈值实时对照</span></h2>
 <div style="display:grid;gap:14px;margin-bottom:14px;">
   <div class="panel">

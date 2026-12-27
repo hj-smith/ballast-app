@@ -2160,8 +2160,7 @@ def _monthly_orders(conn, account, day, nav, positions, target_provider):
         basket = {**basket, "items": adjusted_items}
     missing = raw_missing | set(over_prem)
     reason = "本月新目标"
-    is_new_month = (account["last_rebal_day"] or account["start_day"])[:7] < day.isoformat()[:7]
-    if gaps and not is_new_month:
+    if gaps:
         reason = "补齐本月待定目标"
         scope = _quote_scope(gaps, account["strategy_ref"])
         basket = {**basket, "items": [item for item in basket["items"] if item["code"] in scope]}

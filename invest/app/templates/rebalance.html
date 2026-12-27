@@ -67,7 +67,7 @@
 .rb-compact-table td.rb-name-cell { white-space: normal; min-width: 82px; max-width: 145px; }
 
 .rb-page-flow { display: contents; }
-.rb-m-only, .rb-m-det-btn, .rb-m-net-lbl, .rb-m-fold-sum, .rb-conserve-fold > summary, .rb-note-fold > summary { display: none; }
+.rb-m-only, .rb-m-det-btn, .rb-m-net-lbl, .rb-m-fold-sum, .rb-conserve-fold > summary, .rb-note-fold > summary, .rb-st-m-side, .rb-st-m-code { display: none; }
 .rb-conserve-fold, .rb-note-fold, .rb-sec-fold, .rb-cfg-fold { margin: 0; }
 .rb-m-title-wrap { display: inline; }
 .rb-copy-code {
@@ -266,6 +266,53 @@
   }
   .rb-order-table tbody tr.rb-foot-row td::before { display: none; }
   .rb-order-table tbody tr.rb-foot-row td.rb-m-foot-note { display: none !important; }
+
+  /* 手机端「分期调仓」买卖单三行卡：行1方向+名称+代码，行2数量+参考价，行3金额+费用 */
+  .rb-staged-table tbody { display: grid; gap: 7px; }
+  .rb-staged-table tbody tr {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 3px 8px;
+    align-items: center;
+    background: var(--page);
+    border: 1px solid var(--line-soft);
+    border-radius: 8px;
+    padding: 7px 10px;
+  }
+  .rb-staged-table tbody td {
+    display: block; border: 0 !important; padding: 0 !important;
+    white-space: normal !important; min-width: 0 !important; max-width: 100% !important;
+  }
+  .rb-staged-table tbody td::before { display: none !important; content: none !important; }
+  .rb-staged-table tbody td.rb-st-side { display: none !important; }
+  .rb-staged-table tbody td.rb-st-code { display: none !important; }
+  .rb-staged-table tbody td.rb-st-name {
+    grid-column: 1 / -1; grid-row: 1;
+    display: flex; flex-wrap: wrap; align-items: center; gap: 5px;
+    padding-bottom: 4px !important; border-bottom: 1px solid var(--line-soft) !important; text-align: left;
+  }
+  .rb-staged-table tbody td.rb-st-name .rb-st-m-side { display: inline-block; }
+  .rb-staged-table tbody td.rb-st-name .rb-st-m-code { display: inline-flex; align-items: center; gap: 3px; font-size: 11.5px; color: var(--ink-2); }
+  .rb-staged-table tbody td.rb-st-name .rb-st-m-note { flex-basis: 100%; font-size: 11px; color: var(--ink-2); margin-top: 2px; line-height: 1.4; }
+  .rb-staged-table tbody td.rb-st-qty {
+    grid-column: 1 / 2; grid-row: 2;
+    text-align: left; font-weight: 700; font-size: 13.5px; padding-top: 2px !important;
+  }
+  .rb-staged-table tbody td.rb-st-price {
+    grid-column: 2 / 3; grid-row: 2;
+    text-align: right; font-size: 12px; color: var(--ink-2); padding-top: 2px !important;
+  }
+  .rb-staged-table tbody td.rb-st-price::before { display: inline !important; content: "参考价 " !important; font-size: 11px; color: var(--ink-3); }
+  .rb-staged-table tbody td.rb-st-amt {
+    grid-column: 1 / 2; grid-row: 3;
+    text-align: left; font-size: 12.5px; font-weight: 600;
+  }
+  .rb-staged-table tbody td.rb-st-amt::before { display: inline !important; content: "金额 ¥" !important; font-size: 11px; font-weight: 400; color: var(--ink-2); }
+  .rb-staged-table tbody td.rb-st-fee {
+    grid-column: 2 / 3; grid-row: 3;
+    text-align: right; font-size: 11.5px; color: var(--ink-2);
+  }
+  .rb-staged-table tbody td.rb-st-fee::before { display: inline !important; content: "费 ¥" !important; font-size: 11px; color: var(--ink-3); }
 }
 .rb-cp-preview { margin-top: 10px; padding: 10px 12px; border-radius: 8px; background: var(--paper); border: 1px solid var(--line-soft); }
 .rb-cp-kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(135px, 1fr)); gap: 8px; margin-bottom: 8px; }
@@ -779,15 +826,23 @@
     <p>新增 {{ "{:,.2f}".format(stage.cash_added) }} 元 · 预计费用 {{ "{:,.2f}".format(stage.est_fee) }} 元 · 换手 {{ "%.2f%%"|format(stage.turnover * 100) }} · 期后现金 {{ "{:,.2f}".format(stage.cash_end) }} 元</p>
     {% if stage.sells or stage.buys %}
     <div class="tablewrap">
-      <table>
+      <table class="rb-compact-table rb-order-table rb-staged-table">
         <thead><tr><th class="l">方向</th><th class="l">代码</th><th class="l">名称</th><th>下单数量</th><th>参考价（元）</th><th>金额（元）</th><th>预计费用（元）</th></tr></thead>
         <tbody>
         {% for o in stage.sells + stage.buys %}
           <tr>
-            <td class="l">{{ '卖出' if o.side == 'SELL' else '买入' }}</td>
-            <td class="l">{{ code_link(o.code, o.instrument_type) }}</td><td class="l">{{ o.name }}{% if o.short_hold_fee_warning %}<span class="s">含不足 7 天赎回费</span>{% endif %}{% if o.reason %}<span class="s">{{ o.reason }}</span>{% endif %}</td>
-            <td class="num">{{ '{:,.2f}'.format(o.order_quantity) if o.unit == '元' else '{:,.4f}'.format(o.order_quantity).rstrip('0').rstrip('.') }} {{ o.unit }}</td>
-            <td class="num">{{ price(o.price, o.instrument_type) }}</td><td class="num">{{ '{:,.2f}'.format(o.amount) }}</td><td class="num">{{ '{:,.2f}'.format(o.est_fee) }}</td>
+            <td class="l rb-st-side"><span class="{{ 'rb-side-sell' if o.side == 'SELL' else 'rb-side-buy' }}">{{ '卖出' if o.side == 'SELL' else '买入' }}</span></td>
+            <td class="l rb-st-code">{{ code_link(o.code, o.instrument_type) }}</td>
+            <td class="l rb-st-name">
+              <span class="rb-st-m-side {{ 'rb-side-sell' if o.side == 'SELL' else 'rb-side-buy' }}">{{ '卖' if o.side == 'SELL' else '买' }}</span>
+              <strong>{{ o.name }}</strong>
+              <span class="rb-st-m-code">{{ code_link(o.code, o.instrument_type) }}{% if o.code %}<button type="button" class="rb-copy-code rb-no-print" data-copy-code="{{ o.code }}" title="复制代码">复制</button>{% endif %}</span>
+              {% if o.short_hold_fee_warning or o.reason %}<span class="s rb-st-m-note">{% if o.short_hold_fee_warning %}含不足 7 天赎回费{% if o.reason %} · {% endif %}{% endif %}{{ o.reason or '' }}</span>{% endif %}
+            </td>
+            <td class="num rb-st-qty">{{ '{:,.2f}'.format(o.order_quantity) if o.unit == '元' else '{:,.4f}'.format(o.order_quantity).rstrip('0').rstrip('.') }} {{ o.unit }}</td>
+            <td class="num rb-st-price">{{ price(o.price, o.instrument_type) }}</td>
+            <td class="num rb-st-amt">{{ '{:,.2f}'.format(o.amount) }}</td>
+            <td class="num rb-st-fee">{{ '{:,.2f}'.format(o.est_fee) }}</td>
           </tr>
         {% endfor %}
         </tbody>

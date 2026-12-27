@@ -387,9 +387,9 @@ R124_OBS = {
         "#0369a1",
     ),
     R132_AH30: (
-        "进攻门控 · AH折价换H · 观察",
-        "AH折价换H",
-        "研究观察（不升预填 · 需港股通权限）。完全沿用当前默认「进攻门控 · 隐波20精选12」的大类预算、隐波 20 点、纳指增配 15% 与公募重仓 12 股名单；仅当入选 A 股属于已入通 A+H 双重上市标的且 T−2 汇率折算 A/H 溢价 ≥30%（满足港股每手门槛）时，将该股切换为对应 H 股持有（溢价回落至 <20% 再换回 A 股）。实扣港股双边 0.10% 印花税+征费+滑点及除净日 20%/28% 红利税，100 万/300 万 11.5 年 +19.83%/−14.62%、+19.42%/−13.07%（300 万回撤压浅 1.13 点）。诚实提示：2023–2026 A 股强牛期略落后纯 A 默认，全期未达独立统计显著；前向模拟走独立 A+H 混合原生账本（HK_PORT:fund_bg_pub12_iv20_ah30）。",
+        "进攻门控 · AH折价换H（仅港股模拟盘换H）· 观察",
+        "AH折价换H(模拟盘)",
+        "研究观察（当前仅在港股通独立模拟盘 HK_PORT:fund_bg_pub12_iv20_ah30 自动换持 H 股；A 股配置页与实盘调仓单仍按 A 股代码和人民币股数列示，如已开通港股通需按标注的对应 H 股代码手动改买）。完全沿用当前默认「进攻门控 · 隐波20精选12」的大类预算、隐波 20 点、纳指增配 15% 与公募重仓 12 股名单；仅当入选 A 股属于已入通 A+H 双重上市标的且 T−2 汇率折算 A/H 溢价 ≥30%（满足港股每手门槛）时，在港股模拟盘切换为对应 H 股持有（溢价回落至 <20% 再换回 A 股）。实扣港股双边 0.10% 印花税+征费+滑点及除净日 20%/28% 红利税，100 万/300 万 11.5 年 +19.83%/−14.62%、+19.42%/−13.07%（300 万回撤压浅 1.13 点）。诚实提示：2023–2026 A 股强牛期略落后纯 A 默认，全期未达独立统计显著。",
         "#0e7490",
     ),
     JEPA_PA_V2: (
@@ -1210,12 +1210,16 @@ def rotation_note(plan):
         swaps = plan["ah_swaps"]
         if swaps:
             items = "、".join(
-                f"{ac}→港股 {info['hk_code']}（{info.get('hk_name', '')}，T−2 溢价 {info['prem']:+.1%}，每手 {info['lot_size']} 股，红利税 {int(round(info['div_tax']*100))}%）"
+                f"{ac}→港股 {info['hk_code']}.HK（{info.get('hk_name', '')}，T−2 溢价 {info['prem']:+.1%}，每手 {info['lot_size']} 股，红利税 {int(round(info['div_tax']*100))}%）"
                 for ac, info in swaps.items()
             )
-            prefix += f"本期触发 A/H 折价换 H 股（≥30% 门槛）{len(swaps)} 只：{items}；其余个股与 ETF 保持纯 A 股配置。"
+            prefix += (
+                f"当前 A 股配置与实盘调仓清单仍按 A 股代码和人民币股数列示，真实换 H 目前仅在港股通独立模拟盘"
+                f"（HK_PORT:fund_bg_pub12_iv20_ah30）自动执行；本期触发 A/H 折价换 H 股（≥30% 门槛）{len(swaps)} 只：{items}"
+                f"（已开通港股通可按上述对应 H 股手动改买），其余个股与 ETF 保持纯 A 股配置。"
+            )
         else:
-            prefix += "本期入选 12 股中无满足 ≥30% A/H 溢价门槛的港股通标的，全部沿用 A 股持有。"
+            prefix += "当前仅在港股通独立模拟盘（HK_PORT:fund_bg_pub12_iv20_ah30）执行换 H；本期入选 12 股中无满足 ≥30% A/H 溢价门槛的港股通标的，全部沿用 A 股持有。"
     extra_warn = ""
     if plan.get("fallback_flag"):
         extra_warn += "【降级提示：本期专属选股池缺失或回退至规则底池，请注意核查 AI 池状态。】"
@@ -1309,7 +1313,11 @@ def selection_notes(scheme, plan):
                 reason += "调仓目标单股已封顶至总资产 12%（月内涨跌可能漂移）。" if scheme in R124_SCHEMES else "单股目标已调至本期总资产的 10%。"
             sw = (plan.get("ah_swaps") or {}).get(row.code)
             if sw:
-                reason += f"【AH折价换H】实盘换持港股 {sw['hk_code']}（T−2 A/H 溢价 {sw['prem']:+.1%}，每手 {sw['lot_size']} 股，红利税 {int(round(sw['div_tax']*100))}%）。"
+                reason += (
+                    f"【仅港股模拟盘换H】本清单按 A 股代码列示；港股通模拟盘（HK_PORT:fund_bg_pub12_iv20_ah30）"
+                    f"自动换持港股 {sw['hk_code']}.HK（T−2 A/H 溢价 {sw['prem']:+.1%}，每手 {sw['lot_size']} 股，"
+                    f"红利税 {int(round(sw['div_tax']*100))}%），开通港股通可手动改买该 H 股。"
+                )
             notes[row.code] = reason + notes[row.code]
         elif shared:
             factor = f"防御与进攻共同选中，分配前乘 {multiplier}。" if row.shared else "仅一侧选中，分配前乘 1。"

@@ -11,6 +11,7 @@ from invest.app import kit
 from invest.app.kit import page
 from invest.app.pages.mobile import device_from_request
 from invest.modules.data import derivatives_live as dl
+from invest.modules.data import live_risk_radars
 from invest.modules.research import derivatives_hedging as dh
 from invest.modules.simulation import derivatives_paper as dp
 
@@ -516,6 +517,13 @@ def derivatives_page(request: Request, account: str = "", kline: str = ""):
         initial_kline = {"symbol": initial_kline_sym, "bars": [], "display_name": initial_kline_sym}
 
     futures_paper_list = kit.clean_json(dp.list_all_futures_paper_summaries(include_live=True))
+    hk_sfc = (
+        kit.cached_sig(
+            "alloc-live-radars",
+            live_risk_radars.radar_signature(kit.files_sig),
+            live_risk_radars.build_all_live_radars,
+        ) or {}
+    ).get("hk_sfc") or {}
 
     return page(
         request,
@@ -543,6 +551,7 @@ def derivatives_page(request: Request, account: str = "", kline: str = ""):
         live_quote_count=len(live_quotes),
         initial_kline=initial_kline,
         futures_paper_list=futures_paper_list,
+        hk_sfc=kit.clean_json(hk_sfc),
     )
 
 
