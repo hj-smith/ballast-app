@@ -41,8 +41,16 @@ CLEAN_METRICS_PATH = BACKTEST_DATA_DIR / "clean_11y_metrics.json"
 LONG_HORIZON_20Y_PATH = BACKTEST_DATA_DIR / "long_horizon_20y_curves.json"
 LONG_HORIZON_20Y_RULES_PATH = BACKTEST_DATA_DIR / "long_horizon_20y_rules_navs.parquet"
 PAPER_DB_PATH = BUSINESS_DB
-# 明确禁止与模拟盘拼接的外部研究曲线（名单/口径与模拟盘不同，单测与披露均严禁拼接）
-NO_PAPER_STITCH_IDS = frozenset({"nn4_all", "dual_core_nn_balanced"})
+# 明确禁止与模拟盘拼接的外部研究曲线（名单/口径与模拟盘不同，含无期货腿的纯现货模拟盘不得续接期指/CTA 曲线）
+NO_PAPER_STITCH_IDS = frozenset({
+    "nn4_all",
+    "dual_core_nn_balanced",
+    "fund_bg_vanguard_fut15",
+    "fund_bg_apex_fut15",
+    "fund_bg_apex_cta1x",
+    "fund_bg_apex_t_cta1x",
+    "fund_bg_apex_cta15",
+})
 ROUND11B_AI_NAVS_PATH = BACKTEST_DATA_DIR / "round11b_nn_v2_navs.parquet"
 ROUND11B_AI_19Y_NAVS_PATH = BACKTEST_DATA_DIR / "round11b_nn_v2_19y_navs.parquet"
 ROUND16_V4_KM_19Y_NAVS_PATH = BACKTEST_DATA_DIR / "round16_v4_km_3seed_navs.parquet"
